@@ -69,7 +69,10 @@ export const dotStatus = (n) => (n.mark && n.status !== "working" ? "blocked" : 
 export const WORD = { working: "Working", blocked: "Needs you", done: "Done", idle: "Idle", exited: "Exited", unknown: "Not seen" };
 
 const MAIN = ["builder", "debugger", "scout"];
-export const rowTitle = (l) => (MAIN.includes(l.role) ? (l.issue_title ?? l.issue ?? l.lane_id) : l.role);
+// A reviewer nested under the lane it reviews says its lane id (hka-3-r1, hka-3-r2) after its role, so two
+// reviewers of one builder read apart, and the later round is the higher number.
+export const rowTitle = (l, parent = null) => (MAIN.includes(l.role) ? (l.issue_title ?? l.issue ?? l.lane_id)
+  : parent && REVIEWERS.includes(l.role) ? `${l.role} · ${l.lane_id}` : l.role);
 
 // Line 2 of a row. The issue id leads, unless it already is the title or the parent row above shows
 // it for this reviewer. Phase before tier: when the line truncates, the tier goes first. A report
@@ -77,7 +80,7 @@ export const rowTitle = (l) => (MAIN.includes(l.role) ? (l.issue_title ?? l.issu
 // and a PR there is no room for both id and tier: the id stays, the tooltip has the tier.
 export function rowMeta(l, parent) {
   const parentHasId = parent && REVIEWERS.includes(l.role) && parent.issue === l.issue;
-  const id = parentHasId || rowTitle(l) === l.issue ? null : l.issue;
+  const id = parentHasId || rowTitle(l, parent) === l.issue ? null : l.issue;
   const phase = l.phase === "started" || (l.mark && l.phase === "reported") ? null : l.phase;
   const tier = l.mark && l.pr && id ? null : l.tier;
   return [id, phase, tier].filter(Boolean).join(" · ");
@@ -124,8 +127,11 @@ export function rowTip(l, folded = false) {
     .filter(Boolean).join("\n");
 }
 
-export function railTip(l) {
-  return [[l.issue, l.issue_title ?? l.role].filter(Boolean).join(" "), l.mark, reportLine(l)].filter(Boolean).join("\n");
+// A reviewer shows the same PR as the lane it reviews: its row leaves the badge to the parent.
+export const sharesPr = (l, parent) => Boolean(parent && REVIEWERS.includes(l.role) && l.pr && parent.pr && l.pr.number === parent.pr.number);
+
+export function railTip(l, parent = null) {
+  return [[l.issue, l.issue_title ?? l.role].filter(Boolean).join(" "), parent && REVIEWERS.includes(l.role) && l.lane_id, l.mark, reportLine(l)].filter(Boolean).join("\n");
 }
 
 function laneFromFile(project, l) {
@@ -257,14 +263,18 @@ export function buildTree(status, terms = [], agentList = []) {
     const byId = new Map(P.all.map((l) => [l.lane_id, l]));
     const byAddr = new Map(P.all.filter((l) => l.address).map((l) => [l.address, l]));
     const coordIds = P.coordinator ? new Set([P.coordinator.lane_id, P.coordinator.address].filter(Boolean)) : new Set();
+    // `bosun coordinator stop` clears the record but not its lanes' parent: a parent that is no listed lane
+    // is still the coordinator's.
+    const coordParent = (id) => Boolean(id) && (coordIds.has(id) || (!byId.has(id) && !byAddr.has(id)));
     for (const l of P.all) {
       // The lane that opened it: by lane_id (status file) or address (bosun.parent label), else by
       // the terminal's own parent.
       let up = null;
-      if (l.parent && !coordIds.has(l.parent)) up = byId.get(l.parent) ?? byAddr.get(l.parent) ?? null;
+      if (l.parent && !coordParent(l.parent)) up = byId.get(l.parent) ?? byAddr.get(l.parent) ?? null;
       if (!up && !l.parent && l.termParent && !coordIds.has(l.termParent)) up = byAddr.get(l.termParent) ?? null;
-      // The coordinator opens every reviewer: show it under the lane it reviews, the latest on its issue.
-      if (coordIds.has(l.parent) && l.issue && REVIEWERS.includes(l.role)) {
+      // The coordinator opens every reviewer: show it under the lane it reviews, the latest on its issue
+      // (latest = last in P.all: the order opened from the status file, the terminals' order for label-only lanes).
+      if (coordParent(l.parent) && l.issue && REVIEWERS.includes(l.role)) {
         up = P.all.findLast((b) => b.issue === l.issue && REVIEWED.includes(b.role)) ?? null;
       }
       if (up && up !== l && !isAncestor(l, up)) up.children.push(l);

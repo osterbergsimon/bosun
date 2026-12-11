@@ -73,8 +73,9 @@ Lane {                            // also the shape of a `parked` entry
   phase: "requested" | "started" | "reported" | "merged" | "closed" | "failed",
                                    // `bosun lane send` puts "reported" back to "started"
   address: string or null,         // the orchestrator's handle (opaque; on Herdr a terminal like "t7")
-  parent: string or null,          // lane_id of the lane that opened it: the coordinator's lane_id, or
-                                   // a builder's lane_id for its reviewers. null: opened by the owner.
+  parent: string or null,          // lane_id of the lane that opened it: the coordinator's lane_id (also for
+                                   // its reviewers, which are not children of the lane they review).
+                                   // null: opened by the owner.
   status: Status,                  // the orchestrator's view of the lane's agent
   report_path: string or null,     // absolute path of the lane's report.md in its workspace (the file may not
                                    // exist yet; its brief.md is next to it). null: no workspace, or one on
@@ -164,7 +165,7 @@ lanes it cannot see.
           "address": "t9",
           "report_path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3-r1/.bosun/lanes/hka-3-r1/report.md",
           "doc": { "name": "brief", "path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3-r1/.bosun/lanes/hka-3-r1/brief.md" },
-          "parent": "hka-3",
+          "parent": "bosun-coord",
           "status": "working",
           "report": null
         }

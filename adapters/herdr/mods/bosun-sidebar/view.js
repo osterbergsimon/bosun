@@ -8,7 +8,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { menuItems } from "./lane.js";
-import { WORD, dotStatus, markColor, prBadge, priorityChip, capacityBadge, CAPACITY_SHARE, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, sharesPr, priorityChip, capacityBadge, CAPACITY_SHARE, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -113,8 +113,8 @@ function laneRows(t, p, l, ui, depth, parent = null, grp = "row") {
   const key = `bs-l-${p.name}/${l.lane_id}`;
   const kids = l.children ?? [];
   const open = kids.length === 0 || !ui.isFolded(key, false);
-  const pr = prBadge(l.pr);
-  const title = rowTitle(l);
+  const pr = sharesPr(l, parent) ? null : prBadge(l.pr);
+  const title = rowTitle(l, parent);
   const meta = rowMeta(l, parent); // The branch is only in the tooltip.
   const shownStatus = open ? null : urgent(kids);
   const rowId = `bs-${grp}-${p.name}/${l.lane_id}`;
@@ -246,22 +246,23 @@ function othersRows(t, others, ui) {
 // The rail: one dot per lane, a letter per project.
 function railRows(t, tree, ui) {
   const out = [];
-  const cell = (id, node, tip) => h_flex().id(id).h(22).w_full().items_center().justify_center().rounded(6)
+  // A nested lane (a reviewer under its builder) gets a smaller dot, so the rail shows what belongs together.
+  const cell = (id, node, tip, size = 8) => h_flex().id(id).h(22).w_full().items_center().justify_center().rounded(6)
     .when(node.address === ui.focusedAddr, (el) => el.bg(t.selected))
     .tooltip(tip)
     .when(Boolean(node.address), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click(() => ui.focus(node.address))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ui.peek(node.address); }))
-    .child(dot(t, dotStatus(node)));
+    .child(dot(t, dotStatus(node), size));
   for (const p of tree.projects) {
     out.push(h_flex().id(`bs-rp-${p.name}`).h(22).mt(6).w_full().items_center().justify_center()
       .text_size(11).font_semibold().text_color(p.ratchet?.on ? t.accent : t.dim)
       .tooltip([p.name, capacityBadge(p.capacity)?.tip].filter(Boolean).join("\n"))
       .child(p.name.slice(0, 2)));
     if (p.coordinator) out.push(cell(`bs-rc-${p.name}`, p.coordinator, `${p.name} coordinator`));
-    const walk = (l) => {
-      out.push(cell(`bs-rl-${p.name}/${l.lane_id}`, l, railTip(l)));
-      l.children.forEach(walk);
+    const walk = (l, up = null) => {
+      out.push(cell(`bs-rl-${p.name}/${l.lane_id}`, l, railTip(l, up), up ? 5 : 8));
+      l.children.forEach((k) => walk(k, l));
     };
     p.lanes.forEach(walk);
     const sum = parkedSummary(p.parked);
