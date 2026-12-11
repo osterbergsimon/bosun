@@ -312,6 +312,6 @@ def close_lane(
         attempt("tracker close", lambda: ports.tracker.close(request.issue, reason or "merged"))
     else:
         attempt("tracker release", lambda: _unclaim(ports, state, project, lane_id, request.issue))
-    attempt("state", lambda: state.update_phase(project, lane_id, "closed"))
+    attempt("state", lambda: state.update_phase(project, lane_id, "closed", outcome=outcome))
     run.emit("lane.closed", lane_id, issue=request.issue, outcome=outcome, workspace_removed=removed)
     return CloseResult(lane_id, outcome, removed, tuple(run.errors))

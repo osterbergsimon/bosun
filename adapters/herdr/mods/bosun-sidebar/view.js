@@ -118,6 +118,20 @@ function readyBadge(t, p, ui, open) {
     .child(svg(ICON(open ? "chevron-down" : "chevron-right")).size(10)).child(text);
 }
 
+// The Waiting group: lanes closed while their PR is open, folded until opened. A dim subheader
+// like Ready, with a chevron since it can be long.
+function waitingRows(t, p, ui, depth) {
+  const key = `bs-w-${p.name}`;
+  const open = !ui.isFolded(key, true);
+  const header = h_flex().id(key).w_full().h(22).pl(6 + depth * INDENT).pr(8).gap(6).items_center().rounded(7)
+    .cursor_pointer().hover((s) => s.bg(t.hover))
+    .tooltip("Lanes closed with their pull request still open")
+    .on_click((_e, cx) => { ui.toggle(key, true); cx.notify(); })
+    .child(svg(ICON(open ? "chevron-down" : "chevron-right")).size(12).text_color(t.dim))
+    .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`Waiting · ${p.parked.length}`));
+  return [header, ...(open ? p.parked.flatMap((l) => laneRows(t, p, l, ui, depth + 1)) : [])];
+}
+
 function projectRows(t, p, ui) {
   const key = `bs-p-${p.name}`;
   const open = !ui.isFolded(key, false);
@@ -147,6 +161,7 @@ function projectRows(t, p, ui) {
   if (readyOpen) rows.push(...readyRows(t, p, ui, 1));
   if (p.coordinator) rows.push(coordinatorRow(t, p, ui, 1));
   for (const l of p.lanes) rows.push(...laneRows(t, p, l, ui, depth));
+  if (p.parked.length) rows.push(...waitingRows(t, p, ui, depth - 1));
   if (!all.length) rows.push(div().pl(28).h(22).text_size(11.5).text_color(t.dim).child("No lanes"));
   return rows;
 }

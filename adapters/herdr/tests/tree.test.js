@@ -318,3 +318,19 @@ test("markColor takes the share of text color to mix in", () => {
   assert.equal(markColor("#ff0000", "#000000", 0.5), "#800000");
   assert.equal(markColor("#ff0000", "#000000"), markColor("#ff0000", "#000000", 0.15));
 });
+
+test("parked: closed lanes with an open PR, no address, no phase, never focusable", () => {
+  const status = { projects: [{ name: "x", lanes: [], parked: [
+    { lane_id: "a-1", issue: "x-1", role: "builder", tier: "standard", address: "t9", phase: "closed", status: "working", pr: { number: 7, state: "open", checks: "passing" } },
+    { lane_id: "a-2", issue: "x-2", role: "builder", pr: null },
+    null,
+  ] }] };
+  const live = [{ address: "t9", status: "working" }];
+  const tree = buildTree(status, [], live);
+  const [l] = tree.projects[0].parked;
+  assert.equal(tree.projects[0].parked.length, 1);
+  assert.deepEqual([l.lane_id, l.address, l.phase, l.status, l.pr.number], ["a-1", null, null, "exited", 7]);
+  assert.deepEqual(tree.projects[0].lanes, []);
+  assert.deepEqual(tree.others.map((a) => a.address), ["t9"]); // a reused terminal id stays its own agent
+  assert.deepEqual(buildTree({ projects: [{ name: "y" }] }).projects[0].parked, []);
+});

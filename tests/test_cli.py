@@ -123,7 +123,7 @@ def check_status_contract(t, data):
     names = [p["name"] for p in data["projects"]]
     t.assertEqual(names, sorted(names))
     for p in data["projects"]:
-        t.assertEqual(set(p), {"name", "repo", "ready_count", "ready", "ratchet", "capacity", "coordinator", "lanes"})
+        t.assertEqual(set(p), {"name", "repo", "ready_count", "ready", "ratchet", "capacity", "coordinator", "lanes", "parked"})
         t.assertTrue(Path(p["repo"]).is_absolute())
         t.assertIsInstance(p["ready_count"], int)
         t.assertLessEqual(len(p["ready"]), p["ready_count"])
@@ -139,7 +139,7 @@ def check_status_contract(t, data):
         if p["coordinator"] is not None:
             t.assertEqual(set(p["coordinator"]), {"lane_id", "address", "status"})
             t.assertIn(p["coordinator"]["status"], STATUSES)
-        for lane in p["lanes"]:
+        for lane in p["lanes"] + p["parked"]:
             t.assertEqual(set(lane), {"lane_id", "issue", "issue_title", "role", "tier", "branch", "pr",
                                       "phase", "address", "parent", "status", "report"})
             if lane["report"] is not None:

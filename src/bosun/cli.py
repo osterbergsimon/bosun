@@ -1288,12 +1288,15 @@ class PrLookup:
         self.gh_missing = shutil.which("gh") is None
         self.dirty = False
 
-    def get(self, repo: Path, branch: str | None) -> dict[str, Any] | None:
+    def get(self, repo: Path, branch: str | None, settled: bool = False) -> dict[str, Any] | None:
+        """`settled`: a merged or closed PR in the cache stays good however old (a parked lane's check
+        would otherwise ask gh again every minute for every lane that ever was parked)."""
         if not branch:
             return None
         key = f"{repo}|{branch}"
         hit = self.cache.get(key)
-        if hit and time.time() - hit.get("at", 0) <= PR_CACHE_SECONDS:
+        if hit and (time.time() - hit.get("at", 0) <= PR_CACHE_SECONDS
+                    or (settled and (hit.get("pr") or {}).get("state") in ("merged", "closed"))):
             return hit.get("pr")
         if self.gh_missing or self.spent >= GH_BUDGET_SECONDS:
             return hit.get("pr") if hit else None
@@ -1353,6 +1356,23 @@ def capacity_of(store: StateStore, project: str, gate: Any) -> dict[str, Any]:
             "reviewers": {"used": counts(project, True), "cap": caps[1]}}
 
 
+PARKED_ROLES = ("builder", "debugger", "scout")  # a reviewer's branch is the builder's: its PR shows there
+
+
+def parked_lanes(store: StateStore, project: str, repo: Path, titles: Mapping[str, str],
+                 live: Mapping[str, AgentStatus], prs: PrLookup) -> list[dict[str, Any]]:
+    """Lanes closed as kept whose PR is still open: nobody's row shows the PR otherwise."""
+    recs = [r for r in store.list_lanes(project)
+            if r.phase == "closed" and r.outcome == "kept" and r.request.role in PARKED_ROLES and r.workspace]
+    recs.sort(key=lambda r: (r.times.get("requested", r.times.get("started", 0)), r.request.lane_id))
+    rows = []
+    for rec in recs:
+        pr = prs.get(repo, rec.workspace.branch, settled=True)
+        if pr is not None and pr["state"] in ("open", "draft"):
+            rows.append({**lane_json(rec, titles, live, pr), "status": AgentStatus.EXITED, "report": None})
+    return rows
+
+
 def build_status(store: StateStore) -> dict[str, Any]:
     projects = read_projects()
     live: dict[str, AgentStatus] = {}
@@ -1399,6 +1419,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
                 "lane_id": coord["lane_id"], "address": coord.get("address"),
                 "status": live.get(coord.get("address"), AgentStatus.UNKNOWN)},
             "lanes": lanes,
+            "parked": parked_lanes(store, name, repo, titles, live, prs),
         })
     prs.save()
     return to_json({"version": 1, "generated_at": time.time(), "projects": out})

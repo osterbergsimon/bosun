@@ -44,6 +44,7 @@ class LaneRecord:
     handle: LaneHandle | None = None
     phase: str = "requested"
     times: Mapping[str, float] = field(default_factory=dict)  # phase -> when entered; "sent" -> last `lane send`
+    outcome: str | None = None  # how a closed lane was closed (merged, abandoned, kept); None until closed
 
     def __post_init__(self) -> None:
         if self.phase not in PHASES:
@@ -74,6 +75,7 @@ def record_to_dict(r: LaneRecord) -> dict:
         "handle": _handle_to(r.handle),
         "phase": r.phase,
         "times": dict(r.times),
+        "outcome": r.outcome,
     }
 
 
@@ -95,6 +97,7 @@ def record_from_dict(d: dict) -> LaneRecord:
         handle=_handle_from(d.get("handle")),
         phase=d["phase"],
         times=dict(d.get("times", {})),
+        outcome=d.get("outcome"),
     )
 
 
@@ -143,11 +146,13 @@ class StateStore:
             return []
         return [record_from_dict(json.loads(p.read_text())) for p in sorted(d.glob("*.json"))]
 
-    def update_phase(self, project: str, lane_id: str, phase: str, at: float | None = None) -> LaneRecord:
+    def update_phase(self, project: str, lane_id: str, phase: str, at: float | None = None,
+                     outcome: str | None = None) -> LaneRecord:
         old = self.read_lane(project, lane_id)
         times = dict(old.times)
         times[phase] = time.time() if at is None else at
-        new = LaneRecord(old.request, old.workspace, old.handle, phase, times)  # validates phase
+        new = LaneRecord(old.request, old.workspace, old.handle, phase, times,  # validates phase
+                         old.outcome if outcome is None else outcome)
         self.write_lane(new)
         return new
 

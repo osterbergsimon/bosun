@@ -57,6 +57,22 @@
           "status": "blocked",
           "report": { "status": "blocked", "verdict": null, "counts": null, "summary": "waiting on an answer about the flag name" }
         }
+      ],
+      "parked": [
+        {
+          "lane_id": "hka-10-2",
+          "issue": "bosun-hka.10",
+          "issue_title": "Show the PR of a closed lane",
+          "role": "builder",
+          "tier": "standard",
+          "branch": "hka-10-2-parked",
+          "pr": { "number": 7, "state": "open", "checks": "passing" },
+          "phase": "closed",
+          "address": null,
+          "parent": "bosun-coord",
+          "status": "exited",
+          "report": null
+        }
       ]
     },
     {

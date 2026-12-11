@@ -193,7 +193,7 @@ export function buildTree(status, terms = [], agentList = []) {
 
   const project = (name) => {
     if (!projects.has(name)) {
-      projects.set(name, { name, repo: null, ready_count: null, ready: [], ratchet: null, capacity: null, coordinator: null, lanes: [], all: [] });
+      projects.set(name, { name, repo: null, ready_count: null, ready: [], ratchet: null, capacity: null, coordinator: null, lanes: [], parked: [], all: [] });
     }
     return projects.get(name);
   };
@@ -210,6 +210,13 @@ export function buildTree(status, terms = [], agentList = []) {
       P.coordinator = { ...laneFromFile(p.name, { ...p.coordinator, role: "coordinator" }) };
     }
     for (const l of p.lanes ?? []) if (l && l.lane_id != null) P.all.push(laneFromFile(p.name, l));
+    // Closed lanes whose PR is still open. Their agent is gone: no address (nothing to focus, and a
+    // reused terminal id must not borrow its status), no phase (the row says only the issue and tier).
+    for (const l of Array.isArray(p.parked) ? p.parked : []) {
+      if (l && l.lane_id != null && l.pr && typeof l.pr.number === "number") {
+        P.parked.push({ ...laneFromFile(p.name, l), address: null, phase: null, status: "exited" });
+      }
+    }
   }
 
   // Live terminals with bosun labels: match them to the file, or add them.

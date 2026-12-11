@@ -38,7 +38,12 @@ Project {
                                    // coordinator counts toward neither. cap comes from the lane-cap gate
   coordinator: { lane_id: string, address: string or null, status: Status } or null,
                                    // null: no coordinator running or recorded
-  lanes: [Lane]                    // every lane not yet closed, in the order they were opened
+  lanes: [Lane],                   // every lane not yet closed, in the order they were opened
+  parked: [Lane]                   // lanes closed with outcome "kept" (builder, debugger, scout) whose PR is
+                                   // still open or draft, in the order they were opened. phase "closed",
+                                   // status "exited", address as recorded, report null, pr never null. A
+                                   // lane leaves the list when its PR merges or closes, or the lane is
+                                   // closed again as merged or abandoned. Not counted in `capacity`.
 }
 
 Usage {
@@ -53,7 +58,7 @@ Ready {
   type: string                     // "task", "bug", "feature", ...; "" when the tracker does not say
 }
 
-Lane {
+Lane {                            // also the shape of a `parked` entry
   lane_id: string,
   issue: string,                   // tracker id, e.g. "bosun-hka.3"
   issue_title: string or null,
@@ -112,6 +117,7 @@ lanes it cannot see.
       "ratchet": null,
       "capacity": { "builders": { "used": 1, "cap": 3 }, "reviewers": { "used": 1, "cap": 2 } },
       "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle" },
+      "parked": [],
       "lanes": [
         {
           "lane_id": "hka-3",
