@@ -345,7 +345,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   the labels `herdr.space=bosun-<project>` and `herdr.tab=<project>.<lane>`, which Herdr adopts as a space and tab.
 - **mods/bosun-sidebar**: a sidebar showing projects → coordinator → lanes → each lane's reviewers, nested.
   Each row shows live status (working, blocked, done, idle), issue, tier, branch and PR state. Each project
-  shows its count of workable ready issues (a fold-out list, each opening `bd show`) and a ratchet badge. Clicking focuses or peeks the terminal;
+  shows its count of workable ready issues (a fold-out list, each opening `bd show`) and a ratchet badge. Clicking focuses the terminal; right-clicking a lane row opens a menu (peek, open, show the report, open the PR, copy the branch or lane id);
   a lane with a parent starts without a pane, so the first click labels it as above, which gives it a pane,
   then focuses it. A lane's PR badge (or its report mark, on a lane with no PR) opens a dialog with the
   `doc` status names (report.md, else brief.md) as text, with an "Open PR" link (a GitHub pull request URL, on click). Data: `agents()`

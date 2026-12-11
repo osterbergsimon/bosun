@@ -1,7 +1,7 @@
 // node --test adapters/herdr/tests  (no dependencies)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { docLines, loadLaneDoc, safeUrl } from "../mods/bosun-sidebar/lane.js";
+import { docLines, loadLaneDoc, menuItems, safeUrl } from "../mods/bosun-sidebar/lane.js";
 import { buildTree, prBadge } from "../mods/bosun-sidebar/tree.js";
 
 test("safeUrl: only a GitHub pull request URL", () => {
@@ -44,4 +44,19 @@ test("a lane node keeps doc and the PR url; a missing doc is null", () => {
   assert.equal(a.pr.url, "https://github.com/o/r/pull/3");
   assert.equal(b.doc, null);
   assert.match(prBadge(a.pr).tip, /click for details$/);
+});
+
+test("menuItems: what a lane row's right-click menu offers, and nothing that changes the lane", () => {
+  const lane = { lane_id: "hka-3", branch: "hka-3-x", address: "t7", doc: { name: "report", path: "/w/report.md" },
+    pr: { number: 9, url: "https://github.com/o/r/pull/9" } };
+  assert.deepEqual(menuItems(lane).map((i) => [i.id, i.label, i.arg]), [
+    ["peek", "Peek", "t7"], ["open", "Open in a tab", "t7"], ["doc", "Show report", null],
+    ["pr", "Open PR", "https://github.com/o/r/pull/9"], ["copy", "Copy branch", "hka-3-x"], ["copy", "Copy lane id", "hka-3"]]);
+  // A PR-less lane with no terminal and a brief: no peek, open or PR; the document is still there.
+  assert.deepEqual(menuItems({ lane_id: "a", branch: null, address: null, doc: { name: "brief", path: "/b" }, pr: null }).map((i) => i.label),
+    ["Show brief", "Copy lane id"]);
+  // Only an https GitHub pull URL becomes "Open PR".
+  for (const url of ["http://github.com/o/r/pull/9", "https://evil.example/o/r/pull/9", "--help", null]) {
+    assert.ok(!menuItems({ lane_id: "a", pr: { url } }).some((i) => i.id === "pr"), String(url));
+  }
 });

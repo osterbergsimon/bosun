@@ -1,10 +1,12 @@
 // Drawing the tree. Everything here is a function of (theme, tree, ui): no host data reads, so the
 // same code renders the live sidebar and the fixture.
 //   ui: { narrow, focusedAddr, hint, isFolded(key, dflt), toggle(key), focus(addr), peek(addr),
-//         openIssue(project, issue), openLane(project, lane) }
+//         openIssue(project, issue), openLane(project, lane),
+//         menuKey (the row whose menu is open, or null), setMenu(key | null), menuAct(item, project, lane, cx) }
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, Popover } from "gpui-base";
+import { menuItems } from "./lane.js";
 import { WORD, dotStatus, markColor, prBadge, priorityChip, capacityBadge, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
@@ -38,15 +40,32 @@ function pill(t, text, color, tip) {
 }
 
 // A clickable row: left click focuses the lane's terminal, right click peeks at it.
-function rowBase(t, id, node, ui, flex = h_flex) {
+function rowBase(t, id, node, ui, flex = h_flex, peek = true) {
   const on = node.address && node.address === ui.focusedAddr;
   const base = flex === h_flex ? flex().id(id).w_full().min_w(0).rounded(7).gap(6).items_center()
     : flex().id(id).w_full().min_w(0).rounded(7);
   return base
     .when(on, (el) => el.bg(t.selected))
     .when(Boolean(node.address), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click(() => ui.focus(node.address))
-      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ui.peek(node.address); }));
+      .on_click(() => ui.focus(node.address)))
+    .when(Boolean(node.address) && peek, (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ui.peek(node.address); }));
+}
+
+// The right-click menu of a lane row: a popover anchored to the row, opened by the right button (left click
+// stays on the row). Escape or a press outside closes it (the popover owns both); an entry runs and closes it.
+function withMenu(t, id, p, l, ui, row) {
+  const items = menuItems(l);
+  const key = id;
+  return Popover.new(`${id}-menu`).w_full().min_w(0).mouse_button("right").anchor("top_left")
+    .open(ui.menuKey === key)
+    .on_open_change((o, cx) => { ui.setMenu(o ? key : null); cx.notify(); })
+    .trigger(row)
+    .content(v_flex().id(`${id}-items`).min_w(150).p(4).gap(1).rounded(7).bg(t.popover ?? t.chrome)
+      .border(1).border_color(t.border ?? t.dim).text_size(12).text_color(t.foreground)
+      .children(items.map((it, i) => h_flex().id(`${id}-i${i}`).h(24).px(8).items_center().rounded(5)
+        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); ui.setMenu(null); ui.menuAct(it, p, l, cx); cx.notify(); })
+        .child(it.label))));
 }
 
 function coordinatorRow(t, p, ui, depth) {
@@ -60,7 +79,7 @@ function coordinatorRow(t, p, ui, depth) {
 }
 
 // The lane's detail action, on the PR badge (and on the report mark of a lane with no PR). It sits inside
-// a row that focuses on click and peeks on right click, so it stops both. No padding: the badge keeps its x.
+// a row that focuses on click and opens its menu on right click, so it stops both. No padding: the badge keeps its x.
 function detailLink(t, id, p, l, ui, tip, color) {
   return h_flex().id(id).flex_none().gap(3).h(18).items_center().rounded(4).text_color(color).tooltip(tip)
     .cursor_pointer().hover((s) => s.bg(t.hover))
@@ -76,7 +95,8 @@ function laneRows(t, p, l, ui, depth, parent = null) {
   const title = rowTitle(l);
   const meta = rowMeta(l, parent); // The branch is only in the tooltip.
   const shownStatus = open ? null : urgent(kids);
-  const row = rowBase(t, `bs-row-${p.name}/${l.lane_id}`, l, ui, v_flex).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
+  const rowId = `bs-row-${p.name}/${l.lane_id}`;
+  const row = rowBase(t, rowId, l, ui, v_flex, false).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
     .tooltip(rowTip(l, !open))
     // Line 1: fold gutter, dot, title. The gutter is the same width with or without children.
     .child(h_flex().w_full().min_w(0).gap(6).items_center()
@@ -93,7 +113,7 @@ function laneRows(t, p, l, ui, depth, parent = null) {
       .child(div().flex_1().min_w(0).truncate().child(meta))
       .when(Boolean(pr), (e) => e.child(detailLink(t, `bs-pr-${p.name}/${l.lane_id}`, p, l, ui, pr.tip, t[pr.tone] ?? t.muted)
         .child(svg(ICON("pr")).size(11)).child(div().flex_none().child(pr.text))))));
-  return [row, ...(open ? kids.flatMap((k) => laneRows(t, p, k, ui, depth + 1, l)) : [])];
+  return [withMenu(t, rowId, p, l, ui, row), ...(open ? kids.flatMap((k) => laneRows(t, p, k, ui, depth + 1, l)) : [])];
 }
 
 // The Ready group under a project: a dim subheader, then one row per workable issue.

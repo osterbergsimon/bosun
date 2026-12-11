@@ -28,6 +28,7 @@ export default class BosunSidebar extends View {
     this.again = false;
     this.cx = cx; // the async context: a click's own work (open) runs on it
     this.clicks = 0;
+    this.menuKey = null; // the lane row whose right-click menu is open
     try { this.folds = JSON.parse(localStorage.getItem("folds") ?? "{}"); } catch { this.folds = {}; }
     if (!this.folds || typeof this.folds !== "object" || Array.isArray(this.folds)) this.folds = {};
     if (checking()) return;
@@ -159,7 +160,7 @@ export default class BosunSidebar extends View {
       return renderLane(t, this.laneDoc, {
         close: () => closeOverlay(props().overlay),
         // Only on the owner's click, only https, and as an argument (no shell): never a flag.
-        openUrl: (url) => { if (safeUrl(url)) exec("xdg-open", [url], { timeout: 10000 }).catch(() => {}); },
+        openUrl: (url) => openPr(url),
       });
     }
     if (this.issue) return renderIssue(t, this.issue, { close: () => closeOverlay(props().overlay) });
@@ -180,6 +181,15 @@ export default class BosunSidebar extends View {
       sample: this.sample ?? null,
       isFolded: (k, d) => this.isFolded(k, d),
       toggle: (k, d) => this.toggle(k, d),
+      menuKey: this.menuKey,
+      setMenu: (key) => { this.menuKey = key; },
+      menuAct: (it, project, l, cx) => {
+        if (it.id === "peek") run("terminal.peek", { terminal: it.arg });
+        else if (it.id === "open") this.open(it.arg);
+        else if (it.id === "doc") ui.openLane(project, l);
+        else if (it.id === "pr") openPr(it.arg);
+        else if (it.id === "copy") cx.write_to_clipboard(it.arg);
+      },
       focus: (terminal) => this.open(terminal),
       peek: (terminal) => run("terminal.peek", { terminal }),
       openLane: (project, l) => openOverlay({
@@ -199,6 +209,11 @@ export default class BosunSidebar extends View {
       })
       .child(renderSidebar(t, tree, ui));
   }
+}
+
+// Only on the owner's click, only a GitHub pull URL (safeUrl), and as an argument (no shell): never a flag.
+function openPr(url) {
+  if (safeUrl(url)) exec("xdg-open", [url], { timeout: 10000 }).catch(() => {});
 }
 
 function firstLine(s) {
