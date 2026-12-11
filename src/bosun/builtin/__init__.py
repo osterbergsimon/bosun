@@ -9,6 +9,10 @@ from .gates import CleanCheckout, LaneCap
 from .headless import HeadlessOrchestrator
 from .ledger import Ledger
 
+# The machine's default harness when its config names none. Its optional default_tiers() fill the tiers
+# a project does not set.
+DEFAULT_HARNESS = "claude"
+
 
 def register_builtins(registry) -> None:
     registry.add("Orchestrator", "headless", HeadlessOrchestrator)

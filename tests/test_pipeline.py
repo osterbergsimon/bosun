@@ -153,6 +153,12 @@ class PipelineTest(unittest.TestCase):
         self.assertIsNone(p.orchestrator.spec(res.handle).template)
         self.assertEqual(p.orchestrator.templates, {})
 
+    def test_a_tier_without_a_harness_opens_nothing(self):
+        res = open_lane(self.request(), self.ports(harness=None), self.state, self.persona)
+        self.assertEqual((res.status, res.step), ("failed", 4))
+        self.assertIn('is "none"', res.reason)
+        self.assertEqual(self.log, ["tracker.get"])  # no workspace, no spawn, no claim
+
     def test_claude_harness_omits_persona_flag_when_empty(self):
         from bosun.builtin.claude import ClaudeHarness
         h = ClaudeHarness({"standard": "claude:opus"})

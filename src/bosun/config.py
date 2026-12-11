@@ -132,8 +132,12 @@ def _merge_list(field_name: str, machine: list[str], edits: list[str], required:
 
 
 def _tiers(data: Mapping[str, Any], path: Path) -> dict[str, str]:
-    table = data.get("tiers", {})
-    if not isinstance(table, dict):
+    return check_tiers(data.get("tiers", {}), path)
+
+
+def check_tiers(table: object, path: str | Path) -> dict[str, str]:
+    """A tier table: each tier maps to "harness:model" or "none". ConfigError names `path` otherwise."""
+    if not isinstance(table, Mapping):
         raise ConfigError(f"{path}: tiers must be a table")
     out = {}
     for tier, value in table.items():
@@ -145,6 +149,12 @@ def _tiers(data: Mapping[str, Any], path: Path) -> dict[str, str]:
                 raise ConfigError(f'{path}: tier {tier} = {value!r} must be "harness:model" or "none"')
         out[tier] = value
     return out
+
+
+def tier_harness(tiers: Mapping[str, str], tier: str) -> str | None:
+    """The harness a tier runs on: the prefix of its "harness:model", or None for "none" (no lane on it)."""
+    entry = tiers.get(tier, "none")
+    return None if entry == "none" else entry.partition(":")[0]
 
 
 def load_config(repo: str | Path | None = None, machine_path: str | Path | None = None,

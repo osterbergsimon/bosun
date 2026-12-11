@@ -35,7 +35,8 @@ its own worktree). Two lanes that touch the same files run one after the other.
   `headless` one is built in. Not yet fully met: the core still defaults to one orchestrator by name
   (`bosun-7ok`).
   *Why:* changing the orchestrator should not change the core or what agents are told.
-- **The core is to be agent-agnostic too.** This is the direction, not yet fully met (`bosun-eny.17`).
+- **The core is agent-agnostic too.** Each tier names its harness (`harness:model`); defaults, required
+  programs and skill folders come from the harness, and a test keeps agent and model names out of the core.
   *Why:* which agent program and model runs a lane should be configuration.
 - **New behaviour joins through a port.** Optional behaviour (sandbox, budget, boxes) is an extension, not
   a patch to the core.

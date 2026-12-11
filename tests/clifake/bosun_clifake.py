@@ -1,11 +1,14 @@
 """A test-only extension for tests/test_cli.py: an in-memory tracker and one shared headless
-orchestrator, so state survives between cli.main() calls in one test process."""
+orchestrator, so state survives between cli.main() calls in one test process, and a second harness
+(`fakeagent`) for choosing the harness per tier."""
+
+from pathlib import Path
 
 from bosun.builtin.headless import HeadlessOrchestrator
 from bosun.errors import PortError
-from bosun.model import Issue
+from bosun.model import Issue, LaunchSpec
 
-API = {"Tracker": 1, "Orchestrator": 1}
+API = {"Tracker": 1, "Orchestrator": 1, "Harness": 1}
 
 
 class FakeTracker:
@@ -42,6 +45,34 @@ class FakeTracker:
         pass
 
 
+class FakeAgentHarness:
+    """Launches `fakeagent <model>` for the tiers mapped to fakeagent:<model>."""
+
+    def __init__(self, tiers=None):
+        self.table = dict(tiers or {})
+
+    def default_tiers(self):
+        return {"swift": "none", "standard": "fakeagent:small", "deep": "fakeagent:big", "top": "fakeagent:big"}
+
+    def requires(self):
+        return ["fakeagent-bin"]
+
+    def skill_dirs(self):
+        return [Path.home() / ".fakeagent" / "skills"]
+
+    def tiers(self):
+        return {t: e.partition(":")[2] for t, e in self.table.items() if e.partition(":")[0] == "fakeagent"}
+
+    def launch(self, request, persona, task, workspace):
+        model = self.tiers().get(request.tier)
+        if model is None:
+            raise PortError(f"fakeagent: tier {request.tier!r} is not mine")
+        return LaunchSpec(argv=("fakeagent", model), cwd=workspace.path, name=request.lane_id, task=task)
+
+    def resume(self, handle):
+        return None
+
+
 ORCH = HeadlessOrchestrator()
 
 
@@ -55,3 +86,4 @@ def reset(issues):
 def register(registry):
     registry.add("Tracker", "fake", FakeTracker)
     registry.add("Orchestrator", "headless-shared", lambda: ORCH)
+    registry.add("Harness", "fakeagent", FakeAgentHarness)
