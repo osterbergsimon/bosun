@@ -307,6 +307,33 @@ class ProjectTest(CliCase):
         self.assertIn("not a git repository", err)
 
 
+class FillBriefTest(unittest.TestCase):
+    PLACEHOLDERS = "<report path> <lane> <branch> <base> <commit>"
+
+    def fill(self, text):
+        ws = cli.Workspace(path=Path("/w"), mode="commit", branch="", base="main", commit="abc123")
+        return cli.fill_brief(text, Path("/w/report.md"), "r9", ws)
+
+    def test_quoted_lines_and_code_stay_word_for_word(self):
+        p = self.PLACEHOLDERS
+        kept = (f"> ### m1 [minor] {p}\n"
+                f"  > an indented quote {p}\n"
+                f"> ```\n"
+                f"Put `{p}` and ``a ` {p}`` in code.\n"
+                f"```sh\n{p}\n```\n"
+                f"~~~~\n~~~\n{p}\n~~~~\n")
+        out = self.fill(f"Lane <lane>\n{kept}`x` <lane> `y`\nReport to: <report path>\n")
+        self.assertEqual(out, f"Lane r9\n{kept}`x` r9 `y`\nReport to: /w/report.md\n")
+
+    def test_places_outside_quotes_are_filled(self):
+        out = self.fill(self.PLACEHOLDERS + "\nit's a stray ` then <lane>\n")
+        self.assertEqual(out, "/w/report.md r9 none main abc123\nit's a stray ` then r9\n")
+
+    def test_a_report_path_only_quoted_is_still_added(self):
+        out = self.fill("> Report to: <report path>\n")
+        self.assertEqual(out, "> Report to: <report path>\n\nReport to: /w/report.md\n")
+
+
 class LaneFlowTest(CliCase):
     def test_open_list_status_wait_send_close(self):
         self.init_project()

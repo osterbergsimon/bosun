@@ -14,7 +14,8 @@ and what to ask the owner, is your coordinator persona.
 1. `bd search`, then one issue per lane. `bosun lane open` claims it.
 2. Write the brief from `templates/brief.md` to a file outside the repo; the templates are two folders
    above this skill's real folder. `bosun` fills `<lane>`, `<branch>`, `<base>` and `<report path>` with
-   the new lane's own. In a review brief's header line, write `commit <commit> from <base>` in place of
+   the new lane's own, in plain text only: lines that start with `>`, fenced blocks and `inline code`
+   stay as written, so quote earlier findings with every line behind `> `. In a review brief's header line, write `commit <commit> from <base>` in place of
    `branch <branch> from <base>` (`bosun` fills `<commit>` from `--commit`); the reviewed branch, base and
    sha go in "For a review lane".
 3. `bosun lane open <issue> --role <role> --tier <tier> --brief <file>` prints `<lane> <address> <branch>`.
