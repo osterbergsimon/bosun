@@ -73,8 +73,9 @@ Lane {                            // also the shape of a `parked` entry
   phase: "requested" | "started" | "reported" | "merged" | "closed" | "failed",
                                    // `bosun lane send` puts "reported" back to "started"
   address: string or null,         // the orchestrator's handle (opaque; on Herdr a terminal like "t7")
-  parent: string or null,          // lane_id of the lane that opened it: the coordinator's lane_id, or
-                                   // a builder's lane_id for its reviewers. null: opened by the owner.
+  parent: string or null,          // lane_id of the lane that opened it: the coordinator's lane_id, also for
+                                   // its reviewers (shown under the lane they review, see below).
+                                   // null: opened by the owner.
   status: Status,                  // the orchestrator's view of the lane's agent
   report_path: string or null,     // absolute path of the lane's report.md in its workspace (the file may not
                                    // exist yet; its brief.md is next to it). null: no workspace, or one on
@@ -111,7 +112,8 @@ The coordinator is not repeated in `lanes`. Nesting is by `parent`: a lane whose
 coordinator's `lane_id` (or null) sits under the coordinator; a lane whose `parent` is another lane's
 `lane_id` (a reviewer of a builder) sits under that lane. One exception, in what is shown only: a `reviewer`
 or `design-reviewer` whose `parent` is the coordinator sits under the listed `builder` or `debugger` lane with
-the same `issue` (the last one, if there are several), when there is one. `parent` itself does not change.
+the same `issue` (the last one, if there are several), when there is one. A `parent` that matches no listed
+lane (the coordinator was stopped and its record cleared) counts as the coordinator's. `parent` itself does not change.
 
 Live status beats `status` here: a UI that can see the orchestrator directly (Herdr's `agents()` and
 `terminals()`, matched by `address` or by the `bosun.lane` label) uses that, and reads `status` only for
@@ -164,7 +166,7 @@ lanes it cannot see.
           "address": "t9",
           "report_path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3-r1/.bosun/lanes/hka-3-r1/report.md",
           "doc": { "name": "brief", "path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3-r1/.bosun/lanes/hka-3-r1/brief.md" },
-          "parent": "hka-3",
+          "parent": "bosun-coord",
           "status": "working",
           "report": null
         }

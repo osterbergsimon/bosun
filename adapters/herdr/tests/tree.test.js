@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, CAPACITY_SHARE, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTip, railTip, markColor, parkedSummary } from "../mods/bosun-sidebar/tree.js";
+import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, CAPACITY_SHARE, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTitle, sharesPr, railLanes, rowTip, railTip, markColor, parkedSummary } from "../mods/bosun-sidebar/tree.js";
 
 const fixturePath = fileURLToPath(new URL("../mods/bosun-sidebar/fixture.json", import.meta.url));
 const fixture = () => parseStatus(readFileSync(fixturePath, "utf8"));
@@ -356,4 +356,53 @@ test("parked: the row says what it waits on, the group says its worst PR", () =>
     { text: "Open PRs · 3", status: "blocked", tip: "Open PRs · 3: #7 passing, #9 failing, #8 pending" });
   assert.equal(parkedSummary([mk(1, "pending"), mk(2, "passing")]).status, "working");
   assert.equal(parkedSummary([mk(1, "none"), mk(2, "passing", "draft")]).status, null);
+});
+
+test("two reviewers nested under one builder read apart; a top-level one keeps its role", () => {
+  const parent = lane1();
+  const r1 = lane1({ lane_id: "demo-1-r1", role: "reviewer" });
+  const r2 = lane1({ lane_id: "demo-1-r2", role: "design-reviewer" });
+  assert.equal(rowTitle(r1, parent), "demo-1-r1 · reviewer");
+  assert.equal(rowTitle(r2, parent), "demo-1-r2 · design-reviewer");
+  assert.equal(rowTitle(r1, null), "reviewer");
+  assert.equal(rowTitle(parent, null), parent.issue_title);
+  assert.match(railTip(r1, parent), /^demo-1-r1$/m);
+  assert.doesNotMatch(railTip(r1, null), /demo-1-r1/);
+});
+
+test("a reviewer on its parent's PR leaves the badge to the parent", () => {
+  const pr = { number: 9, state: "open", checks: "pending" };
+  const parent = lane1({ pr });
+  assert.equal(sharesPr(lane1({ role: "reviewer", pr: { ...pr } }), parent), true);
+  assert.equal(sharesPr(lane1({ role: "reviewer", pr: { ...pr, number: 10 } }), parent), false);
+  assert.equal(sharesPr(lane1({ role: "reviewer", pr }), null), false);
+  assert.equal(sharesPr(lane1({ role: "scout", pr }), parent), false);
+});
+
+test("reviewers still nest when the coordinator record is gone", () => {
+  const lane = (o) => ({ issue: "demo-1", tier: "standard", parent: "coord", phase: "started", ...o });
+  const status = { projects: [{ name: "orchard", coordinator: null, lanes: [
+    lane({ lane_id: "b", role: "builder", address: "orc-1" }),
+    lane({ lane_id: "r", role: "reviewer", address: "orc-2" })] }] };
+  const [p] = buildTree(status).projects;
+  assert.deepEqual(p.lanes.map((l) => [l.lane_id, l.children.map((c) => c.lane_id)]), [["b", ["r"]]]);
+});
+
+test("a reviewer shares the PR only when parent and PR match fully, and keeps its tier beside a mark", () => {
+  const pr = { number: 9, state: "open", checks: "pending" };
+  const parent = lane1({ pr });
+  const rev = lane1({ role: "reviewer", pr: { ...pr } });
+  assert.equal(sharesPr({ ...rev, pr: { ...pr, checks: "passing" } }, parent), false);
+  assert.equal(sharesPr({ ...rev, pr: { ...pr, state: "merged" } }, parent), false);
+  assert.equal(sharesPr(rev, lane1({ role: "scout", pr })), false);
+  assert.equal(rowMeta({ ...rev, ...needs }, parent), "standard");
+});
+
+test("the rail marks only lanes with a parent as nested, however many top-level lanes there are", () => {
+  const rev = lane1({ lane_id: "b1-r1", role: "reviewer", children: [] });
+  const b1 = lane1({ lane_id: "b1", children: [rev] });
+  const b2 = lane1({ lane_id: "b2", children: [] });
+  const b3 = lane1({ lane_id: "b3", children: [] });
+  assert.deepEqual(railLanes([b1, b2, b3]).map((x) => [x.lane.lane_id, x.up?.lane_id ?? null]),
+    [["b1", null], ["b1-r1", "b1"], ["b2", null], ["b3", null]]);
 });
