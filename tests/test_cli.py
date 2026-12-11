@@ -329,6 +329,20 @@ class FillBriefTest(unittest.TestCase):
         out = self.fill(self.PLACEHOLDERS + "\nit's a stray ` then <lane>\n")
         self.assertEqual(out, "/w/report.md r9 none main abc123\nit's a stray ` then r9\n")
 
+    def test_a_line_that_only_looks_like_a_fence_does_not_swallow_the_rest(self):
+        for opener in ("```inline``` then <lane>", "    ```", "```x```", "``` not `closed"):
+            out = self.fill(f"{opener}\nLane <lane>\nReport to: <report path>\n")
+            self.assertEqual(out, f"{opener}\nLane r9\nReport to: /w/report.md\n".replace(
+                "then <lane>", "then r9"), opener)
+
+    def test_an_unclosed_fence_fills_nothing_less_than_before(self):
+        out = self.fill("```\nLane <lane>\nReport to: <report path>\n")
+        self.assertEqual(out, "```\nLane r9\nReport to: /w/report.md\n")
+
+    def test_a_placeholder_in_backticks_stays_literal(self):
+        out = self.fill("Report to: `<report path>`\nLane <lane>\n")
+        self.assertEqual(out, "Report to: `<report path>`\nLane r9\n\nReport to: /w/report.md\n")
+
     def test_a_report_path_only_quoted_is_still_added(self):
         out = self.fill("> Report to: <report path>\n")
         self.assertEqual(out, "> Report to: <report path>\n\nReport to: /w/report.md\n")

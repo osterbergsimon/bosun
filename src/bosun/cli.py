@@ -652,7 +652,7 @@ def caller_handle(project: str, store: StateStore, orch: Any) -> LaneHandle | No
 
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
 PLACEHOLDER = re.compile(r"<(report path|lane|branch|base|commit)>")
-FENCE = re.compile(r"\s*(`{3,}|~{3,})")
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def fill_brief(text: str, report: Path, lane: str, ws: Workspace) -> str:
@@ -674,16 +674,22 @@ def fill_brief(text: str, report: Path, lane: str, ws: Workspace) -> str:
             at = span.end()
         return "".join(parts) + PLACEHOLDER.sub(sub, line[at:])
 
+    def closes(line: str, fence: str) -> bool:
+        f = FENCE.match(line.rstrip("\n"))
+        return bool(f) and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) and not f.group(2).strip()
+
+    lines = text.splitlines(keepends=True)
     out, fence = [], ""
-    for line in text.splitlines(keepends=True):
-        f = FENCE.match(line)
+    for i, line in enumerate(lines):
+        f = FENCE.match(line.rstrip("\n"))
         if line.lstrip().startswith(">"):
             out.append(line)
         elif fence:
             out.append(line)
-            if f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) and not line.strip().strip(fence[0]):
+            if closes(line, fence):
                 fence = ""
-        elif f:
+        elif (f and not (f.group(1)[0] == "`" and "`" in f.group(2))
+              and any(closes(l, f.group(1)) for l in lines[i + 1:])):  # an opener needs a closer
             fence = f.group(1)
             out.append(line)
         else:

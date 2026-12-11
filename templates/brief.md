@@ -11,6 +11,7 @@ coordinator checks the lane's work against.
 - `bosun` fills the `<...>` it knows (`<report path>`, `<lane>`, `<branch>`, `<base>`, `<commit>`) only
   in plain text. It leaves lines that start with `>`, fenced code blocks and `inline code` as written, so
   put each line of anything you quote (earlier findings, a path, a command) behind `> ` or in code.
+  Write a placeholder you want filled bare: one inside backticks stays literal.
 - Quote the owner wherever they decided something, with the date, so the lane neither asks again nor
   widens it.
 - The brief narrows the lane's persona; it never widens it. No brief lets a lane merge, close an issue
