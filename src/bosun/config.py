@@ -1,0 +1,224 @@
+"""Configuration: the machine file and the project file, merged into one frozen Config.
+
+Machine: ~/.config/bosun/config.toml. Project: <repo>/.bosun/project.toml. See docs/architecture.md
+(Extensions). A project's list fields use "+name" (add) and "-name" (remove) against the machine list;
+a project can never remove a gate the machine marks `required`.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+from .model import TIERS
+from .registry import Registry
+
+LIST_FIELDS = ("gates", "wrappers", "hooks")
+MACHINE_KEYS = {"orchestrator", "harness", "gates", "wrappers", "hooks", "lessons", "extensions", "gate"}
+PROJECT_KEYS = {"key", "tiers", "gates", "wrappers", "hooks", "lessons", "gate"}
+
+
+class ConfigError(Exception):
+    """The configuration is wrong. The message names the file and the key."""
+
+
+@dataclass(frozen=True)
+class ExtensionSpec:
+    name: str
+    module: str
+    path: str | None = None
+
+
+@dataclass(frozen=True)
+class Config:
+    orchestrator: str = ""
+    harness: str = ""
+    gates: tuple[str, ...] = ()
+    wrappers: tuple[str, ...] = ()
+    hooks: tuple[str, ...] = ()
+    lessons: str = ""
+    extensions: tuple[ExtensionSpec, ...] = ()
+    gate_options: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # without `required`
+    required_gates: frozenset[str] = frozenset()
+    project_key: str = ""
+    tiers: Mapping[str, str] = field(default_factory=dict)  # tier -> "harness:model" or "none"
+
+
+def default_machine_path() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "bosun" / "config.toml"
+
+
+def _read(path: Path) -> dict[str, Any]:
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except FileNotFoundError:
+        return {}
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path}: invalid TOML: {e}") from None
+
+
+def _check_keys(data: Mapping[str, Any], allowed: set[str], path: Path) -> None:
+    for k in data:
+        if k not in allowed:
+            raise ConfigError(f"{path}: unknown key {k!r}; one of {', '.join(sorted(allowed))}")
+
+
+def _str(data: Mapping[str, Any], k: str, path: Path) -> str:
+    v = data.get(k, "")
+    if not isinstance(v, str):
+        raise ConfigError(f"{path}: {k} must be a string")
+    return v
+
+
+def _names(data: Mapping[str, Any], k: str, path: Path) -> list[str]:
+    v = data.get(k, [])
+    if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
+        raise ConfigError(f"{path}: {k} must be a list of names")
+    return v
+
+
+def _gate_tables(data: Mapping[str, Any], path: Path) -> dict[str, dict[str, Any]]:
+    gate = data.get("gate", {})
+    if not isinstance(gate, dict) or not all(isinstance(v, dict) for v in gate.values()):
+        raise ConfigError(f"{path}: [gate.<name>] must be tables")
+    return {n: dict(v) for n, v in gate.items()}
+
+
+def _extensions(data: Mapping[str, Any], path: Path) -> tuple[ExtensionSpec, ...]:
+    table = data.get("extensions", {})
+    if not isinstance(table, dict):
+        raise ConfigError(f"{path}: [extensions] must be a table")
+    out = []
+    for name, spec in table.items():
+        if not isinstance(spec, dict):
+            raise ConfigError(f"{path}: extensions.{name} must be a table with module (and path)")
+        _check_keys(spec, {"module", "path"}, path)
+        module = spec.get("module")
+        ext_path = spec.get("path")
+        if not isinstance(module, str) or not module:
+            raise ConfigError(f"{path}: extensions.{name} needs a module")
+        if ext_path is not None and not isinstance(ext_path, str):
+            raise ConfigError(f"{path}: extensions.{name}.path must be a string")
+        out.append(ExtensionSpec(name, module, ext_path))
+    return tuple(out)
+
+
+def _merge_list(field_name: str, machine: list[str], edits: list[str], required: frozenset[str],
+                path: Path) -> list[str]:
+    result = list(machine)
+    for e in edits:
+        op, name = e[:1], e[1:]
+        if op not in ("+", "-") or not name:
+            raise ConfigError(f"{path}: {field_name} entry {e!r} must be +name or -name")
+        if op == "+":
+            if name not in result:
+                result.append(name)
+        else:
+            if field_name == "gates" and name in required:
+                raise ConfigError(f"{path}: cannot remove gate {name!r}: the machine config marks it required")
+            if name not in result:
+                raise ConfigError(f"{path}: {field_name} -{name}: {name!r} is not in the machine list "
+                                  f"({', '.join(result) or 'empty'})")
+            result.remove(name)
+    return result
+
+
+def _tiers(data: Mapping[str, Any], path: Path) -> dict[str, str]:
+    table = data.get("tiers", {})
+    if not isinstance(table, dict):
+        raise ConfigError(f"{path}: tiers must be a table")
+    out = {}
+    for tier, value in table.items():
+        if tier not in TIERS:
+            raise ConfigError(f"{path}: unknown tier {tier!r}; one of {', '.join(TIERS)}")
+        if value != "none":
+            harness, sep, model = value.partition(":") if isinstance(value, str) else ("", "", "")
+            if not (sep and harness and model):
+                raise ConfigError(f'{path}: tier {tier} = {value!r} must be "harness:model" or "none"')
+        out[tier] = value
+    return out
+
+
+def load_config(repo: str | Path | None = None, machine_path: str | Path | None = None) -> Config:
+    """Load the machine file (missing means defaults) and, when `repo` is given, its .bosun/project.toml."""
+    mpath = Path(machine_path) if machine_path is not None else default_machine_path()
+    mdata = _read(mpath)
+    _check_keys(mdata, MACHINE_KEYS, mpath)
+
+    gate_tables = _gate_tables(mdata, mpath)
+    required = set()
+    for name, opts in gate_tables.items():
+        flag = opts.pop("required", False)
+        if not isinstance(flag, bool):
+            raise ConfigError(f"{mpath}: gate.{name}.required must be true or false")
+        if flag:
+            required.add(name)
+    gates = _names(mdata, "gates", mpath)
+    for name in sorted(required):
+        if name not in gates:
+            raise ConfigError(f"{mpath}: gate {name!r} is marked required but is not in gates")
+
+    lists = {f: _names(mdata, f, mpath) for f in LIST_FIELDS}
+    orchestrator, harness, lessons = (_str(mdata, k, mpath) for k in ("orchestrator", "harness", "lessons"))
+    project_key, tiers = "", {}
+
+    if repo is not None:
+        ppath = Path(repo) / ".bosun" / "project.toml"
+        pdata = _read(ppath)
+        _check_keys(pdata, PROJECT_KEYS, ppath)
+        project_key = _str(pdata, "key", ppath)
+        tiers = _tiers(pdata, ppath)
+        for f in LIST_FIELDS:
+            lists[f] = _merge_list(f, lists[f], _names(pdata, f, ppath), frozenset(required), ppath)
+        if "lessons" in pdata:
+            lessons = _str(pdata, "lessons", ppath)
+        for name, opts in _gate_tables(pdata, ppath).items():
+            if "required" in opts:
+                raise ConfigError(f"{ppath}: gate.{name}.required can only be set in the machine config")
+            gate_tables.setdefault(name, {}).update(opts)
+
+    return Config(
+        orchestrator=orchestrator, harness=harness,
+        gates=tuple(lists["gates"]), wrappers=tuple(lists["wrappers"]), hooks=tuple(lists["hooks"]),
+        lessons=lessons, extensions=_extensions(mdata, mpath),
+        gate_options={k: dict(v) for k, v in gate_tables.items()},
+        required_gates=frozenset(required), project_key=project_key, tiers=dict(tiers),
+    )
+
+
+def _lessons_name(value: str) -> str:
+    return value.partition(":")[0]
+
+
+def check_names(config: Config, registry: Registry) -> None:
+    """Raise ConfigError for any configured name the registry does not have."""
+    wanted = [("Gate", config.gates), ("Wrapper", config.wrappers), ("Hook", config.hooks),
+              ("Orchestrator", [config.orchestrator] if config.orchestrator else []),
+              ("Harness", [config.harness] if config.harness else []),
+              ("Lessons", [_lessons_name(config.lessons)] if config.lessons else [])]
+    for port, names in wanted:
+        known = registry.names(port)
+        for n in names:
+            if n not in known:
+                raise ConfigError(f"no {port} named {n!r} (registered: {', '.join(known) or 'none'})")
+
+
+def build_registry(config: Config, registry: Registry | None = None, check: bool = False) -> Registry:
+    """Load the configured extensions into `registry` (a new one by default).
+
+    With check=True, every configured name must then be registered (register built-ins first).
+    """
+    reg = registry if registry is not None else Registry()
+    for ext in config.extensions:
+        try:
+            reg.load_extension(ext.module, ext.path)
+        except ImportError as e:
+            raise ConfigError(f"extension {ext.name!r}: cannot import {ext.module!r}: {e}") from None
+    if check:
+        check_names(config, reg)
+    return reg
