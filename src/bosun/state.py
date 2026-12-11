@@ -9,6 +9,7 @@ Layout under the root (default $XDG_STATE_HOME/bosun, else ~/.local/state/bosun)
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -128,6 +129,9 @@ def _atomic_write(path: Path, text: str) -> None:
         raise
 
 
+_NO_FLOCK = {errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOSYS}
+
+
 class StateStore:
     def __init__(self, root: Path | str | None = None):
         self.root = Path(root) if root is not None else default_root()
@@ -158,12 +162,18 @@ class StateStore:
         leave it alone. Gives (record as it stands, whether it was written). Raises FileNotFoundError when
         there is no such lane. Only writers that go through here are ordered; `write_lane` is not."""
         path = self._lane_path(project, lane_id)
+        if not path.exists():
+            raise FileNotFoundError(path)  # before the lock file and its folders are made
         lock = path.with_name("." + path.name + ".lock")  # not *.json: list_lanes never sees it
-        lock.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(lock, os.O_WRONLY | os.O_CREAT, 0o644)
         try:
             if fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                except OSError as e:
+                    if e.errno not in _NO_FLOCK:
+                        raise
+                    # A mount without flock: go on unlocked (last writer wins), as without fcntl.
             old = self.read_lane(project, lane_id)
             new = change(old)
             if new is None:

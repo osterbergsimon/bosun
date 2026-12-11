@@ -101,6 +101,21 @@ class LaneTest(Base):
         self.assertEqual(self.store.read_lane("demo", "DEMO-1").times,
                          {"requested": 1.0, "reported": 5.0, "sent": 7.0})
 
+    def test_an_unknown_lane_leaves_no_lock_file_or_folder(self):  # bosun-mpu review n1
+        with self.assertRaises(FileNotFoundError):
+            self.store.update_phase("ghost", "NOPE", "closed")
+        self.assertFalse((self.root / "ghost").exists())
+
+    def test_a_mount_without_flock_updates_unlocked(self):  # bosun-mpu review m3
+        import errno
+        self.store.write_lane(record())
+        with mock.patch.object(state.fcntl, "flock", side_effect=OSError(errno.ENOLCK, "no locks")):
+            self.store.update_phase("demo", "DEMO-1", "reported", at=5.0)
+        self.assertEqual(self.store.read_lane("demo", "DEMO-1").phase, "reported")
+        with mock.patch.object(state.fcntl, "flock", side_effect=OSError(errno.EIO, "io")):
+            with self.assertRaises(OSError):
+                self.store.update_phase("demo", "DEMO-1", "started")
+
     def test_update_lane_none_leaves_the_record(self):
         self.store.write_lane(record())
         rec, written = self.store.update_lane("demo", "DEMO-1", lambda r: None)

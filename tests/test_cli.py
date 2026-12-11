@@ -485,6 +485,24 @@ class LaneFlowTest(CliCase):
         self.assertEqual(len(delivered), 1, ((rc, out), inner))
         self.assertIn("status=done", delivered[0][1])
 
+    def test_a_send_during_adopt_still_gives_the_turn_end(self):  # bosun-mpu review m1
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        report.write_text("## Result\nstatus: done\n")
+        bosun_clifake.ORCH.emit("lane.reported", "abc-1")
+        real = cli.read_result
+
+        def send_then_read(path):
+            result = real(path)
+            self.ok("lane", "send", "abc-1", "also do X")  # lands between adopt's look and the take
+            return result
+
+        with mock.patch.object(cli, "scan_reports", return_value=None), \
+                mock.patch.object(cli, "read_result", send_then_read):
+            rc, out, _ = self.run_cli("lane", "wait", "--timeout", "0")
+        self.assertEqual((rc, out), (0, "lane.reported abc-1 orchard\n"))
+
     def test_wait_does_not_lose_a_report_it_could_not_deliver(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")

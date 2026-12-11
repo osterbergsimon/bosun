@@ -327,7 +327,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   (newer than the last `lane send`) and already taken, so one report wakes `wait` once, also when two
   waits overlap: taking a report is a check and a write of the lane record under one lock
   (`StateStore.update_lane`, `flock` on POSIX), as is `lane send` recording `times.sent`, so neither
-  loses the other's change. Known gap: "current" is only the report file's mtime against `times.sent`.
+  loses the other's change. A state root on a mount without `flock` (ENOLCK, EOPNOTSUPP, ENOSYS) goes on unlocked, last writer wins. If a `lane send` lands while `wait` takes an orchestrator turn end, the turn end is still given, without `report` or `result`. Known gap: "current" is only the report file's mtime against `times.sent`.
   A lane that writes the report for its earlier work after a `lane send`, and handles the message in a
   later turn, has that report counted as current, and a later silent stop of that lane is dropped (`wait`
   blocks until its timeout). A turn that ends

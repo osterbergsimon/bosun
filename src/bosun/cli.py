@@ -1254,7 +1254,15 @@ def adopt(event: Event, store: StateStore, projects: Sequence[str]) -> Event | N
                 data["report"] = str(path)
                 data["result"] = read_result(path)
                 if not take_report(store, project, rec.request.lane_id, mtime):
-                    return None  # another wait delivered it first
+                    try:
+                        cur = store.read_lane(project, rec.request.lane_id)
+                    except FileNotFoundError:
+                        return None
+                    if cur.phase == "closed" or mtime <= cur.times.get("reported", 0):
+                        return None  # another wait delivered it first
+                    # A `lane send` got in since we looked: the report answers an earlier message, but the
+                    # turn's end is news all the same.
+                    del data["report"], data["result"]
     return Event(event.kind, event.lane_id, event.at, data)
 
 
