@@ -352,7 +352,10 @@ def warn(text: str) -> None:
 
 def to_json(obj: Any) -> Any:
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return {f.name: to_json(getattr(obj, f.name)) for f in dataclasses.fields(obj)}
+        out = {f.name: to_json(getattr(obj, f.name)) for f in dataclasses.fields(obj)}
+        if isinstance(obj, Workspace) and not out["branch"]:
+            out["branch"] = None  # a lane with no branch (review, scout) says null, never ""
+        return out
     if isinstance(obj, Mapping):
         return {str(k): to_json(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
@@ -1042,7 +1045,7 @@ def lane_json(rec: LaneRecord, titles: Mapping[str, str], live: Mapping[str, Age
     q, h = rec.request, rec.handle
     return {
         "lane_id": q.lane_id, "issue": q.issue, "issue_title": titles.get(q.issue), "role": q.role,
-        "tier": q.tier, "branch": rec.workspace.branch if rec.workspace else None, "pr": pr,
+        "tier": q.tier, "branch": (rec.workspace.branch or None) if rec.workspace else None, "pr": pr,
         "phase": rec.phase, "address": h.address if h else None,
         "parent": q.parent.lane_id if q.parent else None,
         "status": live.get(h.address, AgentStatus.UNKNOWN) if h else AgentStatus.UNKNOWN,
