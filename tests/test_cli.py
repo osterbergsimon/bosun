@@ -176,6 +176,25 @@ class InstallTest(CliCase):
         self.assertIn("not a symlink", err)
         self.assertEqual((bindir / "bosun").read_text(), "mine\n")
 
+    def test_install_refuses_to_repoint_a_users_own_bin_link(self):
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        mine = self.tmp / "my-tools" / "bosun"
+        mine.parent.mkdir()
+        mine.write_text("#!/bin/sh\n")
+        (bindir / "bosun").symlink_to(mine)
+        rc, _, err = self.run_cli("install", "--bin-dir", str(bindir))
+        self.assertEqual(rc, 1)
+        self.assertIn("bosun did not make", err)
+        self.assertEqual(os.readlink(bindir / "bosun"), str(mine))
+
+    def test_install_relinks_a_bin_link_from_a_moved_bosun_checkout(self):
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        (bindir / "bosun").symlink_to(self.tmp / "old-checkout" / "bin" / "bosun")  # dangling
+        self.assertIn(f"relinked {bindir / 'bosun'}", self.ok("install", "--bin-dir", str(bindir)))
+        self.assertEqual((bindir / "bosun").resolve(), (cli.ROOT / "bin" / "bosun").resolve())
+
     def skill_links(self):
         home = Path(os.environ["HOME"])
         return [home / base / "skills" / name for base in (".claude", ".agents")
