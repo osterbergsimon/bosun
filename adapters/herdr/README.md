@@ -27,8 +27,12 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
   so closed lanes do not pile up in `hc ls --all`. A closed lane's scrollback is gone with it; its report
   lives in the lane folder. Only the handle's own lane is removed: its `bosun.lane` label is the handle's
   lane id, it is not a coordinator (`bosun.role=coordinator`) and it is not the caller's own terminal. Any
-  other terminal is only killed, as before. A terminal hc no longer knows counts as stopped. The caller's
-  seen file then records it as exited, so its end and its removal are no lane.exited.
+  other terminal is only killed, as before. A terminal hc no longer knows counts as stopped, also one that vanishes
+  while stop waits. The caller's seen file records it as exited before the kill, so its end and its removal
+  are no lane.exited. A kill that fails on a terminal that has finished meanwhile is not an error. A kill
+  that works but whose program outlives the 10 s leaves the terminal in `hc ls --all` and stop raises;
+  the address is kept in the seen file and the next
+  `next_event` (`bosun lane wait`) runs `hc rm` on it once it has finished; `hc rm <address>` does it by hand.
 - `list` -> `hc ls --json` + `hc get --json` per terminal (ls omits labels), kept when any `bosun.*` label
   is set; a terminal once found to carry none is not asked again.
 - A lost link leaves a machine's terminals out of `hc ls`. A lane in the caller's seen file that is on
