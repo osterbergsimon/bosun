@@ -102,23 +102,67 @@ class GitWorktreeProvider:
         if workspace.mode == "commit":
             self._remove_detached(workspace)
             return
+        # The merge step may already have deleted the local branch; a missing branch is done, not an error,
+        # but only once the work it held is shown to be elsewhere (see _check_branchless).
+        branch_exists = self._branch_exists(workspace.branch)
+        unborn = False
+        if not branch_exists and path.exists():
+            unborn = not self._run_ok("rev-parse", "--verify", "--quiet", "HEAD", cwd=path)
         if not force:
-            if path.exists():
-                if self._git("status", "--porcelain", cwd=path).strip():
+            if not branch_exists:
+                if path.exists():
+                    self._check_branchless(workspace, unborn)
+            else:
+                if path.exists() and self._git("status", "--porcelain", cwd=path).strip():
                     raise PortError(f"workspace {path} has uncommitted changes; use force to discard")
-            ahead = self._git("rev-list", "--count", f"origin/{workspace.base}..{workspace.branch}").strip()
-            if ahead != "0":
-                raise PortError(
-                    f"branch {workspace.branch} has {ahead} commit(s) not on origin/{workspace.base}; use force to discard"
-                )
+                ahead = self._git("rev-list", "--count", f"origin/{workspace.base}..{workspace.branch}").strip()
+                if ahead != "0":
+                    raise PortError(
+                        f"branch {workspace.branch} has {ahead} commit(s) not on origin/{workspace.base}; use force to discard"
+                    )
         if path.exists():
             args = ["worktree", "remove", str(path)]
-            if force:
+            if force or unborn:  # an unborn HEAD lists every file as staged; _check_branchless proved it is base
                 args.insert(2, "--force")
             self._git(*args)
         else:
             self._git("worktree", "prune")
-        self._git("branch", "-D", workspace.branch)
+        if branch_exists:
+            self._git("branch", "-D", workspace.branch)
+
+    def _check_branchless(self, workspace: Workspace, unborn: bool) -> None:
+        """Refuse a non-force remove of a worktree whose branch is gone unless its work is provably
+        elsewhere. Unborn HEAD (the ref was deleted under it): the index must equal origin/<base>, with
+        no unstaged or untracked files. Otherwise HEAD must be clean and every commit on some remote."""
+        path, base = workspace.path, f"origin/{workspace.base}"
+        dirty = f"workspace {path} has uncommitted changes and its branch {workspace.branch} is gone; use force to discard"
+        if unborn:
+            if not self._run_ok("diff", "--cached", "--quiet", base, "--", cwd=path):
+                raise PortError(f"workspace {path} holds work not on {base} and its branch "
+                                f"{workspace.branch} is gone; use force to discard")
+            if not self._run_ok("diff", "--quiet", cwd=path) or self._git(
+                    "ls-files", "--others", "--exclude-standard", cwd=path).strip():
+                raise PortError(dirty)
+            return
+        if self._git("status", "--porcelain", cwd=path).strip():
+            raise PortError(dirty)
+        extra = self._git("rev-list", "--count", "HEAD", "--not", "--remotes", cwd=path).strip()
+        if extra != "0":
+            raise PortError(f"workspace {path} has {extra} commit(s) not pushed anywhere and its branch "
+                            f"{workspace.branch} is gone; use force to discard")
+
+    def _branch_exists(self, branch: str) -> bool:
+        """True when refs/heads/<branch> exists. Exit 1 from --quiet means no such ref; anything else raises."""
+        try:
+            p = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+                               cwd=self._repo, capture_output=True, text=True, check=False)
+        except FileNotFoundError:
+            raise PortError("git: command not found") from None
+        if p.returncode == 0:
+            return True
+        if p.returncode == 1 and not p.stderr.strip():
+            return False
+        raise PortError(f"git rev-parse failed: {' '.join((p.stderr or p.stdout).split())[:300]}")
 
     def _remove_detached(self, workspace: Workspace) -> None:
         """Remove a review checkout. Force never applies: a checkout that is on a branch, outside the

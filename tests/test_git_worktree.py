@@ -57,6 +57,96 @@ class WorktreeTest(unittest.TestCase):
         self.assertFalse(ws.path.exists())
         self.assertEqual(git(self.clone, "branch", "--list", ws.branch).strip(), "")
 
+    def test_remove_when_branch_already_deleted(self):
+        # `gh pr merge --delete-branch` removes the local branch before bosun closes the lane.
+        for force in (False, True):
+            with self.subTest(force=force):
+                req = replace(self.req, lane_id=f"gone-{force}")
+                ws = self.p.create(req)
+                git(ws.path, "checkout", "-q", "--detach")
+                git(self.clone, "branch", "-D", ws.branch)
+                self.p.remove(ws, force=force)
+                self.assertFalse(ws.path.exists())
+
+    def test_remove_when_branch_ref_deleted_under_the_worktree(self):
+        # The ref is gone while the worktree still sits on it (unborn HEAD): every file reads as added.
+        for force in (False, True):
+            with self.subTest(force=force):
+                ws = self.p.create(replace(self.req, lane_id=f"unborn-{force}"))
+                git(self.clone, "update-ref", "-d", f"refs/heads/{ws.branch}")
+                self.p.remove(ws, force=force)
+                self.assertFalse(ws.path.exists())
+
+    def assertRefused(self, ws):
+        with self.assertRaises(PortError):
+            self.p.remove(ws)
+        self.assertTrue(ws.path.exists())
+
+    def test_remove_unborn_head_still_refuses_real_uncommitted_work(self):
+        ws = self.p.create(self.req)
+        git(self.clone, "update-ref", "-d", f"refs/heads/{ws.branch}")
+        (ws.path / "new").write_text("x")
+        self.assertRefused(ws)
+        git(ws.path, "add", "new")  # staged under an unborn HEAD it reads "A  new", like the base files
+        self.assertRefused(ws)
+
+    def test_remove_unborn_head_refuses_committed_unpushed_work(self):
+        ws = self.p.create(self.req)
+        (ws.path / "work.py").write_text("x")
+        git(ws.path, "add", "work.py")
+        git(ws.path, "commit", "-q", "-m", "w")
+        git(self.clone, "update-ref", "-d", f"refs/heads/{ws.branch}")
+        self.assertRefused(ws)
+
+    def test_remove_unborn_head_refuses_staged_edit_to_tracked_file(self):
+        ws = self.p.create(self.req)
+        git(self.clone, "update-ref", "-d", f"refs/heads/{ws.branch}")
+        (ws.path / "f").write_text("2")
+        git(ws.path, "add", "f")
+        self.assertRefused(ws)
+
+    def test_remove_unborn_head_refuses_unstaged_edit(self):
+        ws = self.p.create(self.req)
+        git(self.clone, "update-ref", "-d", f"refs/heads/{ws.branch}")
+        (ws.path / "f").write_text("2")
+        self.assertRefused(ws)
+
+    def test_remove_detached_branch_gone_refuses_staged_file(self):
+        ws = self.p.create(self.req)
+        git(ws.path, "checkout", "-q", "--detach")
+        git(self.clone, "branch", "-D", ws.branch)
+        (ws.path / "new.py").write_text("x")
+        git(ws.path, "add", "new.py")
+        self.assertRefused(ws)
+
+    def test_remove_detached_branch_gone_refuses_unpushed_commits(self):
+        ws = self.p.create(self.req)
+        (ws.path / "work.py").write_text("x")
+        git(ws.path, "add", "work.py")
+        git(ws.path, "commit", "-q", "-m", "w")
+        git(ws.path, "checkout", "-q", "--detach")
+        git(self.clone, "branch", "-D", ws.branch)
+        self.assertRefused(ws)
+        self.p.remove(ws, force=True)  # force still discards, as asked
+        self.assertFalse(ws.path.exists())
+
+    def test_remove_detached_branch_gone_allows_pushed_commits(self):
+        ws = self.p.create(self.req)
+        (ws.path / "work.py").write_text("x")
+        git(ws.path, "add", "work.py")
+        git(ws.path, "commit", "-q", "-m", "w")
+        git(ws.path, "push", "-q", "origin", f"HEAD:refs/heads/{ws.branch}")
+        git(ws.path, "checkout", "-q", "--detach")
+        git(self.clone, "branch", "-D", ws.branch)
+        self.p.remove(ws)
+        self.assertFalse(ws.path.exists())
+
+    def test_remove_still_reports_other_branch_failures(self):
+        ws = self.p.create(self.req)
+        (ws.path / "dirty").write_text("x")
+        with self.assertRaises(PortError):
+            self.p.remove(ws)
+
     def test_remove_refuses_unpushed_commits(self):
         ws = self.p.create(self.req)
         (ws.path / "g").write_text("x")
