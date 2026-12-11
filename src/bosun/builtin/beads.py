@@ -84,6 +84,9 @@ class BeadsTracker:
             args += ["--remove-label", label]
         self._call(*args)
 
+    def drop_claim(self, issue_id: str, lane_id: str) -> None:
+        self._call("update", issue_id, "--remove-label", f"{LANE_LABEL}{lane_id}")
+
     def close(self, issue_id: str, reason: str) -> None:
         self._call("close", issue_id, "--reason", reason)
 

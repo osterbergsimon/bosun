@@ -80,6 +80,11 @@ Closing a lane runs the reverse: `Orchestrator.stop` → `Wrapper.teardown` (rev
 `Workspace.remove` (only when merged or abandoned, never for mode `none`) → `Tracker.close` or `Tracker.release` →
 `Hooks.on_event(lane.closed)`.
 
+A merged close closes the issue. Any other close releases it only when no other open lane of the project
+holds it, so closing a reviewer leaves its builder's claim. While another lane holds the issue, the core
+calls the tracker's optional `drop_claim(id, lane)`, which removes only the closing lane's mark; a tracker
+without it keeps the claim unchanged.
+
 ## Data passed between steps
 
 These are frozen dataclasses in `src/bosun/model.py`. Ports take and return them, never raw dicts.
@@ -106,7 +111,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 
 | Port | Methods | Built-in | Later / extensions |
 |---|---|---|---|
-| **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)` | `beads` (bd CLI) | — |
+| **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)`; optional `drop_claim(id, lane)` | `beads` (bd CLI) | — |
 | **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | budget, machine room (load, memory), working hours |
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()` | `git-worktree` | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()` | `claude` | opencode, codex, pi |
