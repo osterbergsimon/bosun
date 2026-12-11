@@ -8,7 +8,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { menuItems } from "./lane.js";
-import { WORD, dotStatus, markColor, prBadge, priorityChip, capacityBadge, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, priorityChip, capacityBadge, CAPACITY_SHARE, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -194,8 +194,9 @@ function projectRows(t, p, ui) {
     .child(chevron(t, key, open, ui, false))
     .child(v_flex().flex_1().min_w(0)
       .child(div().truncate().font_semibold().text_color(t.foreground).child(p.name))
-      .when(Boolean(cb?.text), (el) => el.child(div().truncate().text_size(10.5).font_medium()
-        .text_color(markColor(t.working, t.foreground, 0.3)).child(cb.text))))
+      // A project with a cap always keeps this line, empty until the cap is hit, so the header does not grow.
+      .when(Boolean(cb), (el) => el.child(div().h(14).truncate().text_size(10.5).font_medium()
+        .text_color(markColor(t.working, t.foreground, CAPACITY_SHARE)).child(cb.text ?? ""))))
     .when(Boolean(rb), (el) => el.child(h_flex().flex_none().gap(3).items_center().px(5).h(16).rounded(4)
       .bg(t.accent + "22").text_color(t.accent).text_size(10.5).font_medium().tooltip(rb.tip)
       .child(svg(ICON("ratchet")).size(11)).child(rb.text)))

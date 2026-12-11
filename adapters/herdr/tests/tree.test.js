@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTip, railTip, markColor, parkedSummary } from "../mods/bosun-sidebar/tree.js";
+import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, CAPACITY_SHARE, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTip, railTip, markColor, parkedSummary } from "../mods/bosun-sidebar/tree.js";
 
 const fixturePath = fileURLToPath(new URL("../mods/bosun-sidebar/fixture.json", import.meta.url));
 const fixture = () => parseStatus(readFileSync(fixturePath, "utf8"));
@@ -277,6 +277,16 @@ test("the mark's text color reads at 4.5:1 on the light sidebar and its hover fi
   assert.equal(markColor("#c93c2c", undefined), "#c93c2c");
 });
 
+test("the capacity word reads at 4.5:1 on the light sidebar and its hover fill, and on a dark theme", () => {
+  // Sample `working` ambers (the real theme's is not in the repo) with the paper foreground, and a dark theme.
+  for (const working of ["#b58900", "#c28a00", "#d19a66", "#e0a030"]) {
+    const word = markColor(working, "#1f1f1f", CAPACITY_SHARE);
+    for (const bg of ["#f1f1ee", "#e6e6e3"]) assert.ok(contrast(word, bg) >= 4.5, `${word} on ${bg}`);
+    const dark = markColor(working, "#d4d4d4", CAPACITY_SHARE);
+    assert.ok(contrast(dark, "#1e1e1e") >= 4.5, `${dark} on #1e1e1e`);
+  }
+});
+
 test("a summary cut through an emoji leaves no half character", () => {
   const l = lane1({ mark: "failed", report: { summary: `${"x".repeat(158)}\u{1F600}${"y".repeat(20)}` } });
   for (const tip of [rowTip(l), railTip(l)]) {
@@ -309,7 +319,7 @@ test("capacity badge: a word only when a cap is reached, counts in the tip, noth
   assert.equal(ok.tip, "Builder lanes 3 of 4, reviewer lanes 1 of 2");
   assert.equal(capacityBadge({ builders: b(4, 4), reviewers: b(0, 2) }).text, "builders full");
   assert.equal(capacityBadge({ builders: b(1, 4), reviewers: b(2, 2) }).text, "reviews full");
-  assert.equal(capacityBadge({ builders: b(4, 4), reviewers: b(2, 2) }).text, "builders and reviews full");
+  assert.equal(capacityBadge({ builders: b(4, 4), reviewers: b(2, 2) }).text, "both full");
   assert.equal(capacityBadge({ builders: b(1, 4), reviewers: b(0, null) }).tip, "Builder lanes 1 of 4");
   assert.equal(buildTree(fixture(), [], []).projects[0].capacity.builders.cap, 3);
 });
