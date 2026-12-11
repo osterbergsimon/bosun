@@ -84,6 +84,11 @@ def _terminal_name(name: str, project: str | None) -> str:
     return f"{readable}-{digest}" if readable else digest
 
 
+def _machine(address: str) -> str | None:
+    """The machine of a "machine/tN" address; None for a terminal on this one."""
+    return address.split("/")[0] if "/" in address else None
+
+
 def _status(raw: object, state: str | None) -> AgentStatus:
     if state == "finished":
         return AgentStatus.EXITED
@@ -110,11 +115,17 @@ class HerdrOrchestrator:
 
     Events (next_event): hc reports "news" about children, not which child, so after every wait that
     returns we re-read the lane terminals and diff them against what we saw last. Mapping:
-      finished/removed        -> lane.exited
+      finished/removed        -> lane.exited (not while its machine is not connected, see below)
       status blocked          -> lane.asked   (a person or the coordinator is needed)
       status error            -> lane.stuck
       status done, or idle after the turn counter advanced -> lane.reported
     A timeout (nothing changed) returns None.
+
+    A lane on another machine missing from `hc ls` is not proof that it is gone: a lost link leaves the
+    machine's terminals out, at first still calling it connected. It counts as gone only when `hc get` says
+    finished or not_found; a machine whose state is not connected is not even asked. Otherwise list() gives
+    the lane as unknown, what was last seen is kept, and no event is made until it can be compared with
+    that again (bosun-t7h.7).
 
     Every `bosun lane wait` is a new process, so what was last seen (and events found but not yet
     returned) is kept in a file, one per caller terminal, since `hc wait --children` is the caller's:
@@ -441,7 +452,12 @@ class HerdrOrchestrator:
         not a finished one the seen state does not know or already has as exited (its end is no news,
         see _diff), and, with labels=False, not a lane already known (its lane id is in the seen state;
         the LaneStatus then has no labels). So `hc ls --all` growing with unrelated or finished
-        terminals adds no `hc get` per call."""
+        terminals adds no `hc get` per call.
+
+        A seen lane on another machine that is not listed, and not known to be gone (see the class
+        docstring), is added with its seen state unchanged, so _diff finds no change in it, and status
+        unknown. One already exited is added, as exited, only with all_ and while not connected. A machine
+        that answers `hc get` with unavailable is not asked again in this snapshot: each try can take 30 s."""
         cmd = ["hc", "ls", "--json"] + (["--all"] if all_ else [])
         listing = self._json(cmd)
         terminals = [t for t in listing.get("terminals", []) if t.get("address")]
@@ -467,7 +483,7 @@ class HerdrOrchestrator:
                     continue
                 lane_id = lane_labels.get(LANE_LABEL) or str(got.get("name") or address)
             status = _status(t.get("status", got.get("status")), t.get("state", got.get("state")))
-            handle = LaneHandle(lane_id, str(address), machine=str(address).split("/")[0] if "/" in str(address) else None)
+            handle = LaneHandle(lane_id, address, machine=_machine(address))
             raw = t.get("status", got.get("status"))
             raw = raw.get("state") if isinstance(raw, dict) else raw
             parent = t.get("parent", got.get("parent"))
@@ -475,6 +491,29 @@ class HerdrOrchestrator:
                 LaneStatus(handle, status, lane_labels, str(parent) if parent else None),
                 _Seen(status, raw, int(t.get("turn", got.get("turn", 0)) or 0), lane_id),
             )
+        lost = {str(m.get("name")) for m in listing.get("machines") or [] if m.get("state") != "connected"}
+        silent: set[str] = set()
+        for address, old in self._seen.items():
+            machine = _machine(address)
+            if address in out or machine is None:
+                continue
+            exited = old.status == AgentStatus.EXITED
+            if exited and not (all_ and machine in lost):
+                continue
+            if not exited and machine not in lost | silent:
+                res = self._run(["hc", "get", "--json", address], None)
+                if res.returncode == 0:
+                    if _loads(res.stdout).get("state") == "finished":
+                        continue
+                else:
+                    kind = _error_kind(res.stderr)
+                    if kind == "not_found":
+                        continue
+                    if kind == "unavailable":
+                        silent.add(machine)
+            handle = LaneHandle(old.lane_id, address, machine=machine)
+            status = old.status if exited else AgentStatus.UNKNOWN
+            out[address] = (LaneStatus(handle, status, {LANE_LABEL: old.lane_id}), old)
         return out
 
     def _diff(self, snap: dict[str, tuple[LaneStatus, _Seen]]) -> None:
