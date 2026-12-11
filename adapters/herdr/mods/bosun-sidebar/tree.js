@@ -54,16 +54,65 @@ export function reportMark(report) {
   const own = { blocked: "needs you", failed: "failed", "needs-tier": "needs tier" }[report.status];
   if (own) return own;
   if (report.verdict !== "block") return null;
-  // The worst severity only: a row is narrow, and the tooltip has the summary.
-  for (const kind of ["blocker", "major"]) {
+  // The worst severity only: a row is narrow, and the tooltip has the summary. The words are about
+  // the change under review, not the reviewer, who is not stuck.
+  for (const [kind, noun] of [["blocker", "blocker"], ["major", "major finding"]]) {
     const n = Number(new RegExp(`${kind} (\\d+)`).exec(report.counts ?? "")?.[1]);
-    if (n > 0) return `blocked · ${n} ${kind}`;
+    if (n > 0) return `${n} ${noun}${n === 1 ? "" : "s"}`;
   }
-  return "blocked";
+  return "blocks merge";
 }
 
 // The dot of a marked lane asks for attention, unless its agent is at work again.
 export const dotStatus = (n) => (n.mark && n.status !== "working" ? "blocked" : n.status);
+
+export const WORD = { working: "Working", blocked: "Needs you", done: "Done", idle: "Idle", exited: "Exited", unknown: "Not seen" };
+
+const MAIN = ["builder", "debugger", "scout"];
+export const rowTitle = (l) => (MAIN.includes(l.role) ? (l.issue_title ?? l.issue ?? l.lane_id) : l.role);
+
+// Line 2 of a row. The issue id leads, unless it already is the title or the parent row above shows
+// it for this reviewer. Phase before tier: when the line truncates, the tier goes first. A report
+// mark says more than "reported", so it takes that phase's place (ahead of this text).
+export function rowMeta(l, parent) {
+  const parentHasId = parent && REVIEWERS.includes(l.role) && parent.issue === l.issue;
+  const id = parentHasId || rowTitle(l) === l.issue ? null : l.issue;
+  const phase = l.phase === "started" || (l.mark && l.phase === "reported") ? null : l.phase;
+  return [id, phase, l.tier].filter(Boolean).join(" · ");
+}
+
+// The theme's red is just under 4.5:1 as small text on a light sidebar. A little of the text color
+// darkens it there and lightens it on a dark theme. Anything but #rrggbb(aa) is left alone.
+export function markColor(red, text) {
+  const rgb = (c) => /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(c ?? "") && [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  const a = rgb(red);
+  const b = rgb(text);
+  if (!a || !b) return red;
+  return "#" + a.map((v, i) => Math.round(v * 0.85 + b[i] * 0.15).toString(16).padStart(2, "0")).join("");
+}
+
+// A tooltip does not wrap: a long summary would run off the window.
+const SUMMARY_MAX = 160;
+function reportLine(l) {
+  const s = l.mark && l.report?.summary;
+  if (!s) return null;
+  return `report: ${s.length > SUMMARY_MAX ? `${s.slice(0, SUMMARY_MAX - 1).trimEnd()}…` : s}`;
+}
+
+// The marks of every lane under this one, for a folded row, which hides their words.
+const hiddenMarks = (l) => (l.children ?? []).flatMap((c) =>
+  [...(c.mark ? [`${c.role}: ${c.mark}`] : []), ...hiddenMarks(c)]);
+
+export function rowTip(l, folded = false) {
+  return [l.issue, l.issue_title, `${l.role} · ${l.mark ?? WORD[l.status] ?? l.status}`,
+    l.phase && !(l.mark && l.phase === "reported") && `phase ${l.phase}`, l.tier && `tier ${l.tier}`,
+    reportLine(l), ...(folded ? hiddenMarks(l) : []), l.branch && `branch ${l.branch}`, l.address]
+    .filter(Boolean).join("\n");
+}
+
+export function railTip(l) {
+  return [[l.issue, l.issue_title ?? l.role].filter(Boolean).join(" "), l.mark, reportLine(l)].filter(Boolean).join("\n");
+}
 
 function laneFromFile(project, l) {
   return {

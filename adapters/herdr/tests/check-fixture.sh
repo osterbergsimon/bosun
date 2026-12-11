@@ -47,15 +47,19 @@ for want in 'bosun-hka.3' 'ratchet · build' '#9 …' 'reviewer' 'Other agents' 
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
 done
 # A lane row's second line starts with the issue id and has no branch; the tooltip keeps the branch.
-for want in 'text "bosun-hka.3 · reported · standard"' '\nphase reported\n' 'text "bosun-eny.6 · deep"' 'text "orc-12 · standard"' 'text "bosun-hka.3 · deep"' '\nbranch hka-3-sidebar\n'; do
+for want in 'text "bosun-hka.3 · reported · standard"' '\nphase reported\n' 'text "bosun-eny.6 · deep"' 'text "orc-12 · standard"' 'text "deep"' '\nbranch hka-3-sidebar\n'; do
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
 done
 # A report that needs someone is marked on line 2, in place of the phase; its summary is in the tooltip.
-for want in 'text "needs you"' 'text "blocked · 1 major"' '\nreport: waiting on an answer about the flag name'; do
+for want in 'text "needs you"' 'text "1 major finding"' '\nreport: waiting on an answer about the flag name'; do
+  printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
+done
+# The row tooltip says the mark and the tier; a folded lane's also says what its reviewer found.
+for want in 'builder · needs you\ntier deep\nreport: ' '\ntier standard\n' '\nreviewer: 1 major finding\n'; do
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
 done
 # The rail has no line 2, so a marked lane's tooltip says why its dot asks for attention.
-for want in 'bosun status --json\nneeds you\nreport: waiting on an answer about the flag name' 'lanes > reviewers\nblocked · 1 major\nreport: folded rows lose the mark'; do
+for want in 'bosun status --json\nneeds you\nreport: waiting on an answer about the flag name' 'lanes > reviewers\n1 major finding\nreport: folded rows lose the mark'; do
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
 done
 if printf '%s' "$out" | grep -E '^ *text ".*(hka-3-sidebar|eny-6-cli|away/)'; then echo 'a branch name is drawn in a row'; exit 1; fi

@@ -5,7 +5,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { dotStatus, prBadge, priorityChip, ratchetBadge, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, priorityChip, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -22,8 +22,6 @@ export function dot(t, status, size = 8) {
     default: return box.child(d.border(1.5).border_color(t.dim).opacity(0.6));
   }
 }
-
-const WORD = { working: "Working", blocked: "Needs you", done: "Done", idle: "Idle", exited: "Exited", unknown: "Not seen" };
 
 function chevron(t, id, open, ui, folded) {
   return h_flex().id(id).size(16).flex_none().items_center().justify_center().rounded(4)
@@ -61,23 +59,16 @@ function coordinatorRow(t, p, ui, depth) {
     .when(Boolean(c.tier), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(c.tier)));
 }
 
-function laneRows(t, p, l, ui, depth) {
+function laneRows(t, p, l, ui, depth, parent = null) {
   const key = `bs-l-${p.name}/${l.lane_id}`;
   const kids = l.children ?? [];
   const open = kids.length === 0 || !ui.isFolded(key, false);
   const pr = prBadge(l.pr);
-  const main = l.role === "builder" || l.role === "debugger" || l.role === "scout";
-  const title = main ? (l.issue_title ?? l.issue ?? l.lane_id) : l.role;
-  // The issue id leads line 2, unless it already is the title. The branch is only in the tooltip.
-  // Phase before tier: when line 2 truncates, the tier goes first.
-  // A report mark says more than "reported", so it takes that phase's place, ahead of the meta.
-  const phase = l.phase === "started" || (l.mark && l.phase === "reported") ? null : l.phase;
-  const meta = [title === l.issue ? null : l.issue, phase, l.tier].filter(Boolean).join(" · ");
+  const title = rowTitle(l);
+  const meta = rowMeta(l, parent); // The branch is only in the tooltip.
   const shownStatus = open ? null : urgent(kids);
   const row = rowBase(t, `bs-row-${p.name}/${l.lane_id}`, l, ui, v_flex).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
-    .tooltip([l.issue, l.issue_title, `${l.role} · ${WORD[l.status] ?? l.status}`, l.phase && `phase ${l.phase}`, l.mark && l.report.summary && `report: ${l.report.summary}`,
-      l.branch && `branch ${l.branch}`, l.address]
-      .filter(Boolean).join("\n"))
+    .tooltip(rowTip(l, !open))
     // Line 1: fold gutter, dot, title. The gutter is the same width with or without children.
     .child(h_flex().w_full().min_w(0).gap(6).items_center()
       .child(kids.length ? chevron(t, key, open, ui, false) : spacer())
@@ -87,12 +78,12 @@ function laneRows(t, p, l, ui, depth) {
     // Line 2: meta on the left (truncates), the PR on the right (never cut).
     .when(Boolean(meta) || Boolean(pr) || Boolean(l.mark), (el) => el.child(h_flex().w_full().min_w(0).gap(6).items_center()
       .pl(16 + 14 + 12).text_size(11).text_color(t.dim)
-      .when(Boolean(l.mark), (e) => e.child(div().flex_none().text_color(t.blocked).child(l.mark)))
+      .when(Boolean(l.mark), (e) => e.child(div().flex_none().text_color(markColor(t.blocked, t.foreground)).child(l.mark)))
       .child(div().flex_1().min_w(0).truncate().child(meta))
       .when(Boolean(pr), (e) => e.child(h_flex().flex_none().gap(3).items_center()
         .text_color(t[pr.tone] ?? t.muted).tooltip(pr.tip)
         .child(svg(ICON("pr")).size(11)).child(div().flex_none().child(pr.text))))));
-  return [row, ...(open ? kids.flatMap((k) => laneRows(t, p, k, ui, depth + 1)) : [])];
+  return [row, ...(open ? kids.flatMap((k) => laneRows(t, p, k, ui, depth + 1, l)) : [])];
 }
 
 // The Ready group under a project: a dim subheader, then one row per workable issue.
@@ -190,9 +181,7 @@ function railRows(t, tree, ui) {
       .child(p.name.slice(0, 2)));
     if (p.coordinator) out.push(cell(`bs-rc-${p.name}`, p.coordinator, `${p.name} coordinator`));
     const walk = (l) => {
-      const tip = [[l.issue, l.issue_title ?? l.role].filter(Boolean).join(" "), l.mark,
-        l.mark && l.report.summary && `report: ${l.report.summary}`].filter(Boolean).join("\n");
-      out.push(cell(`bs-rl-${p.name}/${l.lane_id}`, l, tip));
+      out.push(cell(`bs-rl-${p.name}/${l.lane_id}`, l, railTip(l)));
       l.children.forEach(walk);
     };
     p.lanes.forEach(walk);
