@@ -121,8 +121,8 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
   when checks pass. A change that alters what a user sees also gets a `design-reviewer`.
 - A risky change (the `deep` list above) gets its reviewer at `deep`.
 - Give the reviewer the issue, the branch, the base and the exact commit. Never the lane's report.
-- Fix `blocker` and `major` findings: send each whole `###` block, word for word, to the builder lane, open
-  through review and merge (closed: a fresh lane re-homes its PR). A fresh reviewer reviews the new commit.
+- Fix `blocker` and `major` findings: send each whole `###` block verbatim to the builder lane (closed: a fresh
+  lane re-homes its PR; once merged, close the old PR on the host with a comment naming it). Re-review.
 - Scope is frozen once review starts. A new ask becomes a new issue, never an addition to this lane.
 - A finding the lane disputes goes to the owner, with why. Never agree with a finding just to end the
   loop; reviewers can be wrong too.

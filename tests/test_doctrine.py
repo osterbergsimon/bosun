@@ -136,6 +136,13 @@ class OneRuleTest(unittest.TestCase):
             self.assertIsNone(FORBIDDEN.search(text), text)
 
 
+class RehomingTest(unittest.TestCase):
+    def test_a_rehomed_pr_is_closed_by_the_coordinator_naming_its_replacement(self):
+        for path in (SKILLS / "bosun-lanes" / "SKILL.md", PERSONAS / "coordinator.md"):
+            text = " ".join(path.read_text().split())
+            self.assertRegex(text, r"re-homes? its PR.{0,200}close the old PR on the host with a comment naming", path.name)
+
+
 class TemplateTest(unittest.TestCase):
     def test_report_defines_every_heading(self):
         text = (TEMPLATES / "report.md").read_text()
