@@ -89,9 +89,12 @@ Other agents                                  3
   not seen) and its title; on the second line its issue id, phase when not plain "started", tier, and its PR
   number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch and phase are in the
   row's tooltip. A lane's reviewers nest under it.
-- Click a row to focus that agent; right-click to peek at it. Chevrons fold projects and lanes; folds are
-  kept across restarts. Agent navigation (`agent.next`, `agent.select`) follows the tree's order.
-  Agents that aren't bosun lanes sit in a folded "Other agents" group.
+- Click a row to focus that agent; right-click to peek at it. A lane is started without a pane, so the
+  first click gives it one: the sidebar labels its terminal `herdr.space=bosun-<project>` and
+  `herdr.tab=<lane id>`, Herdr adopts it as a new tab of the project's space, and it is focused (`open.js`).
+  A lane you sent back loses those labels and gets them again on the next click. Chevrons fold projects
+  and lanes; folds are kept across restarts. Agent navigation (`agent.next`, `agent.select`) follows the
+  tree's order. Agents that aren't bosun lanes sit in a folded "Other agents" group.
 - Narrower than 160 px, it becomes a rail of status dots.
 
 Data: live status comes from Herdr itself (`agents()`, `terminals()` and their `bosun.*` labels). PRs,
