@@ -1,0 +1,114 @@
+// node --test adapters/herdr/tests  (no dependencies)
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { buildTree, parseStatus, treeOrder, prBadge, ratchetBadge, urgent, liveStatus } from "../mods/bosun-sidebar/tree.js";
+
+const fixturePath = fileURLToPath(new URL("../mods/bosun-sidebar/fixture.json", import.meta.url));
+const fixture = () => parseStatus(readFileSync(fixturePath, "utf8"));
+
+const term = (address, labels = {}, extra = {}) => ({ address, labels, parent: null, state: "live", status: "idle", ...extra });
+
+test("fixture: projects sorted, coordinator, lanes nested by parent", () => {
+  const tree = buildTree(fixture(), [], []);
+  assert.deepEqual(tree.projects.map((p) => p.name), ["bosun", "orchard"]);
+  const [bosun, orchard] = tree.projects;
+  assert.equal(bosun.coordinator.lane_id, "bosun-coord");
+  assert.equal(bosun.ready_count, 4);
+  assert.deepEqual(bosun.lanes.map((l) => l.lane_id), ["hka-3", "eny-6"]);
+  assert.deepEqual(bosun.lanes[0].children.map((l) => l.lane_id), ["hka-3-r1"]);
+  assert.equal(orchard.coordinator, null);
+  assert.equal(orchard.ratchet.on, true);
+  assert.deepEqual(orchard.lanes.map((l) => l.lane_id), ["away-12"]);
+});
+
+test("without a terminal in sight, the file's status is used", () => {
+  const tree = buildTree(fixture(), [], []);
+  assert.equal(tree.projects[0].lanes[1].status, "blocked");
+  assert.equal(buildTree({ projects: [{ name: "x", lanes: [{ lane_id: "a", status: "bogus" }] }] }).projects[0].lanes[0].status, "unknown");
+});
+
+test("live status: agents() beats terminals() beats the file", () => {
+  const terms = [term("t7", {}, { status: "working" }), term("t8", {}, { status: "error" }), term("t9", {}, { state: "exited" })];
+  const tree = buildTree(fixture(), terms, [{ address: "t3", status: "blocked" }]);
+  const b = tree.projects[0];
+  assert.equal(b.coordinator.status, "blocked");
+  assert.equal(b.lanes[0].status, "working");
+  assert.equal(b.lanes[1].status, "blocked");
+  assert.equal(b.lanes[0].children[0].status, "exited");
+});
+
+test("no CLI: the tree comes from bosun.* labels and terminal parents", () => {
+  const terms = [
+    term("t3", { "bosun.project": "demo", "bosun.role": "coordinator", "bosun.lane": "c" }),
+    term("t4", { "bosun.project": "demo", "bosun.role": "builder", "bosun.lane": "b1", "bosun.issue": "d-1", "bosun.tier": "standard" }, { parent: "t3", status: "working" }),
+    term("t5", { "bosun.project": "demo", "bosun.role": "reviewer", "bosun.lane": "b1-r" }, { parent: "t4" }),
+    term("t6", {}, {}),
+  ];
+  const agents = [{ address: "t4", status: "working" }, { address: "t6", status: "idle" }];
+  const tree = buildTree(null, terms, agents);
+  assert.equal(tree.projects.length, 1);
+  const p = tree.projects[0];
+  assert.equal(p.coordinator.address, "t3");
+  assert.deepEqual(p.lanes.map((l) => l.lane_id), ["b1"]);
+  assert.equal(p.lanes[0].issue, "d-1");
+  assert.deepEqual(p.lanes[0].children.map((l) => l.lane_id), ["b1-r"]);
+  assert.deepEqual(tree.others.map((a) => a.address), ["t6"]);
+});
+
+test("a live terminal fills what the file lacks and is not listed twice", () => {
+  const status = fixture();
+  status.projects[0].lanes[2].address = null;
+  const terms = [term("t20", { "bosun.project": "bosun", "bosun.lane": "eny-6", "bosun.role": "builder" }, { status: "working" })];
+  const tree = buildTree(status, terms, [{ address: "t20", status: "working" }]);
+  const lanes = tree.projects[0].lanes;
+  assert.equal(lanes.length, 2);
+  assert.equal(lanes[1].address, "t20");
+  assert.equal(lanes[1].status, "working");
+  assert.equal(tree.others.length, 0);
+});
+
+test("a parent loop does not lose lanes", () => {
+  const status = { projects: [{ name: "x", lanes: [
+    { lane_id: "a", parent: "b", role: "builder" },
+    { lane_id: "b", parent: "a", role: "reviewer" },
+  ] }] };
+  const tree = buildTree(status, [], []);
+  const p = tree.projects[0];
+  const count = (ns) => ns.reduce((n, l) => n + 1 + count(l.children), 0);
+  assert.equal(count(p.lanes), 2);
+});
+
+test("treeOrder follows the tree, others last", () => {
+  const tree = buildTree(fixture(), [], [{ address: "t99", status: "idle" }]);
+  assert.deepEqual(treeOrder(tree), ["t3", "t7", "t9", "t8", "t12", "t99"]);
+});
+
+test("badges and urgency", () => {
+  assert.equal(prBadge(null), null);
+  assert.deepEqual(prBadge({ number: 9, state: "open", checks: "failing" }).tone, "blocked");
+  assert.equal(prBadge({ number: 9, state: "open", checks: "passing" }).text, "#9 ✓");
+  assert.equal(prBadge({ number: 3, state: "merged", checks: "none" }).tone, "done");
+  assert.equal(ratchetBadge(null), null);
+  assert.equal(ratchetBadge({ on: false }), null);
+  assert.equal(ratchetBadge({ on: true, phase: "build", until: null }).text, "ratchet · build");
+  assert.equal(urgent([{ status: "idle", children: [{ status: "blocked", children: [] }] }]), "blocked");
+  assert.equal(liveStatus({ phase: "merged" }, new Map(), new Map()), "done");
+});
+
+test("parseStatus refuses garbage", () => {
+  assert.throws(() => parseStatus("{}"));
+  assert.throws(() => parseStatus("not json"));
+});
+
+test("bosun.parent as the pipeline writes it (the parent's address) nests too", () => {
+  const terms = [
+    term("t3", { "bosun.project": "d", "bosun.role": "coordinator", "bosun.lane": "c" }),
+    term("t4", { "bosun.project": "d", "bosun.role": "builder", "bosun.lane": "b", "bosun.parent": "t3" }),
+    term("t5", { "bosun.project": "d", "bosun.role": "reviewer", "bosun.lane": "r", "bosun.parent": "t4" }),
+  ];
+  const p = buildTree(null, terms, []).projects[0];
+  assert.deepEqual(p.lanes.map((l) => l.lane_id), ["b"]);
+  assert.deepEqual(p.lanes[0].children.map((l) => l.lane_id), ["r"]);
+});

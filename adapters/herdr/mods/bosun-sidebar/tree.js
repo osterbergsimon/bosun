@@ -1,0 +1,223 @@
+// The sidebar's model: projects > coordinator > lanes > the lanes they opened (reviewers).
+// Pure: no imports, no host calls, so `node --test adapters/herdr/tests` can load it.
+//
+// Inputs
+//   status    the parsed `bosun status --json` (docs/status-json.md), or null when the CLI is
+//             missing or failed
+//   terms     Herdr's terminals(): {address, labels, parent, state, status, name, ...}
+//   agentList Herdr's agents(): {address, status, ...} (terminals with a pane that report a status)
+// Live status always beats the status file's; a lane the file doesn't know yet comes from the
+// terminal's bosun.* labels, so the tree works without the CLI too.
+
+export const LIVE = ["working", "blocked", "done", "idle"];
+export const RANK = { blocked: 4, done: 3, working: 2, idle: 1, exited: 0, unknown: 0 };
+
+const str = (v) => (typeof v === "string" && v ? v : null);
+
+// The status file, checked just enough that the view can trust its shape. Throws on garbage.
+export function parseStatus(text) {
+  const d = JSON.parse(text);
+  if (!d || typeof d !== "object" || !Array.isArray(d.projects)) throw new Error("no projects[] in status");
+  return d;
+}
+
+// A terminal's own word, as the shipped sidebars read it: error counts as blocked.
+function termStatus(t) {
+  const s = t?.status;
+  if (s === "error") return "blocked";
+  return LIVE.includes(s) ? s : "idle";
+}
+
+const isLive = (t) => t && (t.state == null || t.state === "live");
+
+// working | blocked | done | idle | exited | unknown, for one lane.
+export function liveStatus(lane, agentMap, termMap) {
+  const a = lane.address;
+  if (a && agentMap.has(a)) return agentMap.get(a);
+  if (a && termMap.has(a)) {
+    const t = termMap.get(a);
+    return isLive(t) ? termStatus(t) : "exited";
+  }
+  if (lane.phase === "merged") return "done";
+  if (lane.phase === "failed") return "blocked";
+  if (lane.phase === "closed") return "exited";
+  // The CLI's own view of the orchestrator (a terminal this window can't see, or fixture mode).
+  return [...LIVE, "exited"].includes(lane.status) ? lane.status : "unknown";
+}
+
+function laneFromFile(project, l) {
+  return {
+    kind: "lane",
+    project,
+    lane_id: String(l.lane_id),
+    issue: str(l.issue),
+    issue_title: str(l.issue_title),
+    role: str(l.role) ?? "builder",
+    tier: str(l.tier),
+    branch: str(l.branch),
+    pr: l.pr && typeof l.pr.number === "number" ? l.pr : null,
+    phase: str(l.phase),
+    address: str(l.address),
+    parent: str(l.parent),
+    status: str(l.status),
+    termParent: null,
+    children: [],
+  };
+}
+
+function laneFromLabels(project, t) {
+  const lb = t.labels ?? {};
+  return {
+    kind: "lane",
+    project,
+    lane_id: lb["bosun.lane"] || t.address,
+    issue: str(lb["bosun.issue"]),
+    issue_title: null,
+    role: str(lb["bosun.role"]) ?? "builder",
+    tier: str(lb["bosun.tier"]),
+    branch: null,
+    pr: null,
+    phase: null,
+    address: t.address,
+    parent: str(lb["bosun.parent"]),
+    status: null,
+    termParent: str(t.parent),
+    children: [],
+  };
+}
+
+// Fills in what the file lacks from the terminal (a lane recorded before its address was).
+function mergeTerminal(lane, t) {
+  if (!lane.address) lane.address = t.address;
+  if (!lane.termParent) lane.termParent = str(t.parent);
+  const lb = t.labels ?? {};
+  lane.tier ??= str(lb["bosun.tier"]);
+  lane.issue ??= str(lb["bosun.issue"]);
+}
+
+export function buildTree(status, terms = [], agentList = []) {
+  const agentMap = new Map(agentList.map((a) => [a.address, a.status]));
+  const termMap = new Map(terms.map((t) => [t.address, t]));
+  const projects = new Map();
+
+  const project = (name) => {
+    if (!projects.has(name)) {
+      projects.set(name, { name, repo: null, ready_count: null, ratchet: null, coordinator: null, lanes: [], all: [] });
+    }
+    return projects.get(name);
+  };
+
+  for (const p of status?.projects ?? []) {
+    if (!p || !str(p.name)) continue;
+    const P = project(p.name);
+    P.repo = str(p.repo);
+    P.ready_count = typeof p.ready_count === "number" ? p.ready_count : null;
+    P.ratchet = p.ratchet && typeof p.ratchet === "object" ? p.ratchet : null;
+    if (p.coordinator && p.coordinator.lane_id) {
+      P.coordinator = { ...laneFromFile(p.name, { ...p.coordinator, role: "coordinator" }) };
+    }
+    for (const l of p.lanes ?? []) if (l && l.lane_id != null) P.all.push(laneFromFile(p.name, l));
+  }
+
+  // Live terminals with bosun labels: match them to the file, or add them.
+  for (const t of terms) {
+    const lb = t.labels ?? {};
+    const name = str(lb["bosun.project"]);
+    if (!name || !isLive(t)) continue;
+    const P = project(name);
+    const id = lb["bosun.lane"];
+    const role = lb["bosun.role"];
+    const same = (l) => l.address === t.address || (id && l.lane_id === id);
+    if (role === "coordinator" || (P.coordinator && same(P.coordinator))) {
+      if (P.coordinator) mergeTerminal(P.coordinator, t);
+      else P.coordinator = { ...laneFromLabels(name, t), role: "coordinator" };
+      continue;
+    }
+    const known = P.all.find(same);
+    if (known) mergeTerminal(known, t);
+    else P.all.push(laneFromLabels(name, t));
+  }
+
+  const claimed = new Set();
+  for (const P of projects.values()) {
+    const nodes = [...(P.coordinator ? [P.coordinator] : []), ...P.all];
+    for (const n of nodes) {
+      n.status = liveStatus(n, agentMap, termMap);
+      if (n.address) claimed.add(n.address);
+    }
+    const byId = new Map(P.all.map((l) => [l.lane_id, l]));
+    const byAddr = new Map(P.all.filter((l) => l.address).map((l) => [l.address, l]));
+    const coordIds = P.coordinator ? new Set([P.coordinator.lane_id, P.coordinator.address].filter(Boolean)) : new Set();
+    for (const l of P.all) {
+      // The lane that opened it: by lane_id (status file) or address (bosun.parent label), else by
+      // the terminal's own parent.
+      let up = null;
+      if (l.parent && !coordIds.has(l.parent)) up = byId.get(l.parent) ?? byAddr.get(l.parent) ?? null;
+      if (!up && !l.parent && l.termParent && !coordIds.has(l.termParent)) up = byAddr.get(l.termParent) ?? null;
+      if (up && up !== l && !isAncestor(l, up)) up.children.push(l);
+      else P.lanes.push(l);
+      l.up = up && up !== l ? up : null;
+    }
+    for (const l of P.all) delete l.up;
+    delete P.all;
+  }
+
+  // Everything else that reports a status: not a bosun lane.
+  const others = agentList.filter((a) => !claimed.has(a.address));
+  const list = [...projects.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return { projects: list, others };
+}
+
+// Would hanging `l` under `up` close a loop (a parent chain that comes back)?
+function isAncestor(l, up) {
+  for (let n = up, i = 0; n && i < 64; n = n.up, i++) if (n === l) return true;
+  return false;
+}
+
+// The most urgent status in a subtree, for a folded row.
+export function urgent(nodes) {
+  let top = null;
+  const walk = (n) => {
+    if (top === null || (RANK[n.status] ?? 0) > (RANK[top] ?? 0)) top = n.status;
+    n.children?.forEach(walk);
+  };
+  nodes.forEach(walk);
+  return top;
+}
+
+// Every address in tree order (what the person sees top to bottom), for setAgentOrder.
+export function treeOrder(tree) {
+  const out = [];
+  const walk = (n) => {
+    if (n.address) out.push(n.address);
+    n.children.forEach(walk);
+  };
+  for (const p of tree.projects) {
+    if (p.coordinator) out.push(...(p.coordinator.address ? [p.coordinator.address] : []));
+    p.lanes.forEach(walk);
+  }
+  for (const a of tree.others) out.push(a.address);
+  return [...new Set(out)];
+}
+
+// How a PR reads in a row: "#9", plus a mark for checks, and which theme color it takes.
+export function prBadge(pr) {
+  if (!pr) return null;
+  const mark = { passing: "✓", failing: "✗", pending: "…" }[pr.checks] ?? "";
+  let tone = "muted";
+  if (pr.state === "merged") tone = "done";
+  else if (pr.state === "closed") tone = "dim";
+  else if (pr.checks === "failing") tone = "blocked";
+  else if (pr.state === "draft") tone = "dim";
+  else if (pr.checks === "passing") tone = "done";
+  else if (pr.checks === "pending") tone = "working";
+  const words = [pr.state, pr.checks && pr.checks !== "none" ? `checks ${pr.checks}` : null].filter(Boolean).join(", ");
+  return { text: `#${pr.number}${mark ? " " + mark : ""}`, tone, tip: `PR #${pr.number}: ${words}` };
+}
+
+// The ratchet badge: shown only while it is on.
+export function ratchetBadge(r) {
+  if (!r || !r.on) return null;
+  const tip = ["Ratchet on", r.phase ? `phase ${r.phase}` : null, r.until ? `until ${r.until}` : null].filter(Boolean).join(", ");
+  return { text: r.phase ? `ratchet · ${r.phase}` : "ratchet", tip };
+}

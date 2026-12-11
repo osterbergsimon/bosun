@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "generated_at": 1797000000.0,
+  "projects": [
+    {
+      "name": "bosun",
+      "repo": "/home/me/code/bosun",
+      "ready_count": 4,
+      "ratchet": null,
+      "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle" },
+      "lanes": [
+        {
+          "lane_id": "hka-3",
+          "issue": "bosun-hka.3",
+          "issue_title": "Herdr sidebar: nested projects > coordinators > lanes > reviewers",
+          "role": "builder",
+          "tier": "standard",
+          "branch": "hka-3-sidebar",
+          "pr": { "number": 9, "state": "open", "checks": "pending" },
+          "phase": "reported",
+          "address": "t7",
+          "parent": "bosun-coord",
+          "status": "done"
+        },
+        {
+          "lane_id": "hka-3-r1",
+          "issue": "bosun-hka.3",
+          "issue_title": "Herdr sidebar: nested projects > coordinators > lanes > reviewers",
+          "role": "reviewer",
+          "tier": "deep",
+          "branch": "hka-3-sidebar",
+          "pr": { "number": 9, "state": "open", "checks": "pending" },
+          "phase": "started",
+          "address": "t9",
+          "parent": "hka-3",
+          "status": "working"
+        },
+        {
+          "lane_id": "eny-6",
+          "issue": "bosun-eny.6",
+          "issue_title": "CLI: bosun lane open|wait|send|list|close, bosun status --json",
+          "role": "builder",
+          "tier": "deep",
+          "branch": "eny-6-cli",
+          "pr": null,
+          "phase": "started",
+          "address": "t8",
+          "parent": "bosun-coord",
+          "status": "blocked"
+        }
+      ]
+    },
+    {
+      "name": "orchard",
+      "repo": "/home/me/code/orchard",
+      "ready_count": 2,
+      "ratchet": { "on": true, "phase": "build", "until": "2026-12-12T07:00:00Z" },
+      "coordinator": null,
+      "lanes": [
+        {
+          "lane_id": "away-12",
+          "issue": "orc-12",
+          "issue_title": "Faster import of large CSV files",
+          "role": "builder",
+          "tier": "standard",
+          "branch": "away/2026-12-11",
+          "pr": { "number": 41, "state": "draft", "checks": "passing" },
+          "phase": "started",
+          "address": "t12",
+          "parent": null,
+          "status": "working"
+        }
+      ]
+    }
+  ]
+}

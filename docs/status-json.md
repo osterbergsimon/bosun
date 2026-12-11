@@ -1,0 +1,113 @@
+# `bosun status --json`
+
+What UIs read: the Herdr sidebar (`adapters/herdr/mods/bosun-sidebar`) and any later one. It is a
+snapshot of every project bosun knows on this machine, built from the state directory, the tracker and
+the orchestrator. Agents never parse it; they use the other `bosun` verbs.
+
+## Contract
+
+- Exit 0 and one JSON object on stdout. Any other exit means "no snapshot": a UI shows its live data only
+  and says so, it never guesses.
+- Stable: fields are only ever **added**. Removing or changing the meaning of a field bumps `version`.
+  A reader ignores fields it does not know.
+- Every key listed below is always present; "or null" means the value can be `null`, never missing.
+- Fast: it reads local files and the tracker's ready count; it does not wait on GitHub for more than a few
+  seconds (stale PR data is better than a slow sidebar). `pr.checks` may lag.
+
+## Shape
+
+```text
+{
+  version: 1,
+  generated_at: number,            // epoch seconds
+  projects: [Project]              // sorted by name
+}
+
+Project {
+  name: string,                    // the project key, as in ~/.local/state/bosun/<name>/
+  repo: string,                    // absolute path of the main checkout
+  ready_count: number,             // issues the tracker reports ready (unclaimed, unblocked)
+  ratchet: { on: bool, phase: string or null, until: string or null } or null,
+                                   // null: never set up for this project. until: ISO 8601, the cap.
+                                   // phase: the cycle's phase ("scout", "build", "review", "merge", "idle", ...)
+  coordinator: { lane_id: string, address: string or null, status: Status } or null,
+                                   // null: no coordinator running or recorded
+  lanes: [Lane]                    // every lane not yet closed, in the order they were opened
+}
+
+Lane {
+  lane_id: string,
+  issue: string,                   // tracker id, e.g. "bosun-hka.3"
+  issue_title: string or null,
+  role: "builder" | "reviewer" | "design-reviewer" | "debugger" | "scout",
+  tier: "swift" | "standard" | "deep" | "top",
+  branch: string or null,          // null until the workspace exists
+  pr: { number: number, state: PrState, checks: Checks } or null,
+  phase: "requested" | "started" | "reported" | "merged" | "closed" | "failed",
+  address: string or null,         // the orchestrator's handle (opaque; on Herdr a terminal like "t7")
+  parent: string or null,          // lane_id of the lane that opened it: the coordinator's lane_id, or
+                                   // a builder's lane_id for its reviewers. null: opened by the owner.
+  status: Status                   // the orchestrator's view of the lane's agent
+}
+
+Status  = "working" | "blocked" | "done" | "idle" | "exited" | "unknown"
+PrState = "open" | "draft" | "merged" | "closed"
+Checks  = "pending" | "passing" | "failing" | "none"
+```
+
+The coordinator is not repeated in `lanes`. Nesting is by `parent`: a lane whose `parent` is the
+coordinator's `lane_id` (or null) sits under the coordinator; a lane whose `parent` is another lane's
+`lane_id` (a reviewer of a builder) sits under that lane.
+
+Live status beats `status` here: a UI that can see the orchestrator directly (Herdr's `agents()` and
+`terminals()`, matched by `address` or by the `bosun.lane` label) uses that, and reads `status` only for
+lanes it cannot see.
+
+## Example
+
+```json
+{
+  "version": 1,
+  "generated_at": 1797000000.0,
+  "projects": [
+    {
+      "name": "bosun",
+      "repo": "/home/me/code/bosun",
+      "ready_count": 4,
+      "ratchet": null,
+      "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle" },
+      "lanes": [
+        {
+          "lane_id": "hka-3",
+          "issue": "bosun-hka.3",
+          "issue_title": "Herdr sidebar: nested projects > coordinators > lanes > reviewers",
+          "role": "builder",
+          "tier": "standard",
+          "branch": "hka-3-sidebar",
+          "pr": { "number": 9, "state": "open", "checks": "pending" },
+          "phase": "reported",
+          "address": "t7",
+          "parent": "bosun-coord",
+          "status": "done"
+        },
+        {
+          "lane_id": "hka-3-r1",
+          "issue": "bosun-hka.3",
+          "issue_title": "Herdr sidebar: nested projects > coordinators > lanes > reviewers",
+          "role": "reviewer",
+          "tier": "deep",
+          "branch": "hka-3-sidebar",
+          "pr": { "number": 9, "state": "open", "checks": "pending" },
+          "phase": "started",
+          "address": "t9",
+          "parent": "hka-3",
+          "status": "working"
+        }
+      ]
+    }
+  ]
+}
+```
+
+A larger example, with a ratchet on and a blocked lane, is
+`adapters/herdr/mods/bosun-sidebar/fixture.json`.

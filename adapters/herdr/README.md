@@ -15,3 +15,65 @@ The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
 hc limits: no env flag (env is applied via `env K=V`, refused with a template); a plain launch cannot carry a
 first message, so the task is sent after `hc wait` for readiness; `spec.files` is not placed.
 Integration test: `BOSUN_HERDR_IT=1 python -m unittest tests.test_herdr_orchestrator` (spawns `sleep`, kills it).
+
+## The sidebar: `mods/bosun-sidebar`
+
+A tree of every bosun project on this machine:
+
+```
+bosun                         4 ready
+  ● coordinator
+    ● bosun-hka.3  Herdr sidebar: nested …      #9 …
+      standard · hka-3-sidebar · reported
+      ● reviewer  bosun-hka.3 · deep            #9 …
+    ● bosun-eny.6  CLI: bosun lane open|wait…
+orchard      [ratchet · build]  2 ready
+  ● orc-12  Faster import of large CSV files    #41 ✓
+Other agents                                  3
+```
+
+- Each project shows its ready-queue count and, while the ratchet is on, a badge with its phase.
+- Each lane shows a status dot (working breathes, needs-you, done, idle ring, grey ring when exited or
+  not seen), its issue and title, tier, branch, phase when not plain "started", and its PR number with a
+  mark for checks (✓ passing, ✗ failing, … pending; color by state). A lane's reviewers nest under it.
+- Click a row to focus that agent; right-click to peek at it. Chevrons fold projects and lanes; folds are
+  kept across restarts. Agent navigation (`agent.next`, `agent.select`) follows the tree's order.
+  Agents that aren't bosun lanes sit in a folded "Other agents" group.
+- Narrower than 160 px, it becomes a rail of status dots.
+
+Data: live status comes from Herdr itself (`agents()`, `terminals()` and their `bosun.*` labels). PRs,
+the queue and the ratchet come from `bosun status --json` (shape: `docs/status-json.md`), run again when
+anything under the state directory (`$XDG_STATE_HOME/bosun`, else `~/.local/state/bosun`) changes, and
+every 45 s while the window is visible. Without the CLI, or when it fails, the sidebar shows the live
+lanes from their labels and says so in a dim line.
+
+Props: `{"fixture": "<path>"}` reads a status JSON file instead of running bosun (and watches its
+folder), for working on the sidebar; `{"stateDir": "<dir>"}` watches another state directory.
+
+## Install
+
+Herdr's own layouts are read-only, so the sidebar comes with its own layout, `layouts/bosun.json`: Herdr's
+`main` with the Agents list replaced by the bosun tree (Spaces stays above it). Link both into Herdr's
+folder from your checkout, so a `git pull` updates them:
+
+```sh
+ln -sfn ~/code/bosun/adapters/herdr/mods/bosun-sidebar ~/.config/herdr-app/mods/bosun-sidebar
+ln -sf  ~/code/bosun/adapters/herdr/layouts/bosun.json ~/.config/herdr-app/layouts/bosun.json
+herdr-app check ~/.config/herdr-app/mods/bosun-sidebar
+herdr-app do layout.switch '{"name":"bosun"}'     # or Settings > Look, or ctrl-shift-l
+```
+
+(Copy with `cp -rf` / `cp -f` instead of `ln` if you prefer a snapshot.) To try it on sample data
+without the CLI, edit the block in `~/.config/herdr-app/layouts/bosun.json` to
+`"content": {"mod": "bosun-sidebar", "props": {"fixture": "~/code/bosun/adapters/herdr/mods/bosun-sidebar/fixture.json"}}`
+(that edits the checkout's file when it is a link, so copy the layout first).
+
+To remove: delete the two links and switch back to `main`.
+
+## Tests
+
+```sh
+node --test 'adapters/herdr/tests/*.test.js'     # the tree builder (no dependencies)
+adapters/herdr/tests/check-fixture.sh            # herdr-app check, rendering fixture.json
+herdr-app check adapters/herdr/mods/bosun-sidebar
+```

@@ -2,3 +2,7 @@
 __pycache__/
 *.pyc
 .venv/
+
+# written by herdr-app check / types into mod folders
+adapters/herdr/mods/*/gpui-kit.d.ts
+adapters/herdr/mods/*/jsconfig.json

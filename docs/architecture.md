@@ -215,9 +215,11 @@ took a little longer.
 - **mods/bosun-sidebar**: a sidebar showing projects → coordinator → lanes → each lane's reviewers, nested.
   Each row shows live status (working, blocked, done, idle), issue, tier, branch and PR state. Each project
   shows its ready-queue count and a ratchet badge. Clicking focuses or peeks the terminal. Data: `agents()`
-  and `terminals()` (labels, parent) for live state, plus `bosun status --json` for PRs and the queue,
-  refreshed with `watchFolder` on the state directory.
-- **layouts/bosun.json**: a clone of Herdr's `main` with the sidebar in place of the spaces/agents blocks.
+  and `terminals()` (labels, parent) for live state, plus `bosun status --json` (shape:
+  `docs/status-json.md`) for PRs, the queue and the ratchet, refreshed with `watchFolder` on the state
+  directory. Without the CLI it shows the live lanes from their labels.
+- **layouts/bosun.json**: a clone of Herdr's `main` with the sidebar in place of the agents block
+  (Spaces stays). Install and tests: `adapters/herdr/README.md`.
 
 ## Not in the core (on purpose)
 

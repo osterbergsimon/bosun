@@ -1,0 +1,1 @@
+{ "type": "module", "private": true, "description": "Lets node --test load the sidebar mod's ES modules; not part of the mod." }

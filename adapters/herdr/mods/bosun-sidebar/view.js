@@ -1,0 +1,171 @@
+// Drawing the tree. Everything here is a function of (theme, tree, ui): no host data reads, so the
+// same code renders the live sidebar and the fixture.
+//   ui: { narrow, focusedAddr, hint, isFolded(key, dflt), toggle(key), focus(addr), peek(addr) }
+
+import { div, svg } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { prBadge, ratchetBadge, urgent } from "./tree.js";
+
+const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
+const INDENT = 14;
+
+// The status mark, in a 14px box so nothing moves when it changes. Working breathes natively.
+export function dot(t, status, size = 8) {
+  const box = h_flex().size(14).flex_none().items_center().justify_center();
+  const d = div().size(size).flex_none().rounded(size);
+  switch (status) {
+    case "working": return box.child(d.bg(t.working).loop("opacity", { from: 0.35, to: 1, period: 1200 }));
+    case "blocked": return box.child(d.bg(t.blocked));
+    case "done": return box.child(d.bg(t.done));
+    case "idle": return box.child(d.border(1.5).border_color(t.idle ?? t.dim));
+    default: return box.child(d.border(1.5).border_color(t.dim).opacity(0.6));
+  }
+}
+
+const WORD = { working: "Working", blocked: "Needs you", done: "Done", idle: "Idle", exited: "Exited", unknown: "Not seen" };
+
+function chevron(t, id, open, ui, folded) {
+  return h_flex().id(id).size(16).flex_none().items_center().justify_center().rounded(4)
+    .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .on_click((_e, cx) => { cx.stop_propagation(); ui.toggle(id, folded); cx.notify(); })
+    .child(svg(ICON(open ? "chevron-down" : "chevron-right")).size(12));
+}
+
+const spacer = () => div().w(16).flex_none();
+
+function pill(t, text, color, tip) {
+  return div().flex_none().px(5).h(16).rounded(4).bg(color + "22").text_color(color)
+    .text_size(10.5).font_medium().flex().items_center().child(text).when(Boolean(tip), (el) => el.tooltip(tip));
+}
+
+// A clickable row: left click focuses the lane's terminal, right click peeks at it.
+function rowBase(t, id, node, ui) {
+  const on = node.address && node.address === ui.focusedAddr;
+  return h_flex().id(id).w_full().min_w(0).rounded(7).gap(6).items_center()
+    .when(on, (el) => el.bg(t.selected))
+    .when(Boolean(node.address), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click(() => ui.focus(node.address))
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ui.peek(node.address); }));
+}
+
+function coordinatorRow(t, p, ui, depth) {
+  const c = p.coordinator;
+  return rowBase(t, `bs-c-${p.name}`, c, ui).h(26).pl(6 + depth * INDENT).pr(8)
+    .tooltip(`Coordinator · ${WORD[c.status] ?? c.status}${c.address ? ` · ${c.address}` : ""}`)
+    .child(spacer())
+    .child(dot(t, c.status))
+    .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child("coordinator"))
+    .when(Boolean(c.tier), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(c.tier)));
+}
+
+function laneRows(t, p, l, ui, depth) {
+  const key = `bs-l-${p.name}/${l.lane_id}`;
+  const kids = l.children ?? [];
+  const open = kids.length === 0 || !ui.isFolded(key, false);
+  const pr = prBadge(l.pr);
+  const main = l.role === "builder" || l.role === "debugger" || l.role === "scout";
+  const title = main ? (l.issue_title ?? l.issue ?? l.lane_id) : l.role;
+  const meta = [main ? null : l.issue, l.tier, main ? l.branch : null, l.phase && l.phase !== "started" ? l.phase : null]
+    .filter(Boolean).join(" · ");
+  const shownStatus = open ? null : urgent(kids);
+  const row = rowBase(t, `bs-row-${p.name}/${l.lane_id}`, l, ui).pl(6 + depth * INDENT).pr(8).py(4)
+    .tooltip([l.issue, l.issue_title, `${l.role} · ${WORD[l.status] ?? l.status}`, l.address].filter(Boolean).join("\n"))
+    .child(kids.length ? chevron(t, key, open, ui, false) : spacer())
+    .child(dot(t, l.status).self_start().mt(main ? 1 : 0))
+    .child(v_flex().flex_1().min_w(0).gap(1)
+      .child(h_flex().min_w(0).gap(5).items_center()
+        .when(main && Boolean(l.issue), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(l.issue)))
+        .child(div().flex_1().min_w(0).truncate().text_color(l.status === "exited" ? t.muted : t.foreground).child(title)))
+      .when(Boolean(meta), (el) => el.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(meta))))
+    .when(Boolean(shownStatus) && shownStatus !== "idle", (el) => el.child(dot(t, shownStatus, 6)))
+    .when(Boolean(pr), (el) => el.child(h_flex().flex_none().gap(3).items_center().self_start().mt(1)
+      .text_size(11).text_color(t[pr.tone] ?? t.muted).tooltip(pr.tip)
+      .child(svg(ICON("pr")).size(11)).child(pr.text)));
+  return [row, ...(open ? kids.flatMap((k) => laneRows(t, p, k, ui, depth + 1)) : [])];
+}
+
+function projectRows(t, p, ui) {
+  const key = `bs-p-${p.name}`;
+  const open = !ui.isFolded(key, false);
+  const rb = ratchetBadge(p.ratchet);
+  const all = [...(p.coordinator ? [p.coordinator] : []), ...p.lanes];
+  const top = open ? null : urgent(all);
+  const header = h_flex().id(`bs-ph-${p.name}`).h(30).mt(4).px(6).gap(6).items_center().rounded(7)
+    .cursor_pointer().hover((s) => s.bg(t.hover))
+    .on_click((_e, cx) => { ui.toggle(key, false); cx.notify(); })
+    .when(Boolean(p.repo), (el) => el.tooltip(p.repo))
+    .child(chevron(t, key, open, ui, false))
+    .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(p.name))
+    .when(Boolean(rb), (el) => el.child(h_flex().flex_none().gap(3).items_center().px(5).h(16).rounded(4)
+      .bg(t.accent + "22").text_color(t.accent).text_size(10.5).font_medium().tooltip(rb.tip)
+      .child(svg(ICON("ratchet")).size(11)).child(rb.text)))
+    .when(Boolean(top) && top !== "idle", (el) => el.child(dot(t, top, 6)))
+    .when(p.ready_count != null, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim)
+      .tooltip("Issues ready to start").child(`${p.ready_count} ready`)));
+  if (!open) return [header];
+  const depth = p.coordinator ? 2 : 1;
+  const rows = [header];
+  if (p.coordinator) rows.push(coordinatorRow(t, p, ui, 1));
+  for (const l of p.lanes) rows.push(...laneRows(t, p, l, ui, depth));
+  if (!all.length) rows.push(div().pl(28).h(22).text_size(11.5).text_color(t.dim).child("No lanes"));
+  return rows;
+}
+
+function othersRows(t, others, ui) {
+  if (!others.length) return [];
+  const key = "bs-others";
+  const open = !ui.isFolded(key, true);
+  const header = h_flex().id("bs-oh").h(30).mt(6).px(6).gap(6).items_center().rounded(7)
+    .cursor_pointer().hover((s) => s.bg(t.hover))
+    .on_click((_e, cx) => { ui.toggle(key, true); cx.notify(); })
+    .child(chevron(t, key, open, ui, true))
+    .child(div().flex_1().text_size(11.5).font_medium().text_color(t.dim).child("Other agents"))
+    .when(!open, (el) => el.child(dot(t, urgent(others.map((a) => ({ status: a.status }))), 6)))
+    .child(div().text_size(11).text_color(t.dim).child(String(others.length)));
+  if (!open) return [header];
+  return [header, ...others.map((a) => rowBase(t, `bs-o-${a.address}`, a, ui).h(26).pl(6 + INDENT).pr(8)
+    .child(spacer()).child(dot(t, a.status))
+    .child(div().flex_1().min_w(0).truncate().text_color(t.muted)
+      .child([a.space_name, a.pane_name || a.title || a.program?.name].filter(Boolean).join(" · ") || a.address)))];
+}
+
+// The rail: one dot per lane, a letter per project.
+function railRows(t, tree, ui) {
+  const out = [];
+  const cell = (id, node, tip) => h_flex().id(id).h(22).w_full().items_center().justify_center().rounded(6)
+    .when(node.address === ui.focusedAddr, (el) => el.bg(t.selected))
+    .tooltip(tip)
+    .when(Boolean(node.address), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click(() => ui.focus(node.address))
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ui.peek(node.address); }))
+    .child(dot(t, node.status));
+  for (const p of tree.projects) {
+    out.push(h_flex().id(`bs-rp-${p.name}`).h(22).mt(6).w_full().items_center().justify_center()
+      .text_size(11).font_semibold().text_color(p.ratchet?.on ? t.accent : t.dim).tooltip(p.name)
+      .child(p.name.slice(0, 2)));
+    if (p.coordinator) out.push(cell(`bs-rc-${p.name}`, p.coordinator, `${p.name} coordinator`));
+    const walk = (l) => {
+      out.push(cell(`bs-rl-${p.name}/${l.lane_id}`, l, [l.issue, l.issue_title ?? l.role].filter(Boolean).join(" ")));
+      l.children.forEach(walk);
+    };
+    p.lanes.forEach(walk);
+  }
+  return out;
+}
+
+export function renderSidebar(t, tree, ui) {
+  if (ui.narrow) {
+    return v_flex().size_full().min_h(0).bg(t.chrome).text_size(12)
+      .child(v_flex().id("bs-rail").flex_1().min_h(0).px(4).overflow_y_scrollbar().children(railRows(t, tree, ui)));
+  }
+  const rows = tree.projects.flatMap((p) => projectRows(t, p, ui));
+  const empty = !tree.projects.length;
+  return v_flex().size_full().min_h(0).bg(t.chrome).text_size(12.5)
+    .child(h_flex().h(30).flex_none().px(16).items_center().justify_between()
+      .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Projects")))
+    .when(Boolean(ui.hint), (el) => el.child(div().px(16).pb(4).text_size(11).line_height("16px").text_color(t.dim).child(ui.hint)))
+    .when(empty, (el) => el.child(div().px(16).py(4).text_size(12).line_height("18px").text_color(t.dim)
+      .child("No bosun projects yet. A project shows up here once its coordinator or a lane starts.")))
+    .child(v_flex().id("bs-list").flex_1().min_h(0).px(8).pb(8).overflow_y_scrollbar().mode("hover")
+      .children([...rows, ...othersRows(t, tree.others, ui)]));
+}
