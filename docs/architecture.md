@@ -274,12 +274,12 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 
 `adapters/herdr/`:
 
-- **orchestrator.py**: `spawn` runs `hc run --bg --name <lane> --cwd <ws> --label …` with
-  the persona template when one is installed (naming and pruning: `adapters/herdr/README.md`). The pipeline installs the persona after the wrappers
-  ran (so `command` is the final argv, launched without the persona) and sets `spec.template`; the task
-  goes to `hc run` as the first message, never wait-then-send. Env is refused on a template launch (a
-  template is shared by identical launches and carries no env), so a wrapper that sets env needs an orchestrator without
-  `persona_templates`. When the coordinator itself runs in an hc terminal
+- **orchestrator.py**: `spawn` runs `hc run --bg --name <lane> --cwd <ws> --label …` with the persona
+  template when one is installed (naming and pruning: `adapters/herdr/README.md`). The pipeline installs the
+  persona after the wrappers ran (so `command` is the final argv, launched without the persona) and sets
+  `spec.template`; the task goes to `hc run` as the first message, never wait-then-send. Env is refused on a
+  template launch (a template is shared by identical launches and carries no env), so a wrapper that sets env
+  needs an orchestrator without `persona_templates`. When the coordinator itself runs in an hc terminal
   (`$HC_TERMINAL_ID`), its lanes become its children, so Herdr nests them and reports to it.
   `next_event` is `hc wait --children any`; `send` is `hc send`; `list` is `hc ls --json` filtered on
   `bosun.*` labels. A plain launch (no template) waits and then sends the task. If either step fails, for
