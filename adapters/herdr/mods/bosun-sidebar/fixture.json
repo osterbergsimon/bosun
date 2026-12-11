@@ -39,7 +39,7 @@
           "phase": "reported",
           "address": "t9",
           "parent": "bosun-coord",
-          "status": "working",
+          "status": "done",
           "report": { "status": "done", "verdict": "block", "counts": "blocker 0 · major 1 · minor 2 · nit 0", "summary": "folded rows lose the mark" }
         },
         {
