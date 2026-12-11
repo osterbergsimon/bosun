@@ -149,7 +149,7 @@ class HerdrTest(unittest.TestCase):
         self.assertNotIn("--parent", cmd)
         self.assertNotIn("--no-notify", cmd)
         self.assertIn("herdr.space=bosun-orchard", cmd)
-        self.assertIn("herdr.tab=orchard-coord", cmd)
+        self.assertIn("herdr.tab=orchard.orchard-coord", cmd)
 
     def test_send_stop(self):
         f = Fake()
