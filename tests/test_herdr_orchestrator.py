@@ -280,6 +280,86 @@ class HerdrTest(unittest.TestCase):
                 HerdrOrchestrator(stuck).stop(LaneHandle("a", "t2"))
         self.assertNotIn("rm", [c[1] for c in f.calls])
 
+    def test_stop_of_a_terminal_that_vanishes_while_waiting_is_done(self):  # bosun-hka.26 m2
+        for vanishes in ("the poll", "the rm"):
+            with self.subTest(vanishes), mock.patch("bosun_herdr.orchestrator.time.sleep"):
+                f = Fake()
+
+                def wrapped(argv, timeout=None):
+                    if argv[1] == "kill":  # returns before the program ends; then someone removes it
+                        f.calls.append(list(argv))
+                        if vanishes == "the poll":
+                            f.get.pop("t2")
+                        return HcResult(0, "{}")
+                    if argv[1] == "get" and [c[1] for c in f.calls].count("get") == 2:
+                        f.get["t2"]["state"] = "finished"
+                    if argv[1] == "rm":
+                        f.calls.append(list(argv))
+                        f.get.pop("t2")
+                        return HcResult(3, "", json.dumps({"error": {"kind": "not_found", "message": "no terminal"}}))
+                    return f(argv, timeout)
+                HerdrOrchestrator(wrapped).stop(LaneHandle("a", "t2"))
+
+    def test_stop_forgets_the_lane_before_it_kills(self):  # bosun-hka.26 m3
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            f = Fake()
+            o = HerdrOrchestrator(f, seen_path=path)
+            self.assertIsNone(o.next_event(1))
+            states = []
+
+            def wrapped(argv, timeout=None):
+                if argv[1] == "kill":
+                    states.append(json.loads(path.read_text())["seen"]["t2"]["status"])
+                return f(argv, timeout)
+            o._run = wrapped
+            o.stop(LaneHandle("a", "t2"))
+            self.assertEqual(states, ["exited"])
+
+    def test_a_failed_kill_of_a_terminal_that_finished_meanwhile_still_removes_it(self):  # bosun-hka.26 m4
+        for gone in (False, True):
+            with self.subTest(gone=gone):
+                f = Fake()
+
+                def wrapped(argv, timeout=None):
+                    if argv[1] == "kill":
+                        f.calls.append(list(argv))
+                        if gone:
+                            f.get.pop("t2")
+                        else:
+                            f.get["t2"]["state"] = "finished"
+                        return HcResult(1, "", json.dumps({"error": {"message": "already finished"}}))
+                    return f(argv, timeout)
+                HerdrOrchestrator(wrapped).stop(LaneHandle("a", "t2"))
+                self.assertEqual("rm" in [c[1] for c in f.calls], not gone)
+
+    def test_a_failed_kill_of_a_live_terminal_still_raises_and_forgets_it(self):  # bosun-hka.26 m4
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            f = Fake()
+            o = HerdrOrchestrator(f, seen_path=path)
+            self.assertIsNone(o.next_event(1))
+            f.fail["kill"] = "refused"
+            with self.assertRaisesRegex(PortError, "refused"):
+                o.stop(LaneHandle("a", "t2"))
+            self.assertEqual(json.loads(path.read_text())["seen"]["t2"]["status"], "exited")
+
+    def test_a_lane_spawned_at_an_address_once_not_a_lane_is_still_seen(self):  # bosun-hka.26 m1
+        with tempfile.TemporaryDirectory() as d:
+            f = Fake()
+            f.ls["terminals"].append({"address": "t9", "agent": "sh", "state": "live", "turn": 0})
+            f.get["t9"] = {"address": "t9", "labels": {}, "state": "live", "turn": 0}
+            o = HerdrOrchestrator(f, seen_path=Path(d) / "seen.json")
+            self.assertIsNone(o.next_event(1))  # t9 carries no bosun label: remembered as not a lane
+            f.get["t9"]["labels"] = {"bosun.lane": "new"}  # removed, and its address reused by a new lane
+            h = o.spawn(LaunchSpec(("sh",), Path("/w"), "new", labels={"bosun.lane": "new"}))
+            self.assertEqual(h.address, "t9")
+            f.wait = {"reason": "children"}
+            self.assertIsNone(o.next_event(1))  # not lane.exited for a lane that just opened
+            f.ls["terminals"][-1]["status"] = "blocked"
+            ev = o.next_event(1)
+            self.assertEqual((ev.kind, ev.lane_id), ("lane.asked", "new"))
+
     def test_a_closed_lane_whose_terminal_is_removed_is_no_event(self):
         for removed in (True, False):  # gone from `hc ls --all`, or only finished
             with self.subTest(removed=removed), tempfile.TemporaryDirectory() as d, \

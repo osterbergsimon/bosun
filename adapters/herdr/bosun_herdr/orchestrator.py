@@ -243,6 +243,7 @@ class HerdrOrchestrator:
         handle = LaneHandle(lane_id=lane_id, address=str(address), machine=spec.machine)
         with self._persisted():
             self._seen[handle.address] = _Seen(AgentStatus.WORKING, None, 0, lane_id)
+            self._others.discard(handle.address)  # an address a non-lane held before is this lane's now
         if send_after is not None:
             try:
                 self._call(["hc", "wait", handle.address, "--timeout", "60"])
@@ -288,9 +289,18 @@ class HerdrOrchestrator:
             self._run_checked(["hc", "get", "--json", address])  # raises with hc's message
         got = _loads(res.stdout)
         labels = {str(k): str(v) for k, v in (got.get("labels") or {}).items()}
+        self._forget(address)  # first: a concurrent `lane wait` must not see the end of a lane being stopped
         if got.get("state") != "finished":
-            self._call(["hc", "kill", address])
-        self._forget(address)
+            try:
+                self._call(["hc", "kill", address])
+            except PortError:
+                # It may have finished (or vanished) on its own since the read; only a live one is a failure.
+                res = self._run(["hc", "get", "--json", address], None)
+                if res.returncode != 0 and _error_kind(res.stderr) == "not_found":
+                    return
+                got = _loads(res.stdout) if res.returncode == 0 else {}
+                if got.get("state") != "finished":
+                    raise
         removable = (labels.get(LANE_LABEL) == handle.lane_id and labels.get("bosun.role") != "coordinator"
                      and address != self.caller_address())
         if not removable:
@@ -298,10 +308,18 @@ class HerdrOrchestrator:
         deadline = time.monotonic() + STOP_TIMEOUT
         while got.get("state") != "finished":
             if time.monotonic() >= deadline:
-                raise PortError(f"herdr: {address} was killed but has not finished; not removed")
+                raise PortError(f"herdr: {address} was killed but has not finished; not removed "
+                                f"(`bosun lane close` again removes it once it has)")
             time.sleep(0.2)
-            got = self._json(["hc", "get", "--json", address])
-        self._call(["hc", "rm", address])
+            res = self._run(["hc", "get", "--json", address], None)
+            if res.returncode != 0:
+                if _error_kind(res.stderr) == "not_found":
+                    return  # removed by someone else meanwhile: gone
+                self._run_checked(["hc", "get", "--json", address])  # raises with hc's message
+            got = _loads(res.stdout)
+        res = self._run(["hc", "rm", address], None)
+        if res.returncode != 0 and _error_kind(res.stderr) != "not_found":
+            self._run_checked(["hc", "rm", address])  # raises with hc's message
 
     def _forget(self, address: str) -> None:
         """Record a terminal bosun is stopping as exited, so neither its end nor its removal is news."""
@@ -479,7 +497,7 @@ class HerdrOrchestrator:
                 got = self._json(["hc", "get", "--json", address])
                 lane_labels = {str(k): str(v) for k, v in (got.get("labels") or {}).items()}
                 if not any(k.startswith(LABEL_PREFIX) for k in lane_labels):
-                    self._others.add(address)  # labels are set at `hc run`: it never becomes a lane
+                    self._others.add(address)  # bosun sets bosun.* labels only at `hc run`: it never becomes a lane
                     continue
                 lane_id = lane_labels.get(LANE_LABEL) or str(got.get("name") or address)
             status = _status(t.get("status", got.get("status")), t.get("state", got.get("state")))
