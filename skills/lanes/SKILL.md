@@ -16,8 +16,8 @@ Show the owner where things stand. This only reads: never start, message, merge 
 Answer with what needs the owner first, then the rest, one line per lane: lane id, issue, role, phase and
 status, PR and checks.
 
-- Needs the owner: a lane that is `blocked` or `exited`, a `reported` lane waiting on a decision, a
-  coordinator that has `exited`, a project with ready work and no coordinator.
+- Needs the owner: a lane that is `blocked`, `exited` or `unknown`, a `reported` lane waiting on a
+  decision, a coordinator that is `exited` or `unknown`, a project with ready work and no coordinator.
 - A lane's report is at `.bosun/lanes/<lane>/report.md` in its worktree; open it only when the owner asks
   about that lane.
 - Say `unknown` when `bosun` says it. Do not guess a state, and show only the project the arguments name.

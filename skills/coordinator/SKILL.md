@@ -16,10 +16,19 @@ you do not become it, and you do none of its work.
 2. **Is one running?** `bosun lane list --project <project>`. The row with role `coordinator` is it.
 3. **None listed, or its status is `exited`:** `bosun coordinator start <project>` (add `--tier` only when
    the owner names one). It resumes from the project's memories by itself.
-4. **One is running:** do not start another. Say its lane id, address and status. If the status is
-   `unknown`, bosun cannot tell whether it is alive: say so, and do not stop it on your own.
-5. **A message in the arguments:** `bosun coordinator send <project> "<the owner's words>"`, word for word.
-6. **Report** in one or two lines: started or already running, and where.
+4. **Its status is `unknown`:** if `lane list` warned `orchestrator list` or `no live status`, bosun could
+   not ask: say so, and start nothing. Without such a warning the orchestrator no longer has it (a crash
+   or a reboot): run `bosun coordinator start <project>`, which refuses if one is still live.
+5. **Any other status:** it is running; do not start another. Say its lane id, address and status.
+6. **A message in the arguments:** pass the owner's words, word for word, in a quoted heredoc, so the
+   shell runs none of their backticks or `$(...)`:
+   ```sh
+   bosun coordinator send <project> "$(cat <<'EOF'
+   <the owner's words>
+   EOF
+   )"
+   ```
+7. **Report** in one or two lines: started or already running, and where.
 
 - A warning or error from `bosun` goes to the owner as printed, with what it asks of them. A folder-trust
   prompt is theirs to answer; `bosun doctor` shows what is wrong.
