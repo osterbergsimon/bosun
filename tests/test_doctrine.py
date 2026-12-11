@@ -27,6 +27,14 @@ FORBIDDEN = re.compile(
     re.IGNORECASE,
 )
 
+# The core is agent-agnostic (docs/tenets.md): no file in src/bosun outside builtin/ names an agent
+# program, its vendor or a model. Harnesses (builtin/ or extensions) name them.
+AGENT_NAMES = re.compile(
+    r"\b(claude|anthropic|opencode|codex|openai|gpt|o\d-|opus|sonnet|haiku|gemini|aider|cursor-agent)",
+    re.IGNORECASE,
+)
+CORE = ROOT / "src" / "bosun"
+
 REPORT_HEADINGS = (
     "## Result",
     "## Verification",
@@ -152,3 +160,13 @@ class TemplateTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgentAgnosticCoreTest(unittest.TestCase):
+    def test_no_core_file_names_an_agent_or_a_model(self):
+        files = [p for p in sorted(CORE.rglob("*.py")) if "builtin" not in p.relative_to(CORE).parts]
+        self.assertIn(CORE / "cli.py", files)
+        for path in files:
+            for n, line in enumerate(path.read_text().splitlines(), 1):
+                match = AGENT_NAMES.search(line)
+                self.assertIsNone(match, f"{path.relative_to(ROOT)}:{n} names {match and match.group(0)!r}")

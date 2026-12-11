@@ -86,7 +86,7 @@ bosun                         4 ready
     ● Herdr sidebar: nested projects > …
       bosun-hka.3 · reported · stand…           #9 …
       ● reviewer
-        bosun-hka.3 · deep                      #9 …
+        deep                                    #9 …
     ● CLI: bosun lane open|wait|send|list…
       needs you  bosun-eny.6 · deep
 orchard      [ratchet · build]  2 ready
@@ -102,11 +102,14 @@ Other agents                                  3
 - Each lane shows a status dot (working breathes, needs-you, done, idle ring, grey ring when exited or
   not seen) and its title; on the second line its issue id, phase when not plain "started", tier, and its PR
   number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch and phase are in the
-  row's tooltip. A lane's reviewers nest under it.
+  row's tooltip, with the tier. A lane's reviewers nest under it and leave the issue id to the row above. A marked row with a PR leaves the tier
+  off line 2 when the issue id is there.
 - A lane whose report says `status: blocked`, `failed` or `needs-tier`, or `verdict: block`, starts its second
-  line with "needs you", "failed", "needs tier" or "blocked · 1 major" (the worst severity) in the needs-you
-  color, in place of the phase "reported". Its dot turns needs-you unless the agent is working, folded rows
-  show it too, and the tooltip has the report's summary. `bosun lane send` to the lane clears the mark.
+  line with "needs you", "failed", "needs tier" or, for a review, the count of its worst findings ("2 blockers",
+  "1 major"), in a needs-you red mixed with the text color, in place of the phase "reported". Its dot turns needs-you unless
+  the agent is working, folded rows show it too, and the tooltip says the mark and the report's summary (cut
+  at 160 characters). A folded lane's tooltip also lists the marks of the lanes under it. `bosun lane send`
+  to the lane clears the mark.
 - Click a row to focus that agent; right-click to peek at it. A lane is started without a pane, so the
   first click gives it one: the sidebar labels its terminal `herdr.space=bosun-<project>` and
   `herdr.tab=<project>.<lane id>`, Herdr adopts it as a new tab of the project's space, and it is focused
