@@ -105,9 +105,14 @@ while `hc ls` already left the terminals out. So the adapter does not take a mis
 - With the machine in any state but `connected`, it keeps what it last saw: the lane is listed as
   `unknown` and gets no event.
 - With the machine `connected` (or no longer in `machines`), it asks `hc get <address>`. Only a finished
-  terminal or `kind: not_found` is an exit; `unavailable` or any other error keeps the lane `unknown`.
-  Such a `get` can take 30 s, so after one `unavailable` the machine is not asked again in that listing;
-  a `bosun lane list` or `lane wait` may be that much slower until hc notices the loss.
+  terminal, `kind: not_found` or `kind: machine_unknown` is an exit; `unavailable`, a `get` that hangs
+  past the timeout, or any other error keeps the lane `unknown`. Such a `get` can take 30 s, so after one
+  `unavailable` or hang the machine is not asked again in that listing. The seen-file lock is held meanwhile,
+  so `bosun lane list`, `lane wait`, `lane open` and `lane close` by the same caller may each be that much
+  slower until hc notices the loss.
+- A machine removed from hc (`hc machine rm`), or renamed, makes `hc get` on its old addresses fail with
+  `machine_unknown`. That ends the tracking: the lane gets `lane.exited`, is dropped, and `stop` treats it
+  as gone. The terminals themselves keep running on that machine; clear them there.
 - When the link returns, the lane is compared with what was last seen, so one that ended in the meantime
   is reported then.
 - This covers the lanes the caller's seen file holds. A caller without one (a shell, a script) does not
