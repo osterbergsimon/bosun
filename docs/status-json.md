@@ -60,7 +60,8 @@ Lane {
   status: Status,                  // the orchestrator's view of the lane's agent
   report: Report or null           // what the lane's report says. null: no report with a `## Result`, a
                                    // lane on another machine, `bosun lane send` since it was written, or the
-                                   // lane's agent is working (it is not waiting on the report)
+                                   // agent was seen waiting after it and works again (answered by hand;
+                                   // phase "reported" then reads "started")
 }
 
 Report {                           // the `## Result` values of the report, as written (templates/report.md)
