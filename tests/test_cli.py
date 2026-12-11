@@ -983,6 +983,46 @@ class HarnessPerTierTest(CliCase):
         self.assertIn("no agent runs on it", err)
         self.assertEqual(bosun_clifake.ORCH.list(), [])
 
+    def test_a_none_tier_leaves_no_event_and_skips_the_gates(self):
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        path.write_text(path.read_text() + "\n[gate.lane-cap]\nmax = 0\n")
+        self.init_tiers("swift=none")
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "swift")
+        self.assertEqual(rc, 1)
+        self.assertIn('is "none"', err)
+        self.assertEqual([e.kind for e, _ in cli.StateStore().read_events()], [])
+
+    def test_a_default_harness_nobody_registered_does_not_stop_commands_that_launch_nothing(self):
+        self.init_project()
+        self.use_default_harness("nosuch")
+        rc, _, err = self.run_cli("status")
+        self.assertEqual(rc, 0)
+        self.assertIn("default harness: no Harness named 'nosuch'", err)
+        rc, out, _ = self.run_cli("install", "--bin-dir", str(self.tmp / "bin"))
+        self.assertEqual(rc, 0, out)
+        self.assertTrue((Path(os.environ["HOME"]) / ".agents" / "skills" / "lanes" / "SKILL.md").is_file())
+        rc, out, _ = self.run_cli("doctor")
+        self.assertEqual(rc, 1)
+        self.assertIn("harness error: no Harness named 'nosuch'", out)
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.assertEqual(rc, 1)
+        self.assertIn("no Harness named 'nosuch'", err)
+
+    def test_a_harness_without_the_optional_methods_still_works(self):
+        self.use_default_harness("bareagent")
+        self.ok("project", "init", "--key", "ORC")
+        toml = (self.repo / ".bosun" / "project.toml").read_text()
+        for t in ("swift", "standard", "deep", "top"):
+            self.assertIn(f'{t} = "none"', toml)
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "bosun", cwd=self.repo)
+        self.ok("project", "init", "--key", "ORC", "--force", "--tiers", "deep=bareagent:m")
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("harnesses in use: bareagent\n", out)
+        self.assertNotIn("harness error", out)  # rc also depends on bd and git being on this machine's PATH
+        self.ok("install", "--bin-dir", str(self.tmp / "bin"))
+        self.assertTrue((Path(os.environ["HOME"]) / ".agents" / "skills" / "lanes" / "SKILL.md").is_file())
+
     def test_status_capacity_follows_the_lane_cap_config(self):
         path = self.tmp / "config" / "bosun" / "config.toml"
         self.init_project()
@@ -1183,6 +1223,18 @@ class HelpersTest(unittest.TestCase):
         text = "## Result\nstatus: blocked\nlane: x\n\nWhy: prose\n## Notes\nkey: no\n"
         self.assertEqual(cli.parse_result(text), {"status": "blocked", "lane": "x"})
         self.assertEqual(cli.parse_result("no headings"), {})
+
+    def test_optional_takes_one_string_as_one_item(self):
+        class H:
+            def requires(self):
+                return "opencode"
+
+            def skill_dirs(self):
+                return ("a", "b")
+
+        self.assertEqual(cli.optional(H(), "requires"), ["opencode"])
+        self.assertEqual(cli.optional(H(), "skill_dirs"), ["a", "b"])
+        self.assertEqual(cli.optional(object(), "requires"), [])
 
     def test_derive_lane_id(self):
         self.assertEqual(cli.derive_lane_id("bosun-hka.3", "BSN", "builder", set()), "hka-3")
