@@ -1,0 +1,241 @@
+"""Orchestrator over `hc`. Every hc call goes through an injectable runner (argv -> HcResult)."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import subprocess
+import time
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterable
+
+from bosun.errors import PortError
+from bosun.model import AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
+from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, REMOTE, UI
+
+LANE_LABEL = "bosun.lane"
+LABEL_PREFIX = "bosun."
+DEFAULT_TEMPLATES_DIR = Path("~/.config/herdr-core/templates")
+
+
+@dataclass(frozen=True)
+class HcResult:
+    returncode: int
+    stdout: str = ""
+    stderr: str = ""
+
+
+Runner = Callable[[list[str], float | None], HcResult]  # (argv, timeout seconds or None)
+
+
+def subprocess_runner(argv: list[str], timeout: float | None = None) -> HcResult:
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        raise PortError("herdr: `hc` not found on PATH") from None
+    except subprocess.TimeoutExpired:
+        raise PortError(f"herdr: `{' '.join(argv[:3])}` timed out") from None
+    return HcResult(p.returncode, p.stdout, p.stderr)
+
+
+def _status(raw: object, state: str | None) -> AgentStatus:
+    if state == "finished":
+        return AgentStatus.EXITED
+    if isinstance(raw, dict):  # `hc get` shape: {"app": ..., "state": ...}
+        raw = raw.get("state")
+    if raw is None:
+        return AgentStatus.WORKING  # a plain program has no agent status; live means running
+    return {
+        "working": AgentStatus.WORKING, "blocked": AgentStatus.BLOCKED, "error": AgentStatus.BLOCKED,
+        "done": AgentStatus.DONE, "idle": AgentStatus.IDLE,
+    }.get(str(raw), AgentStatus.UNKNOWN)
+
+
+@dataclass(frozen=True)
+class _Seen:
+    status: AgentStatus
+    raw: str | None  # hc's own status word, so "error" can be told from "blocked"
+    turn: int
+    lane_id: str
+
+
+class HerdrOrchestrator:
+    """Lanes are hc terminals carrying a `bosun.lane` label; they are children of the starter.
+
+    Events (next_event): hc reports "news" about children, not which child, so after every wait that
+    returns we re-read the lane terminals and diff them against what we saw last. Mapping:
+      finished/removed        -> lane.exited
+      status blocked          -> lane.asked   (a person or the coordinator is needed)
+      status error            -> lane.stuck
+      status done, or idle after the turn counter advanced -> lane.reported
+    A timeout (nothing changed) returns None.
+    """
+
+    def __init__(self, runner: Runner | None = None, templates_dir: str | Path | None = None,
+                 wait_slack: float = 15.0, keep: bool = True) -> None:
+        self._keep = keep
+        self._run = runner or subprocess_runner
+        self._templates = Path(templates_dir or DEFAULT_TEMPLATES_DIR).expanduser()
+        self._wait_slack = wait_slack
+        self._seen: dict[str, _Seen] = {}
+        self._queue: deque[Event] = deque()
+
+    # -- Orchestrator port -------------------------------------------------
+
+    def capabilities(self) -> frozenset[str]:
+        return frozenset({PARENT_CHILD, LABELS, PERSONA_TEMPLATES, REMOTE, UI})
+
+    def spawn(self, spec: LaunchSpec) -> LaneHandle:
+        """`hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P] [--keep]
+        (TEMPLATE [TASK] | -- ARGV...)`; --keep unless keep=False.
+
+        Limits of hc: no env flag (env is applied with `env K=V` before argv; refused with a template,
+        whose command is fixed); a plain launch cannot carry a first message, so the task is sent after
+        `hc wait <t>` for readiness (a send to a booting agent can be dropped; templates avoid that).
+        `spec.files` is not placed here. Without spec.parent the starter is $HC_TERMINAL_ID, hc's default.
+        """
+        lane_id = spec.labels.get(LANE_LABEL) or spec.name
+        labels = dict(spec.labels)
+        labels.setdefault(LANE_LABEL, lane_id)
+        cmd = ["hc", "run", "--bg", "--json", "--name", spec.name, "--cwd", str(spec.cwd)]
+        for k, v in labels.items():
+            cmd += ["--label", f"{k}={v}"]
+        if spec.machine:
+            cmd += ["--on", spec.machine]
+        if spec.parent is not None:
+            cmd += ["--parent", spec.parent.address]
+        if self._keep:
+            cmd.append("--keep")
+        if spec.template:
+            if spec.env:
+                raise PortError("herdr: hc cannot set env for a template launch; put it in the template")
+            cmd.append(spec.template)
+            if spec.task:
+                cmd.append(spec.task)
+            send_after = None
+        else:
+            argv = list(spec.argv)
+            if spec.env:
+                argv = ["env", *(f"{k}={v}" for k, v in spec.env.items()), *argv]
+            cmd += ["--", *argv]
+            send_after = spec.task or None
+        out = self._json(cmd)
+        address = out.get("address") if isinstance(out, dict) else None
+        if not address:
+            raise PortError(f"herdr: hc run returned no address: {out!r}")
+        handle = LaneHandle(lane_id=lane_id, address=str(address), machine=spec.machine)
+        self._seen[handle.address] = _Seen(AgentStatus.WORKING, None, 0, lane_id)
+        if send_after is not None:
+            self._call(["hc", "wait", handle.address, "--timeout", "60"])
+            self.send(handle, send_after)
+        return handle
+
+    def send(self, handle: LaneHandle, text: str) -> None:
+        self._call(["hc", "send", handle.address, text])
+
+    def stop(self, handle: LaneHandle) -> None:
+        self._call(["hc", "kill", handle.address])
+
+    def list(self) -> list[LaneStatus]:
+        return [s for s, _ in self._snapshot(all_=False).values()]
+
+    def next_event(self, timeout: float | None = None) -> Event | None:
+        if self._queue:
+            return self._queue.popleft()
+        cmd = ["hc", "wait", "--children", "any", "--json"]
+        if timeout is not None:
+            cmd += ["--timeout", str(max(1, int(timeout)))]
+        res = self._run_checked(cmd, timeout=None if timeout is None else timeout + self._wait_slack)
+        reason = _loads(res.stdout).get("reason") if res.stdout.strip() else None
+        if reason == "timeout":
+            return None
+        self._diff(self._snapshot(all_=True))
+        return self._queue.popleft() if self._queue else None
+
+    def install_persona(self, role: str, tier: str, text: str, argv: Iterable[str]) -> str:
+        """Write <templates_dir>/bosun-<role>-<tier>.md: frontmatter name, description, command (argv
+        shell-quoted onto one line, JSON-quoted so YAML reads it back as a string); body is the persona."""
+        name = f"bosun-{role}-{tier}"
+        command = shlex.join(list(argv))
+        front = (f"---\nname: {name}\ndescription: {json.dumps(f'bosun {role} ({tier} tier)')}\n"
+                 f"command: {json.dumps(command)}\n---\n\n")
+        self._templates.mkdir(parents=True, exist_ok=True)
+        (self._templates / f"{name}.md").write_text(front + text.rstrip("\n") + "\n")
+        return name
+
+    # -- internals ---------------------------------------------------------
+
+    def _snapshot(self, all_: bool) -> dict[str, tuple[LaneStatus, _Seen]]:
+        cmd = ["hc", "ls", "--json"] + (["--all"] if all_ else [])
+        listing = self._json(cmd)
+        out: dict[str, tuple[LaneStatus, _Seen]] = {}
+        for t in listing.get("terminals", []):
+            address = t.get("address")
+            if not address:
+                continue
+            # `hc ls` carries no labels; `hc get` does. Only terminals with bosun.* labels are lanes.
+            got = self._json(["hc", "get", "--json", address])
+            labels = {str(k): str(v) for k, v in (got.get("labels") or {}).items()}
+            if not any(k.startswith(LABEL_PREFIX) for k in labels):
+                continue
+            status = _status(t.get("status", got.get("status")), t.get("state", got.get("state")))
+            lane_id = labels.get(LANE_LABEL) or str(got.get("name") or address)
+            handle = LaneHandle(lane_id, str(address), machine=str(address).split("/")[0] if "/" in str(address) else None)
+            raw = t.get("status", got.get("status"))
+            raw = raw.get("state") if isinstance(raw, dict) else raw
+            parent = t.get("parent", got.get("parent"))
+            out[str(address)] = (
+                LaneStatus(handle, status, labels, str(parent) if parent else None),
+                _Seen(status, raw, int(t.get("turn", got.get("turn", 0)) or 0), lane_id),
+            )
+        return out
+
+    def _diff(self, snap: dict[str, tuple[LaneStatus, _Seen]]) -> None:
+        now = time.time()
+        for address, (ls, new) in snap.items():
+            old = self._seen.get(address)
+            self._seen[address] = new
+            if old is None or old.status == AgentStatus.EXITED:
+                continue
+            data = {"address": address, "turn": new.turn}
+            if new.status == AgentStatus.EXITED:
+                self._queue.append(Event("lane.exited", new.lane_id, now, data))
+            elif new.raw == "error" and old.raw != "error":
+                self._queue.append(Event("lane.stuck", new.lane_id, now, data))
+            elif new.status == AgentStatus.BLOCKED and old.status != AgentStatus.BLOCKED:
+                self._queue.append(Event("lane.asked", new.lane_id, now, data))
+            elif (new.status == AgentStatus.DONE and (old.status != AgentStatus.DONE or new.turn > old.turn)) or (
+                new.status == AgentStatus.IDLE and new.turn > old.turn
+            ):
+                self._queue.append(Event("lane.reported", new.lane_id, now, data))
+        for address in [a for a in self._seen if a not in snap]:
+            old = self._seen.pop(address)
+            if old.status != AgentStatus.EXITED:
+                self._queue.append(Event("lane.exited", old.lane_id, now, {"address": address}))
+
+    def _run_checked(self, cmd: list[str], timeout: float | None = None) -> HcResult:
+        res = self._run(cmd, timeout)
+        if res.returncode != 0:
+            msg = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
+            try:
+                msg = _loads(res.stderr)["error"]["message"]
+            except (KeyError, TypeError, PortError):
+                pass
+            raise PortError(f"herdr: `{' '.join(cmd[:3])}` failed: {msg}")
+        return res
+
+    def _call(self, cmd: list[str]) -> HcResult:
+        return self._run_checked(cmd)
+
+    def _json(self, cmd: list[str]) -> dict:
+        return _loads(self._run_checked(cmd).stdout)
+
+
+def _loads(text: str) -> dict:
+    try:
+        v = json.loads(text)
+    except ValueError:
+        raise PortError(f"herdr: hc printed non-JSON: {text[:200]!r}") from None
+    return v if isinstance(v, dict) else {"value": v}
