@@ -727,6 +727,22 @@ class HarnessPerTierTest(CliCase):
             with self.subTest(base=base):
                 self.assertTrue((home / base / "skills" / "lanes" / "SKILL.md").is_file())
 
+    def test_a_tier_set_to_opencode_with_a_provider_model_id(self):
+        _, out, _ = self.run_cli("doctor")
+        self.assertNotIn("opencode", out)
+        self.init_tiers("deep=opencode:demo/big")
+        self.assertIn('deep = "opencode:demo/big"', (self.repo / ".bosun" / "project.toml").read_text())
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("harnesses in use: claude, opencode\n", out)
+        self.doctor_line(out, "opencode")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "deep")
+        self.assertEqual(self.argv_of(0), ("opencode", "mini", "--standalone", "--model", "demo/big"))
+
+    def test_opencode_without_a_model_is_a_clear_error(self):
+        rc, _, err = self.run_cli("project", "init", "--key", "ORC", "--tiers", "deep=opencode")
+        self.assertEqual(rc, 1)
+        self.assertIn("want tier=harness:model", err)
+
 
 class TrustTest(CliCase):
     """Claude Code's folder trust is checked (read-only), never accepted by bosun."""

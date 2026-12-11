@@ -8,6 +8,7 @@ from .claude import ClaudeHarness
 from .gates import CleanCheckout, LaneCap
 from .headless import HeadlessOrchestrator
 from .ledger import Ledger
+from .opencode import OpencodeHarness
 
 # The machine's default harness when its config names none. Its optional default_tiers() fill the tiers
 # a project does not set.
@@ -19,6 +20,7 @@ def register_builtins(registry) -> None:
     registry.add("Tracker", "beads", BeadsTracker)
     registry.add("Workspace", "git-worktree", GitWorktreeProvider)
     registry.add("Harness", "claude", ClaudeHarness)
+    registry.add("Harness", "opencode", OpencodeHarness)
     registry.add_gate("clean-checkout", CleanCheckout)
     registry.add_gate("lane-cap", LaneCap)
     registry.add_hook("ledger", Ledger)

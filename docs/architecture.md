@@ -114,7 +114,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)`; optional `drop_claim(id, lane)` | `beads` (bd CLI) | — |
 | **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | budget, machine room (load, memory), working hours |
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()` | `git-worktree` | remote box, container volume |
-| **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?` | `claude` | opencode, codex, pi |
+| **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?` | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
 | **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?` | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
 | **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | lessons (Basic Memory), notifications, metrics |
@@ -127,6 +127,15 @@ enforces it for `src/bosun` outside `builtin/`): tier defaults come from the def
 `default_tiers()`, the programs `bosun doctor` checks from `requires()`, and the skill folders
 `bosun install` fills from `skill_dirs()`. The optional methods are found with getattr, so a harness
 without them still works (no default tiers, nothing to check, no skill folder of its own).
+
+**The built-in harnesses.** `claude` runs `claude --model <model>` and passes the persona as an appended
+system prompt. `opencode` runs `opencode mini --standalone --model <provider>/<model>`: interactive, with
+a server of its own so the agent's commands run in the lane's terminal. bosun passes no `--auto`, but
+opencode's own permission config applies, and **its default runs shell commands without asking**: a lane or
+coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
+permissions. The model comes only from the tier table (no default tiers); a model not in
+`<provider>/<model>` form fails the open. It has no system prompt flag, so a persona leads the first
+message. Skills reach it through `~/.agents/skills`.
 
 ### Orchestrator capabilities
 
@@ -188,7 +197,7 @@ With no machine file at all, bosun uses `orchestrator = "herdr"` (when `hc` is o
 with a hint), `harness = "claude"` (the built-in default harness), `gates = ["clean-checkout", "lane-cap"]`
 and `hooks = ["ledger"]`. A project's tiers are every tier `none`, then the default harness's
 `default_tiers()`, then the project's own `tiers`; each tier may name a different harness (above, `deep`
-runs on an `opencode` harness, once one is registered).
+runs on the `opencode` harness).
 The CLI builds each port from its registered factory, passing whichever of these keyword arguments the
 factory names: `repo` (the main checkout), `project`, `store` (the `StateStore`), `tiers`, `base` (the
 default branch) and `root` (the worktree root), plus a gate's `[gate.<name>]` options.
