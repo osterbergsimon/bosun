@@ -12,10 +12,13 @@ The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
 - `next_event` -> `hc wait --children any --json`, then a diff of the lane terminals (see the class docstring).
 - `caller_address()` (optional, outside the port) -> `$HC_TERMINAL_ID`, so `bosun lane open` run by a
   coordinator makes it the lane's parent.
-- `install_persona` -> `~/.config/herdr-core/templates/bosun-<role>-<tier>.md`.
+- `install_persona` -> `~/.config/herdr-core/templates/bosun-<role>-<tier>-<hash>.md`, the hash taken over
+  command and persona: lanes that differ never share a file, an identical one is reused. Each install also
+  removes hashed templates that no terminal in `hc ls --all` was started from and that were not installed
+  in the last hour. Other files in the folder are left alone.
 
 hc limits: no env flag (env is applied via `env K=V` on a plain launch; a template launch with env is refused
-with a PortError, since the template is shared by every lane of its role and tier); a plain launch cannot carry
+with a PortError, since a template cannot carry it); a plain launch cannot carry
 a first message, so the task is sent after `hc wait` for readiness, while a template launch passes the task to
 `hc run` and never waits-then-sends. `spec.files` is placed by the pipeline, not the adapter. The template's
 `command` is one string (hc's manual: "`command` (including model)").

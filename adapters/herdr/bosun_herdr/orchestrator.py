@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import time
@@ -19,6 +21,9 @@ from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, REMOTE, UI
 LANE_LABEL = "bosun.lane"
 LABEL_PREFIX = "bosun."
 DEFAULT_TEMPLATES_DIR = Path("~/.config/herdr-core/templates")
+# The templates this adapter writes, and the only files it ever prunes.
+TEMPLATE_FILE = re.compile(r"bosun-.+-[0-9a-f]{10}\.md")
+PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
 
 
 @dataclass(frozen=True)
@@ -94,8 +99,8 @@ class HerdrOrchestrator:
         (TEMPLATE [TASK] | -- ARGV...)`; --keep unless keep=False.
 
         Limits of hc: no env flag (a plain launch gets `env K=V` before argv; a template launch with env
-        is refused, because the template is shared by every lane of that role and tier and so cannot
-        carry per-lane values); a plain launch cannot carry a first message, so the task is sent after
+        is refused: a template is reused by every lane with the same command and persona and cannot
+        carry env); a plain launch cannot carry a first message, so the task is sent after
         `hc wait <t>` for readiness (a send to a booting agent can be dropped). A template launch passes
         the task to `hc run` as the first message and never waits-then-sends. `spec.files` is placed by
         the pipeline before spawn, not here. Once `hc run` has returned an address, spawn returns the
@@ -128,7 +133,7 @@ class HerdrOrchestrator:
             cmd.append("--keep")
         if spec.template:
             if spec.env:
-                raise PortError("herdr: hc cannot set env for a template launch (a template is shared by every lane of its role and tier)")
+                raise PortError("herdr: hc cannot set env for a template launch (hc has no env flag for a template)")
             cmd.append(spec.template)
             if spec.task:
                 cmd.append(spec.task)
@@ -181,21 +186,48 @@ class HerdrOrchestrator:
         return self._queue.popleft() if self._queue else None
 
     def install_persona(self, role: str, tier: str, text: str, argv: Iterable[str]) -> str:
-        """Write <templates_dir>/bosun-<role>-<tier>.md: frontmatter name, description, command (hc's
+        """Write <templates_dir>/bosun-<role>-<tier>-<hash>.md: frontmatter name, description, command (hc's
         manual: a single string including the model, so argv is shell-quoted onto one line). hc reads a
         frontmatter value literally, to the end of the line: never quote it (a JSON-quoted command made the
         shell look for a program named `"claude --model sonnet"`, bosun-hka.13). The body is the persona, which hc combines with
-        the launch task into the first message. The file is shared by every lane of that role and tier,
-        so the argv must not vary per lane."""
-        name = f"bosun-{role}-{tier}"
+        the launch task into the first message. The hash is of command and persona, so lanes that differ in
+        either never share a file and an identical one is reused. Unused ones are pruned (`_prune`)."""
         command = shlex.join(list(argv))
         if "\n" in command or "\r" in command:
             raise PortError("herdr: a template command must fit on one line")
-        front = (f"---\nname: {name}\ndescription: bosun {role} ({tier} tier)\n"
-                 f"command: {command}\n---\n\n")
+        body = text.rstrip("\n") + "\n"
+        digest = hashlib.sha256(f"{command}\n{body}".encode()).hexdigest()[:10]
+        name = f"bosun-{role}-{tier}-{digest}"
+        content = (f"---\nname: {name}\ndescription: bosun {role} ({tier} tier)\n"
+                   f"command: {command}\n---\n\n{body}")
+        path = self._templates / f"{name}.md"
         self._templates.mkdir(parents=True, exist_ok=True)
-        (self._templates / f"{name}.md").write_text(front + text.rstrip("\n") + "\n")
+        if path.is_file() and path.read_text() == content:
+            os.utime(path)  # in use again: restart the prune grace period
+        else:
+            tmp = path.with_name(f".{name}.{os.getpid()}.tmp")
+            tmp.write_text(content)
+            os.replace(tmp, path)  # a concurrent `hc run` never reads half a file
+        self._prune(keep=name)
         return name
+
+    def _prune(self, keep: str) -> None:
+        """Remove templates nothing uses: not installed within PRUNE_AFTER and named by no terminal in
+        `hc ls --all` (`hc get` records the template that started each one). Best effort: if hc cannot
+        answer for every terminal nothing is removed, and a launch never fails over it."""
+        try:
+            cutoff = time.time() - PRUNE_AFTER
+            stale = [p for p in self._templates.iterdir() if TEMPLATE_FILE.fullmatch(p.name)
+                     and p.stem != keep and p.stat().st_mtime < cutoff]
+            if not stale:
+                return
+            used = {self._json(["hc", "get", "--json", t["address"]]).get("template")
+                    for t in self._json(["hc", "ls", "--json", "--all"]).get("terminals", [])}
+            for p in stale:
+                if p.stem not in used and p.stat().st_mtime < cutoff:  # not reinstalled meanwhile
+                    p.unlink(missing_ok=True)
+        except (PortError, OSError, KeyError):
+            pass
 
     def caller_address(self) -> str | None:
         """The address of the terminal this process runs in ($HC_TERMINAL_ID), so the CLI can tell

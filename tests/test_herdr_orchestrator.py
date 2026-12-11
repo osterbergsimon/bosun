@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -177,17 +178,75 @@ class HerdrTest(unittest.TestCase):
 
     def test_install_persona(self):
         with tempfile.TemporaryDirectory() as d:
-            name = HerdrOrchestrator(Fake(), templates_dir=d).install_persona(
-                "builder", "deep", "You build.\n", ["claude", "--model", "opus", "--flag", "a b"])
-            self.assertEqual(name, "bosun-builder-deep")
-            text = (Path(d) / "bosun-builder-deep.md").read_text()
-            self.assertTrue(text.startswith("---\nname: bosun-builder-deep\n"))
+            o = HerdrOrchestrator(Fake(), templates_dir=d)
+            name = o.install_persona("builder", "deep", "You build.\n", ["claude", "--model", "opus", "--flag", "a b"])
+            self.assertRegex(name, r"^bosun-builder-deep-[0-9a-f]{10}$")
+            text = (Path(d) / f"{name}.md").read_text()
+            self.assertTrue(text.startswith(f"---\nname: {name}\n"))
             # hc reads a frontmatter value literally: no quotes around it (bosun-hka.13).
             self.assertIn("\ncommand: claude --model opus --flag 'a b'\n", text)
             self.assertIn("\ndescription: bosun builder (deep tier)\n", text)
             with self.assertRaises(PortError):
-                HerdrOrchestrator(Fake(), templates_dir=d).install_persona("builder", "deep", "x", ["a\nb"])
+                o.install_persona("builder", "deep", "x", ["a\nb"])
             self.assertTrue(text.endswith("---\n\nYou build.\n"))
+
+    def test_different_argv_or_persona_get_their_own_template(self):
+        with tempfile.TemporaryDirectory() as d:
+            o = HerdrOrchestrator(Fake(), templates_dir=d)
+            a = o.install_persona("builder", "deep", "x", ["claude", "--add-dir", "/w/orchard-a"])
+            b = o.install_persona("builder", "deep", "x", ["claude", "--add-dir", "/w/orchard-b"])
+            c = o.install_persona("builder", "deep", "y", ["claude", "--add-dir", "/w/orchard-a"])
+            self.assertEqual(len({a, b, c}), 3)
+            self.assertIn("/w/orchard-a\n", (Path(d) / f"{a}.md").read_text())
+            self.assertIn("/w/orchard-b\n", (Path(d) / f"{b}.md").read_text())
+
+    def test_identical_template_is_reused(self):
+        with tempfile.TemporaryDirectory() as d:
+            o = HerdrOrchestrator(Fake(), templates_dir=d)
+            a = o.install_persona("builder", "deep", "x", ["claude"])
+            path = Path(d) / f"{a}.md"
+            os.utime(path, (0, 0))
+            inode = path.stat().st_ino
+            self.assertEqual(o.install_persona("builder", "deep", "x", ["claude"]), a)
+            self.assertEqual(path.stat().st_ino, inode)  # not rewritten
+            self.assertGreater(path.stat().st_mtime, 0)  # but counts as in use again
+            self.assertEqual([p.name for p in Path(d).iterdir()], [f"{a}.md"])
+
+
+class Prune(unittest.TestCase):
+    STALE = "bosun-builder-deep-0000000000.md"
+    USED = "bosun-reviewer-deep-1111111111.md"
+
+    def run_install(self, files, fake, age=7200):
+        with tempfile.TemporaryDirectory() as d:
+            then = time.time() - age
+            for f in files:
+                (Path(d) / f).write_text("old")
+                os.utime(Path(d) / f, (then, then))
+            name = HerdrOrchestrator(fake, templates_dir=d).install_persona("scout", "cheap", "x", ["claude"])
+            return {p.name for p in Path(d).iterdir()} - {f"{name}.md"}
+
+    def fake(self):
+        # t2 has finished and carries no bosun labels: its template is still kept.
+        return Fake(get={**GET, "t2": {"address": "t2", "state": "finished", "template": self.USED[:-3]}})
+
+    def test_unused_template_is_removed_and_one_a_terminal_names_is_kept(self):
+        f = self.fake()
+        self.assertEqual(self.run_install([self.STALE, self.USED], f), {self.USED})
+        self.assertIn(["hc", "ls", "--json", "--all"], f.calls)
+
+    def test_recent_template_is_kept_for_the_launch_about_to_use_it(self):
+        self.assertEqual(self.run_install([self.STALE], self.fake(), age=60), {self.STALE})
+
+    def test_only_hashed_bosun_templates_are_touched(self):
+        mine = {"reviewer.md", "bosun-builder-deep.md", "bosun-notes.md"}
+        self.assertEqual(self.run_install([*mine, self.STALE], self.fake()), mine)
+
+    def test_nothing_is_removed_when_hc_cannot_say_what_is_in_use(self):
+        def broken(argv, timeout=None):
+            return HcResult(1, "", "no core")
+
+        self.assertEqual(self.run_install([self.STALE], broken), {self.STALE})
 
 
 @unittest.skipUnless(os.environ.get("BOSUN_HERDR_IT") == "1", "set BOSUN_HERDR_IT=1 (needs a running hc core)")
