@@ -200,7 +200,11 @@ function projectRows(t, p, ui) {
   // The chevron, name, badges and count sit on the name row; the word line (kept empty when no cap is hit)
   // hangs below the name, so the header does not jump and nothing floats off the name.
   const onName = (el) => div().flex_none().h(NAME_ROW).flex().items_center().child(el);
-  const header = h_flex().id(`bs-ph-${p.name}`).min_h(30).py(2).mt(4).px(6).gap(6).items_start().rounded(7)
+  // No cap: nothing hangs below the name, so the content is centred in the 30 px minimum (a project with caps
+  // is 39 px: the name row, the 14 px word line and the padding; the word line is reserved only where a cap
+  // is set, so a header does not jump when its cap is reached or freed).
+  const header = h_flex().id(`bs-ph-${p.name}`).min_h(30).py(2).mt(4).px(6).gap(6).rounded(7)
+    .when(Boolean(cb), (el) => el.items_start()).when(!cb, (el) => el.items_center())
     .cursor_pointer().hover((s) => s.bg(t.hover))
     .on_click((_e, cx) => { ui.toggle(key, false); cx.notify(); })
     .when(Boolean(p.repo || cb), (el) => el.tooltip([p.repo, cb?.tip].filter(Boolean).join("\n")))

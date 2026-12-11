@@ -367,7 +367,8 @@ export function ratchetBadge(r) {
 }
 
 // Share of the foreground mixed into the theme's `working` colour for the capacity word; with it the
-// word reads at 4.5:1 on the light sidebar and its hover fill (tree.test.js states the colours).
+// word reads at 4.5:1 on the real themes' sidebar and hover fill (tree.test.js states the colours). A
+// brighter amber than the real ones (e.g. #f0c040) would not hold on a light hover fill at this share.
 export const CAPACITY_SHARE = 0.5;
 
 // The lane capacity. `text` is set only when a cap is reached ("builders full", "reviews full", "both full"):

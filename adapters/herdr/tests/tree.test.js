@@ -277,13 +277,17 @@ test("the mark's text color reads at 4.5:1 on the light sidebar and its hover fi
   assert.equal(markColor("#c93c2c", undefined), "#c93c2c");
 });
 
-test("the capacity word reads at 4.5:1 on the light sidebar and its hover fill, and on a dark theme", () => {
-  // Sample `working` ambers (the real theme's is not in the repo) with the paper foreground, and a dark theme.
-  for (const working of ["#b58900", "#c28a00", "#d19a66", "#e0a030"]) {
-    const word = markColor(working, "#1f1f1f", CAPACITY_SHARE);
-    for (const bg of ["#f1f1ee", "#e6e6e3"]) assert.ok(contrast(word, bg) >= 4.5, `${word} on ${bg}`);
-    const dark = markColor(working, "#d4d4d4", CAPACITY_SHARE);
-    assert.ok(contrast(dark, "#1e1e1e") >= 4.5, `${dark} on #1e1e1e`);
+test("the capacity word reads at 4.5:1 on each real theme's sidebar and hover fill", () => {
+  // `working`, `foreground`, `chrome` (the sidebar) and `hover` (over chrome), read from herdr-app's own
+  // themes() (herdr-app check on a mod that prints them): paper, win98 (light), graphite (dark).
+  const themes = {
+    paper: { working: "#9a6700", foreground: "#1b1b1e", bgs: ["#f1f1ee", "#e5e5e2"] },
+    win98: { working: "#808000", foreground: "#000000", bgs: ["#f1f1ee", "#dfdfdf"] },
+    graphite: { working: "#e5c07b", foreground: "#eeeeef", bgs: ["#101114", "#1c1d21"] },
+  };
+  for (const [name, th] of Object.entries(themes)) {
+    const word = markColor(th.working, th.foreground, CAPACITY_SHARE);
+    for (const bg of th.bgs) assert.ok(contrast(word, bg) >= 4.5, `${name}: ${word} on ${bg}`);
   }
 });
 
