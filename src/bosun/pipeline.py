@@ -87,8 +87,11 @@ def undelivered(orchestrator: object, handle: LaneHandle) -> str | None:
 
 
 def _unclaim(ports: Ports, state: StateStore, project: str, lane_id: str, issue_id: str) -> None:
-    """Give up one lane's claim. The issue is released only when no other open lane of the project holds
-    it; otherwise just this lane's mark goes, if the tracker has the optional `drop_claim`."""
+    """Give up one lane's claim. A closed issue is left alone. Otherwise it is released only when no other
+    open lane of the project holds it; else just this lane's mark goes, if the tracker has the optional
+    `drop_claim`."""
+    if ports.tracker.get(issue_id).status == "closed":
+        return
     held = any(r.request.issue == issue_id and r.request.lane_id != lane_id and r.phase not in ("closed", "failed")
                for r in state.list_lanes(project))
     if not held:
@@ -239,7 +242,7 @@ def open_lane(
 
         step = 8
         ports.tracker.claim(request.issue, request.lane_id)
-        undo.append(("claim", lambda: ports.tracker.release(request.issue)))
+        undo.append(("claim", lambda: _unclaim(ports, state, request.project, request.lane_id, request.issue)))
         now = time.time()
         state.write_lane(LaneRecord(request, ws, handle, "started", {"requested": now, "started": now}))
         problem = undelivered(ports.orchestrator, handle)
@@ -277,8 +280,7 @@ def close_lane(
 ) -> CloseResult:
     """Stop the lane, tear down its wrappers (reverse), remove its workspace (merged or abandoned only;
     never a lane without a worktree, whose workspace is the main checkout),
-    close (merged) or give up the claim (otherwise; the issue is released only when no other open lane
-    holds it), record the phase and emit lane.closed.
+    close (merged) or give up the claim (otherwise; see `_unclaim`), record the phase and emit lane.closed.
     Each step is attempted even if an earlier one failed; failures come back in `errors`.
     Raises FileNotFoundError for an unknown lane."""
     if outcome not in OUTCOMES:

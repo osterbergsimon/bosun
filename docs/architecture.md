@@ -69,7 +69,7 @@ main checkout in every mode.
 
 A failure at step N unwinds steps N-1 to 4 in reverse: `Wrapper.teardown`, then `Workspace.remove` (only
 for a workspace this run created and only when it has no commits). The tracker is never claimed for a lane
-that did not start.
+that did not start: a failure after the claim gives it up the way a non-merged close does (below).
 
 Once a terminal exists, nothing may lose it. An orchestrator whose spawn sends the first message as a
 separate step returns the handle even when that send fails, and reports the failure through its optional
@@ -80,8 +80,8 @@ Closing a lane runs the reverse: `Orchestrator.stop` → `Wrapper.teardown` (rev
 `Workspace.remove` (only when merged or abandoned, never for mode `none`) → `Tracker.close` or `Tracker.release` →
 `Hooks.on_event(lane.closed)`.
 
-A merged close closes the issue. Any other close releases it only when no other open lane of the project
-holds it, so closing a reviewer leaves its builder's claim. While another lane holds the issue, the core
+A merged close closes the issue. Any other close leaves an already closed issue alone, and releases an
+open one only when no other open lane of the project holds it, so closing a reviewer leaves its builder's claim. While another lane holds the issue, the core
 calls the tracker's optional `drop_claim(id, lane)`, which removes only the closing lane's mark; a tracker
 without it keeps the claim unchanged.
 
@@ -304,7 +304,12 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   as that relative path, which the agent reads from its working directory.
 - **Wait:** scans every open lane's `report.md`; one newer than the last seen sets the phase to `reported`
   and gives `lane.reported` with the parsed `## Result` lines in `data.result`. Between scans it takes
-  `Orchestrator.next_event` for this project's lanes. Each event it returns is appended to `events.jsonl`.
+  `Orchestrator.next_event` for this project's open lanes; events of a coordinator are dropped. A
+  `lane.reported` from the orchestrator (a turn ended) is dropped when the lane's report is current
+  (newer than the last `lane send`) and already taken, so one report wakes `wait` once. A turn that ends
+  with no current report still gives it, without `report` or `result`. A report counts as taken only
+  after it was read; one that cannot be read is announced with an empty result. Each event it returns is
+  appended to `events.jsonl`.
 - **Status:** PRs come from `gh pr list --head <branch> --state all`, at most ~8 s per run, cached 60 s;
   a `gh` failure gives the cached value or null, never an error. `lane send` records its time in the lane
   record (`times.sent`); status reads each open lane's `report.md` and drops one that is not newer than it. A broken tracker gives `ready_count` 0 and an empty `ready`
