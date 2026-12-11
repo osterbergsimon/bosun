@@ -86,6 +86,19 @@ def undelivered(orchestrator: object, handle: LaneHandle) -> str | None:
         return None
 
 
+def _unclaim(ports: Ports, state: StateStore, project: str, lane_id: str, issue_id: str) -> None:
+    """Give up one lane's claim. The issue is released only when no other open lane of the project holds
+    it; otherwise just this lane's mark goes, if the tracker has the optional `drop_claim`."""
+    held = any(r.request.issue == issue_id and r.request.lane_id != lane_id and r.phase not in ("closed", "failed")
+               for r in state.list_lanes(project))
+    if not held:
+        ports.tracker.release(issue_id)
+        return
+    drop = getattr(ports.tracker, "drop_claim", None)
+    if callable(drop):
+        drop(issue_id, lane_id)
+
+
 def lane_labels(request: LaneRequest) -> dict[str, str]:
     labels = {
         "bosun.project": request.project, "bosun.role": request.role, "bosun.lane": request.lane_id,
@@ -262,7 +275,8 @@ def close_lane(
 ) -> CloseResult:
     """Stop the lane, tear down its wrappers (reverse), remove its workspace (merged or abandoned only;
     never a lane without a worktree, whose workspace is the main checkout),
-    close (merged) or release (otherwise) the issue, record the phase and emit lane.closed.
+    close (merged) or give up the claim (otherwise; the issue is released only when no other open lane
+    holds it), record the phase and emit lane.closed.
     Each step is attempted even if an earlier one failed; failures come back in `errors`.
     Raises FileNotFoundError for an unknown lane."""
     if outcome not in OUTCOMES:
@@ -293,7 +307,7 @@ def close_lane(
     if outcome == "merged":
         attempt("tracker close", lambda: ports.tracker.close(request.issue, reason or "merged"))
     else:
-        attempt("tracker release", lambda: ports.tracker.release(request.issue))
+        attempt("tracker release", lambda: _unclaim(ports, state, project, lane_id, request.issue))
     attempt("state", lambda: state.update_phase(project, lane_id, "closed"))
     run.emit("lane.closed", lane_id, issue=request.issue, outcome=outcome, workspace_removed=removed)
     return CloseResult(lane_id, outcome, removed, tuple(run.errors))
