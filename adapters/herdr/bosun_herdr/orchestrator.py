@@ -31,6 +31,7 @@ DESCRIPTION = re.compile(r'^description: "?bosun ', re.MULTILINE)
 LOCK_FILE = ".bosun.lock"  # held across install and prune
 PRUNE_TIMEOUT = 5.0  # seconds per hc call: the cleanup must not hang a lane open
 PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
+STOP_TIMEOUT = 10.0  # seconds stop waits for a killed terminal to finish before it can be removed
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,7 @@ class HerdrOrchestrator:
             # consume each other's events from a shared file, so such a caller keeps memory only.
             self._seen_path = None
         self._seen: dict[str, _Seen] = {}
+        self._others: set[str] = set()  # live terminals already read that carry no bosun.* label
         self._undelivered: dict[str, str] = {}  # address -> why spawn's first message did not arrive
         self._queue: deque[Event] = deque()
 
@@ -196,15 +198,51 @@ class HerdrOrchestrator:
         self._call(["hc", "send", handle.address, text])
 
     def stop(self, handle: LaneHandle) -> None:
-        self._call(["hc", "kill", handle.address])
+        """`hc kill` (unless it already finished), then `hc rm` so finished lanes do not pile up in
+        `hc ls --all`. Removed only when the terminal is this handle's bosun lane (its bosun.lane label
+        is handle.lane_id), not a coordinator and not the caller's own terminal; any other is only
+        killed, as before. A terminal hc no longer knows is already gone. The caller's seen file then
+        records it as exited, so its disappearance is not reported as a lane.exited."""
+        address = handle.address
+        res = self._run(["hc", "get", "--json", address], None)
+        if res.returncode != 0:
+            if _error_kind(res.stderr) == "not_found":
+                self._forget(address)
+                return
+            self._run_checked(["hc", "get", "--json", address])  # raises with hc's message
+        got = _loads(res.stdout)
+        labels = {str(k): str(v) for k, v in (got.get("labels") or {}).items()}
+        if got.get("state") != "finished":
+            self._call(["hc", "kill", address])
+        self._forget(address)
+        removable = (labels.get(LANE_LABEL) == handle.lane_id and labels.get("bosun.role") != "coordinator"
+                     and address != self.caller_address())
+        if not removable:
+            return
+        deadline = time.monotonic() + STOP_TIMEOUT
+        while got.get("state") != "finished":
+            if time.monotonic() >= deadline:
+                raise PortError(f"herdr: {address} was killed but has not finished; not removed")
+            time.sleep(0.2)
+            got = self._json(["hc", "get", "--json", address])
+        self._call(["hc", "rm", address])
+
+    def _forget(self, address: str) -> None:
+        """Record a terminal bosun is stopping as exited, so neither its end nor its removal is news."""
+        with self._persisted():
+            old = self._seen.get(address)
+            if old is not None:
+                self._seen[address] = _Seen(AgentStatus.EXITED, old.raw, old.turn, old.lane_id)
 
     def list(self) -> list[LaneStatus]:
+        if self._seen_path is not None:
+            self._load(self._seen_path)  # read only: the terminals already known not to be lanes
         return [s for s, _ in self._snapshot(all_=False).values()]
 
     def next_event(self, timeout: float | None = None) -> Event | None:
         with self._persisted():  # what changed since the last call, in this process or an earlier one
             if not self._queue:
-                self._diff(self._snapshot(all_=True))
+                self._diff(self._snapshot(all_=True, labels=False))
             if self._queue:
                 return self._queue.popleft()
         cmd = ["hc", "wait", "--children", "any", "--json"]
@@ -216,7 +254,7 @@ class HerdrOrchestrator:
             return None
         with self._persisted():
             if not self._queue:
-                self._diff(self._snapshot(all_=True))
+                self._diff(self._snapshot(all_=True, labels=False))
             return self._queue.popleft() if self._queue else None
 
     def install_persona(self, role: str, tier: str, text: str, argv: Iterable[str]) -> str:
@@ -317,40 +355,59 @@ class HerdrOrchestrator:
                     for a, v in d.get("seen", {}).items()}
             queue = deque(Event(str(e["kind"]), e.get("lane_id"), float(e["at"]), dict(e.get("data") or {}))
                           for e in d.get("queue", []))
+            others = {str(a) for a in d.get("others", [])}
         except FileNotFoundError:
             return  # nothing persisted yet: keep what this process knows
         except (ValueError, KeyError, TypeError, AttributeError, OSError):
             return  # unreadable: start from what this process knows; the next write replaces it
-        self._seen, self._queue = seen, queue
+        self._seen, self._queue, self._others = seen, queue, others
 
     def _dump(self) -> dict:
         return {
             "seen": {a: {"status": s.status.value, "raw": s.raw, "turn": s.turn, "lane_id": s.lane_id}
                      for a, s in self._seen.items()},
             "queue": [{"kind": e.kind, "lane_id": e.lane_id, "at": e.at, "data": dict(e.data)} for e in self._queue],
+            "others": sorted(self._others),
         }
 
-    def _snapshot(self, all_: bool) -> dict[str, tuple[LaneStatus, _Seen]]:
+    def _snapshot(self, all_: bool, labels: bool = True) -> dict[str, tuple[LaneStatus, _Seen]]:
+        """The bosun terminals in `hc ls`. `hc ls` carries no labels and `hc get` does, so `hc get` runs
+        only for a terminal whose labels are needed: not one already known to carry no bosun.* label,
+        not a finished one the seen state does not know or already has as exited (its end is no news,
+        see _diff), and, with labels=False, not a lane already known (its lane id is in the seen state;
+        the LaneStatus then has no labels). So `hc ls --all` growing with unrelated or finished
+        terminals adds no `hc get` per call."""
         cmd = ["hc", "ls", "--json"] + (["--all"] if all_ else [])
         listing = self._json(cmd)
+        terminals = [t for t in listing.get("terminals", []) if t.get("address")]
+        if all_:  # a terminal gone from `hc ls --all` is gone for good; forget it
+            self._others &= {str(t["address"]) for t in terminals}
         out: dict[str, tuple[LaneStatus, _Seen]] = {}
-        for t in listing.get("terminals", []):
-            address = t.get("address")
-            if not address:
+        for t in terminals:
+            address = str(t["address"])
+            known = self._seen.get(address)
+            if address in self._others:
                 continue
-            # `hc ls` carries no labels; `hc get` does. Only terminals with bosun.* labels are lanes.
-            got = self._json(["hc", "get", "--json", address])
-            labels = {str(k): str(v) for k, v in (got.get("labels") or {}).items()}
-            if not any(k.startswith(LABEL_PREFIX) for k in labels):
+            if t.get("state") == "finished" and (known is None or known.status == AgentStatus.EXITED):
                 continue
+            if known is not None and not labels:
+                got: dict = {}
+                lane_labels: dict[str, str] = {}
+                lane_id = known.lane_id
+            else:
+                got = self._json(["hc", "get", "--json", address])
+                lane_labels = {str(k): str(v) for k, v in (got.get("labels") or {}).items()}
+                if not any(k.startswith(LABEL_PREFIX) for k in lane_labels):
+                    self._others.add(address)  # labels are set at `hc run`: it never becomes a lane
+                    continue
+                lane_id = lane_labels.get(LANE_LABEL) or str(got.get("name") or address)
             status = _status(t.get("status", got.get("status")), t.get("state", got.get("state")))
-            lane_id = labels.get(LANE_LABEL) or str(got.get("name") or address)
             handle = LaneHandle(lane_id, str(address), machine=str(address).split("/")[0] if "/" in str(address) else None)
             raw = t.get("status", got.get("status"))
             raw = raw.get("state") if isinstance(raw, dict) else raw
             parent = t.get("parent", got.get("parent"))
             out[str(address)] = (
-                LaneStatus(handle, status, labels, str(parent) if parent else None),
+                LaneStatus(handle, status, lane_labels, str(parent) if parent else None),
                 _Seen(status, raw, int(t.get("turn", got.get("turn", 0)) or 0), lane_id),
             )
         return out
@@ -398,6 +455,14 @@ class HerdrOrchestrator:
 
     def _json(self, cmd: list[str], timeout: float | None = None) -> dict:
         return _loads(self._run_checked(cmd, timeout).stdout)
+
+
+def _error_kind(stderr: str) -> str | None:
+    """hc's error kind ("not_found", ...) from its JSON error output, or None."""
+    try:
+        return str(json.loads(stderr)["error"]["kind"])
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def _loads(text: str) -> dict:
