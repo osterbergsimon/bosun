@@ -1,7 +1,7 @@
 // Drawing the tree. Everything here is a function of (theme, tree, ui): no host data reads, so the
 // same code renders the live sidebar and the fixture.
 //   ui: { narrow, focusedAddr, hint, isFolded(key, dflt), toggle(key), focus(addr), peek(addr),
-//         openIssue(project, issue) }
+//         openIssue(project, issue), openLane(project, lane) }
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -59,6 +59,15 @@ function coordinatorRow(t, p, ui, depth) {
     .when(Boolean(c.tier), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(c.tier)));
 }
 
+// The lane's detail action, on the PR badge (and on the report mark of a lane with no PR). It sits inside
+// a row that focuses on click and peeks on right click, so it stops both. No padding: the badge keeps its x.
+function detailLink(t, id, p, l, ui, tip, color) {
+  return h_flex().id(id).flex_none().gap(3).h(18).items_center().rounded(4).text_color(color).tooltip(tip)
+    .cursor_pointer().hover((s) => s.bg(t.hover))
+    .on_click((_e, cx) => { cx.stop_propagation(); ui.openLane(p, l); })
+    .on_mouse_down("right", (_e, cx) => cx.stop_propagation());
+}
+
 function laneRows(t, p, l, ui, depth, parent = null) {
   const key = `bs-l-${p.name}/${l.lane_id}`;
   const kids = l.children ?? [];
@@ -78,10 +87,11 @@ function laneRows(t, p, l, ui, depth, parent = null) {
     // Line 2: meta on the left (truncates), the PR on the right (never cut).
     .when(Boolean(meta) || Boolean(pr) || Boolean(l.mark), (el) => el.child(h_flex().w_full().min_w(0).gap(6).items_center()
       .pl(16 + 14 + 12).text_size(11).text_color(t.dim)
-      .when(Boolean(l.mark), (e) => e.child(div().flex_none().text_color(markColor(t.blocked, t.foreground)).child(l.mark)))
+      .when(Boolean(l.mark), (e) => e.child(l.doc && !pr
+        ? detailLink(t, `bs-rep-${p.name}/${l.lane_id}`, p, l, ui, `${l.mark} · click for details`, markColor(t.blocked, t.foreground)).child(l.mark)
+        : div().flex_none().text_color(markColor(t.blocked, t.foreground)).child(l.mark)))
       .child(div().flex_1().min_w(0).truncate().child(meta))
-      .when(Boolean(pr), (e) => e.child(h_flex().flex_none().gap(3).items_center()
-        .text_color(t[pr.tone] ?? t.muted).tooltip(pr.tip)
+      .when(Boolean(pr), (e) => e.child(detailLink(t, `bs-pr-${p.name}/${l.lane_id}`, p, l, ui, pr.tip, t[pr.tone] ?? t.muted)
         .child(svg(ICON("pr")).size(11)).child(div().flex_none().child(pr.text))))));
   return [row, ...(open ? kids.flatMap((k) => laneRows(t, p, k, ui, depth + 1, l)) : [])];
 }

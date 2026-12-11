@@ -10,7 +10,8 @@
 import { View, div } from "gpui-kit";
 import { agents, checking, closeOverlay, exec, focused, hc, home, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, terminals, theme, watchFolder, window } from "herdr";
 import { buildTree, parseStatus, treeOrder } from "./tree.js";
-import { renderIssue } from "./issue.js";
+import { renderIssue, renderLane } from "./issue.js";
+import { loadLaneDoc, safeUrl } from "./lane.js";
 import { openTerminal } from "./open.js";
 import { renderSidebar } from "./view.js";
 
@@ -35,6 +36,15 @@ export default class BosunSidebar extends View {
     if (typeof p.issue === "string" && p.issue) {
       this.issue = { id: p.issue, title: typeof p.title === "string" ? p.title : "", text: null, error: null };
       cx.spawn(async (cx) => { await this.loadIssue(p.repo); cx.notify(); });
+      return;
+    }
+    if (typeof p.lane === "string" && p.lane) {
+      this.laneDoc = { id: p.lane, role: typeof p.role === "string" ? p.role : "", title: typeof p.title === "string" ? p.title : "", name: null, text: null, loaded: false, url: safeUrl(p.url) };
+      cx.spawn(async (cx) => {
+        const doc = await loadLaneDoc(p.doc, (path) => readTextFile(path));
+        Object.assign(this.laneDoc, doc, { loaded: true });
+        cx.notify();
+      });
       return;
     }
     this.fixture = typeof p.fixture === "string" && p.fixture ? expand(p.fixture) : null;
@@ -145,6 +155,13 @@ export default class BosunSidebar extends View {
 
   render() {
     const t = theme();
+    if (this.laneDoc) {
+      return renderLane(t, this.laneDoc, {
+        close: () => closeOverlay(props().overlay),
+        // Only on the owner's click, only https, and as an argument (no shell): never a flag.
+        openUrl: (url) => { if (safeUrl(url)) exec("xdg-open", [url], { timeout: 10000 }).catch(() => {}); },
+      });
+    }
     if (this.issue) return renderIssue(t, this.issue, { close: () => closeOverlay(props().overlay) });
     let tree;
     try {
@@ -165,6 +182,10 @@ export default class BosunSidebar extends View {
       toggle: (k, d) => this.toggle(k, d),
       focus: (terminal) => this.open(terminal),
       peek: (terminal) => run("terminal.peek", { terminal }),
+      openLane: (project, l) => openOverlay({
+        mod: "bosun-sidebar", kind: "dialog", width: 720, height: 520,
+        props: { lane: l.lane_id, role: l.role, title: l.issue_title ?? l.issue ?? "", doc: l.doc, url: l.pr?.url ?? null },
+      }),
       openIssue: (project, r) => openOverlay({
         mod: "bosun-sidebar", kind: "dialog", width: 720, height: 520,
         props: { issue: r.id, title: r.title, repo: project.repo },
