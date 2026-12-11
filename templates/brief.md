@@ -1,0 +1,73 @@
+# Brief template
+
+The coordinator fills this in for every lane, saves it outside the repo and opens the lane with
+`bosun lane open <issue> --role <role> --tier <tier> --brief <file>`. The lane reads it first. It is
+also the contract the coordinator checks the lane's work against.
+
+- Fill every `<...>`. Delete a line that does not apply; never leave a heading empty.
+- Quote the owner wherever they decided something, with the date, so the lane neither asks again nor
+  widens it.
+- The brief narrows the lane's persona; it never widens it. No brief lets a lane merge, close an issue
+  or cross a stop point the persona keeps.
+
+```markdown
+# Brief: <issue> <task in a few words>
+
+Lane <lane> · role <role> · tier <tier> · issue <issue> · branch <branch> from <base>
+Report to: <report path>
+
+You own <what>, in this lane's worktree only. Your persona says how your role works; this brief says
+what this lane is for.
+
+## Read first
+
+- AGENTS.md, all of it, and `bd show <issue>`.
+- <files, docs, specs or decision records, by path>
+- Lessons for this area: <short notes that apply, or none>
+
+## Goal
+
+<What done looks like, observable, in one or two sentences.>
+
+## Decided
+
+- <A decision for this task.> The owner, <date>: "<their words>".
+- <A choice the coordinator made, and why.>
+- <An assumption made because asking would not change this brief.>
+
+## Boundary
+
+Change only <files, modules or areas>. Write only inside this worktree. <Shared files you may touch,
+and how.> Anything else is a question for the coordinator, not a change. What you notice outside it goes
+under Findings in your report.
+
+## Stop points
+
+Push to <branch> once these pass: <each check, by command>. <When some checks run only in CI: the
+local checks that run before the push, and that the lane is done only when CI passes.>
+
+Stop and report before any of these: a force-push, a merge, a version bump or release, a message to a
+person, a change to CI or infrastructure, a new dependency, deleting data. Also stop after two failed
+attempts at the same check, and when the work needs a higher tier than <tier>.
+<Task-specific stop points, including a choice the owner still has to make.>
+
+## For a review lane
+
+<Delete this section for any other role.>
+- Review commit <full sha> on <branch> against <base>. You are not given the lane's report, on purpose.
+- <A later round: the commit reviewed last, <sha>, and its findings, quoted whole. Check each is fixed,
+  then review only what changed since and what it touches.>
+
+## Report
+
+When you stop, for any reason, write your report to <report path> in the shape of the report template
+(`templates/report.md`): the headings `## Result`, `## Verification`, `## Findings`,
+`## Questions for the owner`, `## Issues filed` and `## Notes`, every one present. Then end your turn.
+
+- Before you report, stop every process you started, unless the coordinator needs it running; list any
+  you leave under Notes as `outside:`.
+- A question is a report with `status: blocked` and the question under `## Questions for the owner`. The
+  answer comes back to you as a message; then carry on and report again.
+- Waiting on CI is not a question: keep watching it.
+- Send no progress messages.
+```

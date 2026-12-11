@@ -1,0 +1,125 @@
+"""Doctrine checks: personas have valid frontmatter, no doctrine names an orchestrator, and the report
+template defines every heading the CLI parses."""
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from bosun.model import ROLES, TIERS  # noqa: E402
+
+PERSONAS = ROOT / "personas"
+TEMPLATES = ROOT / "templates"
+
+REQUIRED_KEYS = ("role", "default_tier", "readonly", "reviews")
+
+# The one rule (docs/architecture.md): doctrine never names an orchestrator, a wrapper or harness flags.
+FORBIDDEN = re.compile(
+    r"\b(herdr|orca|orca-ide|hc|tmux|sandbox\w*)\b"
+    r"|--(dangerously-skip-permissions|permission-mode|model|effort|allowedtools)\b",
+    re.IGNORECASE,
+)
+
+REPORT_HEADINGS = (
+    "## Result",
+    "## Verification",
+    "## Findings",
+    "## Questions for the owner",
+    "## Issues filed",
+    "## Notes",
+)
+
+MAX_LINES = {"coordinator": 160}
+MAX_LINES_DEFAULT = 75
+
+
+def frontmatter(text: str) -> dict[str, str]:
+    lines = text.splitlines()
+    if not lines or lines[0] != "---":
+        raise ValueError("no frontmatter: the file must start with '---'")
+    try:
+        end = lines.index("---", 1)
+    except ValueError:
+        raise ValueError("frontmatter is not closed with '---'") from None
+    data = {}
+    for line in lines[1:end]:
+        key, sep, value = line.partition(":")
+        if not sep or not key.strip():
+            raise ValueError(f"bad frontmatter line: {line!r}")
+        data[key.strip()] = value.strip()
+    return data
+
+
+def doctrine_files():
+    return sorted(PERSONAS.glob("*.md")) + sorted(TEMPLATES.glob("*.md"))
+
+
+class PersonaTest(unittest.TestCase):
+    def test_one_persona_per_role(self):
+        self.assertEqual(sorted(p.stem for p in PERSONAS.glob("*.md")), sorted(ROLES))
+
+    def test_frontmatter(self):
+        for path in sorted(PERSONAS.glob("*.md")):
+            with self.subTest(persona=path.name):
+                data = frontmatter(path.read_text())
+                for key in REQUIRED_KEYS:
+                    self.assertIn(key, data)
+                    self.assertTrue(data[key], f"{key} is empty")
+                self.assertEqual(data["role"], path.stem)
+                self.assertIn(data["role"], ROLES)
+                self.assertIn(data["default_tier"], TIERS)
+                self.assertIn(data["readonly"], ("true", "false"))
+
+    def test_personas_stay_short(self):
+        for path in sorted(PERSONAS.glob("*.md")):
+            with self.subTest(persona=path.name):
+                limit = MAX_LINES.get(path.stem, MAX_LINES_DEFAULT)
+                self.assertLessEqual(len(path.read_text().splitlines()), limit)
+
+
+class OneRuleTest(unittest.TestCase):
+    def test_no_doctrine_names_an_orchestrator(self):
+        files = doctrine_files()
+        self.assertTrue(files)
+        for path in files:
+            for n, line in enumerate(path.read_text().splitlines(), 1):
+                match = FORBIDDEN.search(line)
+                self.assertIsNone(match, f"{path.relative_to(ROOT)}:{n} names {match and match.group(0)!r}")
+
+    def test_pattern_catches_the_forbidden_words(self):
+        for text in ("Herdr", "an ORCA worker", "orca-ide send", "run hc", "tmux", "sandboxed lane",
+                     "claude --dangerously-skip-permissions", "--model opus"):
+            self.assertIsNotNone(FORBIDDEN.search(text), text)
+        for text in ("orchestrate", "orchestrator", "chunk", "bosun lane open"):
+            self.assertIsNone(FORBIDDEN.search(text), text)
+
+
+class TemplateTest(unittest.TestCase):
+    def test_report_defines_every_heading(self):
+        text = (TEMPLATES / "report.md").read_text()
+        for heading in REPORT_HEADINGS:
+            self.assertIn(heading, text)
+
+    def test_report_fill_in_lists_headings_in_order(self):
+        text = (TEMPLATES / "report.md").read_text()
+        fill_in = text[text.index("## Fill-in"):]
+        found = [line for line in fill_in.splitlines() if line.startswith("## ") and line != "## Fill-in"]
+        self.assertEqual(tuple(found), REPORT_HEADINGS)
+
+    def test_brief_has_its_sections_and_points_at_the_report(self):
+        text = (TEMPLATES / "brief.md").read_text()
+        for heading in ("## Goal", "## Decided", "## Boundary", "## Stop points", "## Report"):
+            self.assertIn(heading, text)
+        for heading in REPORT_HEADINGS:
+            self.assertIn(heading, text)
+
+    def test_review_levels_are_defined(self):
+        text = (TEMPLATES / "report.md").read_text()
+        self.assertIn("[blocker|major|minor|nit]", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -173,12 +173,19 @@ took a little longer.
   roles are `coordinator`, `builder`, `reviewer`, `design-reviewer`, `debugger` and `scout`.
   `Orchestrator.install_persona` turns each (role, tier) into whatever the orchestrator uses. On Herdr that
   is `~/.config/herdr-core/templates/bosun-<role>-<tier>.md`, with `command` set from the tier table.
+  The keys: `default_tier` is the tier used when `--tier` is not given; `readonly: true` means the role
+  never changes the project's tracked files (it still runs checks, and the coordinator still merges
+  through `bosun lane merge`); `reviews` names what the role reviews, or `none`.
 - `skills/`: agent skills, installed by `bosun install` into `~/.claude/skills` and `~/.agents/skills`.
   - User-invocable: `/coordinator <project>` (start or resume the project's coordinator), `/lanes`
     (status), `/ratchet on|off|status` (confirms the caps, then calls `bosun ratchet`).
   - Agent-facing: `bosun-lanes` (how a coordinator runs lanes) and `bosun-ratchet` (one ratchet cycle).
 - `templates/brief.md` and `templates/report.md`: the brief has Goal, Decided (the owner's words, quoted),
-  Boundary, Stop points and Report. The report has fixed headings, so the CLI can parse it.
+  Boundary, Stop points and Report. The report has fixed headings, so the CLI can parse it: `## Result`
+  (`key: value` lines, `status` first among them), `## Verification`, `## Findings` (reviewers'
+  `### <ID> [blocker|major|minor|nit]` blocks), `## Questions for the owner`, `## Issues filed` and
+  `## Notes`. A lane writes it to the path its brief names and ends its turn; a question is a report
+  with `status: blocked`. `tests/test_doctrine.py` holds the heading list and the one rule's word check.
 
 ## State
 
