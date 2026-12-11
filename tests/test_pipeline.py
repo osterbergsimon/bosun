@@ -10,7 +10,7 @@ from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Verdict, Workspace  # noqa: E402
 from bosun.ports import CAPABILITIES, PERSONA_TEMPLATES  # noqa: E402
-from bosun.pipeline import Ports, close_lane, file_persona_loader, open_lane  # noqa: E402
+from bosun.pipeline import Ports, close_lane, file_persona_loader, open_lane, record_merged  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -469,6 +469,63 @@ class PipelineTest(unittest.TestCase):
         tracker.drop_claim = boom
         res = close_lane("demo", "DEMO-1-r", "abandoned", p, self.state)
         self.assertEqual(res.errors, ("tracker unclaim: bd down",))
+
+    def test_a_reviewer_close_during_a_merge_does_not_release_the_merged_issue(self):
+        tracker = ClaimTracker(self.log)
+        p = self.builder_and_reviewer(tracker)
+        record_merged("demo", "DEMO-1-b", p, self.state)
+        close = tracker.close
+
+        def reviewer_closes_first(issue_id, reason):
+            tracker.close = close
+            self.close(p, "DEMO-1-r")
+            close(issue_id, reason)
+
+        tracker.close = reviewer_closes_first
+        self.close(p, "DEMO-1-b", "merged")
+        self.assertTrue(tracker.closed)
+        self.assertNotIn("tracker.release", self.log)
+
+    def test_a_close_interrupted_before_the_unclaim_leaves_the_lane_open(self):
+        tracker = ClaimTracker(self.log)
+        p = self.builder_and_reviewer(tracker)
+
+        def interrupted(issue_id, lane_id): raise KeyboardInterrupt
+
+        tracker.drop_claim = interrupted
+        with self.assertRaises(KeyboardInterrupt):
+            close_lane("demo", "DEMO-1-r", "abandoned", p, self.state)
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-r").phase, "started")
+        del tracker.drop_claim
+        self.close(p, "DEMO-1-r")
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-r").phase, "closed")
+
+    def test_a_close_between_another_lanes_claim_and_its_open_keeps_that_claim(self):
+        tracker = ClaimTracker(self.log)
+        p = self.ports(tracker=tracker)
+        self.assertTrue(open_lane(self.request(), p, self.state, self.persona).ok)
+        claim = tracker.claim
+
+        def builder_closes_meanwhile(issue_id, lane_id):
+            claim(issue_id, lane_id)
+            tracker.claim = claim
+            self.close(p, "DEMO-1-b")
+
+        tracker.claim = builder_closes_meanwhile
+        review = replace(self.request(), role="reviewer", lane_id="DEMO-1-r", workspace="commit", commit="abc123")
+        self.assertTrue(open_lane(review, p, self.state, self.persona).ok)
+        self.assertTrue(tracker.claimed)
+        self.assertEqual(tracker.lanes, {"DEMO-1-r"})
+
+    def test_a_failed_claim_marks_the_lane_record_failed(self):
+        tracker = ClaimTracker(self.log)
+
+        def refuse(issue_id, lane_id): raise OSError("bd down")
+
+        tracker.claim = refuse
+        with self.assertRaises(OSError):
+            open_lane(self.request(), self.ports(tracker=tracker), self.state, self.persona)
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").phase, "failed")
 
     def test_a_tracker_without_drop_claim_still_keeps_the_claim(self):
         p = self.builder_and_reviewer(Tracker(self.log))
