@@ -12,8 +12,10 @@ export async function openTerminal(address, host) {
   const term = host.terminals().find((t) => t.address === address);
   const project = term?.labels?.["bosun.project"];
   const live = term && (term.state == null || term.state === "live");
+  // Nothing to focus: a sample-data row, or a lane whose terminal is gone. Herdr would only say "agent.focus failed".
+  if (!term || !live) return void host.notify({ title: "Nothing to open", body: address ? `${address} is not a live terminal${term ? ` (${term.state})` : ""}` : "this row has no terminal", level: "error" });
   // No await on this path: a terminal with a pane is focused within the click.
-  if (!project || !live || hasPane()) return void host.run("agent.focus", { terminal: address });
+  if (!project || hasPane()) return void host.run("agent.focus", { terminal: address });
 
   const tab = term.labels["bosun.lane"] || address;
   const r = await host.hc(["label", address, `herdr.space=bosun-${project}`, `herdr.tab=${project}.${tab}`]); // tab ids are global
