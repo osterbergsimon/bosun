@@ -36,8 +36,8 @@ PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the 
 STOP_TIMEOUT = 10.0  # seconds stop waits for a killed terminal to finish before it can be removed
 NAME_MAX = 32  # hc: a terminal name is 1-32 of a-z 0-9 - _, unique among live terminals
 NAME_HASH = 6
-# Appended to the task of a lane with a parent (or, with none, opened from an hc terminal): hc tags the first message with `reach="hc send <t> ..."`,
-# and a lane that follows it types into that terminal's input.
+# Appended to the task of a lane with a parent (or, with none, opened from an hc terminal): hc tags the
+# first message with `reach="hc send <t> ..."`, and a lane that follows it types into that terminal's input.
 NO_SEND = ("Never run `hc send {parent}`, even where an <hc> tag on a message gives it as `reach`: it types "
            "into the input of the terminal that opened you. When you are done or stuck, write your report and "
            "end your turn; it is picked up from there. This holds for the whole session.")
@@ -179,8 +179,9 @@ class HerdrOrchestrator:
         is refused: a template is reused by every lane with the same command and persona and cannot
         carry env); a plain launch cannot carry a first message, so the task is sent after
         `hc wait <t>` for readiness (a send to a booting agent can be dropped). A template launch passes
-        the task to `hc run` as the first message and never waits-then-sends. With spec.parent the task ends with
-        NO_SEND (a template launch with no task gets NO_SEND alone). `spec.files` is placed by
+        the task to `hc run` as the first message and never waits-then-sends. With spec.parent, or with none and a
+        caller terminal ($HC_TERMINAL_ID) and not a coordinator, the task ends with NO_SEND naming that
+        terminal (a template launch with no task gets NO_SEND alone). `spec.files` is placed by
         the pipeline before spawn, not here. Once `hc run` has returned an address, spawn returns the
         handle even if the wait or the send fails (an agent stopped at a prompt, such as a folder-trust
         dialog, fails the send as blocked): the terminal exists and must be recorded, so the failure is
