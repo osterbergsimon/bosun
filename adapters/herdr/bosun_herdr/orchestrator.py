@@ -33,6 +33,8 @@ DESCRIPTION = re.compile(r'^description: "?bosun ', re.MULTILINE)
 LOCK_FILE = ".bosun.lock"  # held across install and prune
 PRUNE_TIMEOUT = 5.0  # seconds per hc call: the cleanup must not hang a lane open
 PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
+LOCK_TIMEOUT = 35.0  # seconds per hc call made under the seen-file lock: above the 30 s a lost remote takes to answer
+REAP_BUDGET = 35.0  # seconds _reap works in all per call; the entries left over wait for the next one
 STOP_TIMEOUT = 10.0  # seconds stop waits for a killed terminal to finish before it can be removed
 NAME_MAX = 32  # hc: a terminal name is 1-32 of a-z 0-9 - _, unique among live terminals
 NAME_HASH = 6
@@ -330,8 +332,10 @@ class HerdrOrchestrator:
             if time.monotonic() >= deadline:
                 with self._persisted():
                     self._unremoved.add(address)
+                later = ("a later `bosun lane wait` from this terminal removes it once it has; or "
+                         if self._seen_path is not None else "")
                 raise PortError(f"herdr: {address} was killed but has not finished; not removed yet "
-                                f"(a later `bosun lane wait` removes it once it has; or `hc rm {address}`)")
+                                f"({later}`hc rm {address}`)")
             time.sleep(0.2)
             res = self._run(["hc", "get", "--json", address], None)
             if res.returncode != 0:
@@ -344,17 +348,26 @@ class HerdrOrchestrator:
             self._run_checked(["hc", "rm", address])  # raises with hc's message
 
     def _reap(self) -> None:
-        """`hc rm` the terminals a slow kill left behind, once finished; drop those hc no longer knows."""
+        """`hc rm` the terminals a slow kill left behind, once finished; drop those hc no longer knows.
+        Runs under the seen-file lock, so each hc call has a timeout and the whole pass a budget; an entry
+        whose call times out, or that the budget did not reach, is kept and tried again by the next call.
+        An entry stays until it is removed or hc says not_found."""
+        deadline = time.monotonic() + REAP_BUDGET
         for address in sorted(self._unremoved):
-            res = self._run(["hc", "get", "--json", address], None)
-            if res.returncode == 0:
-                if _loads(res.stdout).get("state") != "finished":
-                    continue
-                res = self._run(["hc", "rm", address], None)
-                if res.returncode != 0 and _error_kind(res.stderr) != "not_found":
-                    continue
-            elif _error_kind(res.stderr) != "not_found":
-                continue  # hc cannot say now: keep it for the next call
+            if time.monotonic() >= deadline:
+                break
+            try:
+                res = self._run(["hc", "get", "--json", address], LOCK_TIMEOUT)
+                if res.returncode == 0:
+                    if _loads(res.stdout).get("state") != "finished":
+                        continue
+                    res = self._run(["hc", "rm", address], LOCK_TIMEOUT)
+                    if res.returncode != 0 and _error_kind(res.stderr) != "not_found":
+                        continue
+                elif _error_kind(res.stderr) != "not_found":
+                    continue  # hc cannot say now: keep it for the next call
+            except PortError:
+                continue  # hc hung or is gone: keep it for the next call
             self._unremoved.discard(address)
 
     def _forget(self, address: str) -> None:
@@ -516,7 +529,7 @@ class HerdrOrchestrator:
         unknown. One already exited is added, as exited, only with all_ and while not connected. A machine
         that answers `hc get` with unavailable is not asked again in this snapshot: each try can take 30 s."""
         cmd = ["hc", "ls", "--json"] + (["--all"] if all_ else [])
-        listing = self._json(cmd)
+        listing = self._json(cmd, timeout=LOCK_TIMEOUT)
         terminals = [t for t in listing.get("terminals", []) if t.get("address")]
         if all_:  # a terminal gone from `hc ls --all` is gone for good; forget it
             self._others &= {str(t["address"]) for t in terminals}
@@ -533,7 +546,7 @@ class HerdrOrchestrator:
                 lane_labels: dict[str, str] = {}
                 lane_id = known.lane_id
             else:
-                got = self._json(["hc", "get", "--json", address])
+                got = self._json(["hc", "get", "--json", address], timeout=LOCK_TIMEOUT)
                 lane_labels = {str(k): str(v) for k, v in (got.get("labels") or {}).items()}
                 if not any(k.startswith(LABEL_PREFIX) for k in lane_labels):
                     self._others.add(address)  # bosun sets bosun.* labels only at `hc run`: it never becomes a lane
@@ -558,7 +571,7 @@ class HerdrOrchestrator:
             if exited and not (all_ and machine in lost):
                 continue
             if not exited and machine not in lost | silent:
-                res = self._run(["hc", "get", "--json", address], None)
+                res = self._run(["hc", "get", "--json", address], LOCK_TIMEOUT)
                 if res.returncode == 0:
                     if _loads(res.stdout).get("state") == "finished":
                         continue

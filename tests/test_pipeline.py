@@ -500,6 +500,20 @@ class PipelineTest(unittest.TestCase):
         self.close(p, "DEMO-1-r")
         self.assertEqual(self.state.read_lane("demo", "DEMO-1-r").phase, "closed")
 
+    def test_an_interrupted_close_keeps_a_send_recorded_meanwhile(self):  # bosun-mpu review m2
+        tracker = ClaimTracker(self.log)
+        p = self.builder_and_reviewer(tracker)
+
+        def send_then_interrupt(issue_id, lane_id):
+            self.state.update_lane("demo", "DEMO-1-r", lambda r: replace(r, times={**r.times, "sent": 9.0}))
+            raise KeyboardInterrupt
+
+        tracker.drop_claim = send_then_interrupt
+        with self.assertRaises(KeyboardInterrupt):
+            close_lane("demo", "DEMO-1-r", "abandoned", p, self.state)
+        rec = self.state.read_lane("demo", "DEMO-1-r")
+        self.assertEqual((rec.phase, rec.times.get("sent")), ("started", 9.0))
+
     def test_a_close_between_another_lanes_claim_and_its_open_keeps_that_claim(self):
         tracker = ClaimTracker(self.log)
         p = self.ports(tracker=tracker)
