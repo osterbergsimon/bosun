@@ -64,7 +64,10 @@ class CliCase(unittest.TestCase):
         (self.tmp / "config" / "bosun").mkdir(parents=True)
         (self.tmp / "config" / "bosun" / "config.toml").write_text(MACHINE.format(path=TESTS / "clifake"))
         bosun_clifake.reset([Issue("orchard-abc.1", "Faster import of large CSV files"),
-                             Issue("orchard-abc.2", "Second thing")])
+                             Issue("orchard-abc.2", "Second thing", type="task"),
+                             Issue("orchard-abc.3", "Crash on empty file", type="bug", priority=0),
+                             Issue("orchard-abc.4", "Import overhaul", type="epic", priority=1),
+                             Issue("orchard-abc.5", "Pick a parser", type="decision", priority=1)])
 
         origin = self.tmp / "origin.git"
         git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.tmp)
@@ -108,9 +111,12 @@ def check_status_contract(t, data):
     names = [p["name"] for p in data["projects"]]
     t.assertEqual(names, sorted(names))
     for p in data["projects"]:
-        t.assertEqual(set(p), {"name", "repo", "ready_count", "ratchet", "coordinator", "lanes"})
+        t.assertEqual(set(p), {"name", "repo", "ready_count", "ready", "ratchet", "coordinator", "lanes"})
         t.assertTrue(Path(p["repo"]).is_absolute())
         t.assertIsInstance(p["ready_count"], int)
+        t.assertLessEqual(len(p["ready"]), p["ready_count"])
+        for r in p["ready"]:
+            t.assertEqual(set(r), {"id", "title", "priority", "type"})
         if p["ratchet"] is not None:
             t.assertEqual(set(p["ratchet"]), {"on", "phase", "until"})
         if p["coordinator"] is not None:
@@ -205,7 +211,10 @@ class LaneFlowTest(CliCase):
 
         data = self.status()
         (proj,) = data["projects"]
-        self.assertEqual(proj["ready_count"], 1)
+        self.assertEqual(proj["ready_count"], 2)  # the claimed issue, the epic and the decision are not workable
+        self.assertEqual(proj["ready"], [
+            {"id": "orchard-abc.3", "title": "Crash on empty file", "priority": 0, "type": "bug"},
+            {"id": "orchard-abc.2", "title": "Second thing", "priority": 2, "type": "task"}])
         self.assertIsNone(proj["ratchet"])
         self.assertIsNone(proj["coordinator"])
         (lane,) = proj["lanes"]
@@ -332,6 +341,7 @@ class ErrorTest(CliCase):
             rc, out, err = self.run_cli("status", "--json")
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out)["projects"][0]["ready_count"], 0)
+        self.assertEqual(json.loads(out)["projects"][0]["ready"], [])
         self.assertIn("bd broke", err)
 
 

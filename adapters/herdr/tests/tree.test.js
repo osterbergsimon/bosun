@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildTree, parseStatus, treeOrder, prBadge, ratchetBadge, urgent, liveStatus } from "../mods/bosun-sidebar/tree.js";
+import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, urgent, liveStatus } from "../mods/bosun-sidebar/tree.js";
 
 const fixturePath = fileURLToPath(new URL("../mods/bosun-sidebar/fixture.json", import.meta.url));
 const fixture = () => parseStatus(readFileSync(fixturePath, "utf8"));
@@ -111,4 +111,20 @@ test("bosun.parent as the pipeline writes it (the parent's address) nests too", 
   const p = buildTree(null, terms, []).projects[0];
   assert.deepEqual(p.lanes.map((l) => l.lane_id), ["b"]);
   assert.deepEqual(p.lanes[0].children.map((l) => l.lane_id), ["r"]);
+});
+
+test("ready: kept per project, bad rows dropped, priority clamped", () => {
+  const [bosun, orchard] = buildTree(fixture(), [], []).projects;
+  assert.deepEqual(bosun.ready.map((r) => r.id), ["bosun-aaa.1", "bosun-aaa.2", "bosun-aaa.3", "bosun-aaa.4"]);
+  assert.equal(bosun.ready[0].priority, 0);
+  assert.equal(orchard.ready.length, 2);
+  const odd = buildTree({ projects: [{ name: "x", ready: [null, { title: "no id" }, { id: "x-1", priority: 9 }] }] }).projects[0];
+  assert.deepEqual(odd.ready, [{ id: "x-1", title: "", priority: 2, type: null }]);
+  assert.deepEqual(buildTree({ projects: [{ name: "x" }] }).projects[0].ready, []);
+});
+
+test("priorityChip: P0 blocked, P1 working, the rest dim", () => {
+  assert.deepEqual(priorityChip(0), { text: "P0", tone: "blocked" });
+  assert.deepEqual(priorityChip(1), { text: "P1", tone: "working" });
+  assert.deepEqual(priorityChip(3), { text: "P3", tone: "dim" });
 });

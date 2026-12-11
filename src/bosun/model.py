@@ -19,6 +19,8 @@ class Issue:
     body: str = ""
     labels: tuple[str, ...] = ()
     status: str = "open"
+    type: str = ""  # tracker issue type ("task", "epic", ...); "" when the tracker does not say
+    priority: int = 2  # 0 (highest) .. 4
 
 
 @dataclass(frozen=True)
