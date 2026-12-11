@@ -69,7 +69,7 @@ main checkout in every mode.
 
 A failure at step N unwinds steps N-1 to 4 in reverse: `Wrapper.teardown`, then `Workspace.remove` (only
 for a workspace this run created and only when it has no commits). The tracker is never claimed for a lane
-that did not start.
+that did not start: a failure after the claim gives it up the way a non-merged close does (below).
 
 Once a terminal exists, nothing may lose it. An orchestrator whose spawn sends the first message as a
 separate step returns the handle even when that send fails, and reports the failure through its optional
@@ -80,8 +80,8 @@ Closing a lane runs the reverse: `Orchestrator.stop` → `Wrapper.teardown` (rev
 `Workspace.remove` (only when merged or abandoned, never for mode `none`) → `Tracker.close` or `Tracker.release` →
 `Hooks.on_event(lane.closed)`.
 
-A merged close closes the issue. Any other close releases it only when no other open lane of the project
-holds it, so closing a reviewer leaves its builder's claim. While another lane holds the issue, the core
+A merged close closes the issue. Any other close leaves an already closed issue alone, and releases an
+open one only when no other open lane of the project holds it, so closing a reviewer leaves its builder's claim. While another lane holds the issue, the core
 calls the tracker's optional `drop_claim(id, lane)`, which removes only the closing lane's mark; a tracker
 without it keeps the claim unchanged.
 

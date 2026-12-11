@@ -37,7 +37,13 @@ class ClaimTracker(Tracker):
 
     def __init__(self, log):
         super().__init__(log)
-        self.claimed, self.lanes = False, set()
+        self.claimed, self.lanes, self.closed = False, set(), False
+
+    def get(self, issue_id):
+        issue = super().get(issue_id)
+        return replace(issue, status="closed") if self.closed else issue
+
+    def close(self, issue_id, reason): super().close(issue_id, reason); self.closed = True
 
     def claim(self, issue_id, lane_id): super().claim(issue_id, lane_id); self.claimed = True; self.lanes.add(lane_id)
     def release(self, issue_id): super().release(issue_id); self.claimed = False; self.lanes.clear()
@@ -301,7 +307,7 @@ class PipelineTest(unittest.TestCase):
         open_lane(self.request(), p, self.state, self.persona)
         self.log.clear()
         close_lane("demo", "DEMO-1-b", "abandoned", p, self.state)
-        self.assertEqual(self.log, ["stop", "ws.remove:force=False", "tracker.release"])
+        self.assertEqual(self.log, ["stop", "ws.remove:force=False", "tracker.get", "tracker.release"])
 
     def test_close_kept_leaves_workspace(self):
         p = self.ports()
@@ -309,7 +315,7 @@ class PipelineTest(unittest.TestCase):
         self.log.clear()
         res = close_lane("demo", "DEMO-1-b", "kept", p, self.state)
         self.assertFalse(res.workspace_removed)
-        self.assertEqual(self.log, ["stop", "tracker.release"])
+        self.assertEqual(self.log, ["stop", "tracker.get", "tracker.release"])
 
     def test_close_continues_past_failures(self):
         p = self.ports()
@@ -335,7 +341,7 @@ class PipelineTest(unittest.TestCase):
         res = close_lane("demo", "DEMO-1-b", "abandoned", p, self.state, force=True)
         self.assertTrue(res.ok)
         self.assertFalse(res.workspace_removed)
-        self.assertEqual(self.log, ["stop", "tracker.release"])
+        self.assertEqual(self.log, ["stop", "tracker.get", "tracker.release"])
 
     def test_close_removes_a_review_checkout(self):
         p = self.ports()
@@ -344,7 +350,7 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual((res.workspace.mode, res.workspace.commit), ("commit", "abc123"))
         self.log.clear()
         self.assertTrue(close_lane("demo", "DEMO-1-b", "abandoned", p, self.state).workspace_removed)
-        self.assertEqual(self.log, ["stop", "ws.remove:force=False", "tracker.release"])
+        self.assertEqual(self.log, ["stop", "ws.remove:force=False", "tracker.get", "tracker.release"])
         saved = self.state.read_lane("demo", "DEMO-1-b")
         self.assertEqual((saved.request.workspace, saved.request.commit), ("commit", "abc123"))
         self.assertEqual(saved.workspace.mode, "commit")
@@ -395,6 +401,46 @@ class PipelineTest(unittest.TestCase):
         self.log.clear()
         self.close(p, "DEMO-1-b")
         self.assertIn("tracker.release", self.log)
+
+    def test_closing_a_lane_on_a_closed_issue_leaves_it_closed(self):
+        for outcome in ("abandoned", "kept"):
+            with self.subTest(outcome):
+                self.state = StateStore(Path(self.tmp.name) / outcome)
+                tracker = ClaimTracker(self.log)
+                p = self.builder_and_reviewer(tracker)
+                self.close(p, "DEMO-1-b", "merged")
+                self.log.clear()
+                self.close(p, "DEMO-1-r", outcome)
+                self.assertNotIn("tracker.release", self.log)
+                self.assertFalse([e for e in self.log if e.startswith("tracker.drop_claim")])
+
+    def break_the_record(self, lane_id):
+        """The open of `lane_id` fails after its claim: the lane record cannot be written."""
+        write = self.state.write_lane
+
+        def fail(record):
+            if record.request.lane_id == lane_id:
+                raise OSError("disk full")
+            write(record)
+
+        self.state.write_lane = fail
+
+    def test_a_failed_open_releases_its_own_claim(self):
+        tracker = ClaimTracker(self.log)
+        self.break_the_record("DEMO-1-b")
+        with self.assertRaises(OSError):
+            open_lane(self.request(), self.ports(tracker=tracker), self.state, self.persona)
+        self.assertFalse(tracker.claimed)
+
+    def test_a_failed_open_keeps_another_lanes_claim(self):
+        tracker = ClaimTracker(self.log)
+        p = self.ports(tracker=tracker)
+        self.assertTrue(open_lane(self.request(), p, self.state, self.persona).ok)
+        self.break_the_record("DEMO-1-r")
+        with self.assertRaises(OSError):
+            open_lane(replace(self.request(), lane_id="DEMO-1-r"), p, self.state, self.persona)
+        self.assertTrue(tracker.claimed)
+        self.assertEqual(tracker.lanes, {"DEMO-1-b"})
 
     def test_a_tracker_without_drop_claim_still_keeps_the_claim(self):
         p = self.builder_and_reviewer(Tracker(self.log))
