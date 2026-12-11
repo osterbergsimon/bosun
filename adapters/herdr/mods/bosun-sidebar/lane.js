@@ -40,3 +40,17 @@ export function docLines(text) {
     return { kind: "text", indent, marker: null, text: body };
   });
 }
+
+// The entries of a lane row's right-click menu, in order. Only what the lane can do: a terminal to peek at
+// or open, a report or brief to show, a GitHub pull URL to open, the branch and the lane id to copy. Nothing
+// here changes the lane. { id, label, arg } with arg the terminal, the url or the text to copy.
+export function menuItems(l) {
+  const items = [];
+  if (l.address) items.push({ id: "peek", label: "Peek", arg: l.address }, { id: "open", label: "Open in a tab", arg: l.address });
+  if (l.doc) items.push({ id: "doc", label: l.doc.name === "brief" ? "Show brief" : "Show report", arg: null });
+  const url = safeUrl(l.pr?.url);
+  if (url) items.push({ id: "pr", label: "Open PR", arg: url });
+  if (typeof l.branch === "string" && l.branch) items.push({ id: "copy", label: "Copy branch", arg: l.branch });
+  if (typeof l.lane_id === "string" && l.lane_id) items.push({ id: "copy", label: "Copy lane id", arg: l.lane_id });
+  return items;
+}

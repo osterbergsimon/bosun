@@ -118,7 +118,8 @@ Other agents                                  3
   the agent is working, folded rows show it too, and the tooltip says the mark and the report's summary (cut
   at 160 characters). A folded lane's tooltip also lists the marks of the lanes under it. `bosun lane send`
   to the lane clears the mark.
-- Click a row to focus that agent; right-click to peek at it. A lane is started without a pane, so the
+- Click a row to focus that agent. Right-click a lane, coordinator or Open PRs row for a menu: Peek, Open in a tab, Show report (or brief), Open PR (GitHub pull URLs only), Copy branch, Copy lane id. It stays open on the row it belongs to (highlighted), hangs below the row and covers the rows under it until closed. Escape or a click outside closes it. Nothing in it changes the lane. It is mouse only for now: the rows are not keyboard reachable either (bosun-8wt). Other agents and the rail dots peek on right-click.
+- A lane is started without a pane, so the
   first click gives it one: the sidebar labels its terminal `herdr.space=bosun-<project>` and
   `herdr.tab=<project>.<lane id>`, Herdr adopts it as a new tab of the project's space, and it is focused
   (`open.js`). **From then on, closing its pane, its tab or the project's space ends the lane's program.**

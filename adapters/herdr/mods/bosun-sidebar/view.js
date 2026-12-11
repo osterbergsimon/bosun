@@ -1,10 +1,13 @@
 // Drawing the tree. Everything here is a function of (theme, tree, ui): no host data reads, so the
 // same code renders the live sidebar and the fixture.
 //   ui: { narrow, focusedAddr, hint, isFolded(key, dflt), toggle(key), focus(addr), peek(addr),
-//         openIssue(project, issue), openLane(project, lane) }
+//         openIssue(project, issue), openLane(project, lane),
+//         menuKey (the row whose menu is open, or null), menuSnap (its frozen entries), setMenu(key | null, items),
+//         menuAct(item, project, lane, cx) }
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, Popover } from "gpui-base";
+import { menuItems } from "./lane.js";
 import { WORD, dotStatus, markColor, prBadge, priorityChip, capacityBadge, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
@@ -38,37 +41,67 @@ function pill(t, text, color, tip) {
 }
 
 // A clickable row: left click focuses the lane's terminal, right click peeks at it.
-function rowBase(t, id, node, ui, flex = h_flex) {
-  const on = node.address && node.address === ui.focusedAddr;
+function rowBase(t, id, node, ui, flex = h_flex, peek = true) {
+  const on = (node.address && node.address === ui.focusedAddr) || ui.menuKey === id;
   const base = flex === h_flex ? flex().id(id).w_full().min_w(0).rounded(7).gap(6).items_center()
     : flex().id(id).w_full().min_w(0).rounded(7);
   return base
     .when(on, (el) => el.bg(t.selected))
     .when(Boolean(node.address), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click(() => ui.focus(node.address))
-      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ui.peek(node.address); }));
+      .on_click(() => ui.focus(node.address)))
+    .when(Boolean(node.address) && peek, (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ui.peek(node.address); }));
+}
+
+// The right-click menu of a row: a popover anchored to the row, opened by the right button (left click
+// stays on the row). Escape or a press outside closes it (the popover owns both). The entries are frozen when
+// it opens (ui.menuSnap), so a refresh cannot change what is under the pointer. Mouse only: key events do not reach a popover's content (tried track_focus).
+// The menu starts at the row's text edge and hangs below the row, covering the rows under it until it closes.
+function withMenu(t, id, p, l, ui, row, depth) {
+  const open = ui.menuKey === id;
+  const items = open && ui.menuSnap ? ui.menuSnap : menuItems(l);
+  const run = (it, cx) => { ui.setMenu(null); ui.menuAct(it, p, l, cx); cx.notify(); };
+  const entry = (it, i) => {
+    const el = h_flex().id(`${id}-i${i}`).h(24).px(8).items_center().rounded(5).cursor_pointer()
+      .hover((s) => s.bg(t.selected))
+      .on_click((_e, cx) => { cx.stop_propagation(); run(it, cx); })
+      .child(it.label);
+    // A thin divider before the first Copy entry: "go to" above, "copy" below.
+    return it.id === "copy" && items[i - 1]?.id !== "copy" && i > 0
+      ? v_flex().child(div().h(1).mx(4).my(2).bg(t.border ?? t.dim).opacity(0.5)).child(el) : el;
+  };
+  return Popover.new(`${id}-menu`).w_full().min_w(0).mouse_button("right").anchor("top_left")
+    .open(open)
+    .on_open_change((o, cx) => {
+      if (o) ui.setMenu(id, menuItems(l)); else if (ui.menuKey === id) ui.setMenu(null);
+      cx.notify();
+    })
+    .trigger(row)
+    .content(v_flex().id(`${id}-items`).ml(6 + depth * INDENT + 16).min_w(150).p(4).gap(1).rounded(7).bg(t.popover ?? t.chrome)
+      .border(1).border_color(t.border ?? t.dim).text_size(12).text_color(t.foreground)
+      .children(items.map(entry)));
 }
 
 function coordinatorRow(t, p, ui, depth) {
   const c = p.coordinator;
-  return rowBase(t, `bs-c-${p.name}`, c, ui).h(26).pl(6 + depth * INDENT).pr(8)
+  const cid = `bs-c-${p.name}`;
+  const row = rowBase(t, cid, c, ui, h_flex, false).h(26).pl(6 + depth * INDENT).pr(8)
     .tooltip(`Coordinator · ${WORD[c.status] ?? c.status}${c.address ? ` · ${c.address}` : ""}`)
     .child(spacer())
     .child(dot(t, c.status))
     .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child("coordinator"))
     .when(Boolean(c.tier), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(c.tier)));
+  return withMenu(t, cid, p, c, ui, row, depth);
 }
 
 // The lane's detail action, on the PR badge (and on the report mark of a lane with no PR). It sits inside
-// a row that focuses on click and peeks on right click, so it stops both. No padding: the badge keeps its x.
+// a row that focuses on click, so it stops the click; a right press goes through to the row's menu. No padding: the badge keeps its x.
 function detailLink(t, id, p, l, ui, tip, color) {
   return h_flex().id(id).flex_none().gap(3).h(18).items_center().rounded(4).text_color(color).tooltip(tip)
     .cursor_pointer().hover((s) => s.bg(t.hover))
-    .on_click((_e, cx) => { cx.stop_propagation(); ui.openLane(p, l); })
-    .on_mouse_down("right", (_e, cx) => cx.stop_propagation());
+    .on_click((_e, cx) => { cx.stop_propagation(); ui.openLane(p, l); });
 }
 
-function laneRows(t, p, l, ui, depth, parent = null) {
+function laneRows(t, p, l, ui, depth, parent = null, grp = "row") {
   const key = `bs-l-${p.name}/${l.lane_id}`;
   const kids = l.children ?? [];
   const open = kids.length === 0 || !ui.isFolded(key, false);
@@ -76,7 +109,8 @@ function laneRows(t, p, l, ui, depth, parent = null) {
   const title = rowTitle(l);
   const meta = rowMeta(l, parent); // The branch is only in the tooltip.
   const shownStatus = open ? null : urgent(kids);
-  const row = rowBase(t, `bs-row-${p.name}/${l.lane_id}`, l, ui, v_flex).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
+  const rowId = `bs-${grp}-${p.name}/${l.lane_id}`;
+  const row = rowBase(t, rowId, l, ui, v_flex, false).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
     .tooltip(rowTip(l, !open))
     // Line 1: fold gutter, dot, title. The gutter is the same width with or without children.
     .child(h_flex().w_full().min_w(0).gap(6).items_center()
@@ -93,7 +127,7 @@ function laneRows(t, p, l, ui, depth, parent = null) {
       .child(div().flex_1().min_w(0).truncate().child(meta))
       .when(Boolean(pr), (e) => e.child(detailLink(t, `bs-pr-${p.name}/${l.lane_id}`, p, l, ui, pr.tip, t[pr.tone] ?? t.muted)
         .child(svg(ICON("pr")).size(11)).child(div().flex_none().child(pr.text))))));
-  return [row, ...(open ? kids.flatMap((k) => laneRows(t, p, k, ui, depth + 1, l)) : [])];
+  return [withMenu(t, rowId, p, l, ui, row, depth), ...(open ? kids.flatMap((k) => laneRows(t, p, k, ui, depth + 1, l, grp)) : [])];
 }
 
 // The Ready group under a project: a dim subheader, then one row per workable issue.
@@ -141,7 +175,7 @@ function waitingRows(t, p, ui, depth) {
     .child(svg(ICON(open ? "chevron-down" : "chevron-right")).size(12).text_color(t.dim))
     .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(sum.text))
     .when(!open && Boolean(sum.status), (el) => el.child(dot(t, sum.status, 6)));
-  return [header, ...(open ? p.parked.flatMap((l) => laneRows(t, p, l, ui, depth + 1)) : [])];
+  return [header, ...(open ? p.parked.flatMap((l) => laneRows(t, p, l, ui, depth + 1, null, "pk")) : [])];
 }
 
 function projectRows(t, p, ui) {
