@@ -4,14 +4,15 @@ What the adapter can and cannot do when lanes run on another machine. Facts abou
 hc 0.1.23 on 2026-12-11, against one real remote machine or, for bare parent ids and templates, a
 loopback machine; anything marked **untested** was not. `<hub>` and `<remote>` stand for machine names.
 
-**Today: do not place a bosun lane on another machine.** hc can run terminals there, but the adapter's
-`spawn` is not ready for it:
+**Today: a remote lane is started from its parent's own terminal, or with no parent.** The adapter's `spawn` never passes
+a parent that hc would look up on the target machine, and copies the persona template there:
 
-- A coordinator's remote spawn is not reliably refused. It can **silently succeed with the lane parented
-  under an unrelated terminal on the remote machine**, and anything it sends to its parent is typed there.
-  See [Parenting](#parenting).
-- The persona template is only installed on the hub, so a templated launch does not start. See
+- A lane with a parent can be placed on another machine only from that parent's terminal (the
+  coordinator's own). Any other parent is refused before anything starts. See [Parenting](#parenting).
+- A templated launch copies the template to the target first, or the spawn is refused. See
   [Persona templates](#persona-templates).
+- Not done yet: preparing the remote workspace (no brief, `spec.files` refused) and checking the remote
+  environment. See the table below.
 
 ## Model
 
@@ -45,29 +46,30 @@ terminals on connected machines, including ones that other remote terminals star
 - Parent death crosses machines (`die_with_parent`). Lanes started with `--outlive-parent` survive their
   coordinator.
 
-**What the adapter's `spawn` does today.**
+**What the adapter's `spawn` does.**
 
-- With a parent in the spec, it passes `--parent <coordinator> --outlive-parent --no-notify`, where
-  `<coordinator>` is the bare local id from `$HC_TERMINAL_ID` (`t1`). hc resolves a bare id on the **target** machine.
-  - If a terminal with that id exists there (likely, as ids start at `t1`), the spawn succeeds. The lane
-    is that stranger's child and outlives it, and anything it `hc send`s to its parent is typed into the
-    stranger's input. Nothing reports an error. `spawn` ends the task with an instruction never to
-    `hc send` the parent, but that is not a block: hc still accepts the send.
-  - If none exists, hc answers `not_found`.
-  - Only a qualified `<hub>/tN` is refused with `unknown machine`, and the adapter does not pass that.
+- On another machine (`spec.machine`) it never passes `--parent` itself: hc looks the id up on the
+  **target**, where a bare `t1` names whatever terminal has that id (the lane would become that
+  stranger's child and its `hc send` to its parent would be typed there, with no error) and a qualified
+  `<hub>/tN` is refused with `unknown machine`.
+- With a parent in the spec, it starts the lane only when that parent is the caller's own terminal
+  (`$HC_TERMINAL_ID`), leaving hc's default parent, the caller, in place, which is the right one. It keeps
+  `--outlive-parent --no-notify`. Any other parent is refused with a PortError before anything starts.
 - Without a parent in the spec, it passes `--no-parent`, so the remote lane has no parent to report to.
+- A lane with a parent is told to write its report and end its turn, not to `hc send` its parent. That
+  is an instruction, not a block: hc still accepts the send, and it reaches the hub terminal that
+  started the lane.
 
-Do not try a remote spawn until `spawn` changes. For a hub terminal to be the parent, `hc run --on`
-has to run in that terminal with no `--parent` and no `--no-parent` (or through a helper there). The
-adapter does neither.
+So `bosun lane open` from a coordinator terminal parents a remote lane correctly; from a plain shell,
+cron or another terminal a lane with a parent cannot be placed remotely.
 
 ## Persona templates
 
-A template named in `hc run --on` is looked up on the **target** machine. The adapter has
-`persona_templates`, so the pipeline launches a template, and `install_persona` writes it only to
-`~/.config/herdr-core/templates` on the hub. A remote launch then fails (`cannot start`, exit 1), with or
-without a parent. It needs the template installed on the target machine too (for example with
-`hc file write --on`), which the adapter does not do.
+A template named in `hc run --on` is looked up on the **target** machine. `install_persona` writes it only
+to `~/.config/herdr-core/templates` on the hub, so before a remote templated launch `spawn` copies the
+template from the hub's templates folder to the same path on the target (`hc file write --on`). If the
+template is not in the hub's folder, or the copy fails, the spawn is refused with a PortError. Copies on
+the target are not pruned.
 
 ## Staging files and running commands
 
@@ -109,7 +111,8 @@ while `hc ls` already left the terminals out. So the adapter does not take a mis
 - When the link returns, the lane is compared with what was last seen, so one that ended in the meantime
   is reported then.
 - This covers the lanes the caller's seen file holds. A caller without one (a shell, a script) does not
-  list them at all; `bosun lane list` shows a lane that is not listed as `unknown` too.
+  list them at all, so the adapter gives them no `unknown` entry. `bosun lane list` still shows every recorded
+  lane that is not live as `unknown`.
 - hc retries by itself (its manual says up to every 10 minutes; recovery took about 2 minutes in the
   test) and comes back with the terminals intact.
 - `hc machine login <remote>` needs a person.
@@ -122,22 +125,17 @@ that machine added on `a`.
 
 ## What the adapter can promise the core
 
-Starting a lane on another machine waits on two changes to `spawn`: [parenting](#parenting) and
-[templates](#persona-templates). The rest of this table is what the adapter's calls and hc allow for a
-terminal that is on another machine.
+This table is what the adapter's calls and hc allow for a terminal that is on another machine.
 
 | For a remote lane | How | Today |
 |---|---|---|
-| start it | `spec.machine` becomes `--on` | not usable: parenting and templates |
+| start it | `spec.machine` becomes `--on`; template copied there | yes, from the parent's own terminal (or with no parent); any other parent is refused |
 | see, list, wait on and stop it from the hub | `ls`, `wait`, `kill`, `rm` | while the link is up; listed as `unknown` while it does not answer |
 | send it messages | `send` | yes |
-| have it send to its parent on the hub | `hc send` | no: needs the parenting change |
+| have it send to its parent on the hub | `hc send` | yes for a lane started from its parent's terminal |
 | keep it running through logout | linger on | yes, with linger |
 | keep it running through link loss | the terminal lives in the remote machine's core | yes |
 | show a lost login as a clear error, not a hang | `unavailable`, `machines[].state` | in part: calls naming the lane fail `unavailable`; lists say `unknown` without the reason |
-
-bosun does not ask lanes to `hc send` their parent: a lane with a parent is told to write its report and end
-its turn.
 
 **hc allows it, bosun does not do it yet:** writing files and running commands on the machine
 (`file --on`, `exec --on`). The adapter has no method for either, and the core cannot prepare a remote
@@ -152,10 +150,11 @@ The adapter cannot:
 - let a remote lane `exec` or use `file` on the hub, so issues and reports travel back as the lane's
   report or a `send`;
 - make a hub process other than the caller of `hc run` the parent of a remote lane (a shell, cron, or
-  `bosun lane open` from a plain shell cannot hand the lane to a coordinator);
+  `bosun lane open` from a plain shell cannot hand the lane to a coordinator; `spawn` refuses it);
 - deliver anything while the link is `needs_login`;
 - promise a multi-hop relay (untested).
 
 In capability terms, hc allows starting on another machine and reach from a lane to the coordinator that
-started it, but not a lane on one machine starting lanes on another. The adapter reports `remote` today,
-but the first two wait on the changes above.
+started it, but not a lane on one machine starting lanes on another. The adapter reports `remote`. Starting a
+lane there, and the lane reaching its parent, work from the parent's own terminal. A lane starting lanes
+elsewhere does not.
