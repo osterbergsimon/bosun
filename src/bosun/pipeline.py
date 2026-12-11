@@ -236,6 +236,16 @@ def open_lane(
     return OpenResult("started", request, handle=handle, workspace=ws, step=8, errors=tuple(run.errors))
 
 
+def record_merged(project: str, lane_id: str, ports: Ports, state: StateStore, **data: object) -> None:
+    """Record that the lane's PR was merged: phase `merged` and a lane.merged event (before the close)."""
+    run = _Run(ports, state, project)
+    try:
+        state.update_phase(project, lane_id, "merged")
+    except Exception as exc:  # noqa: BLE001
+        run.note("state", exc)
+    run.emit("lane.merged", lane_id, **data)
+
+
 def close_lane(
     project: str,
     lane_id: str,

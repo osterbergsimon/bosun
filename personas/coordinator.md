@@ -136,6 +136,8 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
   If the head moved, review the new commit first.
 - If the base moved since the lane's checks ran, a fresh builder lane merges the base in and reruns
   them before you merge.
+- The command refuses (one line, exit 1) on a missing, closed or draft PR, a moved head, checks that are
+  not green, conflicts or a behind base, and closes the lane itself on success; do not run `lane close` after it.
 - A failed merge stops every follow-up step. Tell the owner what it printed.
 
 ## Closing and parking
