@@ -164,6 +164,49 @@ class InstallTest(CliCase):
         self.assertIn("not a symlink", err)
         self.assertEqual((bindir / "bosun").read_text(), "mine\n")
 
+    def skill_links(self):
+        home = Path(os.environ["HOME"])
+        return [home / base / "skills" / name for base in (".claude", ".agents")
+                for name in ("bosun-lanes", "coordinator", "lanes")]
+
+    def test_install_links_the_skills_for_both_skill_folders(self):
+        self.ok("install", "--bin-dir", str(self.tmp / "bin"))
+        for link in self.skill_links():
+            with self.subTest(link=str(link)):
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(link.resolve(), (cli.ROOT / "skills" / link.name).resolve())
+                self.assertTrue((link / "SKILL.md").is_file())
+        out = self.ok("install", "--bin-dir", str(self.tmp / "bin"))
+        self.assertEqual(out.count("already installed"), 7)
+
+    def test_install_relinks_a_skill_that_points_elsewhere(self):
+        link = self.skill_links()[0]
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.tmp / "gone")
+        self.assertIn(f"relinked {link}", self.ok("install", "--bin-dir", str(self.tmp / "bin")))
+        self.assertEqual(link.resolve(), (cli.ROOT / "skills" / link.name).resolve())
+
+    def test_install_changes_nothing_when_a_skill_folder_is_in_the_way(self):
+        mine = self.skill_links()[-1]  # the last one, so a link-as-you-go install would leave the others
+        mine.mkdir(parents=True)
+        (mine / "SKILL.md").write_text("mine\n")
+        rc, _, err = self.run_cli("install", "--bin-dir", str(self.tmp / "bin"))
+        self.assertEqual(rc, 1)
+        self.assertEqual(err.count("\n"), 1)
+        self.assertIn(str(mine), err)
+        self.assertEqual((mine / "SKILL.md").read_text(), "mine\n")
+        self.assertFalse((self.tmp / "bin" / "bosun").is_symlink())
+        self.assertFalse(any(l.is_symlink() for l in self.skill_links()))
+
+    def test_install_when_one_skills_folder_links_to_the_other(self):
+        home = Path(os.environ["HOME"])
+        (home / ".agents" / "skills").mkdir(parents=True)
+        (home / ".claude").mkdir()
+        (home / ".claude" / "skills").symlink_to(home / ".agents" / "skills")
+        self.ok("install", "--bin-dir", str(self.tmp / "bin"))
+        for link in self.skill_links():
+            self.assertEqual(link.resolve(), (cli.ROOT / "skills" / link.name).resolve())
+
     def test_launcher_runs_through_a_symlink(self):
         bindir = self.tmp / "bin"
         self.ok("install", "--bin-dir", str(bindir))
