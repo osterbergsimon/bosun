@@ -1,0 +1,55 @@
+# Scope
+
+What bosun does now, what it will do, and what it leaves to extensions or drops. An item moves between
+lists only with an issue that says why.
+
+## In the core (v0)
+
+- **Coordinator:** one per project. Plans from the tracker, writes briefs, opens and reviews lanes, merges
+  on the owner's word, raises decisions to the owner (batched, each with a recommendation).
+- **Lanes:** one issue → one branch, one worktree, one PR, one worker on a tier. Roles: `builder`,
+  `reviewer`, `design-reviewer`, `debugger` and `scout`.
+- **Brief and report contract:** a fixed template in each direction.
+- **Tiers:** `swift`, `standard`, `deep` and `top`, mapped per project to harness:model, or `none`.
+- **Review:** a fresh reviewer lane per round. Findings are tagged blocker/major/minor/nit, and after two
+  rounds the coordinator settles it or escalates.
+- **Merge gate:** pinned to the head SHA; checks green; the issue is closed in the same step.
+- **Ratchet:** `bosun ratchet on|off|status`, one `away/<date>` branch per project, a scout → build →
+  review → merge cycle, caps (`--max-items`, `--until`), a draft summary PR, and a drain on off.
+- **Decide vs ask:** the coordinator decides small, reversible things and asks about taste, spend and
+  scope. A "Standing yes" list records the owner's reusable approvals in their own words.
+- **Ports:** Tracker, Gate, Workspace, Harness, Wrapper, Orchestrator, Hook and Lessons
+  (`docs/architecture.md`).
+- **Built-ins:** beads tracker, `git-worktree` workspace, `claude` harness, `clean-checkout` and
+  `lane-cap` gates, `ledger` hook, `headless` orchestrator (tests).
+- **Herdr adapter:** orchestrator over `hc`, persona templates, and the nested sidebar mod with a layout.
+- **Skills:** `/coordinator`, `/lanes` and `/ratchet` for the owner; `bosun-lanes` and `bosun-ratchet`
+  for agents.
+
+## Next, as extensions (when needed)
+
+- **sandbox:** a Wrapper (srt, bubblewrap or containers); the first proof that the ports hold.
+- **budget:** a Gate plus a Hook (usage feed, weekly ceiling, steps).
+- **machine room:** a Gate (load, memory, CPU and disk before a launch).
+- **lessons:** the `basic-memory` implementation of the Lessons port.
+- **opencode, codex, pi:** Harnesses.
+- **orca:** an Orchestrator adapter. It also tests that the core really is agnostic.
+- **boxes:** a remote Workspace plus `spec.machine`; Herdr's `hc run --on` covers the transport.
+- **exec bridge:** ports implemented by any executable speaking JSON.
+- **watchdog:** `bosun ratchet tick` from a systemd timer, which replaces the night manager.
+
+## Out (dropped from lane-control)
+
+- The machine coordinator as a separate persona. Revisit only if several projects need splitting a budget
+  by judgment rather than by caps.
+- Coordinator liveness detection by process tree, person-only command gates, relay, broker and
+  `lane-wait`. The orchestrator's parent/child events replace them.
+- Generated per-project settings files, `AGENTS.lane-control.md` sections and project additions. A
+  project has one `.bosun/project.toml` and its own AGENTS.md.
+- Compatibility names, old-path symlinks and the versioned install tree. `bosun install` symlinks the
+  skills and puts the CLI on PATH.
+- The lane ledger's promotion and demotion rules, until data shows they're needed.
+
+## Not bosun's job
+
+CI, hosting, human review of risky changes, and choosing models for you.

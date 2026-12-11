@@ -1,0 +1,138 @@
+"""Data passed between the core and the ports. Frozen: a step changes data by returning a new value."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Mapping
+
+
+ROLES = ("coordinator", "builder", "reviewer", "design-reviewer", "debugger", "scout")
+TIERS = ("swift", "standard", "deep", "top")
+
+
+@dataclass(frozen=True)
+class Issue:
+    id: str
+    title: str
+    body: str = ""
+    labels: tuple[str, ...] = ()
+    status: str = "open"
+
+
+@dataclass(frozen=True)
+class LaneRequest:
+    project: str
+    issue: str
+    role: str
+    tier: str
+    lane_id: str
+    brief: Path | None = None
+    parent: "LaneHandle | None" = None
+
+    def __post_init__(self) -> None:
+        if self.role not in ROLES:
+            raise ValueError(f"unknown role {self.role!r}; one of {', '.join(ROLES)}")
+        if self.tier not in TIERS:
+            raise ValueError(f"unknown tier {self.tier!r}; one of {', '.join(TIERS)}")
+
+
+@dataclass(frozen=True)
+class Workspace:
+    path: Path
+    branch: str
+    base: str
+    machine: str | None = None  # None: this computer
+    created: bool = False  # made by this run, so it may be removed when the open fails
+
+
+@dataclass(frozen=True)
+class LaunchSpec:
+    """How to start a lane's program. Wrappers return a changed copy; they never start anything."""
+
+    argv: tuple[str, ...]
+    cwd: Path
+    name: str
+    env: Mapping[str, str] = field(default_factory=dict)
+    files: Mapping[str, str] = field(default_factory=dict)  # path -> content, placed before start
+    labels: Mapping[str, str] = field(default_factory=dict)
+    machine: str | None = None
+    template: str | None = None  # persona template name, when the orchestrator has persona_templates
+    task: str = ""  # the first message
+
+
+@dataclass(frozen=True)
+class LaneHandle:
+    lane_id: str
+    address: str  # orchestrator-specific; opaque to the core
+    machine: str | None = None
+
+
+class AgentStatus(str, Enum):
+    WORKING = "working"
+    BLOCKED = "blocked"
+    DONE = "done"
+    IDLE = "idle"
+    EXITED = "exited"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class LaneStatus:
+    handle: LaneHandle
+    status: AgentStatus
+    labels: Mapping[str, str] = field(default_factory=dict)
+    parent: str | None = None  # address of the starter, when the orchestrator knows it
+
+
+EVENT_KINDS = (
+    "lane.requested", "lane.deferred", "lane.denied", "lane.started", "lane.reported",
+    "lane.asked", "lane.stuck", "lane.exited", "lane.merged", "lane.closed",
+    "coordinator.started", "coordinator.stopped",
+    "ratchet.on", "ratchet.cycle", "ratchet.off", "ratchet.drained",
+)
+
+
+@dataclass(frozen=True)
+class Event:
+    kind: str
+    lane_id: str | None
+    at: float
+    data: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.kind not in EVENT_KINDS:
+            raise ValueError(f"unknown event kind {self.kind!r}")
+
+
+class Decision(str, Enum):
+    ALLOW = "allow"
+    DEFER = "defer"
+    DENY = "deny"
+
+
+@dataclass(frozen=True)
+class Verdict:
+    decision: Decision
+    reason: str = ""
+    retry_after: float | None = None  # seconds, for DEFER
+
+    @classmethod
+    def allow(cls) -> "Verdict":
+        return cls(Decision.ALLOW)
+
+    @classmethod
+    def defer(cls, reason: str, retry_after: float | None = None) -> "Verdict":
+        return cls(Decision.DEFER, reason, retry_after)
+
+    @classmethod
+    def deny(cls, reason: str) -> "Verdict":
+        return cls(Decision.DENY, reason)
+
+
+@dataclass(frozen=True)
+class Lesson:
+    title: str
+    body: str
+    tags: tuple[str, ...] = ()

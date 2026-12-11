@@ -1,0 +1,112 @@
+"""The ports: every place where something outside the core plugs in. See docs/architecture.md.
+
+Each port has an API version. An extension declares the versions it implements in a module-level
+`API = {"Wrapper": 1, ...}`; the registry refuses any it does not speak. Methods may raise
+`bosun.errors.PortError`. Hooks must not raise.
+"""
+
+from __future__ import annotations
+
+from typing import Iterable, Protocol, runtime_checkable
+
+from .model import (
+    Event, Issue, LaneHandle, LaneRequest, LaneStatus, LaunchSpec, Lesson, Verdict, Workspace,
+)
+
+API: dict[str, int] = {
+    "Tracker": 1,
+    "Gate": 1,
+    "Workspace": 1,
+    "Harness": 1,
+    "Wrapper": 1,
+    "Orchestrator": 1,
+    "Hook": 1,
+    "Lessons": 1,
+}
+
+# Orchestrator capability flags. The core degrades on a missing flag; it never branches on a name.
+PARENT_CHILD = "parent_child"
+LABELS = "labels"
+PERSONA_TEMPLATES = "persona_templates"
+REMOTE = "remote"
+UI = "ui"
+CAPABILITIES = frozenset({PARENT_CHILD, LABELS, PERSONA_TEMPLATES, REMOTE, UI})
+
+
+@runtime_checkable
+class Tracker(Protocol):
+    def ready(self) -> list[Issue]: ...
+    def get(self, issue_id: str) -> Issue: ...
+    def claim(self, issue_id: str, lane_id: str) -> None: ...
+    def release(self, issue_id: str) -> None: ...
+    def close(self, issue_id: str, reason: str) -> None: ...
+    def comment(self, issue_id: str, text: str) -> None: ...
+
+
+@runtime_checkable
+class Gate(Protocol):
+    """Runs before anything is created. DEFER means try again later; DENY means don't."""
+
+    def check(self, request: LaneRequest) -> Verdict: ...
+
+
+@runtime_checkable
+class WorkspaceProvider(Protocol):
+    def create(self, request: LaneRequest) -> Workspace: ...
+    def remove(self, workspace: Workspace, force: bool = False) -> None: ...
+    def list(self) -> list[Workspace]: ...
+
+
+@runtime_checkable
+class Harness(Protocol):
+    """Turns a request into the command for one agent program (claude, opencode, ...)."""
+
+    def tiers(self) -> dict[str, str]: ...  # tier -> model this harness uses for it
+    def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec: ...
+    def resume(self, handle: LaneHandle) -> LaunchSpec | None: ...
+
+
+@runtime_checkable
+class Wrapper(Protocol):
+    """Changes how a lane is launched (sandbox, nix shell, env). Applied in configured order;
+    torn down in reverse."""
+
+    def prepare(self, request: LaneRequest, workspace: Workspace) -> None: ...
+    def wrap(self, spec: LaunchSpec, request: LaneRequest, workspace: Workspace) -> LaunchSpec: ...
+    def teardown(self, lane_id: str) -> None: ...
+
+
+@runtime_checkable
+class Orchestrator(Protocol):
+    """Starts, messages, watches and stops terminals (Herdr, Orca, tmux, headless)."""
+
+    def capabilities(self) -> frozenset[str]: ...
+    def spawn(self, spec: LaunchSpec) -> LaneHandle: ...
+    def send(self, handle: LaneHandle, text: str) -> None: ...
+    def next_event(self, timeout: float | None = None) -> Event | None: ...
+    def list(self) -> list[LaneStatus]: ...
+    def stop(self, handle: LaneHandle) -> None: ...
+    def install_persona(self, role: str, tier: str, text: str, argv: Iterable[str]) -> str | None: ...
+
+
+@runtime_checkable
+class Hook(Protocol):
+    def on_event(self, event: Event) -> None: ...
+
+
+@runtime_checkable
+class Lessons(Protocol):
+    def search(self, query: str, limit: int = 5) -> list[Lesson]: ...
+    def record(self, lesson: Lesson) -> None: ...
+
+
+PORTS: dict[str, type] = {
+    "Tracker": Tracker,
+    "Gate": Gate,
+    "Workspace": WorkspaceProvider,
+    "Harness": Harness,
+    "Wrapper": Wrapper,
+    "Orchestrator": Orchestrator,
+    "Hook": Hook,
+    "Lessons": Lessons,
+}

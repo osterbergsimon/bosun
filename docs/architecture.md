@@ -1,0 +1,219 @@
+# Architecture
+
+bosun runs software projects with coding agents. A **coordinator** (one per project) takes issues from
+the tracker, writes a brief for each one and opens a **lane**: one issue, one branch, one worktree, one PR,
+run by a worker agent on a **tier**. Reviewer lanes check the work and the coordinator merges it. While the
+owner is away, the **ratchet** keeps improving the product on an `away/<date>` branch.
+
+This file is the contract. If code and this file disagree, one of them is a bug.
+
+## The one rule
+
+**Agents speak only `bosun`.** Personas, skills, briefs and reports never name an orchestrator (Herdr,
+Orca), a harness's flags or an extension (sandbox, budget). A coordinator opens a lane with
+`bosun lane open`, waits with `bosun lane wait` and messages a lane with `bosun lane send`. Which program
+starts the terminal, wraps it in a sandbox or counts the budget is decided by configuration, behind the CLI.
+
+That rule is what keeps the core orchestrator-agnostic. lane-control broke it, because its doctrine called
+`orca-ide` directly, and so its core never was agnostic.
+
+## Layers
+
+```
+            owner ─── skills (/coordinator, /lanes, /ratchet) ─── personas
+                                   │
+                               bosun CLI          ← the only thing agents call
+                                   │
+   ┌──────────────────────── core (src/bosun) ────────────────────────┐
+   │ model · lane pipeline · ratchet state machine · merge gate · config │
+   └───┬────────┬─────────┬──────────┬────────┬────────┬─────────┬─────┘
+     Tracker  Gates  Workspace  Harness  Wrappers  Orchestrator  Hooks   ← ports (interfaces)
+     beads    cap,   git        claude   (sandbox  herdr         ledger,
+              clean  worktree   opencode  later)   orca (later)  lessons
+```
+
+The **core** is Python 3.11+ with the standard library only. **Ports** are `typing.Protocol` classes in
+`src/bosun/ports.py`. Everything below the line is an implementation of a port: shipped built-ins, the
+adapters in `adapters/<orchestrator>/`, or extensions in `extensions/<name>/` and in other repos.
+
+## The lane pipeline
+
+Opening a lane is one pipeline. Each step is one port, so an extension adds behaviour by joining a step,
+never by patching the core.
+
+```
+bosun lane open <issue> --role builder --tier standard
+  1. Tracker.get(issue)                      → Issue
+  2. LaneRequest(project, issue, role, tier, parent, brief)
+  3. Gates: each Gate.check(request)         → allow | defer(reason, retry_after) | deny(reason)
+  4. Workspace.create(request)               → Workspace(path, branch, base, machine)
+  5. Harness.launch(request, persona, task, workspace) → LaunchSpec(argv, env, cwd, files, labels)
+  6. Wrappers, in order: w.wrap(spec, request, workspace) → LaunchSpec
+  7. Orchestrator.spawn(spec)                → LaneHandle(address, machine)
+  8. Tracker.claim(issue, lane) · state written · Hooks.on_event(lane.started)
+```
+
+A failure at step N unwinds steps N-1 to 4 in reverse: `Wrapper.teardown`, then `Workspace.remove` (only
+for a workspace this run created and only when it has no commits). The tracker is never claimed for a lane
+that did not start.
+
+Closing a lane runs the reverse: `Orchestrator.stop` → `Wrapper.teardown` (reverse order) →
+`Workspace.remove` (only when merged or abandoned) → `Tracker.close` or `Tracker.release` →
+`Hooks.on_event(lane.closed)`.
+
+## Data passed between steps
+
+These are frozen dataclasses in `src/bosun/model.py`. Ports take and return them, never raw dicts.
+
+| Type | Fields (abridged) |
+|---|---|
+| `Issue` | `id`, `title`, `body`, `labels`, `status` |
+| `LaneRequest` | `project`, `issue`, `role`, `tier`, `parent` (the coordinator's lane handle), `brief` (path), `lane_id` |
+| `Workspace` | `path`, `branch`, `base`, `machine` (None means this computer), `created` (by this run?) |
+| `LaunchSpec` | `argv`, `env`, `cwd`, `files` (to place before start), `labels`, `name`, `machine`, `notes` |
+| `LaneHandle` | `lane_id`, `address` (orchestrator-specific, opaque to the core), `machine` |
+| `Event` | `kind`, `lane_id`, `at`, `data`; kinds listed below |
+| `Verdict` | `allow` · `defer(reason, retry_after)` · `deny(reason)` |
+
+`LaunchSpec` is plain data on purpose. A wrapper changes a spec by returning a new one, for example
+`argv = ["srt", "--policy", p, "--", *argv]`, extra `env`, or a different `machine`. It never starts
+anything itself.
+
+## Ports
+
+Every port has an `API` version (an int). An extension declares the versions it implements; the core
+refuses to load one it does not speak. Every port method may raise `bosun.errors.PortError(reason)`. The
+core turns that into a clean CLI error and an event, never a traceback for the agent.
+
+| Port | Methods | Built-in | Later / extensions |
+|---|---|---|---|
+| **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)` | `beads` (bd CLI) | — |
+| **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | budget, machine room (load, memory), working hours |
+| **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()` | `git-worktree` | remote box, container volume |
+| **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()` | `claude` | opencode, codex, pi |
+| **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
+| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?` | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
+| **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | lessons (Basic Memory), notifications, metrics |
+| **Lessons** | `search(query, limit) → [Lesson]`, `record(lesson)` | none (off) | `basic-memory` |
+
+### Orchestrator capabilities
+
+`capabilities()` returns a set of flags. The core and the skills degrade when one is missing, and never
+branch on the orchestrator's name.
+
+| Flag | Meaning | Without it |
+|---|---|---|
+| `parent_child` | the orchestrator knows which lane a coordinator started and reports children's events to it | the core records parents itself; `next_event` polls `list()` |
+| `labels` | key/value labels on terminals, visible to UIs | state lives only in `~/.local/state/bosun` |
+| `persona_templates` | personas can be installed as reusable templates (hc templates) | the persona is prepended to the first message |
+| `remote` | `spec.machine` can name another machine | a non-local spec is refused |
+| `ui` | there is a UI adapter (sidebar) for this orchestrator | CLI only |
+
+## Extensions
+
+An extension is a Python package exposing `register(registry)`:
+
+```python
+# extensions/sandbox-srt/bosun_srt/__init__.py
+API = {"Wrapper": 1}
+
+def register(registry):
+    registry.add_wrapper("sandbox-srt", SrtWrapper)
+```
+
+Configuration names which ones are on and in what order. The machine file sets defaults; a project's file
+can add to it or turn things off, but a project can never remove a gate that the machine file marks
+`required`.
+
+```toml
+# ~/.config/bosun/config.toml
+orchestrator = "herdr"
+harness = "claude"
+gates = ["clean-checkout", "lane-cap"]
+wrappers = []                         # e.g. ["sandbox-srt"]
+hooks = ["ledger"]
+lessons = ""                          # e.g. "basic-memory:lessons"
+
+[extensions]
+sandbox-srt = { module = "bosun_srt", path = "~/code/bosun/extensions/sandbox-srt" }
+
+[gate.lane-cap]
+max = 3
+required = true
+```
+
+```toml
+# <repo>/.bosun/project.toml
+key = "BSN"
+tiers = { swift = "none", standard = "claude:sonnet", deep = "claude:opus", top = "claude:opus" }
+wrappers = ["+sandbox-srt"]           # + adds to the machine's list, - removes (not for required ones)
+```
+
+**Exec extensions** (planned; an issue tracks it): a built-in bridge loads any executable that answers a
+port's methods as JSON on stdin/stdout (`<cmd> wrap < request.json`). That way a sandbox or a gate can be
+written in any language without touching Python.
+
+### Sandboxing as the worked example
+
+Sandboxing is the reason the Wrapper port exists. A sandbox extension:
+
+1. `prepare`: writes its policy for this lane (allowed paths: the workspace, the tool caches; network
+   allowlist), possibly pre-creates a container.
+2. `wrap`: returns the spec with `argv` prefixed by the sandbox launcher, the policy path in `files` and
+   any env it needs. If it needs the lane on another machine, it sets `spec.machine` (the Orchestrator
+   must then have `remote`).
+3. `teardown`: removes the policy and container.
+
+No persona, skill or core change is needed to turn it on. The coordinator only sees that `bosun lane open`
+took a little longer.
+
+## Personas and skills
+
+- `personas/<role>.md`: frontmatter (`role`, `default_tier`, `readonly`, `reviews`) and a short body. The
+  roles are `coordinator`, `builder`, `reviewer`, `design-reviewer`, `debugger` and `scout`.
+  `Orchestrator.install_persona` turns each (role, tier) into whatever the orchestrator uses. On Herdr that
+  is `~/.config/herdr-core/templates/bosun-<role>-<tier>.md`, with `command` set from the tier table.
+- `skills/`: agent skills, installed by `bosun install` into `~/.claude/skills` and `~/.agents/skills`.
+  - User-invocable: `/coordinator <project>` (start or resume the project's coordinator), `/lanes`
+    (status), `/ratchet on|off|status` (confirms the caps, then calls `bosun ratchet`).
+  - Agent-facing: `bosun-lanes` (how a coordinator runs lanes) and `bosun-ratchet` (one ratchet cycle).
+- `templates/brief.md` and `templates/report.md`: the brief has Goal, Decided (the owner's words, quoted),
+  Boundary, Stop points and Report. The report has fixed headings, so the CLI can parse it.
+
+## State
+
+| Where | What |
+|---|---|
+| tracker (beads) | issues: the queue, what each lane is for |
+| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase. Written atomically. |
+| `~/.local/state/bosun/<project>/ratchet.json` | ratchet state (one file, not five) |
+| `~/.local/state/bosun/events.jsonl` | every event, appended; the sidebar and hooks read it |
+| orchestrator labels | `bosun.project`, `bosun.role`, `bosun.lane`, `bosun.issue`, `bosun.tier`, `bosun.parent` (UI only; never the source of truth) |
+
+## Events
+
+`lane.requested`, `lane.deferred`, `lane.denied`, `lane.started`, `lane.reported`, `lane.asked`,
+`lane.stuck`, `lane.exited`, `lane.merged`, `lane.closed`, `coordinator.started`, `coordinator.stopped`,
+`ratchet.on`, `ratchet.cycle`, `ratchet.off`, `ratchet.drained`.
+
+## The Herdr adapter
+
+`adapters/herdr/`:
+
+- **orchestrator.py**: `spawn` runs `hc run --bg --name <lane> --cwd <ws> --label …` with
+  `bosun-<role>-<tier>` as the template when installed. When the coordinator itself runs in an hc terminal
+  (`$HC_TERMINAL_ID`), its lanes become its children, so Herdr nests them and reports to it.
+  `next_event` is `hc wait --children any`; `send` is `hc send`; `list` is `hc ls --json` filtered on
+  `bosun.*` labels.
+- **mods/bosun-sidebar**: a sidebar showing projects → coordinator → lanes → each lane's reviewers, nested.
+  Each row shows live status (working, blocked, done, idle), issue, tier, branch and PR state. Each project
+  shows its ready-queue count and a ratchet badge. Clicking focuses or peeks the terminal. Data: `agents()`
+  and `terminals()` (labels, parent) for live state, plus `bosun status --json` for PRs and the queue,
+  refreshed with `watchFolder` on the state directory.
+- **layouts/bosun.json**: a clone of Herdr's `main` with the sidebar in place of the spaces/agents blocks.
+
+## Not in the core (on purpose)
+
+Budget accounting, machine load caps, sandboxing, SSH boxes, other harnesses, lessons stores and
+notifications are all extensions behind the ports above. They come in when there is a real need, not to
+match lane-control. `docs/scope.md` lists what is in and out.
