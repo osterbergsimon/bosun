@@ -89,6 +89,13 @@ class BareHarness:
         return None
 
 
+class BadTiersHarness(BareHarness):
+    """A default_tiers() that gives a tier table check_tiers rejects."""
+
+    def default_tiers(self):
+        return {"standard": "no-colon-here"}
+
+
 ORCH = HeadlessOrchestrator()
 
 
@@ -104,3 +111,4 @@ def register(registry):
     registry.add("Orchestrator", "headless-shared", lambda: ORCH)
     registry.add("Harness", "fakeagent", FakeAgentHarness)
     registry.add("Harness", "bareagent", BareHarness)
+    registry.add("Harness", "badtiers", BadTiersHarness)
