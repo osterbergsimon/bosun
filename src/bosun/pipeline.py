@@ -348,7 +348,8 @@ def close_lane(
             try:
                 attempt("tracker unclaim", lambda: _unclaim(ports, state, project, lane_id, request.issue))
             except BaseException:
-                attempt("state", lambda: state.write_lane(record))
+                attempt("state", lambda: state.update_lane(  # only what the close changed: not a send's or a wait's times
+                    project, lane_id, lambda cur: replace(cur, phase=record.phase, outcome=record.outcome)))
                 raise
         else:
             attempt("tracker unclaim", lambda: _unclaim(ports, state, project, lane_id, request.issue))
