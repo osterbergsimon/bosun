@@ -49,7 +49,7 @@ class LaneRecord:
     workspace: Workspace | None = None
     handle: LaneHandle | None = None
     phase: str = "requested"
-    times: Mapping[str, float] = field(default_factory=dict)  # phase -> when entered; "sent" -> last `lane send`
+    times: Mapping[str, float] = field(default_factory=dict)  # phase -> when entered; "sent" -> last `lane send`; "idle" -> first time `status` saw the agent not working after a report (written by `status`)
     outcome: str | None = None  # how a closed lane was closed (merged, abandoned, kept); None until closed
 
     def __post_init__(self) -> None:
