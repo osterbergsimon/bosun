@@ -365,3 +365,15 @@ export function capacityBadge(c) {
 export function priorityChip(priority) {
   return { text: `P${priority}`, tone: priority === 0 ? "blocked" : priority === 1 ? "working" : "dim" };
 }
+
+// The ids view.js gives the rows that have a menu: lanes (and their reviewers), parked lanes, coordinators.
+export function menuRowKeys(tree) {
+  const keys = new Set();
+  const walk = (p, l) => { keys.add(`bs-row-${p.name}/${l.lane_id}`); (l.children ?? []).forEach((k) => walk(p, k)); };
+  for (const p of tree.projects) {
+    if (p.coordinator) keys.add(`bs-c-${p.name}`);
+    p.lanes.forEach((l) => walk(p, l));
+    for (const l of p.parked) keys.add(`bs-pk-${p.name}/${l.lane_id}`);
+  }
+  return keys;
+}

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { docLines, loadLaneDoc, menuItems, safeUrl } from "../mods/bosun-sidebar/lane.js";
-import { buildTree, prBadge } from "../mods/bosun-sidebar/tree.js";
+import { buildTree, menuRowKeys, prBadge } from "../mods/bosun-sidebar/tree.js";
 
 test("safeUrl: only a GitHub pull request URL", () => {
   assert.equal(safeUrl("https://github.com/o/r/pull/9"), "https://github.com/o/r/pull/9");
@@ -59,4 +59,14 @@ test("menuItems: what a lane row's right-click menu offers, and nothing that cha
   for (const url of ["http://github.com/o/r/pull/9", "https://evil.example/o/r/pull/9", "--help", null]) {
     assert.ok(!menuItems({ lane_id: "a", pr: { url } }).some((i) => i.id === "pr"), String(url));
   }
+});
+
+test("menuRowKeys: a lane that moves to Open PRs has another row id, so a stale open menu is dropped", () => {
+  const lane = { lane_id: "x", issue: "i", role: "builder", tier: "standard", branch: "b", pr: { number: 1, state: "open", checks: "none", url: null }, phase: "started", address: null, status: "idle" };
+  const base = { version: 1, generated_at: 0, projects: [{ name: "demo", repo: "/r", ready_count: 0, ready: [], ratchet: null, capacity: null, coordinator: null, lanes: [], parked: [] }] };
+  const open = structuredClone(base); open.projects[0].lanes = [lane];
+  const parked = structuredClone(base); parked.projects[0].parked = [{ ...lane, phase: "closed", status: "exited" }];
+  const k1 = menuRowKeys(buildTree(open)), k2 = menuRowKeys(buildTree(parked));
+  assert.ok(k1.has("bs-row-demo/x") && !k1.has("bs-pk-demo/x"));
+  assert.ok(k2.has("bs-pk-demo/x") && !k2.has("bs-row-demo/x"));
 });

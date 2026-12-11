@@ -9,7 +9,7 @@
 
 import { View, div } from "gpui-kit";
 import { agents, checking, closeOverlay, exec, focused, hc, home, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, terminals, theme, watchFolder, window } from "herdr";
-import { buildTree, parseStatus, treeOrder } from "./tree.js";
+import { buildTree, menuRowKeys, parseStatus, treeOrder } from "./tree.js";
 import { renderIssue, renderLane } from "./issue.js";
 import { loadLaneDoc, safeUrl } from "./lane.js";
 import { openTerminal } from "./open.js";
@@ -28,7 +28,8 @@ export default class BosunSidebar extends View {
     this.again = false;
     this.cx = cx; // the async context: a click's own work (open) runs on it
     this.clicks = 0;
-    this.menuKey = null; // the lane row whose right-click menu is open
+    this.menuKey = null; // the row whose right-click menu is open, with its frozen entries
+    this.menuSnap = null;
     try { this.folds = JSON.parse(localStorage.getItem("folds") ?? "{}"); } catch { this.folds = {}; }
     if (!this.folds || typeof this.folds !== "object" || Array.isArray(this.folds)) this.folds = {};
     if (checking()) return;
@@ -173,6 +174,8 @@ export default class BosunSidebar extends View {
       this.hint = `Could not read bosun's status: ${firstLine(e?.message)}`;
     }
     setAgentOrder(treeOrder(tree));
+    // A menu whose row is gone (lane closed, PR merged) must not wait to reopen on a later row with its id.
+    if (this.menuKey && !menuRowKeys(tree).has(this.menuKey)) { this.menuKey = null; this.menuSnap = null; }
     const f = focused();
     const ui = {
       narrow: this.width != null && this.width < NARROW,
@@ -182,13 +185,14 @@ export default class BosunSidebar extends View {
       isFolded: (k, d) => this.isFolded(k, d),
       toggle: (k, d) => this.toggle(k, d),
       menuKey: this.menuKey,
-      setMenu: (key) => { this.menuKey = key; },
+      menuSnap: this.menuSnap,
+      setMenu: (key, items = null) => { this.menuKey = key; this.menuSnap = key ? items : null; },
       menuAct: (it, project, l, cx) => {
         if (it.id === "peek") run("terminal.peek", { terminal: it.arg });
         else if (it.id === "open") this.open(it.arg);
         else if (it.id === "doc") ui.openLane(project, l);
         else if (it.id === "pr") openPr(it.arg);
-        else if (it.id === "copy") cx.write_to_clipboard(it.arg);
+        else if (it.id === "copy") { cx.write_to_clipboard(it.arg); notify({ title: "Copied", body: it.arg, level: "info", timeout: 1500 }); }
       },
       focus: (terminal) => this.open(terminal),
       peek: (terminal) => run("terminal.peek", { terminal }),
