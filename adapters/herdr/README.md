@@ -31,6 +31,9 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
   seen file then records it as exited, so its end and its removal are no lane.exited.
 - `list` -> `hc ls --json` + `hc get --json` per terminal (ls omits labels), kept when any `bosun.*` label
   is set; a terminal once found to carry none is not asked again.
+- A machine that is not `connected` (`machines[].state`) has no terminals in `hc ls`. Its lanes in the
+  caller's seen file are listed as `unknown` and make no event until the link is back
+  ([docs/multi-host.md](docs/multi-host.md)).
 - `next_event` -> a diff of the lane terminals against what was last seen; if nothing changed,
   `hc wait --children any --json`, then the diff again (see the class docstring). What was last seen, and
   events found but not yet returned, are kept in `<state dir>/herdr/seen-<caller terminal>.json` (written
