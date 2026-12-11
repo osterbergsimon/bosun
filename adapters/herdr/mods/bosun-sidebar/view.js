@@ -190,7 +190,9 @@ function railRows(t, tree, ui) {
       .child(p.name.slice(0, 2)));
     if (p.coordinator) out.push(cell(`bs-rc-${p.name}`, p.coordinator, `${p.name} coordinator`));
     const walk = (l) => {
-      out.push(cell(`bs-rl-${p.name}/${l.lane_id}`, l, [l.issue, l.issue_title ?? l.role].filter(Boolean).join(" ")));
+      const tip = [[l.issue, l.issue_title ?? l.role].filter(Boolean).join(" "), l.mark,
+        l.mark && l.report.summary && `report: ${l.report.summary}`].filter(Boolean).join("\n");
+      out.push(cell(`bs-rl-${p.name}/${l.lane_id}`, l, tip));
       l.children.forEach(walk);
     };
     p.lanes.forEach(walk);
