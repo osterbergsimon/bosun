@@ -87,8 +87,8 @@ Lane {                            // also the shape of a `parked` entry
                                    // agent was seen waiting after it and works again (answered by hand;
                                    // the stored phase "reported" goes back to "started", so `lane list` says
                                    // so too). "Waiting" includes a permission prompt (status "blocked"): a
-                                   // report is hidden when the owner approves one mid-turn, until the next
-                                   // report or the agent's turn end. `status` writes the lane record for
+                                   // report is hidden when the owner approves one mid-turn, until the agent
+                                   // stops working again; the phase then goes back to "reported". `status` writes the lane record for
                                    // this (times.idle), under the same lock as `lane send` and `lane wait`
 }
 

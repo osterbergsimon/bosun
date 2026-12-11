@@ -738,6 +738,23 @@ class LaneFlowTest(CliCase):
         rows = json.loads(self.ok("lane", "list", "--json"))
         self.assertEqual([r["phase"] for r in rows if r["lane_id"] == "abc-1"], ["started"])
 
+    def test_hidden_report_that_shows_again_puts_the_phase_back_to_reported(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        report.write_text("## Result\nstatus: blocked\n")
+        handle = bosun_clifake.ORCH.list()[0].handle
+        self.ok("lane", "wait", "--timeout", "0")
+        for st in (AgentStatus.BLOCKED, AgentStatus.WORKING):
+            bosun_clifake.ORCH.set_status(handle, st)
+            lane = self.status()["projects"][0]["lanes"][0]
+        self.assertEqual((lane["phase"], lane["report"]), ("started", None))
+        bosun_clifake.ORCH.set_status(handle, AgentStatus.DONE)
+        lane = self.status()["projects"][0]["lanes"][0]
+        self.assertEqual((lane["phase"], lane["report"]["status"]), ("reported", "blocked"))
+        rows = json.loads(self.ok("lane", "list", "--json"))
+        self.assertEqual([r["phase"] for r in rows if r["lane_id"] == "abc-1"], ["reported"])
+
     def test_resumed_does_not_rewrite_an_idle_mark_another_status_wrote(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
