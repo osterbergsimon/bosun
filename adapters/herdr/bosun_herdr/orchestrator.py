@@ -33,6 +33,7 @@ DESCRIPTION = re.compile(r'^description: "?bosun ', re.MULTILINE)
 LOCK_FILE = ".bosun.lock"  # held across install and prune
 PRUNE_TIMEOUT = 5.0  # seconds per hc call: the cleanup must not hang a lane open
 PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
+REAP_TIMEOUT = 5.0  # seconds per hc call in _reap, which runs under the seen-file lock
 STOP_TIMEOUT = 10.0  # seconds stop waits for a killed terminal to finish before it can be removed
 NAME_MAX = 32  # hc: a terminal name is 1-32 of a-z 0-9 - _, unique among live terminals
 NAME_HASH = 6
@@ -330,8 +331,10 @@ class HerdrOrchestrator:
             if time.monotonic() >= deadline:
                 with self._persisted():
                     self._unremoved.add(address)
+                later = ("a later `bosun lane wait` from this terminal removes it once it has; or "
+                         if self._seen_path is not None else "")
                 raise PortError(f"herdr: {address} was killed but has not finished; not removed yet "
-                                f"(a later `bosun lane wait` removes it once it has; or `hc rm {address}`)")
+                                f"({later}`hc rm {address}`)")
             time.sleep(0.2)
             res = self._run(["hc", "get", "--json", address], None)
             if res.returncode != 0:
@@ -344,17 +347,21 @@ class HerdrOrchestrator:
             self._run_checked(["hc", "rm", address])  # raises with hc's message
 
     def _reap(self) -> None:
-        """`hc rm` the terminals a slow kill left behind, once finished; drop those hc no longer knows."""
+        """`hc rm` the terminals a slow kill left behind, once finished; drop those hc no longer knows.
+        Runs under the seen-file lock, so each hc call has a timeout; one that times out keeps the entry."""
         for address in sorted(self._unremoved):
-            res = self._run(["hc", "get", "--json", address], None)
-            if res.returncode == 0:
-                if _loads(res.stdout).get("state") != "finished":
-                    continue
-                res = self._run(["hc", "rm", address], None)
-                if res.returncode != 0 and _error_kind(res.stderr) != "not_found":
-                    continue
-            elif _error_kind(res.stderr) != "not_found":
-                continue  # hc cannot say now: keep it for the next call
+            try:
+                res = self._run(["hc", "get", "--json", address], REAP_TIMEOUT)
+                if res.returncode == 0:
+                    if _loads(res.stdout).get("state") != "finished":
+                        continue
+                    res = self._run(["hc", "rm", address], REAP_TIMEOUT)
+                    if res.returncode != 0 and _error_kind(res.stderr) != "not_found":
+                        continue
+                elif _error_kind(res.stderr) != "not_found":
+                    continue  # hc cannot say now: keep it for the next call
+            except PortError:
+                continue  # hc hung or is gone: keep it for the next call
             self._unremoved.discard(address)
 
     def _forget(self, address: str) -> None:

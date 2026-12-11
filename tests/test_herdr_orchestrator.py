@@ -427,6 +427,40 @@ class HerdrTest(unittest.TestCase):
             self.assertNotIn("t2", [t["address"] for t in f.ls["terminals"]])
             self.assertEqual(json.loads(path.read_text())["unremoved"], [])
 
+    def test_without_a_seen_file_the_error_does_not_promise_a_later_wait(self):  # bosun-hka.30 m1
+        f = Fake()
+        o = HerdrOrchestrator(f)
+        self.assertIsNone(o._seen_path)
+
+        def stuck(argv, timeout=None, input=None):
+            return HcResult(0, "{}") if argv[1] == "kill" else f(argv, timeout)
+        o._run = stuck
+        with mock.patch("bosun_herdr.orchestrator.STOP_TIMEOUT", 0.0), self.assertRaises(PortError) as cm:
+            o.stop(LaneHandle("a", "t2"))
+        self.assertIn("hc rm t2", str(cm.exception))
+        self.assertNotIn("later", str(cm.exception))
+
+    def test_reap_gives_every_hc_call_a_timeout_and_survives_a_hang(self):  # bosun-hka.30 m2
+        with tempfile.TemporaryDirectory() as d:
+            f = Fake()
+            o = HerdrOrchestrator(f, seen_path=Path(d) / "seen.json")
+            o._unremoved.add("t2")
+            timeouts = []
+
+            def hung(argv, timeout=None, input=None):
+                timeouts.append(timeout)
+                raise PortError("herdr: `hc get --json` timed out")
+            o._run = hung
+            o._reap()
+            self.assertEqual(o._unremoved, {"t2"})  # kept for the next call
+            self.assertTrue(timeouts and all(t is not None for t in timeouts))
+            f.get["t2"]["state"] = "finished"
+            seen = []
+            o._run = lambda argv, timeout=None, input=None: (seen.append(timeout), f(argv, timeout))[1]
+            o._reap()
+            self.assertEqual(o._unremoved, set())
+            self.assertTrue(len(seen) >= 2 and all(t is not None for t in seen))
+
     def test_a_closed_lane_whose_terminal_is_removed_is_no_event(self):
         for removed in (True, False):  # gone from `hc ls --all`, or only finished
             with self.subTest(removed=removed), tempfile.TemporaryDirectory() as d, \
