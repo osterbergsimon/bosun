@@ -94,10 +94,22 @@ root), so terminals outlive logout. If it could not, `hc machine ls` shows
 
 - Calls that name a terminal there (`get`, `send`, `kill`) fail with exit 5, `kind: unavailable`, but its
   terminals keep running.
-- `hc ls` and `hc ls --all` still exit 0, with that machine's terminals left out. So during a lost link
-  bosun drops its lanes from the list and **reports them as exited** while they still run, and no later event
-  takes that back. Do not trust an exit for a remote lane until `hc machine ls` shows the machine connected.
-  The adapter needs a fix (bosun-t7h.7).
+- `hc ls` and `hc ls --all` still exit 0, with that machine's terminals left out.
+
+**What bosun does when a terminal is left out.** hc does not notice every lost link at once: with the link
+carrying no bytes, or the remote core not answering, `machines[].state` stayed `connected` for about 45 s
+while `hc ls` already left the terminals out. So the adapter does not take a missing remote lane as exited:
+
+- With the machine in any state but `connected`, it keeps what it last saw: the lane is listed as
+  `unknown` and gets no event.
+- With the machine `connected` (or no longer in `machines`), it asks `hc get <address>`. Only a finished
+  terminal or `kind: not_found` is an exit; `unavailable` or any other error keeps the lane `unknown`.
+  Such a `get` can take 30 s, so after one `unavailable` the machine is not asked again in that listing;
+  a `bosun lane list` or `lane wait` may be that much slower until hc notices the loss.
+- When the link returns, the lane is compared with what was last seen, so one that ended in the meantime
+  is reported then.
+- This covers the lanes the caller's seen file holds. A caller without one (a shell, a script) does not
+  list them at all; `bosun lane list` shows a lane that is not listed as `unknown` too.
 - hc retries by itself (its manual says up to every 10 minutes; recovery took about 2 minutes in the
   test) and comes back with the terminals intact.
 - `hc machine login <remote>` needs a person.
@@ -117,12 +129,12 @@ terminal that is on another machine.
 | For a remote lane | How | Today |
 |---|---|---|
 | start it | `spec.machine` becomes `--on` | not usable: parenting and templates |
-| see, list, wait on and stop it from the hub | `ls`, `wait`, `kill`, `rm` | only while the link is up |
+| see, list, wait on and stop it from the hub | `ls`, `wait`, `kill`, `rm` | while the link is up; listed as `unknown` while it does not answer |
 | send it messages | `send` | yes |
 | have it send to its parent on the hub | `hc send` | no: needs the parenting change |
 | keep it running through logout | linger on | yes, with linger |
 | keep it running through link loss | the terminal lives in the remote machine's core | yes |
-| show a lost login as a clear error, not a hang | `unavailable` | no: its lanes are reported exited (bosun-t7h.7) |
+| show a lost login as a clear error, not a hang | `unavailable`, `machines[].state` | in part: calls naming the lane fail `unavailable`; lists say `unknown` without the reason |
 
 bosun does not ask lanes to `hc send` their parent: a lane with a parent is told to write its report and end
 its turn.
