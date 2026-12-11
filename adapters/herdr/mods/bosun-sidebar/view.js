@@ -127,17 +127,18 @@ function projectRows(t, p, ui) {
   const readyOpen = p.ready.length > 0 && !ui.isFolded(readyKey, true);
   const all = [...(p.coordinator ? [p.coordinator] : []), ...p.lanes];
   const top = open ? null : urgent(all);
-  const header = h_flex().id(`bs-ph-${p.name}`).h(30).mt(4).px(6).gap(6).items_center().rounded(7)
+  const header = h_flex().id(`bs-ph-${p.name}`).min_h(30).py(2).mt(4).px(6).gap(6).items_center().rounded(7)
     .cursor_pointer().hover((s) => s.bg(t.hover))
     .on_click((_e, cx) => { ui.toggle(key, false); cx.notify(); })
-    .when(Boolean(p.repo), (el) => el.tooltip([p.repo, cb?.tip].filter(Boolean).join("\n")))
+    .when(Boolean(p.repo || cb), (el) => el.tooltip([p.repo, cb?.tip].filter(Boolean).join("\n")))
     .child(chevron(t, key, open, ui, false))
-    .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(p.name))
+    .child(v_flex().flex_1().min_w(0)
+      .child(div().truncate().font_semibold().text_color(t.foreground).child(p.name))
+      .when(Boolean(cb?.text), (el) => el.child(div().truncate().text_size(10.5).font_medium()
+        .text_color(markColor(t.working, t.foreground, 0.3)).child(cb.text))))
     .when(Boolean(rb), (el) => el.child(h_flex().flex_none().gap(3).items_center().px(5).h(16).rounded(4)
       .bg(t.accent + "22").text_color(t.accent).text_size(10.5).font_medium().tooltip(rb.tip)
       .child(svg(ICON("ratchet")).size(11)).child(rb.text)))
-    .when(Boolean(cb?.text), (el) => el.child(div().flex_none().text_size(10.5).font_medium().tooltip(cb.tip)
-      .text_color(t.working).child(cb.text)))
     .when(Boolean(top) && top !== "idle", (el) => el.child(dot(t, top, 6)))
     .when(p.ready_count != null, (el) => el.child(readyBadge(t, p, ui, readyOpen)));
   if (!open) return [header];

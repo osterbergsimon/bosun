@@ -307,9 +307,14 @@ test("capacity badge: a word only when a cap is reached, counts in the tip, noth
   const ok = capacityBadge({ builders: b(3, 4), reviewers: b(1, 2) });
   assert.equal(ok.text, null);
   assert.equal(ok.tip, "Builder lanes 3 of 4, reviewer lanes 1 of 2");
-  assert.equal(capacityBadge({ builders: b(4, 4), reviewers: b(0, 2) }).text, "lanes full");
+  assert.equal(capacityBadge({ builders: b(4, 4), reviewers: b(0, 2) }).text, "builders full");
   assert.equal(capacityBadge({ builders: b(1, 4), reviewers: b(2, 2) }).text, "reviews full");
-  assert.equal(capacityBadge({ builders: b(4, 4), reviewers: b(2, 2) }).text, "lanes · reviews full");
+  assert.equal(capacityBadge({ builders: b(4, 4), reviewers: b(2, 2) }).text, "builders and reviews full");
   assert.equal(capacityBadge({ builders: b(1, 4), reviewers: b(0, null) }).tip, "Builder lanes 1 of 4");
   assert.equal(buildTree(fixture(), [], []).projects[0].capacity.builders.cap, 3);
+});
+
+test("markColor takes the share of text color to mix in", () => {
+  assert.equal(markColor("#ff0000", "#000000", 0.5), "#800000");
+  assert.equal(markColor("#ff0000", "#000000"), markColor("#ff0000", "#000000", 0.15));
 });
