@@ -44,14 +44,28 @@ never by patching the core.
 ```
 bosun lane open <issue> --role builder --tier standard
   1. Tracker.get(issue)                      → Issue
-  2. LaneRequest(project, issue, role, tier, parent, brief)
+  2. LaneRequest(project, issue, role, tier, parent, brief, workspace, commit)
   3. Gates: each Gate.check(request)         → allow | defer(reason, retry_after) | deny(reason)
-  4. Workspace.create(request)               → Workspace(path, branch, base, machine)
+  4. Workspace.create(request)               → Workspace(path, branch, base, machine, mode, commit)
   5. Harness.launch(request, persona, task, workspace) → LaunchSpec(argv, env, cwd, files, labels)
   6. Wrappers, in order: w.wrap(spec, request, workspace) → LaunchSpec
   7. Orchestrator.spawn(spec)                → LaneHandle(address, machine)
   8. Tracker.claim(issue, lane) · state written · Hooks.on_event(lane.started)
 ```
+
+**Workspace by role.** The persona's `workspace:` frontmatter sets `request.workspace`, and the provider
+makes that kind of workspace. Every one of them is still a child lane of the coordinator.
+
+| Mode | Roles | Workspace | On close (merged or abandoned) |
+|---|---|---|---|
+| `branch` | builder, debugger | a new worktree on a new branch from `origin/<base>` | removed with its branch, as before |
+| `commit` | reviewer, design-reviewer | a detached worktree at `--commit <sha>` (fetched from origin), no branch | removed, unless it is on a branch, dirty, holds commits not on any remote, is not under the worktree root, or is the main checkout: then it stays and the close says why. `--force` does not override these. |
+| `none` | scout | the main checkout itself (`created` false); the lane stays read-only | nothing is removed |
+
+A provider that returns a different `mode` than the request asked for fails the open at step 4, so a
+provider that does not know the modes never gives a reviewer a branch. The pipeline places no
+`spec.files` in a `none` workspace (the main checkout). The git-worktree provider refuses to remove the
+main checkout in every mode.
 
 A failure at step N unwinds steps N-1 to 4 in reverse: `Wrapper.teardown`, then `Workspace.remove` (only
 for a workspace this run created and only when it has no commits). The tracker is never claimed for a lane
@@ -63,7 +77,7 @@ separate step returns the handle even when that send fails, and reports the fail
 `bosun coordinator start` records the coordinator before it asks.
 
 Closing a lane runs the reverse: `Orchestrator.stop` → `Wrapper.teardown` (reverse order) →
-`Workspace.remove` (only when merged or abandoned) → `Tracker.close` or `Tracker.release` →
+`Workspace.remove` (only when merged or abandoned, never for mode `none`) → `Tracker.close` or `Tracker.release` →
 `Hooks.on_event(lane.closed)`.
 
 ## Data passed between steps
@@ -73,8 +87,8 @@ These are frozen dataclasses in `src/bosun/model.py`. Ports take and return them
 | Type | Fields (abridged) |
 |---|---|
 | `Issue` | `id`, `title`, `body`, `labels`, `status` |
-| `LaneRequest` | `project`, `issue`, `role`, `tier`, `parent` (the coordinator's lane handle), `brief` (path), `lane_id` |
-| `Workspace` | `path`, `branch`, `base`, `machine` (None means this computer), `created` (by this run?) |
+| `LaneRequest` | `project`, `issue`, `role`, `tier`, `parent` (the coordinator's lane handle), `brief` (path), `lane_id`, `workspace` (`branch`, `commit` or `none`), `commit` (the sha under review; set exactly when `workspace` is `commit`) |
+| `Workspace` | `path`, `branch` (`""` unless mode `branch`), `base`, `machine` (None means this computer), `created` (by this run?), `mode` (as the request's `workspace`), `commit` (mode `commit`: the full sha checked out) |
 | `LaunchSpec` | `argv`, `env`, `cwd`, `files` (path relative to the workspace -> content; the pipeline writes them just before spawn and refuses absolute paths and `..`), `labels`, `name`, `machine`, `template` (set by the pipeline when the orchestrator has `persona_templates`), `task`, `parent` (copied from the request, so every orchestrator gets the starter the same way) |
 | `LaneHandle` | `lane_id`, `address` (orchestrator-specific, opaque to the core), `machine` |
 | `Event` | `kind`, `lane_id`, `at`, `data`; kinds listed below |
@@ -182,13 +196,16 @@ took a little longer.
 
 ## Personas and skills
 
-- `personas/<role>.md`: frontmatter (`role`, `default_tier`, `readonly`, `reviews`) and a short body. The
+- `personas/<role>.md`: frontmatter (`role`, `default_tier`, `readonly`, `workspace`, `reviews`) and a
+  short body. The
   roles are `coordinator`, `builder`, `reviewer`, `design-reviewer`, `debugger` and `scout`.
   `Orchestrator.install_persona` turns each (role, tier) into whatever the orchestrator uses. On Herdr that
   is `~/.config/herdr-core/templates/bosun-<role>-<tier>.md`, with `command` set from the tier table.
   The keys: `default_tier` is the tier used when `--tier` is not given; `readonly: true` means the role
   never changes the project's tracked files (it still runs checks, and the coordinator still merges
-  through `bosun lane merge`); `reviews` names what the role reviews, or `none`.
+  through `bosun lane merge`); `workspace` is `branch`, `commit` or `none` (see "Workspace by role"; every
+  lane role has it, the coordinator, which is not a lane, does not); `reviews` names what the role
+  reviews, or `none`.
 - `skills/`: agent skills, installed by `bosun install` into `~/.claude/skills` and `~/.agents/skills`.
   - User-invocable: `/coordinator <project>` (start or resume the project's coordinator), `/lanes`
     (status), `/ratchet on|off|status` (confirms the caps, then calls `bosun ratchet`).
@@ -231,7 +248,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |
 | `bosun coordinator send <project> <text>` | a message to the project's coordinator |
 | `bosun coordinator stop <project>` | stops it and forgets it |
-| `bosun lane open <issue> --role R [--tier T] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. Prints `<lane> <address> <branch>`; exit 3 when a gate defers, 1 when denied or failed. |
+| `bosun lane open <issue> --role R [--tier T] [--commit SHA] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. `--commit` is required for a `commit` role (reviewer, design-reviewer) and refused for the others. Prints `<lane> <address> <branch>`, with the commit's full sha in place of the branch for a review checkout and `-` for a lane without a worktree; exit 3 when a gate defers, 1 when denied or failed. |
 | `bosun lane wait [--timeout S] [--project P] [--json]` | the next lane event, one line (`<kind> <lane> <project> key=value...`); exit 2 on timeout |
 | `bosun lane send <lane> <text>` | a message to a lane, or to the coordinator by its lane id (`<project>-coord`) |
 | `bosun lane list [--project P] [--json]` | open lanes, each project's coordinator first (`role` `coordinator`, `issue` and `branch` null) |
@@ -252,8 +269,9 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   harness reads Claude Code's own config for that, read-only. bosun never accepts trust itself:
   `doctor` fails on it, and `lane open` and `coordinator start` warn before they spawn.
 - **Brief and report:** the brief (`--brief`, or a minimal one) is copied to
-  `<workspace>/.bosun/lanes/<lane>/brief.md` with `<report path>`, `<lane>`, `<branch>` and `<base>` filled
-  in; the report path is `<workspace>/.bosun/lanes/<lane>/report.md`. The lane's request carries the brief
+  `<workspace>/.bosun/lanes/<lane>/brief.md` with `<report path>`, `<lane>`, `<branch>`, `<commit>` and
+  `<base>` filled in (`none` when there is no branch or commit); for a lane without a worktree the
+  workspace is the main checkout, whose `.bosun/lanes/` is ignored too; the report path is `<workspace>/.bosun/lanes/<lane>/report.md`. The lane's request carries the brief
   as that relative path, which the agent reads from its working directory.
 - **Wait:** scans every open lane's `report.md`; one newer than the last seen sets the phase to `reported`
   and gives `lane.reported` with the parsed `## Result` lines in `data.result`. Between scans it takes

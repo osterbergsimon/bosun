@@ -33,12 +33,14 @@ class Tracker:
 
 
 class Workspaces:
-    def __init__(self, log, created=True, path="/tmp/ws"):
-        self.log, self.created, self.path = log, created, Path(path)
+    def __init__(self, log, created=True, path="/tmp/ws", ignore_mode=False):
+        self.log, self.created, self.path, self.ignore_mode = log, created, Path(path), ignore_mode
 
     def create(self, request):
         self.log.append("ws.create")
-        return Workspace(self.path, "b", "main", None, self.created)
+        mode = "branch" if self.ignore_mode else request.workspace
+        created = self.created and mode != "none"
+        return Workspace(self.path, "b" if mode == "branch" else "", "main", None, created, mode, request.commit)
 
     def remove(self, workspace, force=False): self.log.append(f"ws.remove:force={force}")
     def list(self): return []
@@ -306,6 +308,57 @@ class PipelineTest(unittest.TestCase):
             close_lane("demo", "nope", "merged", self.ports(), self.state)
         with self.assertRaises(ValueError):
             close_lane("demo", "x", "bogus", self.ports(), self.state)
+
+    def test_close_never_removes_a_lane_without_a_worktree(self):
+        p = self.ports()
+        req = replace(self.request(), role="scout", workspace="none")
+        self.assertTrue(open_lane(req, p, self.state, self.persona).ok)
+        self.log.clear()
+        res = close_lane("demo", "DEMO-1-b", "abandoned", p, self.state, force=True)
+        self.assertTrue(res.ok)
+        self.assertFalse(res.workspace_removed)
+        self.assertEqual(self.log, ["stop", "tracker.release"])
+
+    def test_close_removes_a_review_checkout(self):
+        p = self.ports()
+        req = replace(self.request(), role="reviewer", workspace="commit", commit="abc123")
+        res = open_lane(req, p, self.state, self.persona)
+        self.assertEqual((res.workspace.mode, res.workspace.commit), ("commit", "abc123"))
+        self.log.clear()
+        self.assertTrue(close_lane("demo", "DEMO-1-b", "abandoned", p, self.state).workspace_removed)
+        self.assertEqual(self.log, ["stop", "ws.remove:force=False", "tracker.release"])
+        saved = self.state.read_lane("demo", "DEMO-1-b")
+        self.assertEqual((saved.request.workspace, saved.request.commit), ("commit", "abc123"))
+        self.assertEqual(saved.workspace.mode, "commit")
+
+    def test_provider_that_ignores_the_mode_fails_the_open(self):
+        p = self.ports(workspace=Workspaces(self.log, ignore_mode=True))
+        req = replace(self.request(), role="reviewer", workspace="commit", commit="abc123")
+        res = open_lane(req, p, self.state, self.persona)
+        self.assertEqual((res.status, res.step), ("failed", 4))
+        self.assertIn("needs commit", res.reason)
+        self.assertEqual(self.log, ["tracker.get", "ws.create", "ws.remove:force=False"])
+
+    def test_files_never_placed_in_the_main_checkout(self):
+        class FilesWrapper(Wrapper):
+            def wrap(self, spec, request, workspace):
+                return replace(spec, files={"policy.json": "{}"})
+        d = Path(self.tmp.name) / "main"
+        d.mkdir()
+        p = self.ports(workspace=Workspaces(self.log, path=d), wrappers=(FilesWrapper("w1", self.log),))
+        req = replace(self.request(), role="scout", workspace="none")
+        res = open_lane(req, p, self.state, self.persona)
+        self.assertEqual(res.status, "failed")
+        self.assertIn("main checkout", res.reason)
+        self.assertFalse((d / "policy.json").exists())
+
+    def test_request_workspace_and_commit_go_together(self):
+        with self.assertRaises(ValueError):
+            replace(self.request(), workspace="commit")
+        with self.assertRaises(ValueError):
+            replace(self.request(), commit="abc123")
+        with self.assertRaises(ValueError):
+            replace(self.request(), workspace="elsewhere")
 
     def test_file_persona_loader_strips_frontmatter(self):
         text = file_persona_loader(REPO)("builder")

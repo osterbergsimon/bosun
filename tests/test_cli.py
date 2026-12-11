@@ -105,6 +105,10 @@ class CliCase(unittest.TestCase):
         git("commit", "-q", "-m", "bosun", cwd=self.repo)
         git("push", "-q", cwd=self.repo)
 
+    def head(self):
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True,
+                              text=True, check=True).stdout.strip()
+
     def status(self):
         data = json.loads(self.ok("status", "--json"))
         check_status_contract(self, data)
@@ -264,13 +268,68 @@ class LaneFlowTest(CliCase):
     def test_second_lane_on_an_issue_gets_a_new_id(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
-        out = self.ok("lane", "open", "orchard-abc.1", "--role", "reviewer", "--json")
+        out = self.ok("lane", "open", "orchard-abc.1", "--role", "reviewer", "--commit", self.head(), "--json")
         result = json.loads(out)
         self.assertEqual(result["status"], "started")
         self.assertEqual(result["request"]["lane_id"], "abc-1-r1")
         self.assertEqual(result["request"]["tier"], "standard")  # the reviewer persona's default tier
         result = json.loads(self.ok("lane", "open", "orchard-abc.2", "--role", "scout", "--json"))
         self.assertEqual(result["request"]["tier"], "deep")  # the scout persona's default tier
+
+    def test_reviewer_gets_a_detached_checkout_of_the_commit(self):
+        self.init_project()
+        sha = self.head()
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "reviewer")
+        self.assertEqual(rc, 1)
+        self.assertIn("pass --commit", err)
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--commit", sha)
+        self.assertEqual(rc, 1)
+        self.assertIn("--commit is for review roles", err)
+        self.assertEqual(bosun_clifake.ORCH.list(), [])
+
+        brief = self.tmp / "brief.md"
+        brief.write_text("Review <commit> of <branch> from <base>.\nReport to: <report path>\n")
+        out = self.ok("lane", "open", "orchard-abc.1", "--role", "design-reviewer", "--commit", sha[:10],
+                      "--brief", str(brief))
+        self.assertEqual(out.split(), ["abc-1", "h1", sha])
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        self.assertEqual(bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle).cwd, ws)
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ws, capture_output=True, text=True).stdout
+        self.assertEqual(head.strip(), sha)
+        self.assertNotEqual(subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=ws).returncode, 0)
+        self.assertIn(f"Review {sha} of none from main.", (ws / ".bosun/lanes/abc-1/brief.md").read_text())
+        branches = subprocess.run(["git", "branch", "--list"], cwd=self.repo, capture_output=True,
+                                  text=True).stdout.split()
+        self.assertEqual(branches, ["*", "main"])
+
+        out = self.ok("lane", "close", "abc-1", "--outcome", "abandoned")
+        self.assertIn("workspace removed", out)
+        self.assertFalse(ws.exists())
+
+    def test_review_checkout_with_changes_is_kept_on_close(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "reviewer", "--commit", self.head())
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        (ws / "README.md").write_text("edited by a reviewer\n")
+        rc, out, err = self.run_cli("lane", "close", "abc-1", "--outcome", "merged", "--force")
+        self.assertEqual(rc, 1)
+        self.assertIn("uncommitted changes; it stays", err)
+        self.assertEqual((ws / "README.md").read_text(), "edited by a reviewer\n")
+
+    def test_scout_works_in_the_main_checkout_without_a_worktree(self):
+        self.init_project()
+        out = self.ok("lane", "open", "orchard-abc.2", "--role", "scout")
+        self.assertEqual(out.split(), ["abc-2", "h1", "-"])
+        self.assertEqual(bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle).cwd, self.repo)
+        self.assertFalse((self.tmp / "data" / "bosun" / "worktrees" / "orchard").exists())
+        brief = (self.repo / ".bosun" / "lanes" / "abc-2" / "brief.md").read_text()
+        self.assertIn("no worktree: the main checkout", brief)
+        self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=self.repo, capture_output=True,
+                                        text=True).stdout, "")  # the brief is ignored; the checkout stays clean
+        out = self.ok("lane", "close", "abc-2", "--outcome", "abandoned", "--force")
+        self.assertNotIn("workspace removed", out)
+        self.assertTrue((self.repo / "README.md").exists())
+        self.assertTrue((self.repo / ".git").exists())
 
     def test_open_from_a_dirty_checkout_is_denied(self):
         self.ok("project", "init", "--key", "ORC")  # not committed: the checkout is dirty

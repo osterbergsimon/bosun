@@ -189,6 +189,9 @@ def open_lane(
         ws = workspace
         if ws.created:
             undo.append(("workspace", lambda: ports.workspace.remove(ws, force=False)))
+        if ws.mode != request.workspace:  # a provider that ignores the mode must not pass as one that has it
+            raise PortError(f"workspace provider {type(ports.workspace).__name__} gave a {ws.mode} workspace; "
+                            f"role {request.role} needs {request.workspace}")
 
         step = 5
         # With persona templates the persona lives in the template, so the harness gets none.
@@ -212,6 +215,8 @@ def open_lane(
         if spec.files:
             if ws.machine is not None:
                 raise PortError("spec.files cannot be placed in a remote workspace")
+            if ws.mode == "none":
+                raise PortError("spec.files cannot be placed in the main checkout (a lane without a worktree)")
             placed = _place_files(spec.files, ws.path)
             undo.append(("files", lambda: [f.unlink(missing_ok=True) for f in placed]))
         handle = ports.orchestrator.spawn(spec)
@@ -255,7 +260,8 @@ def close_lane(
     reason: str = "",
     force: bool = False,
 ) -> CloseResult:
-    """Stop the lane, tear down its wrappers (reverse), remove its workspace (merged or abandoned only),
+    """Stop the lane, tear down its wrappers (reverse), remove its workspace (merged or abandoned only;
+    never a lane without a worktree, whose workspace is the main checkout),
     close (merged) or release (otherwise) the issue, record the phase and emit lane.closed.
     Each step is attempted even if an earlier one failed; failures come back in `errors`.
     Raises FileNotFoundError for an unknown lane."""
@@ -278,7 +284,7 @@ def close_lane(
         attempt("stop", lambda: ports.orchestrator.stop(h))
     for wrapper in reversed(ports.wrappers):
         attempt(f"teardown {type(wrapper).__name__}", lambda w=wrapper: w.teardown(lane_id))
-    if record.workspace is not None and outcome in ("merged", "abandoned"):
+    if record.workspace is not None and record.workspace.mode != "none" and outcome in ("merged", "abandoned"):
         ws = record.workspace
         # A merged lane was squash-merged after the merge gate checked it, so its branch never looks
         # merged to git; removing it must not wait for that.
