@@ -6,20 +6,20 @@ user-invocable: false
 
 # Running lanes
 
-A lane is one issue, one worktree, one PR and one worker agent. This is how to drive them; when to, and
-what to ask the owner, is your coordinator persona. Lanes are reached only through `bosun`.
+A lane is one issue, one worktree and one worker agent, reached only through `bosun`. When to run one,
+and what to ask the owner, is your coordinator persona.
 
 ## Open
 
 1. `bd search`, then one issue per lane. `bosun lane open` claims it.
-2. Write the brief from `templates/brief.md` to a file outside the repo. The templates are in bosun's own
-   checkout, two folders above this skill's real folder. Keep `<lane>`, `<branch>`, `<base>` and
-   `<report path>` as written: `bosun` fills them in with the new lane's own. In "For a review lane" write
-   the reviewed branch, base and full sha yourself.
+2. Write the brief from `templates/brief.md` to a file outside the repo; the templates are two folders
+   above this skill's real folder. `bosun` fills `<lane>`, `<branch>`, `<base>` and `<report path>` with
+   the new lane's own. A review brief names the commit: `commit <full sha>` in its header line in place of
+   `branch <branch> from <base>` (that reads `branch none`), and the reviewed branch, base and sha in "For
+   a review lane".
 3. `bosun lane open <issue> --role <role> --tier <tier> --brief <file>` prints `<lane> <address> <branch>`.
-   - Reviewers and design reviewers also take `--commit <full sha>` and start in a detached checkout of
-     it, so they read and test that commit. Builders and debuggers get a new branch from the base in their
-     own worktree; scouts work in the main checkout.
+   - Reviewers and design reviewers also take `--commit <full sha>` and work in a detached checkout of
+     it; builders and debuggers get a new branch from the base in a worktree; scouts the main checkout.
    - Exit 3: a gate deferred it (it says when to retry). Exit 1: denied or failed. Tell the owner.
    - A warning that the brief was not delivered: resend with `bosun lane send`; do not open a second lane.
 
@@ -27,6 +27,7 @@ what to ask the owner, is your coordinator persona. Lanes are reached only throu
 
 - `bosun lane wait` returns the next event on one line: kind, lane, project, the report's result and
   `report=<path>` (headings as in `templates/report.md`). `--timeout <seconds>` exits 2 when nothing came.
+  `bosun lane list` shows each lane's phase and status; `bosun status` adds PRs and checks.
 - `bosun lane send` answers or instructs a lane. Always pass the text in a quoted heredoc: findings and
   the owner's words hold backticks and `$(...)`, which double quotes would run as commands.
   ```sh
@@ -35,7 +36,6 @@ what to ask the owner, is your coordinator persona. Lanes are reached only throu
   EOF
   )"
   ```
-- `bosun lane list` shows each lane's phase and status; `bosun status` adds PRs and checks.
 
 ## Take the report
 
@@ -47,16 +47,16 @@ what to ask the owner, is your coordinator persona. Lanes are reached only throu
 ## Review and merge
 
 1. Open a `reviewer` lane on the same issue with `--commit <the builder's head>`.
-2. Its report says `verdict: approve` or `block`. As soon as you have taken it, and always before
-   `lane merge`: `bosun lane close <reviewer> --outcome abandoned`, then `bd update <issue> --claim`.
-   Never close a reviewer `merged`, and never close one after its issue is closed: that reopens it.
+2. Its report says `verdict: approve` or `block`. Copy it next to the brief file, outside the repo: closing
+   removes the worktree, report and all. Then, before `lane merge`: `bosun lane close <reviewer> --outcome
+   abandoned`, `bd update <issue> --claim`. Never close a reviewer `merged` or after its issue closed.
 3. On the owner's yes, or a Standing yes: `bosun lane merge <builder lane> --head <sha>`, the commit the
    review passed. It refuses with one line when the PR is not ready; success closes the lane and the issue.
 
 **Fix rounds.** A builder lane stays open through review and merge: send each `blocker` and `major` block,
 word for word, to it with `bosun lane send`; a fresh reviewer then reads the new commit. Only when it is
 already closed, a fresh builder lane re-homes its PR: it merges the old branch (its brief names it) into its
-own and opens a replacement PR, merged with `lane merge` on the fresh lane.
+own and opens a replacement PR. Once that merges, close the old PR on the host, naming the new one.
 
 ## Close
 
