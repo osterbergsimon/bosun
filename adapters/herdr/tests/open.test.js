@@ -61,8 +61,16 @@ test("without a bosun.lane label the tab is the address", async () => {
   assert.equal(calls[0][4], "herdr.tab=orchard.t7");
 });
 
-test("anything that is not a live bosun terminal is only focused", async () => {
-  for (const terms of [[], [lane({ labels: {} })], [lane({ state: "finished" })]]) {
+test("a row with no live terminal says so and calls no Herdr command (sample data, finished lane)", async () => {
+  for (const [addr, terms] of [["t7", []], [null, []], ["t7", [lane({ state: "finished" })]]]) {
+    const { host, calls } = fake({ terms });
+    await openTerminal(addr, host);
+    assert.deepEqual(calls.map((c) => c[0]), ["notify"]);
+  }
+});
+
+test("a live terminal that is not a bosun lane is only focused", async () => {
+  for (const terms of [[lane({ labels: {} })]]) {
     const { host, calls } = fake({ terms });
     await openTerminal("t7", host);
     assert.deepEqual(calls, [["agent.focus", "t7"]]);
