@@ -35,8 +35,14 @@ CAPABILITIES = frozenset({PARENT_CHILD, LABELS, PERSONA_TEMPLATES, REMOTE, UI})
 
 @runtime_checkable
 class Tracker(Protocol):
-    """Optional: `drop_claim(issue_id, lane_id)` removes one lane's mark and leaves the issue claimed. The
-    core calls it instead of `release` when a lane closes while another open lane holds the issue."""
+    """Optional: `drop_claim(issue_id, lane_id)` removes one lane's mark and leaves the issue claimed.
+
+    The core calls it instead of `release` when a lane gives up its claim (a close, or an open that fails
+    after its claim) on an issue that is still open while another open lane of the project holds it. It is
+    not called when no other lane holds the issue (the core releases it) or when the issue is closed (the
+    core leaves it alone). It must remove only that lane's mark: never reopen the issue, clear its assignee
+    or touch another lane's mark. A tracker without it keeps the claim unchanged. If the core cannot read
+    the issue first, it still calls `drop_claim`, then reports the error."""
 
     def ready(self) -> list[Issue]: ...
     def get(self, issue_id: str) -> Issue: ...

@@ -389,12 +389,16 @@ def _link_target(link: Path) -> Path:
     return Path(os.path.normpath(link.parent / os.readlink(link)))
 
 
-def _made_by_bosun(old: Path, name: str) -> bool:
-    """A skill link bosun made points at <a bosun checkout>/skills/<name>: one with bin/bosun, or one that
-    is gone (a checkout that moved)."""
-    if old.name != name or old.parent.name != "skills":
+def _made_by_bosun(old: Path, name: str, folder: str = "skills") -> bool:
+    """A link bosun made points at <a bosun checkout>/<folder>/<name> (skills/<name>, or bin/bosun): into a
+    checkout that has bin/bosun, or one that is gone (a checkout that moved). For bin/bosun `old` is that
+    file itself, so a checkout must also hold the core (src/bosun/cli.py): a user's own <dir>/bin/bosun is not one."""
+    if old.name != name or old.parent.name != folder:
         return False
-    return not old.exists() or (old.parent.parent / "bin" / "bosun").is_file()
+    if not old.exists():
+        return True
+    checkout = old.parent.parent
+    return (checkout / "bin" / "bosun").is_file() and (folder != "bin" or (checkout / "src" / "bosun" / "cli.py").is_file())
 
 
 def cmd_install(args: argparse.Namespace) -> int:
@@ -415,9 +419,9 @@ def cmd_install(args: argparse.Namespace) -> int:
             raise CliError(f"{folder} is not a folder, so {target} cannot be made; remove it first")
         if target.exists() and not target.is_symlink():
             raise CliError(f"{target} exists and is not a symlink; remove it first")
-        if target.is_symlink() and src.parent == ROOT / "skills" and target.resolve() != src.resolve():
+        if target.is_symlink() and target.resolve() != src.resolve():
             old = _link_target(target)
-            if not _made_by_bosun(old, src.name):
+            if not _made_by_bosun(old, src.name, src.parent.name):
                 raise CliError(f"{target} links to {old}, which bosun did not make; remove it first")
     for target, src in links:
         if target.is_symlink() or target.exists():
