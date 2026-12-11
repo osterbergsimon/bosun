@@ -159,7 +159,8 @@ lessons = ""                          # e.g. "basic-memory:lessons"
 sandbox-srt = { module = "bosun_srt", path = "~/code/bosun/extensions/sandbox-srt" }
 
 [gate.lane-cap]
-max = 3
+max = 3                               # builder, debugger and scout lanes
+reviewers = 2                         # reviewer and design-reviewer lanes, counted apart from max
 required = true
 ```
 
