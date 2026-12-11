@@ -135,7 +135,9 @@ def check_status_contract(t, data):
             t.assertIn(p["coordinator"]["status"], STATUSES)
         for lane in p["lanes"]:
             t.assertEqual(set(lane), {"lane_id", "issue", "issue_title", "role", "tier", "branch", "pr",
-                                      "phase", "address", "parent", "status"})
+                                      "phase", "address", "parent", "status", "report"})
+            if lane["report"] is not None:
+                t.assertEqual(set(lane["report"]), {"status", "verdict", "counts", "summary"})
             t.assertIn(lane["role"], ("builder", "reviewer", "design-reviewer", "debugger", "scout"))
             t.assertIn(lane["tier"], ("swift", "standard", "deep", "top"))
             t.assertIn(lane["phase"], ("requested", "started", "reported", "merged", "closed", "failed"))
@@ -373,6 +375,45 @@ class LaneFlowTest(CliCase):
         rc, _, err = self.run_cli("lane", "close", "abc-1", "--outcome", "abandoned")
         self.assertEqual(rc, 1)
         self.assertIn("already closed", err)
+
+    def test_status_shows_a_report_until_the_lane_gets_a_message(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+
+        def shown():
+            return self.status()["projects"][0]["lanes"][0]["report"]
+
+        self.assertIsNone(shown())
+        report.write_text("## Result\nstatus: blocked\nsummary: which parser?\n\n## Verification\nnone\n")
+        self.assertEqual(shown(), {"status": "blocked", "verdict": None, "counts": None, "summary": "which parser?"})
+
+        self.ok("lane", "send", "abc-1", "use the fast one")
+        self.assertIsNone(shown())
+
+        report.write_text("## Result\nstatus: done\nverdict: block\ncounts: blocker 0 · major 1\n")
+        later = report.stat().st_mtime + 5
+        os.utime(report, (later, later))  # a new report after the message
+        self.assertEqual(shown(), {"status": "done", "verdict": "block", "counts": "blocker 0 · major 1",
+                                   "summary": None})
+
+    def test_status_report_is_null_when_the_file_says_nothing_readable(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        for content in (b"# notes, no result heading\n", b"\xff\xfe## Result\n"):
+            report.write_bytes(content)
+            self.assertIsNone(self.status()["projects"][0]["lanes"][0]["report"])
+
+    def test_a_failed_send_keeps_the_report_shown(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        report.write_text("## Result\nstatus: failed\n")
+        with mock.patch.object(type(bosun_clifake.ORCH), "send", side_effect=cli.PortError("gone")):
+            rc, _, _ = self.run_cli("lane", "send", "abc-1", "retry")
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.status()["projects"][0]["lanes"][0]["report"]["status"], "failed")
 
     def test_second_lane_on_an_issue_gets_a_new_id(self):
         self.init_project()

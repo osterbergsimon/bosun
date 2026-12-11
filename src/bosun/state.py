@@ -43,7 +43,7 @@ class LaneRecord:
     workspace: Workspace | None = None
     handle: LaneHandle | None = None
     phase: str = "requested"
-    times: Mapping[str, float] = field(default_factory=dict)  # phase -> when it was entered
+    times: Mapping[str, float] = field(default_factory=dict)  # phase -> when entered; "sent" -> last `lane send`
 
     def __post_init__(self) -> None:
         if self.phase not in PHASES:

@@ -74,7 +74,7 @@ bosun                         4 ready
       ● reviewer
         bosun-hka.3 · deep                      #9 …
     ● CLI: bosun lane open|wait|send|list…
-      bosun-eny.6 · deep
+      needs you  bosun-eny.6 · deep
 orchard      [ratchet · build]  2 ready
   ● Faster import of large CSV files
     orc-12 · standard                           #41 ✓
@@ -89,6 +89,10 @@ Other agents                                  3
   not seen) and its title; on the second line its issue id, phase when not plain "started", tier, and its PR
   number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch and phase are in the
   row's tooltip. A lane's reviewers nest under it.
+- A lane whose report says `status: blocked`, `failed` or `needs-tier`, or `verdict: block`, starts its second
+  line with "needs you", "failed", "needs tier" or "blocked · 1 major" (the worst severity) in the needs-you
+  color, in place of the phase "reported". Its dot turns needs-you unless the agent is working, folded rows
+  show it too, and the tooltip has the report's summary. `bosun lane send` to the lane clears the mark.
 - Click a row to focus that agent; right-click to peek at it. Chevrons fold projects and lanes; folds are
   kept across restarts. Agent navigation (`agent.next`, `agent.select`) follows the tree's order.
   Agents that aren't bosun lanes sit in a folded "Other agents" group.

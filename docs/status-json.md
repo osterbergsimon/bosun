@@ -56,7 +56,16 @@ Lane {
   address: string or null,         // the orchestrator's handle (opaque; on Herdr a terminal like "t7")
   parent: string or null,          // lane_id of the lane that opened it: the coordinator's lane_id, or
                                    // a builder's lane_id for its reviewers. null: opened by the owner.
-  status: Status                   // the orchestrator's view of the lane's agent
+  status: Status,                  // the orchestrator's view of the lane's agent
+  report: Report or null           // what the lane's report says. null: no report with a `## Result`, a
+                                   // lane on another machine, or `bosun lane send` since it was written
+}
+
+Report {                           // the `## Result` values of the report, as written (templates/report.md)
+  status: string or null,          // "done", "blocked", "failed" or "needs-tier"
+  verdict: string or null,         // reviewers: "approve" or "block"
+  counts: string or null,          // reviewers: "blocker <n> · major <n> · minor <n> · nit <n>"
+  summary: string or null
 }
 
 Status  = "working" | "blocked" | "done" | "idle" | "exited" | "unknown"
@@ -102,7 +111,8 @@ lanes it cannot see.
           "phase": "reported",
           "address": "t7",
           "parent": "bosun-coord",
-          "status": "done"
+          "status": "done",
+          "report": { "status": "done", "verdict": null, "counts": null, "summary": "PR open, checks pass" }
         },
         {
           "lane_id": "hka-3-r1",
@@ -115,7 +125,8 @@ lanes it cannot see.
           "phase": "started",
           "address": "t9",
           "parent": "hka-3",
-          "status": "working"
+          "status": "working",
+          "report": null
         }
       ]
     }
