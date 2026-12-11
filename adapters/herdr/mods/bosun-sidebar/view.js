@@ -68,16 +68,17 @@ function laneRows(t, p, l, ui, depth) {
   const pr = prBadge(l.pr);
   const main = l.role === "builder" || l.role === "debugger" || l.role === "scout";
   const title = main ? (l.issue_title ?? l.issue ?? l.lane_id) : l.role;
-  const meta = [main ? null : l.issue, l.tier, main ? l.branch : null, l.phase && l.phase !== "started" ? l.phase : null]
+  // The issue id leads line 2, unless it already is the title. The branch is only in the tooltip.
+  const meta = [title === l.issue ? null : l.issue, l.tier, l.phase && l.phase !== "started" ? l.phase : null]
     .filter(Boolean).join(" · ");
   const shownStatus = open ? null : urgent(kids);
   const row = rowBase(t, `bs-row-${p.name}/${l.lane_id}`, l, ui, v_flex).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
-    .tooltip([l.issue, l.issue_title, `${l.role} · ${WORD[l.status] ?? l.status}`, l.address].filter(Boolean).join("\n"))
-    // Line 1: fold gutter, dot, issue id, title. The gutter is the same width with or without children.
+    .tooltip([l.issue, l.issue_title, `${l.role} · ${WORD[l.status] ?? l.status}`, l.branch && `branch ${l.branch}`, l.address]
+      .filter(Boolean).join("\n"))
+    // Line 1: fold gutter, dot, title. The gutter is the same width with or without children.
     .child(h_flex().w_full().min_w(0).gap(6).items_center()
       .child(kids.length ? chevron(t, key, open, ui, false) : spacer())
       .child(dot(t, l.status))
-      .when(main && Boolean(l.issue), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(l.issue)))
       .child(div().flex_1().min_w(0).truncate().text_color(l.status === "exited" ? t.muted : t.foreground).child(title))
       .when(Boolean(shownStatus) && shownStatus !== "idle", (el) => el.child(dot(t, shownStatus, 6))))
     // Line 2: meta on the left (truncates), the PR on the right (never cut).
