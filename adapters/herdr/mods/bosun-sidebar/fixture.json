@@ -36,10 +36,11 @@
           "tier": "deep",
           "branch": "hka-3-sidebar",
           "pr": { "number": 9, "state": "open", "checks": "pending" },
-          "phase": "started",
+          "phase": "reported",
           "address": "t9",
           "parent": "bosun-coord",
-          "status": "working"
+          "status": "done",
+          "report": { "status": "done", "verdict": "block", "counts": "blocker 0 · major 1 · minor 2 · nit 0", "summary": "folded rows lose the mark" }
         },
         {
           "lane_id": "eny-6",
@@ -49,10 +50,11 @@
           "tier": "deep",
           "branch": "eny-6-cli",
           "pr": null,
-          "phase": "started",
+          "phase": "reported",
           "address": "t8",
           "parent": "bosun-coord",
-          "status": "blocked"
+          "status": "blocked",
+          "report": { "status": "blocked", "verdict": null, "counts": null, "summary": "waiting on an answer about the flag name" }
         }
       ]
     },

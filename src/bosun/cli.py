@@ -751,7 +751,11 @@ def cmd_lane_send(args: argparse.Namespace) -> int:
     else:
         handle = LaneHandle(coord["lane_id"], coord["address"], coord.get("machine"))
     store = StateStore()
+    at = time.time()  # before sending: a report written in answer is newer
     build_orchestrator(load(repo), store).send(handle, args.text)
+    if rec is not None:
+        now = store.read_lane(project, args.lane)
+        store.write_lane(dataclasses.replace(now, times={**now.times, "sent": at}))
     print(f"sent to {args.lane}")
     return EXIT_OK
 
@@ -968,6 +972,22 @@ def report_path(rec: LaneRecord) -> Path | None:
     if rec.workspace is None or rec.workspace.machine is not None:
         return None
     return rec.workspace.path / LANE_DIR / rec.request.lane_id / "report.md"
+
+
+def report_of(rec: LaneRecord) -> dict[str, str | None] | None:
+    """What the lane's report says, or None: no report, or the lane got a message after it was written."""
+    path = report_path(rec)
+    if path is None:
+        return None
+    try:
+        if path.stat().st_mtime <= rec.times.get("sent", 0):
+            return None
+        result = parse_result(path.read_text())
+    except (OSError, UnicodeError):
+        return None
+    if not result:
+        return None
+    return {k: result.get(k) for k in ("status", "verdict", "counts", "summary")}
 
 
 def scan_reports(store: StateStore, projects: Sequence[str]) -> Event | None:
@@ -1192,7 +1212,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
         lanes = []
         for rec in open_lanes(store, name):
             branch = rec.workspace.branch if rec.workspace else None
-            lanes.append(lane_json(rec, titles, live, prs.get(repo, branch)))
+            lanes.append({**lane_json(rec, titles, live, prs.get(repo, branch)), "report": report_of(rec)})
         out.append({
             "name": name, "repo": str(repo), "ready_count": len(ready), "ready": ready[:READY_CAP],
             "ratchet": ratchet_of(store.get_ratchet(name)),

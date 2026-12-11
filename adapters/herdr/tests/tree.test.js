@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, urgent, liveStatus } from "../mods/bosun-sidebar/tree.js";
+import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, urgent, liveStatus, reportMark, dotStatus } from "../mods/bosun-sidebar/tree.js";
 
 const fixturePath = fileURLToPath(new URL("../mods/bosun-sidebar/fixture.json", import.meta.url));
 const fixture = () => parseStatus(readFileSync(fixturePath, "utf8"));
@@ -170,4 +170,39 @@ test("no CLI: a reviewer whose bosun.parent is the coordinator's address nests b
     term("t5", lb("reviewer", "r", { "bosun.issue": "d-1", "bosun.parent": "t3" })),
   ];
   assert.deepEqual(shape(buildTree(null, terms, []).projects[0].lanes), [["b", ["r"]]]);
+});
+
+test("a report that needs someone marks its lane", () => {
+  const [bosun] = buildTree(fixture(), [], []).projects;
+  const [hka, eny] = bosun.lanes;
+  assert.equal(eny.mark, "needs you");
+  assert.equal(hka.children[0].mark, "blocked · 1 major");
+  assert.equal(hka.mark, null);
+});
+
+test("the mark goes when the status file drops the report", () => {
+  const status = fixture();
+  status.projects[0].lanes[2].report = null; // what `lane send` leaves
+  assert.equal(buildTree(status, [], []).projects[0].lanes[1].mark, null);
+});
+
+test("reportMark words", () => {
+  const mark = (r) => reportMark({ status: "done", verdict: null, counts: null, summary: null, ...r });
+  assert.equal(mark({ status: "blocked" }), "needs you");
+  assert.equal(mark({ status: "failed" }), "failed");
+  assert.equal(mark({ status: "needs-tier" }), "needs tier");
+  assert.equal(mark({ verdict: "block", counts: "blocker 2 · major 1 · minor 0 · nit 0" }), "blocked · 2 blocker");
+  assert.equal(mark({ verdict: "block", counts: "blocker 0 · major 3" }), "blocked · 3 major");
+  assert.equal(mark({ verdict: "block" }), "blocked");
+  assert.equal(mark({ status: "blocked", verdict: "block" }), "needs you");
+  assert.equal(mark({ verdict: "approve" }), null);
+  assert.equal(mark({}), null);
+  assert.equal(reportMark(null), null);
+});
+
+test("a marked lane's dot asks for attention unless it is working again; folded rows see it", () => {
+  assert.equal(dotStatus({ mark: "needs you", status: "done" }), "blocked");
+  assert.equal(dotStatus({ mark: "needs you", status: "working" }), "working");
+  assert.equal(dotStatus({ mark: null, status: "done" }), "done");
+  assert.equal(urgent([{ status: "idle", children: [{ status: "done", mark: "failed", children: [] }] }]), "blocked");
 });
