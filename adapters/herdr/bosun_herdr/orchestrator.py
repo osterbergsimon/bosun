@@ -191,8 +191,11 @@ class HerdrOrchestrator:
         With spec.machine (`--on M`) hc resolves --parent on M: a bare `tN` names a stranger's terminal
         there and a qualified one is refused, so --parent is never passed. A parent is accepted only when it
         is the caller's own terminal ($HC_TERMINAL_ID), whom hc makes the parent by default; any other parent
-        is refused with a PortError. A template launch first copies the template to M
-        (`hc file write --on M`), since hc there reads only its own templates folder.
+        is refused with a PortError. Without a parent a remote spawn is
+        refused: the lane would have nobody to report to. A template launch whose name is one this adapter writes
+        (TEMPLATE_FILE) first copies the template to M (`hc file write --on M`), since hc there reads only its own
+        templates folder; any other name is passed to hc unchanged, so the owner's own template on M is never
+        overwritten.
         """
         lane_id = spec.labels.get(LANE_LABEL) or spec.name
         labels = dict(spec.labels)
@@ -207,6 +210,10 @@ class HerdrOrchestrator:
             raise PortError(
                 f"herdr: cannot start a lane on {spec.machine} with parent {spec.parent.address}: hc would look "
                 f"the parent up on {spec.machine}, not here. Open it from the parent's own terminal.")
+        if spec.machine and spec.parent is None:
+            raise PortError(
+                f"herdr: cannot start a lane on {spec.machine} with no parent: nobody would hear it. "
+                f"Open it from its coordinator's terminal, so hc makes that terminal its parent.")
         task = spec.task
         if spec.parent is not None and (task or spec.template):  # a plain program with no task reads nothing
             task = "\n\n".join(filter(None, (task, NO_SEND.format(parent=spec.parent.address))))
@@ -230,7 +237,7 @@ class HerdrOrchestrator:
         if spec.template:
             if spec.env:
                 raise PortError("herdr: hc cannot set env for a template launch (hc has no env flag for a template)")
-            if spec.machine:
+            if spec.machine and TEMPLATE_FILE.fullmatch(f"{spec.template}.md"):
                 self._copy_template(spec.template, spec.machine)
             cmd.append(spec.template)
             if task:
@@ -269,7 +276,7 @@ class HerdrOrchestrator:
         cmd = ["hc", "file", "write", "--on", machine, f"{REMOTE_TEMPLATES_DIR}/{name}.md"]
         res = self._run(cmd, None, input=content)
         if res.returncode != 0:
-            msg = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
+            msg = _hc_message(res)
             raise PortError(f"herdr: could not copy template {name} to {machine}: {msg}")
 
     def undelivered(self, handle: LaneHandle) -> str | None:
@@ -589,12 +596,7 @@ class HerdrOrchestrator:
     def _run_checked(self, cmd: list[str], timeout: float | None = None) -> HcResult:
         res = self._run(cmd, timeout)
         if res.returncode != 0:
-            msg = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
-            try:
-                msg = _loads(res.stderr)["error"]["message"]
-            except (KeyError, TypeError, PortError):
-                pass
-            raise PortError(f"herdr: `{' '.join(cmd[:3])}` failed: {msg}")
+            raise PortError(f"herdr: `{' '.join(cmd[:3])}` failed: {_hc_message(res)}")
         return res
 
     def _call(self, cmd: list[str]) -> HcResult:
@@ -602,6 +604,14 @@ class HerdrOrchestrator:
 
     def _json(self, cmd: list[str], timeout: float | None = None) -> dict:
         return _loads(self._run_checked(cmd, timeout).stdout)
+
+
+def _hc_message(res: HcResult) -> str:
+    """Why a failed hc call failed: the message of hc's JSON error, else its raw output."""
+    try:
+        return str(_loads(res.stderr)["error"]["message"])
+    except (KeyError, TypeError, PortError):
+        return res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
 
 
 def _error_kind(stderr: str) -> str | None:

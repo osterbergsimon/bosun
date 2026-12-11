@@ -198,7 +198,9 @@ With no machine file at all, bosun uses the first installed orchestrator adapter
 with all its programs on PATH (Herdr declares `hc`; else it stops with a hint; the core names none), `harness = "claude"` (the built-in default harness), `gates = ["clean-checkout", "lane-cap"]`
 and `hooks = ["ledger"]`. A project's tiers are every tier `none`, then the default harness's
 `default_tiers()`, then the project's own `tiers`; each tier may name a different harness (above, `deep`
-runs on the `opencode` harness).
+runs on the `opencode` harness). A default harness that is not registered fails the commands that need
+tier defaults (`lane open`, `coordinator start`, `project init`); `status`, `install`, `lane close`, `coordinator stop`
+warn and go on with no defaults, and `doctor` reports it.
 The CLI builds each port from its registered factory, passing whichever of these keyword arguments the
 factory names: `repo` (the main checkout), `project`, `store` (the `StateStore`), `tiers`, `base` (the
 default branch) and `root` (the worktree root), plus a gate's `[gate.<name>]` options.
