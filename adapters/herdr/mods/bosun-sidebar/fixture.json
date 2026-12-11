@@ -108,7 +108,7 @@
         { "id": "orc-21", "title": "Rename the export flag", "priority": 4, "type": "task" }
       ],
       "ratchet": { "on": true, "phase": "build", "until": "2026-12-12T07:00:00Z" },
-      "capacity": { "builders": { "used": 1, "cap": 4 }, "reviewers": { "used": 0, "cap": null } },
+      "capacity": { "builders": { "used": 4, "cap": 4 }, "reviewers": { "used": 2, "cap": 2 } },
       "coordinator": null,
       "lanes": [
         {

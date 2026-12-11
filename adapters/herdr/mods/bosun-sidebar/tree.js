@@ -348,7 +348,11 @@ export function ratchetBadge(r) {
   return { text: r.phase ? `ratchet · ${r.phase}` : "ratchet", tip };
 }
 
-// The lane capacity. `text` is set only when a cap is reached ("builders full", "reviews full", both):
+// Share of the foreground mixed into the theme's `working` colour for the capacity word; with it the
+// word reads at 4.5:1 on the light sidebar and its hover fill (tree.test.js states the colours).
+export const CAPACITY_SHARE = 0.5;
+
+// The lane capacity. `text` is set only when a cap is reached ("builders full", "reviews full", "both full"):
 // the next open of that kind waits. `tip` has the full counts; null when no cap applies.
 export function capacityBadge(c) {
   const count = (u) => (u && Number.isInteger(u.cap) && Number.isInteger(u.used) ? u : null);
@@ -358,7 +362,7 @@ export function capacityBadge(c) {
   const full = [b && b.used >= b.cap ? "builders" : null, r && r.used >= r.cap ? "reviews" : null].filter(Boolean);
   const tip = [b ? `Builder lanes ${b.used} of ${b.cap}` : null, r ? `reviewer lanes ${r.used} of ${r.cap}` : null]
     .filter(Boolean).join(", ") + (full.length ? ": full, the next open of that kind waits" : "");
-  return { text: full.length ? `${full.join(" and ")} full` : null, tip };
+  return { text: full.length === 2 ? "both full" : full.length ? `${full[0]} full` : null, tip };
 }
 
 // The priority chip of a ready row: "P1", tinted with a theme color name (P0 blocked, P1 working).
