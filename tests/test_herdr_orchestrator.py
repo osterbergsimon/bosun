@@ -17,6 +17,7 @@ from bosun.model import AgentStatus, LaneHandle, LaunchSpec
 from bosun.ports import CAPABILITIES, Orchestrator
 from bosun.registry import Registry
 from bosun_herdr import HcResult, HerdrOrchestrator
+from bosun_herdr.orchestrator import LOCK_TIMEOUT
 
 # Shapes captured from real hc output (anonymised).
 LS = {"hidden_finished": 0, "terminals": [
@@ -836,6 +837,52 @@ class LostLink(unittest.TestCase):
         asked = self.silent()
         self.assertEqual([s[3] for s in self.listed()], [AgentStatus.UNKNOWN] * 2)
         self.assertEqual(len(asked), 1)
+
+    def forgotten(self):
+        """The machine was removed from hc (`hc machine rm`): it is gone from `machines`, and `hc get` on
+        its addresses says machine_unknown."""
+        self.hc.ls = {"machines": [], "terminals": []}
+        fake = self.hc
+
+        def hc(argv, timeout=None):
+            if argv[1] in ("get", "kill", "rm") and argv[-1].startswith("vps/"):
+                return HcResult(4, "", json.dumps({"error": {"kind": "machine_unknown", "message": 'unknown machine "vps"'}}))
+            return fake(argv, timeout)
+        self.hc = hc
+
+    def test_a_lane_of_a_machine_removed_from_hc_is_exited_not_unknown_for_good(self):
+        self.forgotten()
+        self.assertEqual(self.listed(), [])
+        ev = self.wait()
+        self.assertEqual((ev.kind, ev.lane_id), ("lane.exited", "a"))
+        self.assertIn("removed or renamed", ev.data["unreachable"])  # not "it stopped": it may still run
+        self.assertIn("by hand", ev.data["unreachable"])
+        self.assertEqual(self.listed(), [])
+        self.assertIsNone(self.wait())  # dropped: no second event
+
+    def test_a_lane_of_a_machine_removed_from_hc_can_be_stopped(self):
+        self.forgotten()
+        HerdrOrchestrator(self.hc, seen_path=self.path).stop(LaneHandle("a", "vps/t1", machine="vps"))
+        self.assertEqual(self.listed(), [])
+        self.assertIsNone(self.wait())  # recorded as exited, so no lane.exited either
+
+    def test_a_hung_get_on_a_silent_machine_is_unknown_and_asked_once(self):
+        self.hc.ls = remote_ls("connected", self.TERMINAL, dict(self.TERMINAL, address="vps/t2"))
+        self.hc.get["vps/t2"] = {"address": "vps/t2", "state": "live", "labels": {"bosun.lane": "b"}}
+        self.assertIsNone(self.wait())
+        self.hc.ls = remote_ls("connected")
+        asked, fake = [], self.hc
+
+        def hc(argv, timeout=None):
+            if argv[1] == "get" and argv[-1].startswith("vps/"):
+                asked.append((argv[-1], timeout))
+                raise PortError("herdr: `hc get --json` timed out")  # what the runner raises on a hang
+            return fake(argv, timeout)
+        self.hc = hc
+        self.assertEqual([s[3] for s in self.listed()], [AgentStatus.UNKNOWN] * 2)
+        self.assertEqual(len(asked), 1)  # one wait of at most LOCK_TIMEOUT, not one per lane
+        self.assertEqual(asked[0][1], LOCK_TIMEOUT)
+        self.assertIsNone(self.wait())
 
     def test_a_terminal_hc_calls_finished_is_exited_though_not_listed(self):
         self.hc.ls = remote_ls("connected")
