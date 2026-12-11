@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SCROLLS_AFTER, docLines, loadLaneDoc, menuItems, safeUrl } from "../mods/bosun-sidebar/lane.js";
-import { buildTree, menuRowKeys, prBadge } from "../mods/bosun-sidebar/tree.js";
+import { buildTree, menuRowKeys, prBadge, toggleFold } from "../mods/bosun-sidebar/tree.js";
 
 test("safeUrl: only a GitHub pull request URL", () => {
   assert.equal(safeUrl("https://github.com/o/r/pull/9"), "https://github.com/o/r/pull/9");
@@ -69,6 +69,18 @@ test("menuRowKeys: a lane that moves to Open PRs has another row id, so a stale 
   const k1 = menuRowKeys(buildTree(open)), k2 = menuRowKeys(buildTree(parked));
   assert.ok(k1.has("bs-row-demo/x") && !k1.has("bs-pk-demo/x"));
   assert.ok(k2.has("bs-pk-demo/x") && !k2.has("bs-row-demo/x"));
+});
+
+test("toggleFold: a fold closes an open menu, so it does not reopen on unfold (bosun-hka.42)", () => {
+  const st = { folds: {}, menuKey: "bs-row-demo/x", menuSnap: [{ id: "peek" }] };
+  toggleFold(st, "bs-w-demo", true); // unfolded: folds[key] false
+  assert.equal(st.folds["bs-w-demo"], false);
+  assert.equal(st.menuKey, null);
+  assert.equal(st.menuSnap, null);
+  st.menuKey = "bs-row-demo/x";
+  toggleFold(st, "bs-w-demo", true); // folded again
+  assert.equal(st.folds["bs-w-demo"], true);
+  assert.equal(st.menuKey, null);
 });
 
 test("docLines: a heading drops its # marks and keeps its text", () => {
