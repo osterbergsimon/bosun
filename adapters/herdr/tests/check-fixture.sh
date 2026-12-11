@@ -29,7 +29,7 @@ export default class Harness extends View {
     const t = theme();
     const tree = buildTree(status, terms, agentList);
     const ui = (narrow, folds) => ({
-      narrow, focusedAddr: "t7", hint: "Fixture",
+      narrow, focusedAddr: "t7", hint: null, sample: "Fixture: made-up data",
       isFolded: (k, d) => (k in folds ? folds[k] : d), toggle: () => {}, focus: () => {}, peek: () => {},
     });
     return v_flex().size_full()

@@ -39,9 +39,11 @@ function pill(t, text, color, tip) {
 }
 
 // A clickable row: left click focuses the lane's terminal, right click peeks at it.
-function rowBase(t, id, node, ui) {
+function rowBase(t, id, node, ui, flex = h_flex) {
   const on = node.address && node.address === ui.focusedAddr;
-  return h_flex().id(id).w_full().min_w(0).rounded(7).gap(6).items_center()
+  const base = flex === h_flex ? flex().id(id).w_full().min_w(0).rounded(7).gap(6).items_center()
+    : flex().id(id).w_full().min_w(0).rounded(7);
+  return base
     .when(on, (el) => el.bg(t.selected))
     .when(Boolean(node.address), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click(() => ui.focus(node.address))
@@ -68,19 +70,22 @@ function laneRows(t, p, l, ui, depth) {
   const meta = [main ? null : l.issue, l.tier, main ? l.branch : null, l.phase && l.phase !== "started" ? l.phase : null]
     .filter(Boolean).join(" · ");
   const shownStatus = open ? null : urgent(kids);
-  const row = rowBase(t, `bs-row-${p.name}/${l.lane_id}`, l, ui).pl(6 + depth * INDENT).pr(8).py(4)
+  const row = rowBase(t, `bs-row-${p.name}/${l.lane_id}`, l, ui, v_flex).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
     .tooltip([l.issue, l.issue_title, `${l.role} · ${WORD[l.status] ?? l.status}`, l.address].filter(Boolean).join("\n"))
-    .child(kids.length ? chevron(t, key, open, ui, false) : spacer())
-    .child(dot(t, l.status).self_start().mt(main ? 1 : 0))
-    .child(v_flex().flex_1().min_w(0).gap(1)
-      .child(h_flex().min_w(0).gap(5).items_center()
-        .when(main && Boolean(l.issue), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(l.issue)))
-        .child(div().flex_1().min_w(0).truncate().text_color(l.status === "exited" ? t.muted : t.foreground).child(title)))
-      .when(Boolean(meta), (el) => el.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(meta))))
-    .when(Boolean(shownStatus) && shownStatus !== "idle", (el) => el.child(dot(t, shownStatus, 6)))
-    .when(Boolean(pr), (el) => el.child(h_flex().flex_none().gap(3).items_center().self_start().mt(1)
-      .text_size(11).text_color(t[pr.tone] ?? t.muted).tooltip(pr.tip)
-      .child(svg(ICON("pr")).size(11)).child(pr.text)));
+    // Line 1: fold gutter, dot, issue id, title. The gutter is the same width with or without children.
+    .child(h_flex().w_full().min_w(0).gap(6).items_center()
+      .child(kids.length ? chevron(t, key, open, ui, false) : spacer())
+      .child(dot(t, l.status))
+      .when(main && Boolean(l.issue), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(l.issue)))
+      .child(div().flex_1().min_w(0).truncate().text_color(l.status === "exited" ? t.muted : t.foreground).child(title))
+      .when(Boolean(shownStatus) && shownStatus !== "idle", (el) => el.child(dot(t, shownStatus, 6))))
+    // Line 2: meta on the left (truncates), the PR on the right (never cut).
+    .when(Boolean(meta) || Boolean(pr), (el) => el.child(h_flex().w_full().min_w(0).gap(6).items_center()
+      .pl(16 + 14 + 12).text_size(11).text_color(t.dim)
+      .child(div().flex_1().min_w(0).truncate().child(meta))
+      .when(Boolean(pr), (e) => e.child(h_flex().flex_none().gap(3).items_center()
+        .text_color(t[pr.tone] ?? t.muted).tooltip(pr.tip)
+        .child(svg(ICON("pr")).size(11)).child(div().flex_none().child(pr.text))))));
   return [row, ...(open ? kids.flatMap((k) => laneRows(t, p, k, ui, depth + 1)) : [])];
 }
 
@@ -161,11 +166,13 @@ export function renderSidebar(t, tree, ui) {
   const rows = tree.projects.flatMap((p) => projectRows(t, p, ui));
   const empty = !tree.projects.length;
   return v_flex().size_full().min_h(0).bg(t.chrome).text_size(12.5)
-    .child(h_flex().h(30).flex_none().px(16).items_center().justify_between()
-      .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Projects")))
-    .when(Boolean(ui.hint), (el) => el.child(div().px(16).pb(4).text_size(11).line_height("16px").text_color(t.dim).child(ui.hint)))
-    .when(empty, (el) => el.child(div().px(16).py(4).text_size(12).line_height("18px").text_color(t.dim)
-      .child("No bosun projects yet. A project shows up here once its coordinator or a lane starts.")))
+    .child(h_flex().h(30).flex_none().px(16).gap(6).items_center()
+      .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Projects"))
+      .when(Boolean(ui.sample), (el) => el.child(pill(t, "sample data", t.dim, ui.sample))))
+    .when(Boolean(ui.hint), (el) => el.child(div().px(16).pb(4).truncate().text_size(11).text_color(t.dim).tooltip(ui.hint).child(ui.hint)))
+    .when(empty, (el) => el.child(div().px(16).pb(4).truncate().text_size(11).text_color(t.dim)
+      .tooltip("A project shows up here once its coordinator or a lane starts.")
+      .child("No bosun projects yet · run bosun project init in a repo")))
     .child(v_flex().id("bs-list").flex_1().min_h(0).px(8).pb(8).overflow_y_scrollbar().mode("hover")
       .children([...rows, ...othersRows(t, tree.others, ui)]));
 }

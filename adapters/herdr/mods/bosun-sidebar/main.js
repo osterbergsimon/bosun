@@ -17,6 +17,7 @@ export default class BosunSidebar extends View {
   init(_props, cx) {
     this.status = null;
     this.hint = null;
+    this.sample = null;
     this.width = null;
     this.busy = false;
     this.again = false;
@@ -71,10 +72,12 @@ export default class BosunSidebar extends View {
         const text = await readTextFile(this.fixture);
         if (text == null) throw new Error("not found");
         this.status = parseStatus(text);
-        this.hint = `Fixture: ${this.fixture}`;
+        this.sample = this.fixture;
+        this.hint = null;
       } catch (e) {
         this.status = null;
-        this.hint = `Fixture ${this.fixture}: ${firstLine(e?.message)}`;
+        this.sample = null;
+        this.hint = `Fixture unreadable: ${firstLine(e?.message)}`;
       }
       return;
     }
@@ -83,7 +86,7 @@ export default class BosunSidebar extends View {
       r = await exec("bosun", ["status", "--json"], { timeout: 20000 });
     } catch {
       this.status = null;
-      this.hint = "bosun CLI not found: showing live terminals only.";
+      this.hint = "bosun CLI not found · run bosun install";
       return;
     }
     if (r.code !== 0) {
@@ -125,6 +128,7 @@ export default class BosunSidebar extends View {
       narrow: this.width != null && this.width < NARROW,
       focusedAddr: f?.agent ?? f?.terminal ?? null,
       hint: this.hint,
+      sample: this.sample ?? null,
       isFolded: (k, d) => this.isFolded(k, d),
       toggle: (k, d) => this.toggle(k, d),
       focus: (terminal) => run("agent.focus", { terminal }),
