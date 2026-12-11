@@ -4,8 +4,8 @@ bosun runs software projects with coding agents: a coordinator per project, work
 branch, one PR each), reviewers, and the ratchet (unattended improvement). It replaces lane-control
 (`~/code/lane-control`, frozen as reference) with a small, orchestrator-agnostic core.
 
-**Read first:** `docs/architecture.md` (the contract: ports, pipeline, state) and `docs/scope.md`
-(what is in and out). Change the contract in the same commit as the code that needs it.
+**Read first:** `docs/tenets.md` (the core tenets: what bosun does and how we work),
+`docs/architecture.md` (the contract: ports, pipeline, state) and `docs/scope.md` (what is in and out). Change the contract in the same commit as the code that needs it.
 
 ## Rules for this repo
 
@@ -14,8 +14,7 @@ branch, one PR each), reviewers, and the ratchet (unattended improvement). It re
   optional behaviour (sandbox, budget, boxes) only in `extensions/<name>/` behind a port.
 - The core (`src/bosun/`) is Python 3.11+, standard library only. Ports are `typing.Protocol` classes
   in `src/bosun/ports.py`; data between them is frozen dataclasses in `src/bosun/model.py`.
-- Keep it small. Nothing comes over from lane-control "for parity": port a piece only when an issue says
-  why it is needed now. Rewrite doctrine (personas, skills) short; don't copy it.
+- Keep it small (`docs/tenets.md`). Rewrite doctrine (personas, skills) short; don't copy it.
 - Tests: `python -m unittest discover -s tests` (stdlib unittest). The `headless` orchestrator is for
   tests; never shell out to `hc` or `orca-ide` from a test.
 - Commits carry the owner's git identity only: no Co-Authored-By or other AI attribution.
