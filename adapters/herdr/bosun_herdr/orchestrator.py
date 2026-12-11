@@ -15,14 +15,14 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from bosun.errors import PortError
-from bosun.model import AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
+from bosun.model import ROLES, TIERS, AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
 from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, REMOTE, UI
 
 LANE_LABEL = "bosun.lane"
 LABEL_PREFIX = "bosun."
 DEFAULT_TEMPLATES_DIR = Path("~/.config/herdr-core/templates")
-# The templates this adapter writes, and the only files it ever prunes.
-TEMPLATE_FILE = re.compile(r"bosun-.+-[0-9a-f]{10}\.md")
+# The names this adapter writes or once wrote (unhashed), and the only files it ever prunes.
+TEMPLATE_FILE = re.compile(rf"bosun-(?:.+-[0-9a-f]{{10}}|(?:{'|'.join(ROLES)})-(?:{'|'.join(TIERS)}))\.md")
 # The optional quote: templates written before bosun-hka.13 quoted the description.
 DESCRIPTION = re.compile(r'^description: "?bosun ', re.MULTILINE)
 PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`

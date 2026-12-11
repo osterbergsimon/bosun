@@ -221,12 +221,13 @@ def bosun_template(file):
 class Prune(unittest.TestCase):
     STALE = "bosun-builder-deep-0000000000.md"
     USED = "bosun-reviewer-deep-1111111111.md"
+    LEGACY = ("bosun-builder-standard.md", "bosun-design-reviewer-top.md")
 
     def run_install(self, files, fake, age=7200):
         with tempfile.TemporaryDirectory() as d:
             then = time.time() - age
             for f in files:
-                (Path(d) / f).write_text(bosun_template(f) if f in (self.STALE, self.USED) else "old")
+                (Path(d) / f).write_text(bosun_template(f) if f in (self.STALE, self.USED, *self.LEGACY) else "old")
                 os.utime(Path(d) / f, (then, then))
             name = HerdrOrchestrator(fake, templates_dir=d).install_persona("scout", "cheap", "x", ["claude"])
             return {p.name for p in Path(d).iterdir()} - {f"{name}.md"}
@@ -244,12 +245,18 @@ class Prune(unittest.TestCase):
         self.assertEqual(self.run_install([self.STALE], self.fake(), age=60), {self.STALE})
 
     def test_only_hashed_bosun_templates_are_touched(self):
-        mine = {"reviewer.md", "bosun-builder-deep.md", "bosun-notes.md"}
+        mine = {"reviewer.md", "bosun-builder-deep.md", "bosun-notes.md"}  # none written by bosun
         self.assertEqual(self.run_install([*mine, self.STALE], self.fake()), mine)
 
     def test_a_matching_name_bosun_did_not_write_is_kept(self):
         mine = {"bosun-notes-2026121100.md", "bosun-review-deadbeef00.md"}
         self.assertEqual(self.run_install([*mine, self.STALE], self.fake()), mine)
+
+    def test_unused_legacy_template_is_removed_and_one_in_use_is_kept(self):
+        used = "bosun-reviewer-deep.md"
+        f = Fake(get={**GET, "t2": {"address": "t2", "state": "live", "template": used[:-3]}})
+        self.LEGACY = (*self.LEGACY, used)
+        self.assertEqual(self.run_install([*self.LEGACY], f), {used})
 
     def test_nothing_is_removed_when_hc_cannot_say_what_is_in_use(self):
         def broken(argv, timeout=None):
