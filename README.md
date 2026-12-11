@@ -8,15 +8,11 @@ coordinator merges it on your word. While you're away, the **ratchet** keeps imp
 
 Status: **design and skeleton.** The successor to lane-control, rebuilt small.
 
+- [Tenets](docs/tenets.md): what bosun does and how we work, from issue to merge, and why the core is
+  orchestrator-agnostic and is to become agent-agnostic.
 - [Architecture](docs/architecture.md): the contract. It covers ports, the lane pipeline, state and
   extensions.
 - [Scope](docs/scope.md): what is in the core, what comes later as extensions, and what was dropped.
-
-## The idea in one rule
-
-Agents speak only `bosun`. Which orchestrator starts a terminal (Herdr first, Orca later) and what wraps a
-lane (a sandbox, a budget gate) are decided by configuration, behind ports. So the core stays
-orchestrator-agnostic and new behaviour arrives as extensions.
 
 ## Get started
 

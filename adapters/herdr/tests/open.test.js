@@ -32,7 +32,7 @@ function fake({ terms = [lane()], panes = [], adoptAfter = 1, code = 0, stale = 
   return { host, calls };
 }
 
-const LABEL = ["hc", "label", "t7", "herdr.space=bosun-orchard", "herdr.tab=orc-1"];
+const LABEL = ["hc", "label", "t7", "herdr.space=bosun-orchard", "herdr.tab=orchard.orc-1"];
 
 test("a lane without a pane gets one in its project's space, then is focused", async () => {
   const { host, calls } = fake({ adoptAfter: 2 });
@@ -51,14 +51,14 @@ test("a coordinator without a pane gets one too", async () => {
   const coord = lane({ labels: { "bosun.project": "orchard", "bosun.lane": "orchard-coord", "bosun.role": "coordinator" } });
   const { host, calls } = fake({ terms: [coord] });
   await openTerminal("t7", host);
-  assert.deepEqual(calls[0], ["hc", "label", "t7", "herdr.space=bosun-orchard", "herdr.tab=orchard-coord"]);
+  assert.deepEqual(calls[0], ["hc", "label", "t7", "herdr.space=bosun-orchard", "herdr.tab=orchard.orchard-coord"]);
   assert.deepEqual(calls.at(-1), ["agent.focus", "t7"]);
 });
 
 test("without a bosun.lane label the tab is the address", async () => {
   const { host, calls } = fake({ terms: [lane({ labels: { "bosun.project": "orchard" } })] });
   await openTerminal("t7", host);
-  assert.equal(calls[0][4], "herdr.tab=t7");
+  assert.equal(calls[0][4], "herdr.tab=orchard.t7");
 });
 
 test("anything that is not a live bosun terminal is only focused", async () => {
@@ -86,4 +86,14 @@ test("a later click wins: an overtaken one does not take the focus", async () =>
   const { host, calls } = fake({ stale: () => true });
   await openTerminal("t7", host);
   assert.equal(calls.filter((c) => c[0] === "agent.focus").length, 0);
+});
+
+test("one lane id in two projects gets two tabs", async () => {
+  const tabs = [];
+  for (const project of ["orchard", "demo"]) {
+    const { host, calls } = fake({ terms: [lane({ labels: { "bosun.project": project, "bosun.lane": "fix" } })] });
+    await openTerminal("t7", host);
+    tabs.push(calls[0][4]);
+  }
+  assert.deepEqual(tabs, ["herdr.tab=orchard.fix", "herdr.tab=demo.fix"]);
 });

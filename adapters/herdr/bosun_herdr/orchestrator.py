@@ -176,7 +176,7 @@ class HerdrOrchestrator:
             # A top-level terminal (a coordinator, or a lane the owner opened by hand) gets its own Herdr
             # space and tab: Herdr adopts a terminal labelled with an id it doesn't know as a new one.
             labels.setdefault("herdr.space", f"bosun-{project}")
-            labels.setdefault("herdr.tab", lane_id)
+            labels.setdefault("herdr.tab", f"{project}.{lane_id}")
         task = spec.task
         if spec.parent is not None and (task or spec.template):  # a plain program with no task reads nothing
             task = "\n\n".join(filter(None, (task, NO_SEND.format(parent=spec.parent.address))))

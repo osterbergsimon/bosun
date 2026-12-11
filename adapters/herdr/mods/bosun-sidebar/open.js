@@ -16,7 +16,7 @@ export async function openTerminal(address, host) {
   if (!project || !live || hasPane()) return void host.run("agent.focus", { terminal: address });
 
   const tab = term.labels["bosun.lane"] || address;
-  const r = await host.hc(["label", address, `herdr.space=bosun-${project}`, `herdr.tab=${tab}`]);
+  const r = await host.hc(["label", address, `herdr.space=bosun-${project}`, `herdr.tab=${project}.${tab}`]); // tab ids are global
   if (r.code !== 0) return fail(host, tab, String(r.stderr ?? "").trim().split("\n")[0] || `hc label: exit ${r.code}`);
   for (let i = 0; i < TRIES && !hasPane(); i++) await host.sleep(STEP);
   if (host.stale()) return; // another row was clicked meanwhile

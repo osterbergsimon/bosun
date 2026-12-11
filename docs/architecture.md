@@ -5,7 +5,8 @@ the tracker, writes a brief for each one and opens a **lane**: one issue, one br
 run by a worker agent on a **tier**. Reviewer lanes check the work and the coordinator merges it. While the
 owner is away, the **ratchet** keeps improving the product on an `away/<date>` branch.
 
-This file is the contract. If code and this file disagree, one of them is a bug.
+This file is the contract. If code and this file disagree, one of them is a bug. The principles behind it
+are in [tenets.md](tenets.md).
 
 ## The one rule
 
@@ -14,8 +15,7 @@ Orca), a harness's flags or an extension (sandbox, budget). A coordinator opens 
 `bosun lane open`, waits with `bosun lane wait` and messages a lane with `bosun lane send`. Which program
 starts the terminal, wraps it in a sandbox or counts the budget is decided by configuration, behind the CLI.
 
-That rule is what keeps the core orchestrator-agnostic. lane-control broke it, because its doctrine called
-`orca-ide` directly, and so its core never was agnostic.
+Why: [tenets.md](tenets.md#the-core).
 
 ## Layers
 
@@ -285,7 +285,8 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   and gives `lane.reported` with the parsed `## Result` lines in `data.result`. Between scans it takes
   `Orchestrator.next_event` for this project's lanes. Each event it returns is appended to `events.jsonl`.
 - **Status:** PRs come from `gh pr list --head <branch> --state all`, at most ~8 s per run, cached 60 s;
-  a `gh` failure gives the cached value or null, never an error. A broken tracker gives `ready_count` 0 and an empty `ready`
+  a `gh` failure gives the cached value or null, never an error. `lane send` records its time in the lane
+  record (`times.sent`); status reads each open lane's `report.md` and drops one that is not newer than it. A broken tracker gives `ready_count` 0 and an empty `ready`
   and a warning on stderr.
 
 ## Events
