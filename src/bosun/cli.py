@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[2]  # the bosun checkout: personas/, tem
 LANE_DIR = Path(".bosun") / "lanes"  # inside a lane's workspace: brief.md and report.md, gitignored
 LANE_ROLES = tuple(r for r in ROLES if r != "coordinator")
 PR_CACHE_SECONDS = 60
-SETTLED_NO_PR_SECONDS = 3600
+SETTLED_NO_PR_SECONDS = 600
 GH_BUDGET_SECONDS = 8.0  # total time `bosun status` spends asking GitHub; stale beats slow
 WAIT_SLICE = 2.0  # seconds between report-file scans in `bosun lane wait`
 
@@ -1440,7 +1440,7 @@ class PrLookup:
 
     def lookup(self, repo: Path, branch: str | None, settled: bool = False) -> dict[str, Any] | None:
         """`settled` (a parked lane's check): a merged or closed PR in the cache stays good however old,
-        and "no PR" for an hour, or every lane that ever was kept would ask gh again every minute."""
+        and "no PR" for ten minutes (a PR opened after the lane closed shows by then), or every lane that ever was kept would ask gh again every minute."""
         if not branch:
             return None
         key = f"{repo}|{branch}"

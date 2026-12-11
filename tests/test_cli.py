@@ -623,6 +623,21 @@ class LaneFlowTest(CliCase):
         self.assertEqual(self.parked(), [])
         self.assertEqual(len(self.gh_calls()), asked)
 
+    def test_status_asks_gh_again_after_ten_minutes_for_a_kept_lane_with_no_pr(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        (self.fakebin / "gh").write_text(f"#!/bin/sh\necho \"$@\" >> '{self.fakebin}/gh.log'\necho '[]'\n")
+        self.assertEqual(self.parked(), [])
+        asked = len(self.gh_calls())
+        cache = self.tmp / "state" / "bosun" / "pr-cache.json"
+        data = json.loads(cache.read_text())
+        for hit in data.values():
+            hit["at"] -= 900  # a PR may have been opened since
+        cache.write_text(json.dumps(data))
+        self.assertEqual(self.parked(), [])
+        self.assertGreater(len(self.gh_calls()), asked)
+
     def test_parked_lane_carries_its_report_path_and_pr_url(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")

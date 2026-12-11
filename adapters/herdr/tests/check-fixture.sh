@@ -63,5 +63,10 @@ done
 for want in 'bosun status --json\nneeds you\nreport: waiting on an answer about the flag name' 'lanes > reviewers\n1 major\nreport: folded rows lose the mark'; do
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
 done
+# The Open PRs group is a PR icon in its worst PR's color, on the rail and in the folded header: never a
+# lane's round dot (a pending PR would breathe like a live agent).
+rail=$(printf '%s' "$out" | grep -A2 'id\[Str("bs-rw-bosun")\]')
+printf '%s' "$rail" | grep -qF 'svg "mods/bosun-sidebar/pr.svg" .size[Number(12.0)] .text_color[Str("#f0705f")]' || { printf 'the rail group cell is not a red PR icon\n%s\n' "$rail"; exit 1; }
+if printf '%s' "$rail" | grep -qF 'rounded[Number(8.0)]'; then echo 'the rail group cell draws a lane dot'; exit 1; fi
 if printf '%s' "$out" | grep -E '^ *text ".*(hka-3-sidebar|eny-6-cli|away/)'; then echo 'a branch name is drawn in a row'; exit 1; fi
 [ "${PRINT:-}" ] && printf "%s\n" "$out"; printf "%s\n" "$out" | tail -n 1
