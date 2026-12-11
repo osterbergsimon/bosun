@@ -1,11 +1,17 @@
 # The Herdr adapter across machines
 
 What the adapter can and cannot do when lanes run on another machine. Facts about hc were tested with
-hc 0.1.23 against one real remote machine on 2026-12-11; anything marked **untested** was not. `<hub>`
-and `<remote>` stand for machine names.
+hc 0.1.23 on 2026-12-11, against one real remote machine or, for bare parent ids and templates, a
+loopback machine; anything marked **untested** was not. `<hub>` and `<remote>` stand for machine names.
 
-**Today:** hc can start a lane on another machine, but the adapter cannot yet do it for a lane with a
-parent, which is how a coordinator opens lanes. See [Parenting](#parenting).
+**Today: do not place a bosun lane on another machine.** hc can run terminals there, but the adapter's
+`spawn` is not ready for it:
+
+- A coordinator's remote spawn is not reliably refused. It can **silently succeed with the lane parented
+  under an unrelated terminal on the remote machine**, which then receives its reports. See
+  [Parenting](#parenting).
+- The persona template is only installed on the hub, so a templated launch does not start. See
+  [Persona templates](#persona-templates).
 
 ## Model
 
@@ -39,10 +45,28 @@ terminals on connected machines, including ones that other remote terminals star
 - Parent death crosses machines (`die_with_parent`). Lanes started with `--outlive-parent` survive their
   coordinator.
 
-The adapter's `spawn` passes `--parent <coordinator> --outlive-parent` when the spec has a parent. For a
-remote spawn that address is a hub terminal, and hc refuses it (`unknown machine`). A remote spawn
-therefore has to run inside the coordinator's own terminal with the default parent, or go through a
-helper there. Otherwise no hub terminal can receive the lane's reports. The adapter does neither yet.
+**What the adapter's `spawn` does today.**
+
+- With a parent in the spec, it passes `--parent <coordinator> --outlive-parent`, where `<coordinator>`
+  is the bare local id from `$HC_TERMINAL_ID` (`t1`). hc resolves a bare id on the **target** machine.
+  - If a terminal with that id exists there (likely, as ids start at `t1`), the spawn succeeds. The lane
+    is that stranger's child, outlives it, and its reports are typed into the stranger's input. Nothing
+    reports an error.
+  - If none exists, hc answers `not_found`.
+  - Only a qualified `<hub>/tN` is refused with `unknown machine`, and the adapter does not pass that.
+- Without a parent in the spec, it passes `--no-parent`, so the remote lane has nobody to report to.
+
+Do not try a remote spawn until `spawn` changes. For a hub terminal to receive the reports, `hc run --on`
+has to run in that terminal with no `--parent` and no `--no-parent` (or through a helper there). The
+adapter does neither.
+
+## Persona templates
+
+A template named in `hc run --on` is looked up on the **target** machine. The adapter has
+`persona_templates`, so the pipeline launches a template, and `install_persona` writes it only to
+`~/.config/herdr-core/templates` on the hub. A remote launch then fails (`cannot start`, exit 1), with or
+without a parent. It needs the template installed on the target machine too (for example with
+`hc file write --on`), which the adapter does not do.
 
 ## Staging files and running commands
 
@@ -57,7 +81,7 @@ helper there. Otherwise no hub terminal can receive the lane's reports. The adap
 A terminal's `PATH` comes from the remote login profile. Do not assume any tool is there. On the tested
 machine (a NixOS root account) `~/.local/bin/hc` was not on `PATH`, and neither were `bosun`, `bd`, `gh`,
 `python3` or the agent CLI. A remote lane that speaks only `bosun` needs bosun installed there and `hc`
-reachable on `PATH`: the adapter or provisioning has to check for both.
+reachable on `PATH`: the adapter or provisioning has to check for all of these.
 
 ## Logout and link loss
 
@@ -80,20 +104,26 @@ that machine added on `a`.
 
 ## What the adapter can promise the core
 
-These rest on what hc allows. Starting a lane with a parent on another machine, and so its reports back,
-waits on the `spawn` change described under [Parenting](#parenting).
+Starting a lane on another machine waits on two changes to `spawn`: [parenting](#parenting) and
+[templates](#persona-templates). The rest of this table is what the adapter's calls and hc allow for a
+terminal that is on another machine.
 
-| The adapter can | How |
-|---|---|
-| start a lane on any added machine | `spec.machine` becomes `--on` |
-| see, list, wait on and stop it from the hub | `ls`, `wait`, `kill`, `rm` |
-| send it messages | `send` |
-| write files and run commands on its machine, for a workspace provider | `file --on`, `exec --on` |
-| have the lane report to its parent on the hub | `hc send`, if the lane was started from the coordinator's own terminal |
-| keep the lane running through link loss and logout | linger on |
-| show a lost login as a clear error, not a hang | `unavailable` |
+| For a remote lane | How | Today |
+|---|---|---|
+| start it | `spec.machine` becomes `--on` | not usable: parenting and templates |
+| see, list, wait on and stop it from the hub | `ls`, `wait`, `kill`, `rm` | yes |
+| send it messages | `send` | yes |
+| have it report to its parent on the hub | `hc send` | no: needs the parenting change |
+| keep it running through logout | linger on | yes, with linger |
+| keep it running through link loss | the terminal lives in the remote machine's core | yes |
+| show a lost login as a clear error, not a hang | `unavailable` | yes |
 
-It cannot:
+**hc allows it, bosun does not do it yet:** writing files and running commands on the machine
+(`file --on`, `exec --on`). The adapter has no method for either, and the core cannot prepare a remote
+workspace: a lane there gets no brief, and `spec.files` is refused. The adapter also passes `spec.cwd`
+straight to `--cwd`, so it has to be a path on the remote machine.
+
+The adapter cannot:
 
 - let a remote lane start a lane on the hub or on a third machine, unless that machine is added on the
   remote one (for example, a builder on `<remote>` opening its reviewer lane on the hub);
@@ -105,5 +135,6 @@ It cannot:
 - deliver anything while the link is `needs_login`;
 - promise a multi-hop relay (untested).
 
-In capability terms: starting on another machine, yes; reach from a lane to the coordinator that started
-it, yes; a lane on one machine starting lanes on another, no.
+In capability terms, hc allows starting on another machine and reach from a lane to the coordinator that
+started it, but not a lane on one machine starting lanes on another. The adapter reports `remote` today,
+but the first two wait on the changes above.
