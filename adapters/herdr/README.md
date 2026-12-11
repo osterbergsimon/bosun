@@ -2,6 +2,7 @@
 
 The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
 `labels`, `persona_templates`, `remote`, `ui`.
+What works across machines, and what does not: [docs/multi-host.md](docs/multi-host.md).
 
     registry.load_extension("bosun_herdr", path="adapters/herdr")
     registry.create("Orchestrator", "herdr")
