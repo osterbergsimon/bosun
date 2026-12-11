@@ -23,6 +23,8 @@ LABEL_PREFIX = "bosun."
 DEFAULT_TEMPLATES_DIR = Path("~/.config/herdr-core/templates")
 # The templates this adapter writes, and the only files it ever prunes.
 TEMPLATE_FILE = re.compile(r"bosun-.+-[0-9a-f]{10}\.md")
+# The optional quote: templates written before bosun-hka.13 quoted the description.
+DESCRIPTION = re.compile(r'^description: "?bosun ', re.MULTILINE)
 PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
 
 
@@ -211,6 +213,13 @@ class HerdrOrchestrator:
         self._prune(keep=name)
         return name
 
+    def _ours(self, path: Path) -> bool:
+        """Whether this adapter wrote the file (its frontmatter says so), not just a matching name."""
+        if not path.is_file():
+            return False
+        front = path.read_text(errors="replace").split("\n---\n", 1)[0]
+        return front.startswith(f"---\nname: {path.stem}\n") and bool(DESCRIPTION.search(front))
+
     def _prune(self, keep: str) -> None:
         """Remove templates nothing uses: not installed within PRUNE_AFTER and named by no terminal in
         `hc ls --all` (`hc get` records the template that started each one). Best effort: if hc cannot
@@ -218,7 +227,7 @@ class HerdrOrchestrator:
         try:
             cutoff = time.time() - PRUNE_AFTER
             stale = [p for p in self._templates.iterdir() if TEMPLATE_FILE.fullmatch(p.name)
-                     and p.stem != keep and p.stat().st_mtime < cutoff]
+                     and p.stem != keep and p.stat().st_mtime < cutoff and self._ours(p)]
             if not stale:
                 return
             used = {self._json(["hc", "get", "--json", t["address"]]).get("template")

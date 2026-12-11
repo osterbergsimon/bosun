@@ -213,6 +213,11 @@ class HerdrTest(unittest.TestCase):
             self.assertEqual([p.name for p in Path(d).iterdir()], [f"{a}.md"])
 
 
+def bosun_template(file):
+    """A template as this adapter writes it."""
+    return f"---\nname: {file[:-3]}\ndescription: bosun builder (deep tier)\ncommand: claude\n---\n\nx\n"
+
+
 class Prune(unittest.TestCase):
     STALE = "bosun-builder-deep-0000000000.md"
     USED = "bosun-reviewer-deep-1111111111.md"
@@ -221,7 +226,7 @@ class Prune(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             then = time.time() - age
             for f in files:
-                (Path(d) / f).write_text("old")
+                (Path(d) / f).write_text(bosun_template(f) if f in (self.STALE, self.USED) else "old")
                 os.utime(Path(d) / f, (then, then))
             name = HerdrOrchestrator(fake, templates_dir=d).install_persona("scout", "cheap", "x", ["claude"])
             return {p.name for p in Path(d).iterdir()} - {f"{name}.md"}
@@ -240,6 +245,10 @@ class Prune(unittest.TestCase):
 
     def test_only_hashed_bosun_templates_are_touched(self):
         mine = {"reviewer.md", "bosun-builder-deep.md", "bosun-notes.md"}
+        self.assertEqual(self.run_install([*mine, self.STALE], self.fake()), mine)
+
+    def test_a_matching_name_bosun_did_not_write_is_kept(self):
+        mine = {"bosun-notes-2026121100.md", "bosun-review-deadbeef00.md"}
         self.assertEqual(self.run_install([*mine, self.STALE], self.fake()), mine)
 
     def test_nothing_is_removed_when_hc_cannot_say_what_is_in_use(self):

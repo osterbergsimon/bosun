@@ -15,7 +15,7 @@ The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
 - `install_persona` -> `~/.config/herdr-core/templates/bosun-<role>-<tier>-<hash>.md`, the hash taken over
   command and persona: lanes that differ never share a file, an identical one is reused. Each install also
   removes hashed templates that no terminal in `hc ls --all` was started from and that were not installed
-  in the last hour. Other files in the folder are left alone.
+  in the last hour. Only files whose frontmatter shows\n  bosun wrote them are removed; other files in the folder are left alone.
 
 hc limits: no env flag (env is applied via `env K=V` on a plain launch; a template launch with env is refused
 with a PortError, since a template cannot carry it); a plain launch cannot carry
