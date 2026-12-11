@@ -5,7 +5,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { prBadge, priorityChip, ratchetBadge, urgent } from "./tree.js";
+import { dotStatus, prBadge, priorityChip, ratchetBadge, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -70,21 +70,24 @@ function laneRows(t, p, l, ui, depth) {
   const title = main ? (l.issue_title ?? l.issue ?? l.lane_id) : l.role;
   // The issue id leads line 2, unless it already is the title. The branch is only in the tooltip.
   // Phase before tier: when line 2 truncates, the tier goes first.
-  const meta = [title === l.issue ? null : l.issue, l.phase && l.phase !== "started" ? l.phase : null, l.tier]
-    .filter(Boolean).join(" · ");
+  // A report mark says more than "reported", so it takes that phase's place, ahead of the meta.
+  const phase = l.phase === "started" || (l.mark && l.phase === "reported") ? null : l.phase;
+  const meta = [title === l.issue ? null : l.issue, phase, l.tier].filter(Boolean).join(" · ");
   const shownStatus = open ? null : urgent(kids);
   const row = rowBase(t, `bs-row-${p.name}/${l.lane_id}`, l, ui, v_flex).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
-    .tooltip([l.issue, l.issue_title, `${l.role} · ${WORD[l.status] ?? l.status}`, l.phase && `phase ${l.phase}`, l.branch && `branch ${l.branch}`, l.address]
+    .tooltip([l.issue, l.issue_title, `${l.role} · ${WORD[l.status] ?? l.status}`, l.phase && `phase ${l.phase}`, l.mark && l.report.summary && `report: ${l.report.summary}`,
+      l.branch && `branch ${l.branch}`, l.address]
       .filter(Boolean).join("\n"))
     // Line 1: fold gutter, dot, title. The gutter is the same width with or without children.
     .child(h_flex().w_full().min_w(0).gap(6).items_center()
       .child(kids.length ? chevron(t, key, open, ui, false) : spacer())
-      .child(dot(t, l.status))
+      .child(dot(t, dotStatus(l)))
       .child(div().flex_1().min_w(0).truncate().text_color(l.status === "exited" ? t.muted : t.foreground).child(title))
       .when(Boolean(shownStatus) && shownStatus !== "idle", (el) => el.child(dot(t, shownStatus, 6))))
     // Line 2: meta on the left (truncates), the PR on the right (never cut).
-    .when(Boolean(meta) || Boolean(pr), (el) => el.child(h_flex().w_full().min_w(0).gap(6).items_center()
+    .when(Boolean(meta) || Boolean(pr) || Boolean(l.mark), (el) => el.child(h_flex().w_full().min_w(0).gap(6).items_center()
       .pl(16 + 14 + 12).text_size(11).text_color(t.dim)
+      .when(Boolean(l.mark), (e) => e.child(div().flex_none().text_color(t.blocked).child(l.mark)))
       .child(div().flex_1().min_w(0).truncate().child(meta))
       .when(Boolean(pr), (e) => e.child(h_flex().flex_none().gap(3).items_center()
         .text_color(t[pr.tone] ?? t.muted).tooltip(pr.tip)
@@ -180,14 +183,16 @@ function railRows(t, tree, ui) {
     .when(Boolean(node.address), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click(() => ui.focus(node.address))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ui.peek(node.address); }))
-    .child(dot(t, node.status));
+    .child(dot(t, dotStatus(node)));
   for (const p of tree.projects) {
     out.push(h_flex().id(`bs-rp-${p.name}`).h(22).mt(6).w_full().items_center().justify_center()
       .text_size(11).font_semibold().text_color(p.ratchet?.on ? t.accent : t.dim).tooltip(p.name)
       .child(p.name.slice(0, 2)));
     if (p.coordinator) out.push(cell(`bs-rc-${p.name}`, p.coordinator, `${p.name} coordinator`));
     const walk = (l) => {
-      out.push(cell(`bs-rl-${p.name}/${l.lane_id}`, l, [l.issue, l.issue_title ?? l.role].filter(Boolean).join(" ")));
+      const tip = [[l.issue, l.issue_title ?? l.role].filter(Boolean).join(" "), l.mark,
+        l.mark && l.report.summary && `report: ${l.report.summary}`].filter(Boolean).join("\n");
+      out.push(cell(`bs-rl-${p.name}/${l.lane_id}`, l, tip));
       l.children.forEach(walk);
     };
     p.lanes.forEach(walk);
