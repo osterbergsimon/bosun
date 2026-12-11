@@ -164,6 +164,115 @@ class InstallTest(CliCase):
         self.assertIn("not a symlink", err)
         self.assertEqual((bindir / "bosun").read_text(), "mine\n")
 
+    def skill_links(self):
+        home = Path(os.environ["HOME"])
+        return [home / base / "skills" / name for base in (".claude", ".agents")
+                for name in ("bosun-lanes", "coordinator", "lanes")]
+
+    def test_install_links_the_skills_for_both_skill_folders(self):
+        self.ok("install", "--bin-dir", str(self.tmp / "bin"))
+        for link in self.skill_links():
+            with self.subTest(link=str(link)):
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(link.resolve(), (cli.ROOT / "skills" / link.name).resolve())
+                self.assertTrue((link / "SKILL.md").is_file())
+        out = self.ok("install", "--bin-dir", str(self.tmp / "bin"))
+        self.assertEqual(out.count("already installed"), 7)
+
+    def test_install_relinks_a_skill_from_a_moved_bosun_checkout(self):
+        link = self.skill_links()[0]
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.tmp / "old-checkout" / "skills" / link.name)  # dangling: the checkout moved
+        self.assertIn(f"relinked {link}", self.ok("install", "--bin-dir", str(self.tmp / "bin")))
+        self.assertEqual(link.resolve(), (cli.ROOT / "skills" / link.name).resolve())
+
+    def test_install_relinks_a_skill_from_another_bosun_checkout(self):
+        other = self.tmp / "other-bosun"
+        (other / "bin").mkdir(parents=True)
+        (other / "bin" / "bosun").write_text("#!/bin/sh\n")
+        (other / "skills" / "lanes").mkdir(parents=True)
+        link = self.skill_links()[2]
+        link.parent.mkdir(parents=True)
+        link.symlink_to(other / "skills" / "lanes")
+        self.assertIn(f"relinked {link}", self.ok("install", "--bin-dir", str(self.tmp / "bin")))
+        self.assertEqual(link.resolve(), (cli.ROOT / "skills" / "lanes").resolve())
+
+    def test_install_refuses_a_link_to_the_users_own_skill(self):
+        home = Path(os.environ["HOME"])
+        mine = home / "mine" / "lanes"
+        mine.mkdir(parents=True)
+        (mine / "SKILL.md").write_text("mine\n")
+        link = home / ".claude" / "skills" / "lanes"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(mine)
+        rc, _, err = self.run_cli("install", "--bin-dir", str(self.tmp / "bin"))
+        self.assertEqual(rc, 1)
+        self.assertIn(str(link), err)
+        self.assertIn(str(mine), err)
+        self.assertEqual(os.readlink(link), str(mine))
+        self.assertFalse((self.tmp / "bin" / "bosun").is_symlink())
+
+    def test_install_refuses_a_link_to_a_skills_folder_that_is_not_bosun(self):
+        theirs = self.tmp / "dotfiles" / "skills" / "lanes"  # right name, but no bosun checkout around it
+        theirs.mkdir(parents=True)
+        link = self.skill_links()[2]
+        link.parent.mkdir(parents=True)
+        link.symlink_to(theirs)
+        rc, _, err = self.run_cli("install", "--bin-dir", str(self.tmp / "bin"))
+        self.assertEqual(rc, 1)
+        self.assertIn(str(theirs), err)
+        self.assertEqual(os.readlink(link), str(theirs))
+
+    def test_install_keeps_a_users_file_named_like_the_temporary_link(self):
+        link = self.skill_links()[2]
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.tmp / "old-checkout" / "skills" / "lanes")
+        keep = link.with_name(".lanes.tmp")
+        keep.write_text("keep\n")
+        self.ok("install", "--bin-dir", str(self.tmp / "bin"))
+        self.assertEqual(keep.read_text(), "keep\n")
+        self.assertEqual(link.resolve(), (cli.ROOT / "skills" / "lanes").resolve())
+        self.assertEqual(sorted(p.name for p in link.parent.iterdir()),
+                         [".lanes.tmp", "bosun-lanes", "coordinator", "lanes"])
+
+    def test_install_changes_nothing_when_a_skills_folder_cannot_be_made(self):
+        home = Path(os.environ["HOME"])
+        (home / ".agents").mkdir(parents=True)
+        for case, make in (("a dangling link", lambda p: p.symlink_to(self.tmp / "nowhere")),
+                           ("a file", lambda p: p.write_text("mine\n"))):
+            with self.subTest(case=case):
+                skills = home / ".agents" / "skills"
+                make(skills)
+                rc, out, err = self.run_cli("install", "--bin-dir", str(self.tmp / "bin"))
+                self.assertEqual(rc, 1)
+                self.assertNotIn("internal error", err)
+                self.assertIn(str(skills), err)
+                self.assertEqual(out, "")
+                self.assertFalse((self.tmp / "bin" / "bosun").is_symlink())
+                self.assertFalse(any(l.is_symlink() for l in self.skill_links()[:3]))
+                skills.unlink()
+
+    def test_install_changes_nothing_when_a_skill_folder_is_in_the_way(self):
+        mine = self.skill_links()[-1]  # the last one, so a link-as-you-go install would leave the others
+        mine.mkdir(parents=True)
+        (mine / "SKILL.md").write_text("mine\n")
+        rc, _, err = self.run_cli("install", "--bin-dir", str(self.tmp / "bin"))
+        self.assertEqual(rc, 1)
+        self.assertEqual(err.count("\n"), 1)
+        self.assertIn(str(mine), err)
+        self.assertEqual((mine / "SKILL.md").read_text(), "mine\n")
+        self.assertFalse((self.tmp / "bin" / "bosun").is_symlink())
+        self.assertFalse(any(l.is_symlink() for l in self.skill_links()))
+
+    def test_install_when_one_skills_folder_links_to_the_other(self):
+        home = Path(os.environ["HOME"])
+        (home / ".agents" / "skills").mkdir(parents=True)
+        (home / ".claude").mkdir()
+        (home / ".claude" / "skills").symlink_to(home / ".agents" / "skills")
+        self.ok("install", "--bin-dir", str(self.tmp / "bin"))
+        for link in self.skill_links():
+            self.assertEqual(link.resolve(), (cli.ROOT / "skills" / link.name).resolve())
+
     def test_launcher_runs_through_a_symlink(self):
         bindir = self.tmp / "bin"
         self.ok("install", "--bin-dir", str(bindir))
