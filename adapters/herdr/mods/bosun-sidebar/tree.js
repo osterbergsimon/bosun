@@ -48,6 +48,23 @@ export function liveStatus(lane, agentMap, termMap) {
   return [...LIVE, "exited"].includes(lane.status) ? lane.status : "unknown";
 }
 
+// The few words a row says when its lane's report needs someone, else null.
+export function reportMark(report) {
+  if (!report) return null;
+  const own = { blocked: "needs you", failed: "failed", "needs-tier": "needs tier" }[report.status];
+  if (own) return own;
+  if (report.verdict !== "block") return null;
+  // The worst severity only: a row is narrow, and the tooltip has the summary.
+  for (const kind of ["blocker", "major"]) {
+    const n = Number(new RegExp(`${kind} (\\d+)`).exec(report.counts ?? "")?.[1]);
+    if (n > 0) return `blocked · ${n} ${kind}`;
+  }
+  return "blocked";
+}
+
+// The dot of a marked lane asks for attention, unless its agent is at work again.
+export const dotStatus = (n) => (n.mark && n.status !== "working" ? "blocked" : n.status);
+
 function laneFromFile(project, l) {
   return {
     kind: "lane",
@@ -63,6 +80,8 @@ function laneFromFile(project, l) {
     address: str(l.address),
     parent: str(l.parent),
     status: str(l.status),
+    report: l.report ?? null,
+    mark: reportMark(l.report),
     termParent: null,
     children: [],
   };
@@ -84,6 +103,8 @@ function laneFromLabels(project, t) {
     address: t.address,
     parent: str(lb["bosun.parent"]),
     status: null,
+    report: null,
+    mark: null,
     termParent: str(t.parent),
     children: [],
   };
@@ -197,7 +218,8 @@ function isAncestor(l, up) {
 export function urgent(nodes) {
   let top = null;
   const walk = (n) => {
-    if (top === null || (RANK[n.status] ?? 0) > (RANK[top] ?? 0)) top = n.status;
+    const s = dotStatus(n);
+    if (top === null || (RANK[s] ?? 0) > (RANK[top] ?? 0)) top = s;
     n.children?.forEach(walk);
   };
   nodes.forEach(walk);
