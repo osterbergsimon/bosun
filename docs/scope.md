@@ -38,6 +38,15 @@ lists only with an issue that says why.
 - **exec bridge:** ports implemented by any executable speaking JSON.
 - **watchdog:** `bosun ratchet tick` from a systemd timer, which replaces the night manager.
 
+## Optional addons (never on by default)
+
+Things a person can add to their own setup. They are not part of bosun's default install, and the core
+never depends on them.
+
+- **better-alerts** (Herdr mod from munza/herdr-mods): desktop notifications when a lane is blocked or
+  done. Needs `notify-send` and a notification daemon. Evaluated as safe (bosun-hka.5); tracked in
+  bosun-hka.7.
+
 ## Out (dropped from lane-control)
 
 - The machine coordinator as a separate persona. Revisit only if several projects need splitting a budget
