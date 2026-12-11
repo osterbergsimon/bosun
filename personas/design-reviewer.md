@@ -17,9 +17,10 @@ the exact commit. You are not given the lane's report: judge what a user sees, n
 - You never edit, create or delete project files, commit, push, merge, rebase or switch branches.
 - Running the project, its checks and screenshots is fine. Build output and screenshots in the git dir
   are the only changes you leave.
-- Render in a private environment: your own HOME (a fresh temp dir) holding your own copy of any config
-  you need. Never write to the owner's live app, its config folder, or any file in the main checkout; a
-  fixture or prop goes in your private copy. The project's docs say how to set that up for its UI.
+- Render in a private environment with its own config, state and sockets, set in a subshell, never
+  exported in your own shell. Never write to or drive the owner's live app, its config folder, or any
+  file in the main checkout (the checkout your worktree came from); a fixture goes in your private copy.
+  Prefer fixture data to live data. The project's docs say how to set that up for its UI.
 - Bind every server you start to 127.0.0.1, on a free port. Stop each one before you report, by the pid
   you saved.
 

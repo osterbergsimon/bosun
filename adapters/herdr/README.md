@@ -140,32 +140,69 @@ folder), for working on the sidebar; `{"stateDir": "<dir>"}` watches another sta
 Herdr's own layouts are read-only, so the sidebar comes with its own layout, `layouts/bosun.json`: Herdr's
 `main` with the Agents list replaced by the bosun tree (Spaces stays above it). **Copy** both into Herdr's
 folder; never link them into your checkout, because then a write to the checkout (a lane, a reviewer, a
-`git pull`) changes your live app, and the other way round:
+`git pull`) changes your live app, and the other way round.
+
+Coming from links? Remove the two links first (`cp` refuses with "same file" while they exist):
 
 ```sh
+rm -f ~/.config/herdr-app/mods/bosun-sidebar ~/.config/herdr-app/layouts/bosun.json
+```
+
+Then install, and later update after a `git pull`, with the same lines (the `rm -rf` drops files removed upstream):
+
+```sh
+rm -rf ~/.config/herdr-app/mods/bosun-sidebar
 cp -rf ~/code/bosun/adapters/herdr/mods/bosun-sidebar ~/.config/herdr-app/mods/
 cp -f  ~/code/bosun/adapters/herdr/layouts/bosun.json ~/.config/herdr-app/layouts/bosun.json
 herdr-app check ~/.config/herdr-app/mods/bosun-sidebar
 herdr-app do layout.switch '{"name":"bosun"}'     # or Settings > Look, or ctrl-shift-l
 ```
 
-To update after a `git pull`, run the two `cp` lines again. (If you linked them earlier, `rm` the links
-first, then copy.) To try it on sample data without the CLI, edit the block in your copy of the layout to
-`"content": {"mod": "bosun-sidebar", "props": {"fixture": "~/code/bosun/adapters/herdr/mods/bosun-sidebar/fixture.json"}}`.
+To try it on sample data without the CLI, set the block in your copy of the layout to
+`"content": {"mod": "bosun-sidebar", "props": {"fixture": "<your herdr-app folder>/mods/bosun-sidebar/fixture.json"}}`
+(a copy's own `fixture.json`, an absolute path; `~` means the current HOME).
 
 ### Rendering it as a reviewer or lane
 
-Never write to `adapters/herdr/layouts/` in the main checkout or anywhere under `~/.config/herdr-app`.
-Render in a private HOME with its own copy of the layout and mod:
+Never write to `adapters/herdr/layouts/` in the main checkout, and never touch `~/.config/herdr-app`, the
+owner's window or their core (no `do`, `shot`, `ls` or `status` without the private environment below).
+
+**No window needed:** `adapters/herdr/tests/check-fixture.sh` renders the mod's fixture and checks it
+(changes nothing outside a temp dir); `herdr-app check <mod folder>` loads a mod once.
+
+**A real window:** run a second window with its own core, on its own virtual display, all in one subshell
+so nothing leaks into your shell (never `export HOME` there: git, bd and gh lose their config). The window
+must never open on the owner's display (`DISPLAY`, `WAYLAND_DISPLAY`), and `HOME` and `XDG_RUNTIME_DIR` must
+both be private, or it talks to the owner's core and its live terminals. From your own worktree:
 
 ```sh
-export HOME=$(mktemp -d)                  # private; delete it when done
-mkdir -p $HOME/.config/herdr-app/mods $HOME/.config/herdr-app/layouts
-cp -rf adapters/herdr/mods/bosun-sidebar $HOME/.config/herdr-app/mods/    # from your own worktree
-cp -f  adapters/herdr/layouts/bosun.json $HOME/.config/herdr-app/layouts/
+(
+  here=$PWD priv=$(mktemp -d)
+  Xvfb -displayfd 3 -screen 0 1400x900x24 -nolisten tcp 3>$priv/disp 2>/dev/null & xvfb=$!
+  until [ -s $priv/disp ]; do sleep 1; done
+  export DISPLAY=:$(cat $priv/disp); unset WAYLAND_DISPLAY HC_SOCKET     # only the virtual display
+  export HOME=$priv/home XDG_RUNTIME_DIR=$priv/run
+  export XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state XDG_DATA_HOME=$HOME/.local/share
+  export HERDR_APP_HOME=$HOME/.config/herdr-app
+  mkdir -p $HERDR_APP_HOME/mods $HERDR_APP_HOME/layouts $XDG_STATE_HOME $XDG_DATA_HOME $XDG_RUNTIME_DIR
+  chmod 700 $XDG_RUNTIME_DIR
+  cp -rf adapters/herdr/mods/bosun-sidebar $HERDR_APP_HOME/mods/
+  cp -f  adapters/herdr/layouts/bosun.json $HERDR_APP_HOME/layouts/
+  # a fixture prop goes in $HERDR_APP_HOME/layouts/bosun.json, as an absolute path under $HERDR_APP_HOME
+  herdr-app > $priv/app.log 2>&1 & app=$!
+  sleep 10
+  herdr-app do layout.switch '{"name":"bosun"}'
+  herdr-app shot "$here/sidebar.png"    # a path outside $priv, for the report
+  kill $app; sleep 1; hc server stop; sleep 1; kill $xvfb; rm -rf "$priv"
+)
 ```
 
-Put any fixture prop in that copy.
+What isolates it: the virtual display (the window cannot appear on the owner's screen), and a private
+`HOME` and `XDG_RUNTIME_DIR` (the window and its core get their own config, state and sockets; checked: its
+core had another id and no terminals, and the owner's window, core and config were unchanged). Its sidebar has
+no lanes, so use the fixture prop for data. Stop only what you started: `kill` the window first, then `hc server stop` in
+that subshell stops the private core (the other way round, the window restarts it), then `kill` Xvfb, by the pids you saved. Check with `pgrep -a herdr` that only the
+owner's processes remain.
 
 To remove: delete the two copies and switch back to `main`.
 
