@@ -20,7 +20,7 @@ export async function openTerminal(address, host) {
   if (r.code !== 0) return fail(host, tab, String(r.stderr ?? "").trim().split("\n")[0] || `hc label: exit ${r.code}`);
   for (let i = 0; i < TRIES && !hasPane(); i++) await host.sleep(STEP);
   if (host.stale()) return; // another row was clicked meanwhile
-  if (!hasPane()) return fail(host, tab, "Herdr gave it no pane; right-click the row to peek at it");
+  if (!hasPane()) return fail(host, tab, "Herdr gave it no pane; right-click the row and choose Peek");
   host.run("agent.focus", { terminal: address });
 }
 

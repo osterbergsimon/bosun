@@ -79,7 +79,9 @@ separate step returns the handle even when that send fails, and reports the fail
 Closing a lane runs the reverse: `Orchestrator.stop` → `Wrapper.teardown` (reverse order) →
 `Workspace.remove` (only when merged or abandoned, never for mode `none`) → the tracker step and the lane's
 phase `closed` → `Hooks.on_event(lane.closed)`. A merged close closes the issue, then writes the phase: until
-the issue is closed the lane's `merged` phase keeps another lane's close from releasing it. Any other close
+the issue is closed the lane's `merged` phase keeps another lane's close from releasing it. If the tracker close
+fails, the lane stays `merged` (still holding the issue), no `lane.closed` is emitted, and the close can be
+rerun. Any other close
 writes the phase first, so of two lanes closing together the later sees the earlier as closed and releases the
 issue; if that close is interrupted (Ctrl-C) before the unclaim ends, the phase is put back and the close can
 be rerun. A close killed outright between the two writes leaves the lane `closed` and the claim in place; fix
@@ -88,7 +90,15 @@ it in the tracker by hand.
 A merged close closes the issue. Any other close leaves an already closed issue alone, and releases an
 open one only when no other open lane of the project holds it, so closing a reviewer leaves its builder's claim. While another lane holds the issue, the core
 calls the tracker's optional `drop_claim(id, lane)`, which removes only the closing lane's mark; a tracker
-without it keeps the claim unchanged.
+without it keeps the claim unchanged. If the issue cannot be read then, the mark is still dropped and the error
+reported. The core reads the other lanes before the issue: a merged close closes the issue before it records its
+lane closed, so a close that finds no other holder also finds an issue a merge closed. The tracker offers no lock,
+so one window is left: a lane whose record is written after another close read the lanes can have its fresh
+claim released by that close (see `bosun-o7o`).
+
+An open writes the lane record before it claims. If the claim fails, the open gives it up the way a non-merged
+close does when other lanes held the issue as the open began (they may have closed meanwhile, each leaving the
+claim to this lane); with no other lane, a failed claim leaves the issue alone, since it may be someone else's.
 
 ## Data passed between steps
 
@@ -358,7 +368,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   the labels `herdr.space=bosun-<project>` and `herdr.tab=<project>.<lane>`, which Herdr adopts as a space and tab.
 - **mods/bosun-sidebar**: a sidebar showing projects → coordinator → lanes → each lane's reviewers, nested.
   Each row shows live status (working, blocked, done, idle), issue, tier, branch and PR state. Each project
-  shows its count of workable ready issues (a fold-out list, each opening `bd show`) and a ratchet badge. Clicking focuses or peeks the terminal;
+  shows its count of workable ready issues (a fold-out list, each opening `bd show`) and a ratchet badge. Clicking focuses the terminal; right-clicking a lane row opens a menu (peek, open, show the report, open the PR, copy the branch or lane id);
   a lane with a parent starts without a pane, so the first click labels it as above, which gives it a pane,
   then focuses it. A lane's PR badge (or its report mark, on a lane with no PR) opens a dialog with the
   `doc` status names (report.md, else brief.md) as text, with an "Open PR" link (a GitHub pull request URL, on click). Data: `agents()`
