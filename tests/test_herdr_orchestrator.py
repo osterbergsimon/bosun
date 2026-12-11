@@ -182,7 +182,11 @@ class HerdrTest(unittest.TestCase):
             self.assertEqual(name, "bosun-builder-deep")
             text = (Path(d) / "bosun-builder-deep.md").read_text()
             self.assertTrue(text.startswith("---\nname: bosun-builder-deep\n"))
-            self.assertIn("command: \"claude --model opus --flag 'a b'\"", text)
+            # hc reads a frontmatter value literally: no quotes around it (bosun-hka.13).
+            self.assertIn("\ncommand: claude --model opus --flag 'a b'\n", text)
+            self.assertIn("\ndescription: bosun builder (deep tier)\n", text)
+            with self.assertRaises(PortError):
+                HerdrOrchestrator(Fake(), templates_dir=d).install_persona("builder", "deep", "x", ["a\nb"])
             self.assertTrue(text.endswith("---\n\nYou build.\n"))
 
 
