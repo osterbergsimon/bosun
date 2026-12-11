@@ -80,6 +80,11 @@ Closing a lane runs the reverse: `Orchestrator.stop` → `Wrapper.teardown` (rev
 `Workspace.remove` (only when merged or abandoned, never for mode `none`) → `Tracker.close` or `Tracker.release` →
 `Hooks.on_event(lane.closed)`.
 
+A merged close closes the issue. Any other close releases it only when no other open lane of the project
+holds it, so closing a reviewer leaves its builder's claim. While another lane holds the issue, the core
+calls the tracker's optional `drop_claim(id, lane)`, which removes only the closing lane's mark; a tracker
+without it keeps the claim unchanged.
+
 ## Data passed between steps
 
 These are frozen dataclasses in `src/bosun/model.py`. Ports take and return them, never raw dicts.
@@ -106,7 +111,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 
 | Port | Methods | Built-in | Later / extensions |
 |---|---|---|---|
-| **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)` | `beads` (bd CLI) | — |
+| **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)`; optional `drop_claim(id, lane)` | `beads` (bd CLI) | — |
 | **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | budget, machine room (load, memory), working hours |
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()` | `git-worktree` | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()` | `claude` | opencode, codex, pi |
@@ -244,7 +249,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 
 | Command | Does |
 |---|---|
-| `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there (idempotent; refuses to replace a file that is not a symlink) |
+| `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there, and each `skills/<name>` into `~/.claude/skills` and `~/.agents/skills` (idempotent). It checks every target first and changes nothing when one is refused: a file or folder that is not a symlink, a skill link that bosun did not make (one not pointing at `<a bosun checkout>/skills/<name>`, a dangling one from a moved checkout included), or a skills folder that cannot be made |
 | `bosun doctor` | prints the configuration and which of git, bd, hc, gh, claude are missing; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); exit 1 if something needed is missing or a project is untrusted |
 | `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--force]` | writes `.bosun/project.toml` (tiers default `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`), adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |
@@ -293,8 +298,10 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 
 `adapters/herdr/`:
 
-- **orchestrator.py**: `spawn` runs `hc run --bg --name <lane> --cwd <ws> --label …` with the persona
-  template when one is installed (naming and pruning: `adapters/herdr/README.md`). The pipeline installs the
+- **orchestrator.py**: `spawn` runs `hc run --bg --name <derived name> --cwd <ws> --label …` with the persona
+  template when one is installed. The terminal name is derived from the project and the lane id to fit what the
+  orchestrator accepts; the lane id itself stays in the `bosun.lane` label (the naming rule and template
+  pruning: `adapters/herdr/README.md`). The pipeline installs the
   persona after the wrappers ran (so `command` is the final argv, launched without the persona) and sets
   `spec.template`; the task goes to `hc run` as the first message, never wait-then-send. Env is refused on a
   template launch (a template is shared by identical launches and carries no env), so a wrapper that sets env

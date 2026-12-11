@@ -55,6 +55,11 @@ class BeadsTest(unittest.TestCase):
         self.assertIn("open", argv)
         self.assertEqual(argv[argv.index("--remove-label") + 1], "lane:old")
 
+    def test_drop_claim_removes_only_that_lanes_label(self):
+        f = Fake()
+        self.tracker(f).drop_claim("x-1", "L1")
+        self.assertEqual([c[0] for c in f.calls], [("bd", "--json", "update", "x-1", "--remove-label", "lane:L1")])
+
     def test_close_and_comment(self):
         f = Fake()
         t = self.tracker(f)

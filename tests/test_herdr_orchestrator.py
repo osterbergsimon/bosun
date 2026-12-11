@@ -460,6 +460,55 @@ class HerdrTest(unittest.TestCase):
             self.assertEqual([p.name for p in Path(d).iterdir()], [".bosun.lock"])
 
 
+def spawned_name(lane_id, project=None):
+    f = Fake()
+    labels = {"bosun.lane": lane_id, **({"bosun.project": project} if project else {})}
+    h = HerdrOrchestrator(f, keep=False).spawn(LaunchSpec(("sh",), Path("/w"), lane_id, labels=labels))
+    cmd = f.calls[0]
+    assert h.lane_id == lane_id and f"bosun.lane={lane_id}" in cmd  # the label keeps the real id
+    return cmd[cmd.index("--name") + 1]
+
+
+class TerminalNames(unittest.TestCase):
+    VALID = r"^[a-z0-9][a-z0-9_-]{0,31}$"
+
+    def test_same_issue_number_in_two_projects(self):
+        a, b = spawned_name("12", "orchard"), spawned_name("12", "demo")
+        self.assertRegex(a, r"^orchard-12-[0-9a-f]{6}$")
+        self.assertRegex(b, r"^demo-12-[0-9a-f]{6}$")
+        self.assertEqual(a, spawned_name("12", "orchard"))  # the same lane gets the same name
+
+    def test_dot_and_capitals(self):
+        name = spawned_name("My.App-coord", "My.App")
+        self.assertRegex(name, r"^my-app-coord-[0-9a-f]{6}$")  # the project is not repeated
+        self.assertNotEqual(name, spawned_name("my-app-coord", "my-app"))  # same slug, other project
+
+    def test_long_ids_are_cut_and_stay_unique(self):
+        long = "orchard-with-a-very-long-project-name"
+        names = [spawned_name(i, long) for i in ("hka-20-review-code-1", "hka-20-review-code-2")]
+        names += [spawned_name("x" * 60 + n, "demo") for n in ("1", "2")]
+        for name in names:
+            self.assertRegex(name, self.VALID)
+        self.assertEqual(len(set(names)), 4)
+        self.assertIn("hka-20-review", names[0])  # a long project name leaves room for the lane
+
+    def test_a_long_projects_coordinator_still_says_coord(self):
+        for project in ("p" * 20, "p" * 40, "orchard-inventory-service"):
+            with self.subTest(project):
+                name = spawned_name(f"{project}-coord", project)
+                self.assertRegex(name, self.VALID)
+                self.assertRegex(name, r"-coord-[0-9a-f]{6}$")
+
+    def test_ambiguous_joins_differ(self):
+        self.assertNotEqual(spawned_name("b-c", "a"), spawned_name("c", "a-b"))
+
+    def test_without_a_project(self):
+        self.assertEqual(spawned_name("lane-a"), "lane-a")  # already valid: unchanged
+        for lane_id in ("My.App", "_x", "y" * 40, "..."):
+            with self.subTest(lane_id):
+                self.assertRegex(spawned_name(lane_id), self.VALID)
+
+
 def bosun_template(file):
     """A template as this adapter writes it."""
     return f"---\nname: {file[:-3]}\ndescription: bosun builder (deep tier)\ncommand: claude\n---\n\nx\n"

@@ -35,6 +35,9 @@ CAPABILITIES = frozenset({PARENT_CHILD, LABELS, PERSONA_TEMPLATES, REMOTE, UI})
 
 @runtime_checkable
 class Tracker(Protocol):
+    """Optional: `drop_claim(issue_id, lane_id)` removes one lane's mark and leaves the issue claimed. The
+    core calls it instead of `release` when a lane closes while another open lane holds the issue."""
+
     def ready(self) -> list[Issue]: ...
     def get(self, issue_id: str) -> Issue: ...
     def claim(self, issue_id: str, lane_id: str) -> None: ...

@@ -32,6 +32,8 @@ LOCK_FILE = ".bosun.lock"  # held across install and prune
 PRUNE_TIMEOUT = 5.0  # seconds per hc call: the cleanup must not hang a lane open
 PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
 STOP_TIMEOUT = 10.0  # seconds stop waits for a killed terminal to finish before it can be removed
+NAME_MAX = 32  # hc: a terminal name is 1-32 of a-z 0-9 - _, unique among live terminals
+NAME_HASH = 6
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,26 @@ def subprocess_runner(argv: list[str], timeout: float | None = None) -> HcResult
     except subprocess.TimeoutExpired:
         raise PortError(f"herdr: `{' '.join(argv[:3])}` timed out") from None
     return HcResult(p.returncode, p.stdout, p.stderr)
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9_-]+", "-", text.lower()).strip("-_")
+
+
+def _terminal_name(name: str, project: str | None) -> str:
+    """The hc name for a lane: <project>-<name>-<hash of both>, cut to fit. The hash keeps apart ids that
+    read the same once lowercased, replaced, joined or cut. Without a project, a valid name stays."""
+    if not project and len(name) <= NAME_MAX and name == _slug(name):
+        return name
+    digest = hashlib.sha256(f"{project or ''}\0{name}".encode()).hexdigest()[:NAME_HASH]
+    head, tail = _slug(project or ""), _slug(name)
+    if head and (tail == head or tail.startswith(f"{head}-")):  # "<project>-coord": say the project once
+        tail = tail[len(head):].lstrip("-_")
+    room = NAME_MAX - NAME_HASH - 1
+    if head and len(head) + 1 + len(tail) > room:
+        head = head[:max(8, room - 1 - len(tail))].rstrip("-_")  # a long project leaves room for the lane
+    readable = "-".join(p for p in (head, tail) if p)[:room].rstrip("-_")
+    return f"{readable}-{digest}" if readable else digest
 
 
 def _status(raw: object, state: str | None) -> AgentStatus:
@@ -136,7 +158,8 @@ class HerdrOrchestrator:
         the pipeline before spawn, not here. Once `hc run` has returned an address, spawn returns the
         handle even if the wait or the send fails (an agent stopped at a prompt, such as a folder-trust
         dialog, fails the send as blocked): the terminal exists and must be recorded, so the failure is
-        kept for `undelivered(handle)` instead of raised. With spec.parent: `--parent P --outlive-parent --no-notify`; without: `--no-parent`
+        kept for `undelivered(handle)` instead of raised. N is made from spec.name and the bosun.project
+        label (`_terminal_name`); the lane id itself stays in the bosun.lane label. With spec.parent: `--parent P --outlive-parent --no-notify`; without: `--no-parent`
         and, for a bosun project, labels herdr.space=bosun-<project> and herdr.tab=<lane> so Herdr gives it a pane.
         """
         lane_id = spec.labels.get(LANE_LABEL) or spec.name
@@ -148,7 +171,7 @@ class HerdrOrchestrator:
             # space and tab: Herdr adopts a terminal labelled with an id it doesn't know as a new one.
             labels.setdefault("herdr.space", f"bosun-{project}")
             labels.setdefault("herdr.tab", lane_id)
-        cmd = ["hc", "run", "--bg", "--json", "--name", spec.name, "--cwd", str(spec.cwd)]
+        cmd = ["hc", "run", "--bg", "--json", "--name", _terminal_name(spec.name, project), "--cwd", str(spec.cwd)]
         for k, v in labels.items():
             cmd += ["--label", f"{k}={v}"]
         if spec.machine:

@@ -7,6 +7,10 @@ The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
     registry.create("Orchestrator", "herdr")
 
 - `spawn` -> `hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P --outlive-parent --no-notify] --keep (TEMPLATE [TASK] | -- ARGV...)`
+  `N` is `<project>-<lane id>-<6 hex>`: lowercased, other characters turned into `-`, cut to hc's 32, a
+  project prefix the id already has (`<project>-coord`) not repeated. The hash of project and lane id keeps
+  two projects, or two ids that read the same after that, apart. Without a `bosun.project` label a name hc
+  accepts is used as is. The real lane id is the `bosun.lane` label; bosun addresses terminals by address.
 - `send` -> `hc send`.
 - `stop` -> `hc get`, `hc kill` unless it already finished, then `hc rm` once it has finished (up to 10 s),
   so closed lanes do not pile up in `hc ls --all`. A closed lane's scrollback is gone with it; its report
