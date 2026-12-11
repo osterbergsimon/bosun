@@ -13,6 +13,10 @@ from bosun.model import ROLES, TIERS, WORKSPACE_MODES  # noqa: E402
 
 PERSONAS = ROOT / "personas"
 TEMPLATES = ROOT / "templates"
+SKILLS = ROOT / "skills"
+
+# skill name -> may the owner type it (otherwise it is for agents only)
+SKILL_NAMES = {"bosun-lanes": False, "coordinator": True, "lanes": True}
 
 REQUIRED_KEYS = ("role", "default_tier", "readonly", "reviews")
 
@@ -58,7 +62,8 @@ def frontmatter(text: str) -> dict[str, str]:
 
 
 def doctrine_files():
-    return sorted(PERSONAS.glob("*.md")) + sorted(TEMPLATES.glob("*.md"))
+    return (sorted(PERSONAS.glob("*.md")) + sorted(TEMPLATES.glob("*.md"))
+            + sorted(SKILLS.glob("*/SKILL.md")))
 
 
 class PersonaTest(unittest.TestCase):
@@ -87,6 +92,21 @@ class PersonaTest(unittest.TestCase):
             with self.subTest(persona=path.name):
                 limit = MAX_LINES.get(path.stem, MAX_LINES_DEFAULT)
                 self.assertLessEqual(len(path.read_text().splitlines()), limit)
+
+
+class SkillTest(unittest.TestCase):
+    def test_the_skills(self):
+        self.assertEqual(sorted(p.parent.name for p in SKILLS.glob("*/SKILL.md")), sorted(SKILL_NAMES))
+
+    def test_frontmatter_and_length(self):
+        for name, for_owner in SKILL_NAMES.items():
+            with self.subTest(skill=name):
+                text = (SKILLS / name / "SKILL.md").read_text()
+                data = frontmatter(text)
+                self.assertEqual(data["name"], name)
+                self.assertTrue(data.get("description"))
+                self.assertEqual(data.get("user-invocable", "true"), "true" if for_owner else "false")
+                self.assertLessEqual(len(text.splitlines()), MAX_LINES_DEFAULT)
 
 
 class OneRuleTest(unittest.TestCase):
