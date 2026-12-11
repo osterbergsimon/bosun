@@ -36,7 +36,7 @@ PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the 
 STOP_TIMEOUT = 10.0  # seconds stop waits for a killed terminal to finish before it can be removed
 NAME_MAX = 32  # hc: a terminal name is 1-32 of a-z 0-9 - _, unique among live terminals
 NAME_HASH = 6
-# Appended to the task of a lane with a parent: hc tags the first message with `reach="hc send <t> ..."`,
+# Appended to the task of a lane with a parent (or, with none, opened from an hc terminal): hc tags the first message with `reach="hc send <t> ..."`,
 # and a lane that follows it types into that terminal's input.
 NO_SEND = ("Never run `hc send {parent}`, even where an <hc> tag on a message gives it as `reach`: it types "
            "into the input of the terminal that opened you. When you are done or stuck, write your report and "
@@ -215,8 +215,14 @@ class HerdrOrchestrator:
                 f"herdr: cannot start a lane on {spec.machine} with no parent: nobody would hear it. "
                 f"Open it from its coordinator's terminal, so hc makes that terminal its parent.")
         task = spec.task
-        if spec.parent is not None and (task or spec.template):  # a plain program with no task reads nothing
-            task = "\n\n".join(filter(None, (task, NO_SEND.format(parent=spec.parent.address))))
+        # Whom the lane must not `hc send`: its parent, else (a lane the owner opened by hand from an hc
+        # terminal, with --no-parent) the caller's terminal, which hc may still name in the reach tag. A
+        # coordinator is top-level by design and the owner talks to it, so it is told nothing.
+        no_send = spec.parent.address if spec.parent is not None else None
+        if no_send is None and labels.get("bosun.role") != "coordinator":
+            no_send = self.caller_address()
+        if no_send and (task or spec.template):  # a plain program with no task reads nothing
+            task = "\n\n".join(filter(None, (task, NO_SEND.format(parent=no_send))))
         cmd = ["hc", "run", "--bg", "--json", "--name", _terminal_name(spec.name, project), "--cwd", str(spec.cwd)]
         for k, v in labels.items():
             cmd += ["--label", f"{k}={v}"]
