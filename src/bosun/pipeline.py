@@ -86,19 +86,32 @@ def undelivered(orchestrator: object, handle: LaneHandle) -> str | None:
         return None
 
 
+def _held(state: StateStore, project: str, lane_id: str, issue_id: str) -> bool:
+    """Whether another open lane of the project holds the issue (any phase but closed or failed)."""
+    return any(r.request.issue == issue_id and r.request.lane_id != lane_id and r.phase not in ("closed", "failed")
+               for r in state.list_lanes(project))
+
+
 def _unclaim(ports: Ports, state: StateStore, project: str, lane_id: str, issue_id: str) -> None:
     """Give up one lane's claim. A closed issue is left alone. Otherwise it is released only when no other
     open lane of the project holds it; else just this lane's mark goes, if the tracker has the optional
-    `drop_claim`."""
-    if ports.tracker.get(issue_id).status == "closed":
-        return
-    held = any(r.request.issue == issue_id and r.request.lane_id != lane_id and r.phase not in ("closed", "failed")
-               for r in state.list_lanes(project))
-    if not held:
-        ports.tracker.release(issue_id)
+    `drop_claim`.
+
+    The lanes are read before the issue: a merged close closes the issue before it records its lane
+    closed, so a close that sees no other holder then also sees the issue closed if a merge closed it."""
+    if not _held(state, project, lane_id, issue_id):
+        if ports.tracker.get(issue_id).status != "closed":
+            ports.tracker.release(issue_id)
         return
     drop = getattr(ports.tracker, "drop_claim", None)
-    if callable(drop):
+    if not callable(drop):
+        return
+    try:
+        closed = ports.tracker.get(issue_id).status == "closed"
+    except Exception:
+        drop(issue_id, lane_id)  # dropping a mark never reopens anything, so a failed read need not stop it
+        raise
+    if not closed:
         drop(issue_id, lane_id)
 
 
@@ -243,11 +256,18 @@ def open_lane(
         step = 8
         # The record first: a close of another lane on this issue sees this lane as open from the moment
         # the claim exists, so it cannot release the claim out from under it.
+        # A claim that fails is given up too when other lanes held the issue: they may have closed meanwhile,
+        # each leaving the claim to this lane, which is then the last to let it go. Otherwise a failed claim
+        # leaves the issue alone, since it may be someone else's.
+        others = _held(state, request.project, request.lane_id, request.issue)
+        claimed = False
         now = time.time()
         state.write_lane(LaneRecord(request, ws, handle, "started", {"requested": now, "started": now}))
         undo.append(("lane record", lambda: state.update_phase(request.project, request.lane_id, "failed")))
+        undo.append(("claim", lambda: (claimed or others)
+                     and _unclaim(ports, state, request.project, request.lane_id, request.issue)))
         ports.tracker.claim(request.issue, request.lane_id)
-        undo.append(("claim", lambda: _unclaim(ports, state, request.project, request.lane_id, request.issue)))
+        claimed = True
         problem = undelivered(ports.orchestrator, handle)
         if problem:
             run.errors.append(f"first message not delivered to {request.lane_id} ({problem}); the agent may "
@@ -284,7 +304,8 @@ def close_lane(
     """Stop the lane, tear down its wrappers (reverse), remove its workspace (merged or abandoned only;
     never a lane without a worktree, whose workspace is the main checkout),
     close (merged) or give up the claim (otherwise; see `_unclaim`), record the phase and emit lane.closed.
-    Each step is attempted even if an earlier one failed; failures come back in `errors`.
+    Each step is attempted even if an earlier one failed; failures come back in `errors`. The exception: a
+    merged close whose tracker close fails leaves the lane `merged` and emits nothing, so it can be rerun.
     Raises FileNotFoundError for an unknown lane."""
     if outcome not in OUTCOMES:
         raise ValueError(f"unknown outcome {outcome!r}; one of {', '.join(OUTCOMES)}")
@@ -313,8 +334,11 @@ def close_lane(
                           lambda: ports.workspace.remove(ws, force=force or outcome == "merged"))
     if outcome == "merged":
         # Close the issue first: until it is closed, the lane's own phase (`merged`) is what keeps another
-        # lane's close from releasing it.
-        attempt("tracker close", lambda: ports.tracker.close(request.issue, reason or "merged"))
+        # lane's close from releasing it. If the tracker close fails the lane stays `merged`, still holding
+        # the issue, so the close can be rerun.
+        if not attempt("tracker close", lambda: ports.tracker.close(request.issue, reason or "merged")):
+            attempt("state", lambda: state.update_phase(project, lane_id, "merged"))
+            return CloseResult(lane_id, outcome, removed, tuple(run.errors))
         attempt("state", lambda: state.update_phase(project, lane_id, "closed", outcome=outcome))
     else:
         # Here the phase goes first: `_unclaim` reads it to see who else holds the issue, so of two lanes
