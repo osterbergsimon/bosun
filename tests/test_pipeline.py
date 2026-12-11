@@ -629,6 +629,13 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(tracker.lanes, {"DEMO-1-b"})
         self.assertTrue(tracker.claimed)
 
+    def test_drop_claim_docstring_states_when_the_core_calls_it(self):
+        from bosun.ports import Tracker
+        doc = " ".join(Tracker.__doc__.split())
+        for phrase in ("close, or an open that fails after its claim", "another open lane",
+                       "not called when", "issue is closed", "never reopen"):
+            self.assertIn(phrase, doc)
+
     def test_a_tracker_without_drop_claim_still_keeps_the_claim(self):
         p = self.builder_and_reviewer(Tracker(self.log))
         self.close(p, "DEMO-1-r")
