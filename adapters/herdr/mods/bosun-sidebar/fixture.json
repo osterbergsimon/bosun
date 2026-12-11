@@ -6,6 +6,12 @@
       "name": "bosun",
       "repo": "/home/me/code/bosun",
       "ready_count": 4,
+      "ready": [
+        { "id": "bosun-aaa.1", "title": "Crash when the state directory is missing", "priority": 0, "type": "bug" },
+        { "id": "bosun-aaa.2", "title": "Show lane age in the sidebar", "priority": 1, "type": "feature" },
+        { "id": "bosun-aaa.3", "title": "Document the retry policy", "priority": 2, "type": "task" },
+        { "id": "bosun-aaa.4", "title": "Tidy the brief templates", "priority": 3, "type": "task" }
+      ],
       "ratchet": null,
       "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle" },
       "lanes": [
@@ -54,6 +60,10 @@
       "name": "orchard",
       "repo": "/home/me/code/orchard",
       "ready_count": 2,
+      "ready": [
+        { "id": "orc-20", "title": "Faster import of large CSV files", "priority": 1, "type": "feature" },
+        { "id": "orc-21", "title": "Rename the export flag", "priority": 4, "type": "task" }
+      ],
       "ratchet": { "on": true, "phase": "build", "until": "2026-12-12T07:00:00Z" },
       "coordinator": null,
       "lanes": [

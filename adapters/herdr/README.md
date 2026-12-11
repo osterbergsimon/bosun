@@ -37,7 +37,10 @@ orchard      [ratchet · build]  2 ready
 Other agents                                  3
 ```
 
-- Each project shows its ready-queue count and, while the ratchet is on, a badge with its phase.
+- Each project shows its count of workable ready issues (epics and decisions are not counted); click
+  "N ready" to fold open a Ready group above the coordinator: a priority chip (P0 red, P1 amber), the
+  issue id and the title. Click an issue to read `bd show` for it in a dialog (Esc or ✕ closes it).
+- Each project shows while the ratchet is on, a badge with its phase.
 - Each lane shows a status dot (working breathes, needs-you, done, idle ring, grey ring when exited or
   not seen), its issue and title, tier, branch, phase when not plain "started", and its PR number with a
   mark for checks (✓ passing, ✗ failing, … pending; color by state). A lane's reviewers nest under it.

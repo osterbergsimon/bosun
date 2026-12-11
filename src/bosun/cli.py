@@ -942,6 +942,17 @@ def ratchet_of(data: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"on": True, "phase": data.get("phase"), "until": data.get("until")}
 
 
+READY_CAP = 25
+NOT_WORKABLE = ("epic", "decision")  # containers and open questions: ready, but nobody builds them
+
+
+def workable(issues: Any) -> list[dict[str, Any]]:
+    """Ready issues a lane could take, as status JSON entries, by priority then id."""
+    rows = [{"id": i.id, "title": i.title, "priority": i.priority, "type": i.type}
+            for i in issues if i.type not in NOT_WORKABLE]
+    return sorted(rows, key=lambda r: (r["priority"], r["id"]))
+
+
 def build_status(store: StateStore) -> dict[str, Any]:
     projects = read_projects()
     live: dict[str, AgentStatus] = {}
@@ -952,11 +963,11 @@ def build_status(store: StateStore) -> dict[str, Any]:
     prs = PrLookup(store)
     out = []
     for name, repo in sorted(projects.items()):
-        ready = 0
+        ready: list[dict[str, Any]] = []
         try:
             cfg = load(repo)
             tracker = create(make_registry(cfg), "Tracker", cfg.tracker, context(name, repo, cfg, store))
-            ready = len(tracker.ready())
+            ready = workable(tracker.ready())
         except (ConfigError, ApiMismatch, PortError) as e:
             warn(f"{name}: ready count: {e}")
         coord = store.get_coordinator(name)
@@ -966,7 +977,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
             branch = rec.workspace.branch if rec.workspace else None
             lanes.append(lane_json(rec, titles, live, prs.get(repo, branch)))
         out.append({
-            "name": name, "repo": str(repo), "ready_count": ready,
+            "name": name, "repo": str(repo), "ready_count": len(ready), "ready": ready[:READY_CAP],
             "ratchet": ratchet_of(store.get_ratchet(name)),
             "coordinator": None if coord is None else {
                 "lane_id": coord["lane_id"], "address": coord.get("address"),

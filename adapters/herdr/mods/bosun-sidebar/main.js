@@ -4,10 +4,13 @@
 // changes and on a gentle timer while the window is visible.
 // props: { fixture: "<path to a status JSON file>" } reads that file instead of running bosun;
 //        { stateDir: "<dir>" } watches another state directory.
+// The same mod is the issue popup: opened as an overlay with { issue, title, repo } it shows
+// `bd show <issue>` (run in repo) instead of the tree.
 
 import { View, div } from "gpui-kit";
-import { agents, checking, exec, focused, home, props, readTextFile, run, setAgentOrder, terminals, theme, watchFolder, window } from "herdr";
+import { agents, checking, closeOverlay, exec, focused, home, openOverlay, props, readTextFile, run, setAgentOrder, terminals, theme, watchFolder, window } from "herdr";
 import { buildTree, parseStatus, treeOrder } from "./tree.js";
+import { renderIssue } from "./issue.js";
 import { renderSidebar } from "./view.js";
 
 const POLL_MS = 45000;
@@ -26,6 +29,11 @@ export default class BosunSidebar extends View {
     if (checking()) return;
 
     const p = props() ?? {};
+    if (typeof p.issue === "string" && p.issue) {
+      this.issue = { id: p.issue, title: typeof p.title === "string" ? p.title : "", text: null, error: null };
+      cx.spawn(async (cx) => { await this.loadIssue(p.repo); cx.notify(); });
+      return;
+    }
     this.fixture = typeof p.fixture === "string" && p.fixture ? expand(p.fixture) : null;
     cx.spawn(async (cx) => {
       this.dir = this.fixture ? parentDir(this.fixture) : (typeof p.stateDir === "string" && p.stateDir ? expand(p.stateDir) : await stateDir());
@@ -103,6 +111,16 @@ export default class BosunSidebar extends View {
     }
   }
 
+  async loadIssue(repo) {
+    try {
+      const r = await exec("bd", ["show", this.issue.id], { cwd: typeof repo === "string" ? repo : undefined, timeout: 20000 });
+      if (r.code === 0) this.issue.text = r.stdout.trimEnd() || "(no output)";
+      else this.issue.error = `bd show failed: ${firstLine(r.stderr) || `exit ${r.code}`}`;
+    } catch {
+      this.issue.error = "bd not found on PATH";
+    }
+  }
+
   isFolded(key, dflt) {
     return typeof this.folds[key] === "boolean" ? this.folds[key] : dflt;
   }
@@ -114,6 +132,7 @@ export default class BosunSidebar extends View {
 
   render() {
     const t = theme();
+    if (this.issue) return renderIssue(t, this.issue, { close: () => closeOverlay(props().overlay) });
     let tree;
     try {
       tree = buildTree(this.status, terminals(), agents());
@@ -133,6 +152,10 @@ export default class BosunSidebar extends View {
       toggle: (k, d) => this.toggle(k, d),
       focus: (terminal) => run("agent.focus", { terminal }),
       peek: (terminal) => run("terminal.peek", { terminal }),
+      openIssue: (project, r) => openOverlay({
+        mod: "bosun-sidebar", kind: "dialog", width: 720, height: 520,
+        props: { issue: r.id, title: r.title, repo: project.repo },
+      }),
     };
     return div().id("bosun-sidebar").size_full()
       .on_size_change((size, cx) => {

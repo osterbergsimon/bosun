@@ -32,7 +32,7 @@ class BeadsTest(unittest.TestCase):
     def test_ready_parses(self):
         f = Fake(json.dumps([ISSUE]))
         self.assertEqual(self.tracker(f).ready(), [Issue("x-1", "T", "body", ("a", "lane:old"), "open")])
-        self.assertEqual(f.calls[0], (("bd", "--json", "ready"), Path("/repo")))
+        self.assertEqual(f.calls[0], (("bd", "--json", "ready", "--limit", "0"), Path("/repo")))
 
     def test_get_unwraps_list(self):
         f = Fake(json.dumps([ISSUE]))

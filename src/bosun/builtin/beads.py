@@ -36,6 +36,8 @@ def _issue(d: dict) -> Issue:
         body=d.get("description") or "",
         labels=tuple(d.get("labels") or ()),
         status=d.get("status", "open"),
+        type=d.get("issue_type") or "",
+        priority=d["priority"] if isinstance(d.get("priority"), int) else 2,
     )
 
 
@@ -61,7 +63,7 @@ class BeadsTracker:
 
     # -- Tracker port ------------------------------------------------------
     def ready(self) -> list[Issue]:
-        data = self._json("ready")
+        data = self._json("ready", "--limit", "0")
         return [_issue(d) for d in data or []]
 
     def get(self, issue_id: str) -> Issue:
