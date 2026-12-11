@@ -26,6 +26,14 @@ export function dot(t, status, size = 8) {
   }
 }
 
+// The Open PRs group's mark: the PR icon, in the color of its worst PR (red failing, amber pending,
+// blue passing, dim when none shows a status). A PR is not a lane, so it never takes a lane's dot
+// shape, and a closed lane's pending PR does not breathe like a live agent.
+export function prMark(t, status, size = 12) {
+  const color = status === "blocked" ? t.blocked : status === "done" ? t.done : status === "working" ? t.working : t.dim;
+  return h_flex().size(14).flex_none().items_center().justify_center().child(svg(ICON("pr")).size(size).text_color(color));
+}
+
 function chevron(t, id, open, ui, folded) {
   return h_flex().id(id).size(16).flex_none().items_center().justify_center().rounded(4)
     .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -174,7 +182,7 @@ function waitingRows(t, p, ui, depth) {
     .on_click((_e, cx) => { ui.toggle(key, true); cx.notify(); })
     .child(svg(ICON(open ? "chevron-down" : "chevron-right")).size(12).text_color(t.dim))
     .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(sum.text))
-    .when(!open && Boolean(sum.status), (el) => el.child(dot(t, sum.status, 6)));
+    .when(!open && Boolean(sum.status), (el) => el.child(prMark(t, sum.status, 11)));
   return [header, ...(open ? p.parked.flatMap((l) => laneRows(t, p, l, ui, depth + 1, null, "pk")) : [])];
 }
 
@@ -260,7 +268,7 @@ function railRows(t, tree, ui) {
     if (sum) {
       out.push(h_flex().id(`bs-rw-${p.name}`).h(22).w_full().items_center().justify_center().rounded(6)
         .tooltip(`${p.name}\n${sum.tip}`)
-        .child(sum.status ? dot(t, sum.status) : svg(ICON("pr")).size(11).text_color(t.dim)));
+        .child(prMark(t, sum.status)));
     }
   }
   return out;

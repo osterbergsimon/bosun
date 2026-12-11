@@ -330,12 +330,12 @@ export function prBadge(pr) {
 }
 
 // The group of parked lanes: its header text, the status of its worst PR (a dot while folded, a
-// rail cell) and a tooltip naming each PR. A failing PR needs the owner most, then a passing one
-// (ready to merge), then a pending one; a draft or unchecked PR adds no dot.
+// rail cell) and a tooltip naming each PR. A failing PR needs the owner most, then a pending one
+// (not yet safe to merge), then a passing one; a draft or unchecked PR adds no dot.
 export function parkedSummary(parked) {
   if (!parked?.length) return null;
   const of = (l) => (l.pr.state === "draft" ? null : { failing: "blocked", passing: "done", pending: "working" }[l.pr.checks] ?? null);
-  const order = ["blocked", "done", "working"];
+  const order = ["blocked", "working", "done"];
   const status = parked.map(of).filter(Boolean).sort((a, b) => order.indexOf(a) - order.indexOf(b))[0] ?? null;
   const tip = `Open PRs · ${parked.length}: ` + parked.map((l) => `#${l.pr.number}${l.pr.checks && l.pr.checks !== "none" ? ` ${l.pr.checks}` : ""}`).join(", ");
   return { text: `Open PRs · ${parked.length}`, status, tip };

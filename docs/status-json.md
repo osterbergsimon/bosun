@@ -45,7 +45,8 @@ Project {
                                    // lane leaves the list when its PR merges or closes, or the lane is
                                    // closed again as merged or abandoned. Not counted in `capacity`. Only lanes closed after
                                    // the outcome was recorded on the lane record can be parked (older records have none).
-                                   // A lane whose branch is gone, or that never had a PR, is not listed.
+                                   // A lane whose branch is gone, or that never had a PR, is not listed. A PR opened
+                                   // after the lane closed can take up to ten minutes to appear ("no PR" is cached that long).
 }
 
 Usage {
