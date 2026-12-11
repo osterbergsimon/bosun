@@ -10,6 +10,9 @@ from typing import Mapping
 
 ROLES = ("coordinator", "builder", "reviewer", "design-reviewer", "debugger", "scout")
 TIERS = ("swift", "standard", "deep", "top")
+# What a lane works in, set by its persona's `workspace:` frontmatter. branch: a new worktree on a new
+# branch; commit: a detached worktree at the commit under review; none: the main checkout, read-only.
+WORKSPACE_MODES = ("branch", "commit", "none")
 
 
 @dataclass(frozen=True)
@@ -32,12 +35,18 @@ class LaneRequest:
     lane_id: str
     brief: Path | None = None
     parent: "LaneHandle | None" = None
+    workspace: str = "branch"  # one of WORKSPACE_MODES
+    commit: str | None = None  # the commit under review; set exactly when workspace is "commit"
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:
             raise ValueError(f"unknown role {self.role!r}; one of {', '.join(ROLES)}")
         if self.tier not in TIERS:
             raise ValueError(f"unknown tier {self.tier!r}; one of {', '.join(TIERS)}")
+        if self.workspace not in WORKSPACE_MODES:
+            raise ValueError(f"unknown workspace {self.workspace!r}; one of {', '.join(WORKSPACE_MODES)}")
+        if (self.workspace == "commit") != bool(self.commit):
+            raise ValueError("a commit workspace needs the commit under review, and only it takes one")
 
 
 @dataclass(frozen=True)
@@ -47,6 +56,8 @@ class Workspace:
     base: str
     machine: str | None = None  # None: this computer
     created: bool = False  # made by this run, so it may be removed when the open fails
+    mode: str = "branch"  # one of WORKSPACE_MODES; branch is "" unless mode is "branch"
+    commit: str | None = None  # mode "commit": the full sha checked out (detached)
 
 
 @dataclass(frozen=True)

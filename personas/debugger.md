@@ -2,6 +2,7 @@
 role: debugger
 default_tier: standard
 readonly: false
+workspace: branch
 reviews: none
 ---
 

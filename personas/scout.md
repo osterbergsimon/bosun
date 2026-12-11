@@ -2,6 +2,7 @@
 role: scout
 default_tier: deep
 readonly: true
+workspace: none
 reviews: none
 ---
 

@@ -2,6 +2,7 @@
 role: builder
 default_tier: standard
 readonly: false
+workspace: branch
 reviews: none
 ---
 

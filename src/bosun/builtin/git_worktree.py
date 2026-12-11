@@ -1,4 +1,8 @@
-"""Workspace provider: one git worktree per lane, branched from origin/<base>."""
+"""Workspace provider: one git worktree per lane, by the request's workspace mode.
+
+branch: a new worktree on a new branch from origin/<base>. commit: a detached worktree at the commit
+under review, no branch; removed only when it is still a clean, detached checkout under the root.
+none: the main checkout itself; nothing is created and nothing is ever removed."""
 
 from __future__ import annotations
 
@@ -44,22 +48,60 @@ class GitWorktreeProvider:
             raise PortError(f"lane id {request.lane_id!r} has no usable characters")
         return f"{lane}-{slug}" if slug and slug != lane.lower() else lane
 
-    # -- Workspace port ----------------------------------------------------
-    def create(self, request: LaneRequest) -> Workspace:
-        branch = self._branch_name(request)
+    def _lane_path(self, request: LaneRequest) -> Path:
         project = _safe(request.project)
         if not project:
             raise PortError(f"project {request.project!r} has no usable characters")
-        path = self._root / project / _safe(request.lane_id)
+        lane = _safe(request.lane_id)
+        if not lane:
+            raise PortError(f"lane id {request.lane_id!r} has no usable characters")
+        path = self._root / project / lane
         if path.exists():
             raise PortError(f"workspace path already exists: {path}")
+        return path
+
+    # -- Workspace port ----------------------------------------------------
+    def create(self, request: LaneRequest) -> Workspace:
+        if request.workspace == "none":
+            return Workspace(path=self._repo, branch="", base=self._base, created=False, mode="none")
+        if request.workspace == "commit":
+            return self._create_detached(request)
+        branch = self._branch_name(request)
+        path = self._lane_path(request)
         self._git("fetch", "origin", self._base)
         path.parent.mkdir(parents=True, exist_ok=True)
         self._git("worktree", "add", str(path), "-b", branch, f"origin/{self._base}")
         return Workspace(path=path, branch=branch, base=self._base, created=True)
 
+    def _create_detached(self, request: LaneRequest) -> Workspace:
+        commit = request.commit or ""
+        if not re.fullmatch(r"[0-9a-fA-F]{4,64}", commit):
+            raise PortError(f"commit {commit!r} is not a commit sha")
+        path = self._lane_path(request)
+        self._git("fetch", "origin")
+        try:
+            sha = self._git("rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}").strip()
+        except PortError:
+            raise PortError(f"commit {commit} is not in {self._repo} or on origin; push it first") from None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._git("worktree", "add", "--detach", str(path), sha)
+        return Workspace(path=path, branch="", base=self._base, created=True, mode="commit", commit=sha)
+
+    def _is_main_checkout(self, path: Path) -> bool:
+        try:
+            return path.resolve() == self._repo.resolve()
+        except OSError:
+            return False
+
     def remove(self, workspace: Workspace, force: bool = False) -> None:
         path = workspace.path
+        if self._is_main_checkout(path):
+            raise PortError(f"{path} is the main checkout; bosun never removes it")
+        if workspace.mode == "none":
+            raise PortError(f"workspace {path} is not one bosun created; nothing to remove")
+        if workspace.mode == "commit":
+            self._remove_detached(workspace)
+            return
         if not force:
             if path.exists():
                 if self._git("status", "--porcelain", cwd=path).strip():
@@ -78,16 +120,52 @@ class GitWorktreeProvider:
             self._git("worktree", "prune")
         self._git("branch", "-D", workspace.branch)
 
+    def _remove_detached(self, workspace: Workspace) -> None:
+        """Remove a review checkout. Force never applies: a checkout that is on a branch, outside the
+        root, dirty or holding commits found nowhere else is refused, with the reason."""
+        path = workspace.path
+        try:
+            inside = self._root.resolve() in path.resolve().parents
+        except OSError:
+            inside = False
+        if not inside:
+            raise PortError(f"{path} is not under {self._root}; bosun did not create it, so it stays")
+        if not path.exists():
+            self._git("worktree", "prune")
+            return
+        if self._git("rev-parse", "--show-toplevel", cwd=path).strip() != str(path.resolve()):
+            raise PortError(f"{path} is not a worktree of its own; it stays")
+        if self._run_ok("symbolic-ref", "-q", "HEAD", cwd=path):
+            raise PortError(f"{path} is on a branch, not the detached review checkout; it stays")
+        if self._git("status", "--porcelain", cwd=path).strip():
+            raise PortError(f"review checkout {path} has uncommitted changes; it stays")
+        keep = ["--not", "--remotes"] + ([workspace.commit] if workspace.commit else [])
+        extra = self._git("rev-list", "--count", "HEAD", *keep, cwd=path).strip()
+        if extra != "0":
+            raise PortError(f"review checkout {path} has {extra} commit(s) not pushed anywhere; it stays")
+        self._git("worktree", "remove", str(path))
+
+    def _run_ok(self, *args: str, cwd: Path) -> bool:
+        try:
+            p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+        except FileNotFoundError:
+            raise PortError("git: command not found") from None
+        return p.returncode == 0
+
     def list(self) -> list[Workspace]:
         out = self._git("worktree", "list", "--porcelain")
         root = self._root.resolve()
         found: list[Workspace] = []
         for block in out.strip().split("\n\n"):
             fields = dict(line.split(" ", 1) if " " in line else (line, "") for line in block.splitlines())
-            if "worktree" not in fields or "branch" not in fields:
+            if "worktree" not in fields or not ("branch" in fields or "detached" in fields):
                 continue
             path = Path(fields["worktree"])
             if root not in path.resolve().parents:
+                continue
+            if "detached" in fields:
+                found.append(Workspace(path=path, branch="", base=self._base, mode="commit",
+                                       commit=fields.get("HEAD")))
                 continue
             branch = fields["branch"].removeprefix("refs/heads/")
             found.append(Workspace(path=path, branch=branch, base=self._base))

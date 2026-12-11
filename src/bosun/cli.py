@@ -24,7 +24,7 @@ from typing import Any, Mapping, Sequence
 from .builtin import register_builtins
 from .config import Config, ConfigError, build_registry, load_config
 from .errors import ApiMismatch, PortError
-from .model import ROLES, TIERS, AgentStatus, Event, LaneHandle, LaneRequest, Workspace
+from .model import ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Workspace
 from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane, record_merged, undelivered
 from .ports import PORTS
 from .registry import Registry
@@ -551,18 +551,27 @@ def caller_handle(project: str, store: StateStore, orch: Any) -> LaneHandle | No
 
 def fill_brief(text: str, report: Path, lane: str, ws: Workspace) -> str:
     out = text.replace("<report path>", str(report)).replace("<lane>", lane)
-    out = out.replace("<branch>", ws.branch).replace("<base>", ws.base)
+    out = out.replace("<branch>", ws.branch or "none").replace("<base>", ws.base)
+    out = out.replace("<commit>", ws.commit or "none")
     if str(report) not in out:
         out = out.rstrip("\n") + f"\n\nReport to: {report}\n"
     return out
 
 
+WORKSPACE_WORDS = {  # the default brief's workspace line and where the lane works, by workspace mode
+    "branch": ("branch <branch> from <base>", "in this worktree only"),
+    "commit": ("commit <commit> (detached, no branch)", "in this checkout of the commit, read-only"),
+    "none": ("no worktree: the main checkout", "read-only"),
+}
+
+
 def default_brief(request: LaneRequest) -> str:
+    where, how = WORKSPACE_WORDS[request.workspace]
     return (f"# Brief: {request.issue}\n\n"
             f"Lane <lane> · role {request.role} · tier {request.tier} · issue {request.issue} · "
-            f"branch <branch> from <base>\nReport to: <report path>\n\n"
-            f"Read AGENTS.md and `bd show {request.issue}`, then do what the issue asks, in this "
-            f"worktree only. When you stop, for any reason, write your report to <report path> in the "
+            f"{where}\nReport to: <report path>\n\n"
+            f"Read AGENTS.md and `bd show {request.issue}`, then do what the issue asks, {how}. "
+            f"When you stop, for any reason, write your report to <report path> in the "
             f"shape of the report template (`templates/report.md`), then end your turn.\n")
 
 
@@ -623,8 +632,17 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
             brief_text = Path(args.brief).expanduser().read_text()
         except OSError as e:
             raise CliError(f"--brief: {e}") from None
+    meta = persona_meta(args.role)
+    mode = meta.get("workspace") or "branch"
+    if mode not in WORKSPACE_MODES:
+        raise CliError(f"persona {args.role}: workspace {mode!r}: one of {', '.join(WORKSPACE_MODES)}")
+    if mode == "commit" and not args.commit:
+        raise CliError(f"a {args.role} lane checks out the commit under review: pass --commit <sha>")
+    if mode != "commit" and args.commit:
+        raise CliError(f"--commit is for review roles; a {args.role} lane gets "
+                       + ("a new branch" if mode == "branch" else "no worktree"))
     ports = build_ports(name, repo, cfg, store)
-    tier = args.tier or persona_meta(args.role).get("default_tier") or "standard"
+    tier = args.tier or meta.get("default_tier") or "standard"
     if tier not in TIERS:
         raise CliError(f"tier {tier!r}: one of {', '.join(TIERS)}")
     taken = {r.request.lane_id for r in store.list_lanes(name)} | {coordinator_id(name)}
@@ -640,7 +658,8 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     if trust:
         warn(trust)
     request = LaneRequest(project=name, issue=args.issue, role=args.role, tier=tier, lane_id=lane_id,
-                          brief=LANE_DIR / lane_id / "brief.md", parent=parent)
+                          brief=LANE_DIR / lane_id / "brief.md", parent=parent, workspace=mode,
+                          commit=args.commit if mode == "commit" else None)
     ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text))
     result = open_lane(request, ports, store, file_persona_loader(ROOT))
     for err in result.errors:
@@ -653,7 +672,8 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     if args.json:
         print_json(result)
     elif result.ok:
-        print(f"{lane_id} {result.handle.address} {result.workspace.branch}")
+        ws = result.workspace
+        print(f"{lane_id} {result.handle.address} {ws.branch or ws.commit or '-'}")
     if result.ok:
         return EXIT_OK
     if not args.json:
@@ -1226,6 +1246,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--brief", help="brief file; copied into the lane with its report path filled in")
     p.add_argument("--project")
     p.add_argument("--lane", help="lane id (default: derived from the issue)")
+    p.add_argument("--commit", metavar="SHA", help="the commit under review (reviewer, design-reviewer)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_lane_open)
     p = lane.add_parser("wait", help="wait for the next lane event (exit 2 on timeout)")

@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from bosun import state  # noqa: E402
 from bosun.model import Event, LaneHandle, LaneRequest, Workspace  # noqa: E402
-from bosun.state import LaneRecord, StateStore  # noqa: E402
+from bosun.state import LaneRecord, StateStore, record_from_dict, record_to_dict  # noqa: E402
 
 
 def record(lane_id="DEMO-1", project="demo", **kw):
@@ -41,6 +41,20 @@ class LaneTest(Base):
         r = LaneRecord(LaneRequest("demo", "i", "scout", "swift", "L1"))
         self.store.write_lane(r)
         self.assertEqual(self.store.read_lane("demo", "L1"), r)
+
+    def test_round_trip_review_checkout(self):
+        q = LaneRequest("demo", "i", "reviewer", "standard", "L2", workspace="commit", commit="a" * 40)
+        ws = Workspace(Path("/w/L2"), "", "main", created=True, mode="commit", commit="a" * 40)
+        r = LaneRecord(q, ws)
+        self.store.write_lane(r)
+        self.assertEqual(self.store.read_lane("demo", "L2"), r)
+
+    def test_record_from_before_workspace_modes_reads_as_branch(self):
+        d = record_to_dict(record())
+        del d["request"]["workspace"], d["request"]["commit"], d["workspace"]["mode"], d["workspace"]["commit"]
+        r = record_from_dict(d)
+        self.assertEqual((r.request.workspace, r.request.commit), ("branch", None))
+        self.assertEqual((r.workspace.mode, r.workspace.commit), ("branch", None))
 
     def test_list_per_project(self):
         self.store.write_lane(record("A-2"))

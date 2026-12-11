@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from bosun.model import ROLES, TIERS  # noqa: E402
+from bosun.model import ROLES, TIERS, WORKSPACE_MODES  # noqa: E402
 
 PERSONAS = ROOT / "personas"
 TEMPLATES = ROOT / "templates"
@@ -33,6 +33,10 @@ REPORT_HEADINGS = (
 )
 
 MAX_LINES = {"coordinator": 160}
+
+# Each lane role's workspace (bosun-eny.15). The coordinator is not a lane: it runs in the main checkout.
+WORKSPACES = {"builder": "branch", "debugger": "branch", "reviewer": "commit", "design-reviewer": "commit",
+              "scout": "none"}
 MAX_LINES_DEFAULT = 75
 
 
@@ -72,6 +76,11 @@ class PersonaTest(unittest.TestCase):
                 self.assertIn(data["role"], ROLES)
                 self.assertIn(data["default_tier"], TIERS)
                 self.assertIn(data["readonly"], ("true", "false"))
+                if path.stem != "coordinator":
+                    self.assertIn(data.get("workspace"), WORKSPACE_MODES)
+                    self.assertEqual(data["workspace"], WORKSPACES[path.stem])
+                    if data["workspace"] != "branch":
+                        self.assertEqual(data["readonly"], "true", "only a branch workspace can change files")
 
     def test_personas_stay_short(self):
         for path in sorted(PERSONAS.glob("*.md")):
