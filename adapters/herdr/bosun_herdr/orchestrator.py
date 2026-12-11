@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ DEFAULT_TEMPLATES_DIR = Path("~/.config/herdr-core/templates")
 TEMPLATE_FILE = re.compile(rf"bosun-(?:.+-[0-9a-f]{{10}}|(?:{'|'.join(ROLES)})-(?:{'|'.join(TIERS)}))\.md")
 # The optional quote: templates written before bosun-hka.13 quoted the description.
 DESCRIPTION = re.compile(r'^description: "?bosun ', re.MULTILINE)
+LOCK_FILE = ".bosun.lock"  # held across install and prune
 PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
 
 
@@ -204,13 +206,16 @@ class HerdrOrchestrator:
                    f"command: {command}\n---\n\n{body}")
         path = self._templates / f"{name}.md"
         self._templates.mkdir(parents=True, exist_ok=True)
-        if path.is_file() and path.read_text() == content:
-            os.utime(path)  # in use again: restart the prune grace period
-        else:
-            tmp = path.with_name(f".{name}.{os.getpid()}.tmp")
-            tmp.write_text(content)
-            os.replace(tmp, path)  # a concurrent `hc run` never reads half a file
-        self._prune(keep=name)
+        # One lane open at a time, so another's prune cannot remove the file between check and reuse.
+        with open(self._templates / LOCK_FILE, "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # released on close
+            if path.is_file() and path.read_text() == content:
+                os.utime(path)  # in use again: restart the prune grace period
+            else:
+                tmp = path.with_name(f".{name}.{os.getpid()}.tmp")
+                tmp.write_text(content)
+                os.replace(tmp, path)  # a concurrent `hc run` never reads half a file
+            self._prune(keep=name)
         return name
 
     def _ours(self, path: Path) -> bool:

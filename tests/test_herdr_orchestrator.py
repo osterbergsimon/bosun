@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import sys
@@ -210,7 +211,27 @@ class HerdrTest(unittest.TestCase):
             self.assertEqual(o.install_persona("builder", "deep", "x", ["claude"]), a)
             self.assertEqual(path.stat().st_ino, inode)  # not rewritten
             self.assertGreater(path.stat().st_mtime, 0)  # but counts as in use again
-            self.assertEqual([p.name for p in Path(d).iterdir()], [f"{a}.md"])
+            self.assertEqual({p.name for p in Path(d).iterdir()}, {f"{a}.md", ".bosun.lock"})
+
+    def test_install_and_prune_hold_the_templates_lock(self):
+        with tempfile.TemporaryDirectory() as d:
+            stale = Path(d) / "bosun-builder-deep-0000000000.md"
+            stale.write_text(bosun_template(stale.name))
+            os.utime(stale, (0, 0))
+            locked = []
+
+            def hc(argv, timeout=None):  # called from inside the prune
+                with open(Path(d) / ".bosun.lock", "a") as other:
+                    try:
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked.append(False)
+                    except BlockingIOError:
+                        locked.append(True)
+                return Fake()(argv, timeout)
+
+            HerdrOrchestrator(hc, templates_dir=d).install_persona("scout", "swift", "x", ["claude"])
+            self.assertTrue(locked)
+            self.assertTrue(all(locked))
 
 
 def bosun_template(file):
@@ -230,7 +251,7 @@ class Prune(unittest.TestCase):
                 (Path(d) / f).write_text(bosun_template(f) if f in (self.STALE, self.USED, *self.LEGACY) else "old")
                 os.utime(Path(d) / f, (then, then))
             name = HerdrOrchestrator(fake, templates_dir=d).install_persona("scout", "cheap", "x", ["claude"])
-            return {p.name for p in Path(d).iterdir()} - {f"{name}.md"}
+            return {p.name for p in Path(d).iterdir()} - {f"{name}.md", ".bosun.lock"}
 
     def fake(self):
         # t2 has finished and carries no bosun labels: its template is still kept.
