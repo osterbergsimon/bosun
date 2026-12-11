@@ -336,7 +336,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   appended to `events.jsonl`.
 - **Status:** PRs come from `gh pr list --head <branch> --state all`, at most ~8 s per run, cached 60 s;
   a `gh` failure gives the cached value or null, never an error. `lane send` records its time in the lane
-  record (`times.sent`); status reads each open lane's `report.md` and drops one that is not newer than it. A broken tracker gives `ready_count` 0 and an empty `ready`
+  record (`times.sent`); status reads each open lane's `report.md` and drops one that is not newer than it. It also writes the lane record (`times.idle`, and `reported` back to `started` once the agent works again), only through the locked `update_lane`. A broken tracker gives `ready_count` 0 and an empty `ready`
   and a warning on stderr.
 
 ## Events
