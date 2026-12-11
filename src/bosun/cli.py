@@ -25,7 +25,7 @@ from .builtin import register_builtins
 from .config import Config, ConfigError, build_registry, load_config
 from .errors import ApiMismatch, PortError
 from .model import ROLES, TIERS, AgentStatus, Event, LaneHandle, LaneRequest, Workspace
-from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane, undelivered
+from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane, record_merged, undelivered
 from .ports import PORTS
 from .registry import Registry
 from .state import LaneRecord, StateStore, check_name
@@ -722,6 +722,106 @@ def cmd_lane_close(args: argparse.Namespace) -> int:
     return EXIT_OK if result.ok else EXIT_ERROR
 
 
+_GOOD_CHECK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
+
+
+def check_problems(rollup: Any) -> list[str]:
+    """`name (state)` for every check in a gh statusCheckRollup that is not success, skipped or neutral."""
+    bad = []
+    for c in rollup or []:
+        name = c.get("name") or c.get("context") or "check"
+        status = str(c.get("status") or "").upper()
+        value = str(c.get("conclusion") or c.get("state") or "").upper()
+        if status and status != "COMPLETED":
+            bad.append(f"{name} (pending)")
+        elif value not in _GOOD_CHECK:
+            bad.append(f"{name} ({(value or 'pending').lower()})")
+    return bad
+
+
+def merge_refusal(pr: Mapping[str, Any], head: str) -> str | None:
+    """Why this PR may not be merged at `head`, as one line, or None when it may."""
+    n, actual = pr.get("number"), str(pr.get("headRefOid") or "")
+    if str(pr.get("state", "")).upper() != "OPEN":
+        return f"PR #{n} is {str(pr.get('state', '')).lower()}, not open"
+    if pr.get("isDraft"):
+        return f"PR #{n} is a draft"
+    if actual != head:
+        return f"head moved, review the new commit: PR #{n} is at {actual[:12]}, you passed {head[:12]}"
+    bad = check_problems(pr.get("statusCheckRollup"))
+    if bad:
+        return f"PR #{n} checks not green: {', '.join(bad)}"
+    mergeable = str(pr.get("mergeable", "")).upper()
+    state = str(pr.get("mergeStateStatus", "")).upper()
+    if mergeable == "CONFLICTING" or state == "DIRTY":
+        return f"PR #{n} has merge conflicts with {pr.get('baseRefName') or 'the base'}"
+    if state == "BEHIND":
+        return f"PR #{n} is behind {pr.get('baseRefName') or 'the base'}; merge the base in and rerun the checks"
+    if mergeable != "MERGEABLE":
+        return f"PR #{n} is not mergeable yet (mergeable={mergeable.lower() or 'unknown'}); try again shortly"
+    return None
+
+
+def cmd_lane_merge(args: argparse.Namespace) -> int:
+    project, repo, rec, _ = find_lane(args.lane, args.project)
+    if rec is None:
+        raise CliError(f"{args.lane} is a coordinator, not a lane")
+    if rec.phase == "closed":
+        raise CliError(f"lane {args.lane} is already closed")
+    if rec.workspace is None:
+        raise CliError(f"lane {args.lane} has no branch")
+    branch = rec.workspace.branch
+    if shutil.which("gh") is None:
+        raise CliError("gh is not installed; cannot merge")
+    fields = "number,state,headRefOid,isDraft,mergeable,mergeStateStatus,statusCheckRollup,baseRefName"
+    try:
+        p = subprocess.run(["gh", "pr", "view", branch, "--json", fields], cwd=repo,
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise CliError(f"gh pr view failed: {e}") from None
+    if p.returncode != 0:
+        detail = (p.stderr or p.stdout).strip().splitlines()
+        raise CliError(f"no PR for {branch}" + (f" ({detail[0]})" if detail else ""))
+    try:
+        pr = json.loads(p.stdout)
+        number = int(pr["number"])
+    except (ValueError, KeyError, TypeError):
+        raise CliError(f"no PR for {branch} (unreadable gh output)") from None
+    refusal = merge_refusal(pr, args.head)
+    if refusal:
+        raise CliError(f"{args.lane}: {refusal}")
+    sha = str(pr["headRefOid"])
+    try:
+        m = subprocess.run(["gh", "pr", "merge", str(number), "--squash", "--delete-branch",
+                            "--match-head-commit", sha], cwd=repo, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise CliError(f"{args.lane}: gh pr merge failed: {e}; lane left open") from None
+    if m.returncode != 0:
+        detail = (m.stderr or m.stdout).strip()
+        raise CliError(f"{args.lane}: gh pr merge failed: {detail}; lane left open")
+    store = StateStore()
+    ports = build_ports(project, repo, load(repo), store)
+    record_merged(project, args.lane, ports, store, pr=number, sha=sha)
+    result = close_lane(project, args.lane, "merged", ports, store,
+                        reason=args.reason or f"PR #{number} merged")
+    base = str(pr.get("baseRefName") or default_base(repo))
+    note = None
+    if _git(["status", "--porcelain"], repo) != "" or _git(["rev-parse", "--abbrev-ref", "HEAD"], repo) != base:
+        note = f"{repo} is not clean and on {base}; not updated"
+    elif _git(["pull", "--ff-only"], repo) is None:
+        note = f"{repo}: git pull --ff-only failed; update it yourself"
+    if args.json:
+        print_json({"lane": args.lane, "project": project, "pr": number, "sha": sha,
+                    "workspace_removed": result.workspace_removed, "errors": list(result.errors), "note": note})
+    else:
+        print(f"merged {args.lane} PR #{number} {sha[:7]}")
+    if note:
+        print(f"bosun: {note}", file=sys.stderr)
+    for err in result.errors:
+        print(f"bosun: {args.lane}: {err}", file=sys.stderr)
+    return EXIT_OK if result.ok else EXIT_ERROR
+
+
 def lane_json(rec: LaneRecord, titles: Mapping[str, str], live: Mapping[str, AgentStatus],
               pr: Any = None) -> dict[str, Any]:
     q, h = rec.request, rec.handle
@@ -1150,6 +1250,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--project")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_lane_close)
+    p = lane.add_parser("merge", help="merge a lane's PR, pinned to the commit that was reviewed")
+    p.add_argument("lane")
+    p.add_argument("--head", required=True, help="the commit sha the review passed")
+    p.add_argument("--reason")
+    p.add_argument("--project")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_lane_merge)
     return ap
 
 

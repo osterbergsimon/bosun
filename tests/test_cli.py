@@ -48,7 +48,14 @@ class CliCase(unittest.TestCase):
         self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
         fakebin = self.tmp / "fakebin"
         fakebin.mkdir()
-        (fakebin / "gh").write_text(f"#!/bin/sh\ncat <<'X'\n{GH_JSON}\nX\n")
+        self.fakebin = fakebin
+        (fakebin / "gh").write_text(
+            f"#!/bin/sh\necho \"$@\" >> '{fakebin}/gh.log'\n"
+            f"case \"$1 $2\" in\n"
+            f"'pr view') if [ -f '{fakebin}/pr-view.json' ]; then cat '{fakebin}/pr-view.json'; "
+            f"else echo 'no pull requests found for branch' >&2; exit 1; fi;;\n"
+            f"'pr merge') if [ -f '{fakebin}/merge-fail' ]; then cat '{fakebin}/merge-fail' >&2; exit 1; fi;;\n"
+            f"*) cat <<'X'\n{GH_JSON}\nX\n;;\nesac\n")
         (fakebin / "gh").chmod(0o755)
         env = {"HOME": str(self.tmp / "home"), "XDG_CONFIG_HOME": str(self.tmp / "config"),
                "XDG_STATE_HOME": str(self.tmp / "state"), "XDG_DATA_HOME": str(self.tmp / "data"),
@@ -271,6 +278,92 @@ class LaneFlowTest(CliCase):
         self.assertEqual(rc, 1)
         self.assertIn("lane abc-1 denied", err)
         self.assertEqual(bosun_clifake.ORCH.list(), [])
+
+
+SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+
+
+class MergeTest(CliCase):
+    def open_lane(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+
+    def set_pr(self, **over):
+        pr = {"number": 41, "state": "OPEN", "headRefOid": SHA, "isDraft": False, "mergeable": "MERGEABLE",
+              "mergeStateStatus": "CLEAN", "baseRefName": "main",
+              "statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                                    {"name": "lint", "status": "COMPLETED", "conclusion": "SKIPPED"}]}
+        pr.update(over)
+        (self.fakebin / "pr-view.json").write_text(json.dumps(pr))
+
+    def refused(self, head=SHA):
+        rc, out, err = self.run_cli("lane", "merge", "abc-1", "--head", head)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertEqual(err.count("\n"), 1, err)
+        log = (self.fakebin / "gh.log").read_text() if (self.fakebin / "gh.log").exists() else ""
+        self.assertNotIn("pr merge", log)
+        self.assertTrue(self.ws.exists())
+        return err
+
+    def test_refusals(self):
+        self.open_lane()
+        self.assertIn("bosun: no PR for ", self.refused())
+        self.set_pr(state="MERGED")
+        self.assertEqual(self.refused(), "bosun: abc-1: PR #41 is merged, not open\n")
+        self.set_pr(isDraft=True)
+        self.assertEqual(self.refused(), "bosun: abc-1: PR #41 is a draft\n")
+        self.set_pr()
+        err = self.refused(head="f" * 40)
+        self.assertIn("head moved, review the new commit", err)
+        self.assertIn(SHA[:12], err)
+        self.assertIn("f" * 12, err)
+        self.set_pr(statusCheckRollup=[{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"},
+                                       {"name": "e2e", "status": "IN_PROGRESS", "conclusion": ""},
+                                       {"context": "ci/legacy", "state": "PENDING"},
+                                       {"name": "ok", "status": "COMPLETED", "conclusion": "NEUTRAL"}])
+        self.assertEqual(self.refused(),
+                         "bosun: abc-1: PR #41 checks not green: unit (failure), e2e (pending), ci/legacy (pending)\n")
+        self.set_pr(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
+        self.assertIn("merge conflicts with main", self.refused())
+        self.set_pr(mergeStateStatus="BEHIND")
+        self.assertIn("is behind main", self.refused())
+        self.set_pr(mergeable="UNKNOWN")
+        self.assertIn("not mergeable yet", self.refused())
+        self.assertEqual(self.status()["projects"][0]["lanes"][0]["phase"], "started")
+
+    def test_merge_closes_the_lane(self):
+        self.open_lane()
+        self.set_pr()
+        out = self.ok("lane", "merge", "abc-1", "--head", SHA)
+        self.assertEqual(out, f"merged abc-1 PR #41 {SHA[:7]}\n")
+        log = (self.fakebin / "gh.log").read_text()
+        self.assertIn(f"pr merge 41 --squash --delete-branch --match-head-commit {SHA}", log)
+        self.assertNotIn("--admin", log)
+        kinds = [json.loads(l)["kind"] for l in
+                 (self.tmp / "state" / "bosun" / "orchard" / "ledger.jsonl").read_text().splitlines()]
+        self.assertEqual(kinds, ["lane.merged", "lane.closed"])
+        self.assertFalse(self.ws.exists())
+        self.assertTrue(any(e[:2] == ("close", "orchard-abc.1") for e in bosun_clifake.FakeTracker.log))
+        self.assertEqual(self.status()["projects"][0]["lanes"], [])
+
+    def test_merge_json_and_reason(self):
+        self.open_lane()
+        self.set_pr()
+        data = json.loads(self.ok("lane", "merge", "abc-1", "--head", SHA, "--reason", "owner said yes", "--json"))
+        self.assertEqual((data["pr"], data["sha"], data["workspace_removed"]), (41, SHA, True))
+        self.assertIn(("close", "orchard-abc.1", "owner said yes"), bosun_clifake.FakeTracker.log)
+
+    def test_failed_merge_leaves_the_lane_open(self):
+        self.open_lane()
+        self.set_pr()
+        (self.fakebin / "merge-fail").write_text("Pull request is not mergeable: base branch policy\n")
+        rc, out, err = self.run_cli("lane", "merge", "abc-1", "--head", SHA)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("gh pr merge failed: Pull request is not mergeable: base branch policy", err)
+        self.assertTrue(self.ws.exists())
+        self.assertEqual(self.status()["projects"][0]["lanes"][0]["phase"], "started")
+        self.assertFalse((self.tmp / "state" / "bosun" / "orchard" / "ledger.jsonl").exists())
 
 
 class CoordinatorTest(CliCase):
