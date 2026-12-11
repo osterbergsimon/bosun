@@ -102,7 +102,7 @@ Other agents                                  3
   row's tooltip, with the tier. A lane's reviewers nest under it and leave the issue id to the row above.
 - A lane whose report says `status: blocked`, `failed` or `needs-tier`, or `verdict: block`, starts its second
   line with "needs you", "failed", "needs tier" or, for a review, the count of its worst findings ("2 blockers",
-  "1 major finding"), in the needs-you color, in place of the phase "reported". Its dot turns needs-you unless
+  "1 major finding"), in a darker needs-you red, in place of the phase "reported". Its dot turns needs-you unless
   the agent is working, folded rows show it too, and the tooltip says the mark and the report's summary (cut
   at 160 characters). A folded lane's tooltip also lists the marks of the lanes under it. `bosun lane send`
   to the lane clears the mark.
