@@ -243,7 +243,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 
 | Command | Does |
 |---|---|
-| `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there (idempotent; refuses to replace a file that is not a symlink) |
+| `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there, and each `skills/<name>` into `~/.claude/skills` and `~/.agents/skills` (idempotent). It checks every target first and changes nothing when one is refused: a file or folder that is not a symlink, a skill link that bosun did not make (one not pointing at `<a bosun checkout>/skills/<name>`, a dangling one from a moved checkout included), or a skills folder that cannot be made |
 | `bosun doctor` | prints the configuration and which of git, bd, hc, gh, claude are missing; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); exit 1 if something needed is missing or a project is untrusted |
 | `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--force]` | writes `.bosun/project.toml` (tiers default `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`), adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |

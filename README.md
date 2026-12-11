@@ -30,7 +30,8 @@ bosun status
 ```
 
 `bosun install` also links the skills into `~/.claude/skills` and `~/.agents/skills`: `/coordinator <project>`
-and `/lanes` for you, `bosun-lanes` for the coordinator.
+and `/lanes` for you, `bosun-lanes` for the coordinator. It replaces only links it made itself; when a file,
+folder or link of yours is in the way it changes nothing and names it.
 
 Commands: [the CLI](docs/architecture.md#the-cli).
 

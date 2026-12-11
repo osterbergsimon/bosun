@@ -1230,8 +1230,10 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="bosun", description="Run software projects with coding agents.")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
-    p = sub.add_parser("install", help="put bosun on PATH (a symlink in --bin-dir)")
-    p.add_argument("--bin-dir", default="~/.local/bin")
+    text = ("link bin/bosun into --bin-dir and each skill into ~/.claude/skills and ~/.agents/skills; "
+            "replaces only links bosun made, and changes nothing when it refuses one")
+    p = sub.add_parser("install", help=text, description=text)
+    p.add_argument("--bin-dir", default="~/.local/bin", help="where bin/bosun is linked (default: %(default)s)")
     p.set_defaults(fn=cmd_install)
 
     p = sub.add_parser("doctor", help="show the configuration and what is missing")
