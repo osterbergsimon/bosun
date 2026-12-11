@@ -8,6 +8,10 @@ coordinator checks the lane's work against.
 - Fill every `<...>`. Delete a line that does not apply; never leave a heading empty.
 - In a review lane's header line, write `commit <commit> from <base>` in place of
   `branch <branch> from <base>`; `bosun` fills `<commit>` from `--commit`.
+- `bosun` fills the `<...>` it knows (`<report path>`, `<lane>`, `<branch>`, `<base>`, `<commit>`) only
+  in plain text. It leaves lines that start with `>`, fenced code blocks and `inline code` as written, so
+  put each line of anything you quote (earlier findings, a path, a command) behind `> ` or in code.
+  Write a placeholder you want filled bare: one inside backticks stays literal.
 - Quote the owner wherever they decided something, with the date, so the lane neither asks again nor
   widens it.
 - The brief narrows the lane's persona; it never widens it. No brief lets a lane merge, close an issue
@@ -59,7 +63,7 @@ attempts at the same check, and when the work needs a higher tier than <tier>.
 <Delete this section for any other role.>
 - Review commit <full sha> on <reviewed branch> against <base>. You are not given the lane's
   report, on purpose.
-- <A later round: the commit reviewed last, <sha>, and its findings, quoted whole. Check each is fixed,
+- <A later round: the commit reviewed last, <sha>, and its findings, quoted whole, every line behind `> `. Check each is fixed,
   then review only what changed since and what it touches.>
 
 ## Report

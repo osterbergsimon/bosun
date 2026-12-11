@@ -650,13 +650,54 @@ def caller_handle(project: str, store: StateStore, orch: Any) -> LaneHandle | No
     return None
 
 
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
+PLACEHOLDER = re.compile(r"<(report path|lane|branch|base|commit)>")
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
+
+
 def fill_brief(text: str, report: Path, lane: str, ws: Workspace) -> str:
-    out = text.replace("<report path>", str(report)).replace("<lane>", lane)
-    out = out.replace("<branch>", ws.branch or "none").replace("<base>", ws.base)
-    out = out.replace("<commit>", ws.commit or "none")
-    if str(report) not in out:
-        out = out.rstrip("\n") + f"\n\nReport to: {report}\n"
-    return out
+    """Fill <report path>, <lane>, <branch>, <base> and <commit>, except in text that is quoted: lines
+    starting with `>`, fenced code blocks and inline code spans stay word for word."""
+    values = {"report path": str(report), "lane": lane, "branch": ws.branch or "none", "base": ws.base,
+              "commit": ws.commit or "none"}
+    hit = False
+
+    def sub(m: re.Match) -> str:
+        nonlocal hit
+        hit = hit or m.group(1) == "report path"
+        return values[m.group(1)]
+
+    def fill_line(line: str) -> str:
+        parts, at = [], 0
+        for span in CODE_SPAN.finditer(line):
+            parts += [PLACEHOLDER.sub(sub, line[at:span.start()]), span.group()]
+            at = span.end()
+        return "".join(parts) + PLACEHOLDER.sub(sub, line[at:])
+
+    def closes(line: str, fence: str) -> bool:
+        f = FENCE.match(line.rstrip("\n"))
+        return bool(f) and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) and not f.group(2).strip()
+
+    lines = text.splitlines(keepends=True)
+    out, fence = [], ""
+    for i, line in enumerate(lines):
+        f = FENCE.match(line.rstrip("\n"))
+        if line.lstrip().startswith(">"):
+            out.append(line)
+        elif fence:
+            out.append(line)
+            if closes(line, fence):
+                fence = ""
+        elif (f and not (f.group(1)[0] == "`" and "`" in f.group(2))
+              and any(closes(l, f.group(1)) for l in lines[i + 1:])):  # an opener needs a closer
+            fence = f.group(1)
+            out.append(line)
+        else:
+            out.append(fill_line(line))
+    result = "".join(out)
+    if not hit:
+        result = result.rstrip("\n") + f"\n\nReport to: {report}\n"
+    return result
 
 
 WORKSPACE_WORDS = {  # the default brief's workspace line and where the lane works, by workspace mode
