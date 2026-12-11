@@ -481,6 +481,15 @@ class LaneFlowTest(CliCase):
         out = self.ok("lane", "wait", "--timeout", "0")
         self.assertTrue(out.startswith("lane.reported abc-1 orchard report="), out)
 
+    def test_wait_adopts_an_orchestrator_event_whose_report_is_not_utf8(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        report.write_bytes(b"## Result\nstatus: done\nsummary: \xe2\xff")
+        bosun_clifake.ORCH.emit("lane.reported", "abc-1")  # the orchestrator's turn-end event: adopt reads the report
+        out = self.ok("lane", "wait", "--timeout", "0")
+        self.assertTrue(out.startswith("lane.reported abc-1 orchard report="), out)
+
     def set_gh(self, state):
         (self.fakebin / "gh").write_text(
             "#!/bin/sh\necho '[{\"number\": 41, \"state\": \"%s\", \"statusCheckRollup\": []}]'\n" % state)
