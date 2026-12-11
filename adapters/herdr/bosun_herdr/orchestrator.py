@@ -137,6 +137,11 @@ class HerdrOrchestrator:
     needs someone); any other first sight is only recorded.
     """
 
+    @staticmethod
+    def requires() -> list[str]:
+        """Programs that must be on PATH for this to be usable (read off the class, no instance)."""
+        return ["hc"]
+
     def __init__(self, runner: Runner | None = None, templates_dir: str | Path | None = None,
                  wait_slack: float = 15.0, keep: bool = True, store: object | None = None,
                  seen_path: str | Path | None = None) -> None:

@@ -898,6 +898,31 @@ class ErrorTest(CliCase):
         self.assertIn("orchestrator =", err)
         self.assertNotIn("Traceback", err)
 
+    def test_default_orchestrator_comes_from_registration(self):
+        class Needs:
+            @staticmethod
+            def requires():
+                return ["fake-orch-bin"]
+
+        class Plain:  # declares nothing: never the default
+            pass
+
+        reg = cli.Registry()
+        reg.add("Orchestrator", "aaa-plain", Plain)
+        reg.add("Orchestrator", "zzz-needs", Needs)
+        with mock.patch.object(cli.shutil, "which", return_value=None):
+            self.assertEqual(cli.default_orchestrator(reg), "")
+        with mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "fake-orch-bin" else None):
+            self.assertEqual(cli.default_orchestrator(reg), "zzz-needs")
+
+    def test_machine_default_is_the_adapter_usable_here(self):
+        with mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
+            default = cli.machine_defaults()["orchestrator"]
+        self.assertIn(default, cli.adapter_registry().names("Orchestrator"))
+        self.assertNotEqual(default, "headless")
+        with mock.patch.object(cli.shutil, "which", return_value=None):
+            self.assertEqual(cli.machine_defaults()["orchestrator"], "")
+
     def test_internal_error_is_one_line_unless_debug(self):
         with mock.patch.object(cli, "read_projects", side_effect=RuntimeError("boom")):
             rc, _, err = self.run_cli("project", "list")
