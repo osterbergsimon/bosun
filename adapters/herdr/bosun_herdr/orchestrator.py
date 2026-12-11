@@ -182,14 +182,17 @@ class HerdrOrchestrator:
 
     def install_persona(self, role: str, tier: str, text: str, argv: Iterable[str]) -> str:
         """Write <templates_dir>/bosun-<role>-<tier>.md: frontmatter name, description, command (hc's
-        manual: a single string including the model, so argv is shell-quoted onto one line and
-        JSON-quoted so YAML reads it back as a string); the body is the persona, which hc combines with
+        manual: a single string including the model, so argv is shell-quoted onto one line). hc reads a
+        frontmatter value literally, to the end of the line: never quote it (a JSON-quoted command made the
+        shell look for a program named `"claude --model sonnet"`, bosun-hka.13). The body is the persona, which hc combines with
         the launch task into the first message. The file is shared by every lane of that role and tier,
         so the argv must not vary per lane."""
         name = f"bosun-{role}-{tier}"
         command = shlex.join(list(argv))
-        front = (f"---\nname: {name}\ndescription: {json.dumps(f'bosun {role} ({tier} tier)')}\n"
-                 f"command: {json.dumps(command)}\n---\n\n")
+        if "\n" in command or "\r" in command:
+            raise PortError("herdr: a template command must fit on one line")
+        front = (f"---\nname: {name}\ndescription: bosun {role} ({tier} tier)\n"
+                 f"command: {command}\n---\n\n")
         self._templates.mkdir(parents=True, exist_ok=True)
         (self._templates / f"{name}.md").write_text(front + text.rstrip("\n") + "\n")
         return name
