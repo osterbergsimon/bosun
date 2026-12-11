@@ -376,6 +376,52 @@ class LaneFlowTest(CliCase):
         self.assertEqual(rc, 1)
         self.assertIn("already closed", err)
 
+    def test_wait_wakes_once_per_report(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        orch = bosun_clifake.ORCH
+
+        def turn_ends():
+            orch.emit("lane.reported", "abc-1")
+            return self.run_cli("lane", "wait", "--timeout", "0")[:2]
+
+        rc, out = turn_ends()  # stopped without a report: still news
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.startswith("lane.reported abc-1 orchard"), out)
+
+        report.write_text("## Result\nstatus: done\n")
+        self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
+        self.assertEqual(turn_ends(), (2, ""))  # that report is taken
+        self.ok("lane", "send", "abc-1", "fix round")
+        for _ in range(2):  # that report answers an earlier round: every silent stop is news, without it
+            self.assertEqual(turn_ends(), (0, "lane.reported abc-1 orchard\n"))
+
+        for kind in ("lane.asked", "lane.stuck", "lane.exited"):
+            orch.emit(kind, "abc-1")
+            self.assertTrue(self.ok("lane", "wait", "--timeout", "0").startswith(f"{kind} abc-1 "))
+
+        later = report.stat().st_mtime + 5
+        os.utime(report, (later, later))  # rewritten: new, and the turn's end arrives with it
+        self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
+        self.assertEqual(turn_ends(), (2, ""))
+
+    def test_wait_does_not_lose_a_report_it_could_not_deliver(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+
+        report.write_text("## Result\nstatus: done\n")
+        with mock.patch.object(cli, "parse_result", side_effect=KeyboardInterrupt):  # killed mid-read
+            self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 130)
+        self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
+
+        report.write_bytes(b"## Result\nstatus: done\nsummary: \xe2")  # not UTF-8: announced, unparsed
+        later = report.stat().st_mtime + 5
+        os.utime(report, (later, later))
+        out = self.ok("lane", "wait", "--timeout", "0")
+        self.assertTrue(out.startswith("lane.reported abc-1 orchard report="), out)
+
     def test_status_shows_a_report_until_the_lane_gets_a_message(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
@@ -631,6 +677,13 @@ class CoordinatorTest(CliCase):
         self.assertEqual(set(rows[0]), set(rows[1]))
         self.assertEqual((rows[0]["issue"], rows[0]["branch"], rows[0]["status"]), (None, None, "working"))
         self.assertNotIn("no open lanes", self.ok("lane", "list"))
+
+    def test_wait_never_wakes_for_the_coordinator_itself(self):
+        self.init_project()
+        self.ok("coordinator", "start", "orchard")
+        for kind in ("lane.reported", "lane.asked", "lane.stuck", "lane.exited"):
+            bosun_clifake.ORCH.emit(kind, "orchard-coord")
+            self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[:2], (2, ""), kind)
 
     def test_coordinator_send_without_one(self):
         self.init_project()
