@@ -308,10 +308,12 @@ def close_lane(
         # merged to git; removing it must not wait for that.
         removed = attempt("workspace remove",
                           lambda: ports.workspace.remove(ws, force=force or outcome == "merged"))
+    # The phase goes first: `_unclaim` reads it to see who else holds the issue, so of two lanes closing
+    # together the later one sees the earlier as closed and releases the issue.
+    attempt("state", lambda: state.update_phase(project, lane_id, "closed", outcome=outcome))
     if outcome == "merged":
         attempt("tracker close", lambda: ports.tracker.close(request.issue, reason or "merged"))
     else:
-        attempt("tracker release", lambda: _unclaim(ports, state, project, lane_id, request.issue))
-    attempt("state", lambda: state.update_phase(project, lane_id, "closed", outcome=outcome))
+        attempt("tracker unclaim", lambda: _unclaim(ports, state, project, lane_id, request.issue))
     run.emit("lane.closed", lane_id, issue=request.issue, outcome=outcome, workspace_removed=removed)
     return CloseResult(lane_id, outcome, removed, tuple(run.errors))

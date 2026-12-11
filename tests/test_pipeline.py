@@ -442,6 +442,34 @@ class PipelineTest(unittest.TestCase):
         self.assertTrue(tracker.claimed)
         self.assertEqual(tracker.lanes, {"DEMO-1-b"})
 
+    def test_two_closes_at_once_leave_the_issue_released(self):
+        """The builder closes inside the reviewer's `drop_claim`: the interleaving that once left the issue
+        claimed by no lane."""
+        tracker = ClaimTracker(self.log)
+        p = self.builder_and_reviewer(tracker)
+        drop = tracker.drop_claim
+
+        def overlapping(issue_id, lane_id):
+            drop(issue_id, lane_id)
+            if lane_id == "DEMO-1-r":
+                tracker.drop_claim = drop
+                self.close(p, "DEMO-1-b")
+
+        tracker.drop_claim = overlapping
+        self.close(p, "DEMO-1-r")
+        self.assertFalse(tracker.claimed)
+        self.assertEqual(tracker.lanes, set())
+
+    def test_a_failed_unclaim_on_close_is_named_for_what_it_did(self):
+        tracker = ClaimTracker(self.log)
+        p = self.builder_and_reviewer(tracker)
+
+        def boom(issue_id, lane_id): raise RuntimeError("bd down")
+
+        tracker.drop_claim = boom
+        res = close_lane("demo", "DEMO-1-r", "abandoned", p, self.state)
+        self.assertEqual(res.errors, ("tracker unclaim: bd down",))
+
     def test_a_tracker_without_drop_claim_still_keeps_the_claim(self):
         p = self.builder_and_reviewer(Tracker(self.log))
         self.close(p, "DEMO-1-r")

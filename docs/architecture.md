@@ -77,8 +77,9 @@ separate step returns the handle even when that send fails, and reports the fail
 `bosun coordinator start` records the coordinator before it asks.
 
 Closing a lane runs the reverse: `Orchestrator.stop` → `Wrapper.teardown` (reverse order) →
-`Workspace.remove` (only when merged or abandoned, never for mode `none`) → `Tracker.close` or `Tracker.release` →
-`Hooks.on_event(lane.closed)`.
+`Workspace.remove` (only when merged or abandoned, never for mode `none`) → the lane's phase becomes `closed` →
+`Tracker.close` or the unclaim below → `Hooks.on_event(lane.closed)`. The phase goes first so that of two lanes
+closing together, the later one sees the earlier as closed and releases the issue.
 
 A merged close closes the issue. Any other close leaves an already closed issue alone, and releases an
 open one only when no other open lane of the project holds it, so closing a reviewer leaves its builder's claim. While another lane holds the issue, the core
