@@ -212,13 +212,24 @@ def worktree_root() -> Path:
 def optional(impl: Any, method: str) -> list[Any]:
     """A port implementation's optional list-returning method (`requires`, `skill_dirs`); [] without it."""
     get = getattr(impl, method, None)
-    return list(get()) if callable(get) else []
+    if not callable(get):
+        return []
+    got = get()
+    return [got] if isinstance(got, (str, os.PathLike)) else list(got)
 
 
-def default_tiers(reg: Registry, cfg: Config) -> dict[str, str]:
-    """Every tier "none", then what the machine's default harness's optional `default_tiers()` gives."""
+def default_tiers(reg: Registry, cfg: Config, lenient: bool = False) -> dict[str, str]:
+    """Every tier "none", then what the machine's default harness's optional `default_tiers()` gives.
+    Lenient (commands that never launch an agent): a default harness that cannot be built gives a
+    warning and no defaults, instead of failing the command. doctor reports it."""
     tiers = {t: "none" for t in TIERS}
-    harness = create(reg, "Harness", cfg.harness, {"tiers": {}})
+    try:
+        harness = create(reg, "Harness", cfg.harness, {"tiers": {}})
+    except ConfigError as e:
+        if not lenient:
+            raise
+        warn(f"default harness: {e}")
+        return tiers
     get = getattr(harness, "default_tiers", None)
     if callable(get):
         tiers.update(check_tiers(get(), f"harness {cfg.harness!r}: default_tiers()"))
@@ -233,8 +244,12 @@ def harness_names(tiers: Mapping[str, str]) -> list[str]:
 def harnesses_in_use(cfg: Config, reg: Registry) -> tuple[dict[str, Any], list[str]]:
     """The harnesses the registered projects' tiers use (with no project, the default tiers'), built
     once each by name, and one line per problem met on the way."""
-    defaults = default_tiers(reg, cfg)
     tables, problems = [], []
+    try:
+        defaults = default_tiers(reg, cfg)
+    except ConfigError as e:
+        defaults = {t: "none" for t in TIERS}
+        problems.append(str(e))
     try:
         projects = read_projects()
     except ConfigError as e:
@@ -255,8 +270,9 @@ def harnesses_in_use(cfg: Config, reg: Registry) -> tuple[dict[str, Any], list[s
     return out, problems
 
 
-def context(name: str, repo: Path, cfg: Config, store: StateStore, reg: Registry) -> dict[str, Any]:
-    tiers = {**default_tiers(reg, cfg), **cfg.tiers}
+def context(name: str, repo: Path, cfg: Config, store: StateStore, reg: Registry,
+            lenient: bool = False) -> dict[str, Any]:
+    tiers = {**default_tiers(reg, cfg, lenient), **cfg.tiers}
     return {"repo": repo, "project": name, "store": store, "tiers": tiers, "base": default_base(repo),
             "root": worktree_root()}
 
@@ -270,7 +286,7 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
     """The project's ports. The harness is the one `tier` runs on (its "harness:model" prefix); None
     without a tier, or when the tier is "none"."""
     reg = make_registry(cfg)
-    ctx = context(name, repo, cfg, store, reg)
+    ctx = context(name, repo, cfg, store, reg, lenient=tier is None)  # tier defaults matter only with a tier
     harness = tier_harness(ctx["tiers"], tier) if tier else None
     return Ports(
         tracker=create(reg, "Tracker", cfg.tracker, ctx),
@@ -621,7 +637,7 @@ def cmd_coordinator_stop(args: argparse.Namespace) -> int:
         raise CliError(f"{name} has no coordinator recorded")
     cfg = load(repo)
     reg = make_registry(cfg)
-    ctx = context(name, repo, cfg, store, reg)
+    ctx = context(name, repo, cfg, store, reg, lenient=True)
     orch = create(reg, "Orchestrator", cfg.orchestrator, ctx)
     hooks = [create(reg, "Hook", h, ctx) for h in cfg.hooks]
     try:
@@ -813,6 +829,8 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     if tier not in TIERS:
         raise CliError(f"tier {tier!r}: one of {', '.join(TIERS)}")
     ports = build_ports(name, repo, cfg, store, tier)
+    if ports.harness is None:
+        raise CliError(f'tier {tier!r} is "none" in {name}: no agent runs on it; pass another --tier')
     taken = {r.request.lane_id for r in store.list_lanes(name)} | {coordinator_id(name)}
     lane_id = args.lane or derive_lane_id(args.issue, cfg.project_key, args.role, taken)
     try:
@@ -1440,7 +1458,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
         try:
             cfg = load(repo)
             reg = make_registry(cfg)
-            ctx = context(name, repo, cfg, store, reg)
+            ctx = context(name, repo, cfg, store, reg, lenient=True)
             if "lane-cap" in cfg.gates:
                 try:
                     cap_gate = create(reg, "Gate", "lane-cap", ctx, cfg.gate_options.get("lane-cap"))

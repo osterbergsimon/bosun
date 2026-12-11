@@ -73,6 +73,22 @@ class FakeAgentHarness:
         return None
 
 
+class BareHarness:
+    """Only the required methods: no default_tiers, requires or skill_dirs."""
+
+    def __init__(self, tiers=None):
+        self.table = dict(tiers or {})
+
+    def tiers(self):
+        return {t: e.partition(":")[2] for t, e in self.table.items() if e.partition(":")[0] == "bareagent"}
+
+    def launch(self, request, persona, task, workspace):
+        return LaunchSpec(argv=("bareagent",), cwd=workspace.path, name=request.lane_id, task=task)
+
+    def resume(self, handle):
+        return None
+
+
 ORCH = HeadlessOrchestrator()
 
 
@@ -87,3 +103,4 @@ def register(registry):
     registry.add("Tracker", "fake", FakeTracker)
     registry.add("Orchestrator", "headless-shared", lambda: ORCH)
     registry.add("Harness", "fakeagent", FakeAgentHarness)
+    registry.add("Harness", "bareagent", BareHarness)

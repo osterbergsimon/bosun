@@ -160,10 +160,6 @@ class TemplateTest(unittest.TestCase):
         self.assertIn("[blocker|major|minor|nit]", text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class AgentAgnosticCoreTest(unittest.TestCase):
     def test_no_core_file_names_an_agent_or_a_model(self):
         files = [p for p in sorted(CORE.rglob("*.py")) if "builtin" not in p.relative_to(CORE).parts]
@@ -174,6 +170,15 @@ class AgentAgnosticCoreTest(unittest.TestCase):
                 self.assertIsNone(match, f"{path.relative_to(ROOT)}:{n} names {match and match.group(0)!r}")
 
 
+class AgentNamesRegexTest(unittest.TestCase):
+    def test_it_matches_the_model_families_an_opencode_tier_carries(self):
+        for line in ("llama3", "qwen2.5-coder", "deepseek-r1", "o3", "mistral-large", "grok-4", "kimi-k2", "glm-4.6",
+                     "claude-opus", "gpt-5"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(AGENT_NAMES.search(line))
+        self.assertIsNone(AGENT_NAMES.search("the harness's default tiers"))
+
+
 class OrchestratorAgnosticCoreTest(unittest.TestCase):
     def test_no_core_file_names_an_orchestrator(self):
         files = sorted(CORE.rglob("*.py"))
@@ -182,3 +187,7 @@ class OrchestratorAgnosticCoreTest(unittest.TestCase):
             for n, line in enumerate(path.read_text().splitlines(), 1):
                 match = ORCHESTRATOR_NAMES.search(line)
                 self.assertIsNone(match, f"{path.relative_to(ROOT)}:{n} names {match and match.group(0)!r}")
+
+
+if __name__ == "__main__":
+    unittest.main()
