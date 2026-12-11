@@ -476,6 +476,47 @@ class LaneFlowTest(CliCase):
         out = self.ok("lane", "wait", "--timeout", "0")
         self.assertTrue(out.startswith("lane.reported abc-1 orchard report="), out)
 
+    def set_gh(self, state):
+        (self.fakebin / "gh").write_text(
+            "#!/bin/sh\necho '[{\"number\": 41, \"state\": \"%s\", \"statusCheckRollup\": []}]'\n" % state)
+        (self.tmp / "state" / "bosun" / "pr-cache.json").unlink(missing_ok=True)
+
+    def parked(self):
+        return self.status()["projects"][0]["parked"]
+
+    def test_status_parks_a_kept_lane_while_its_pr_is_open(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.assertEqual(self.parked(), [])
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        proj = self.status()["projects"][0]
+        self.assertEqual(proj["lanes"], [])
+        (lane,) = proj["parked"]
+        self.assertEqual((lane["lane_id"], lane["phase"], lane["status"], lane["report"]),
+                         ("abc-1", "closed", "exited", None))
+        self.assertEqual(lane["pr"], {"number": 41, "state": "open", "checks": "pending"})
+        for state in ("MERGED", "CLOSED"):
+            self.set_gh(state)
+            self.assertEqual(self.parked(), [], state)
+        self.set_gh("OPEN")
+        self.assertEqual(len(self.parked()), 1)
+
+    def test_status_does_not_park_an_abandoned_lane(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "abandoned")
+        self.assertEqual(self.parked(), [])
+
+    def test_status_does_not_park_a_kept_lane_recorded_before_outcomes(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        path = self.tmp / "state" / "bosun" / "orchard" / "lanes" / "abc-1.json"
+        rec = json.loads(path.read_text())
+        del rec["outcome"]
+        path.write_text(json.dumps(rec))
+        self.assertEqual(self.parked(), [])
+
     def test_status_shows_a_report_until_the_lane_gets_a_message(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
