@@ -91,10 +91,12 @@ class HerdrOrchestrator:
         """`hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P] [--keep]
         (TEMPLATE [TASK] | -- ARGV...)`; --keep unless keep=False.
 
-        Limits of hc: no env flag (env is applied with `env K=V` before argv; refused with a template,
-        whose command is fixed); a plain launch cannot carry a first message, so the task is sent after
-        `hc wait <t>` for readiness (a send to a booting agent can be dropped; templates avoid that).
-        `spec.files` is not placed here. Without spec.parent the starter is $HC_TERMINAL_ID, hc's default.
+        Limits of hc: no env flag (a plain launch gets `env K=V` before argv; a template launch with env
+        is refused, because the template is shared by every lane of that role and tier and so cannot
+        carry per-lane values); a plain launch cannot carry a first message, so the task is sent after
+        `hc wait <t>` for readiness (a send to a booting agent can be dropped). A template launch passes
+        the task to `hc run` as the first message and never waits-then-sends. `spec.files` is placed by
+        the pipeline before spawn, not here. Without spec.parent the starter is $HC_TERMINAL_ID, hc's default.
         """
         lane_id = spec.labels.get(LANE_LABEL) or spec.name
         labels = dict(spec.labels)
@@ -110,7 +112,7 @@ class HerdrOrchestrator:
             cmd.append("--keep")
         if spec.template:
             if spec.env:
-                raise PortError("herdr: hc cannot set env for a template launch; put it in the template")
+                raise PortError("herdr: hc cannot set env for a template launch (a template is shared by every lane of its role and tier)")
             cmd.append(spec.template)
             if spec.task:
                 cmd.append(spec.task)
@@ -155,8 +157,11 @@ class HerdrOrchestrator:
         return self._queue.popleft() if self._queue else None
 
     def install_persona(self, role: str, tier: str, text: str, argv: Iterable[str]) -> str:
-        """Write <templates_dir>/bosun-<role>-<tier>.md: frontmatter name, description, command (argv
-        shell-quoted onto one line, JSON-quoted so YAML reads it back as a string); body is the persona."""
+        """Write <templates_dir>/bosun-<role>-<tier>.md: frontmatter name, description, command (hc's
+        manual: a single string including the model, so argv is shell-quoted onto one line and
+        JSON-quoted so YAML reads it back as a string); the body is the persona, which hc combines with
+        the launch task into the first message. The file is shared by every lane of that role and tier,
+        so the argv must not vary per lane."""
         name = f"bosun-{role}-{tier}"
         command = shlex.join(list(argv))
         front = (f"---\nname: {name}\ndescription: {json.dumps(f'bosun {role} ({tier} tier)')}\n"

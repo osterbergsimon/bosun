@@ -79,7 +79,8 @@ class HerdrTest(unittest.TestCase):
         self.assertEqual(h.lane_id, "n")
         self.assertEqual(f.calls, [["hc", "run", "--bg", "--json", "--name", "n", "--cwd", "/w",
                                     "--label", "bosun.lane=n", "bosun-builder-deep", "go"]])
-        with self.assertRaises(PortError):
+        self.assertEqual(len(f.calls), 1)  # a template launch never takes the wait-then-send path
+        with self.assertRaisesRegex(PortError, "env"):
             HerdrOrchestrator(f).spawn(LaunchSpec(("x",), Path("/w"), "n", env={"A": "1"}, template="t"))
 
     def test_send_stop(self):

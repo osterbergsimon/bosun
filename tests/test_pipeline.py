@@ -1,4 +1,5 @@
 import sys
+from dataclasses import replace
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Verdict, Workspace  # noqa: E402
+from bosun.ports import CAPABILITIES, PERSONA_TEMPLATES  # noqa: E402
 from bosun.pipeline import Ports, close_lane, file_persona_loader, open_lane  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 
@@ -31,12 +33,12 @@ class Tracker:
 
 
 class Workspaces:
-    def __init__(self, log, created=True):
-        self.log, self.created = log, created
+    def __init__(self, log, created=True, path="/tmp/ws"):
+        self.log, self.created, self.path = log, created, Path(path)
 
     def create(self, request):
         self.log.append("ws.create")
-        return Workspace(Path("/tmp/ws"), "b", "main", None, self.created)
+        return Workspace(self.path, "b", "main", None, self.created)
 
     def remove(self, workspace, force=False): self.log.append(f"ws.remove:force={force}")
     def list(self): return []
@@ -81,8 +83,8 @@ class Hook:
 
 
 class LoggedOrchestrator(HeadlessOrchestrator):
-    def __init__(self, log, fail=False):
-        super().__init__()
+    def __init__(self, log, fail=False, capabilities=None):
+        super().__init__(CAPABILITIES - {PERSONA_TEMPLATES} if capabilities is None else capabilities)
         self.log, self.fail = log, fail
 
     def spawn(self, spec):
@@ -117,6 +119,57 @@ class PipelineTest(unittest.TestCase):
 
     def kinds(self):
         return [e.kind for e, _ in self.state.read_events()]
+
+    def test_templates_on_persona_not_in_argv(self):
+        orch = LoggedOrchestrator(self.log, capabilities=CAPABILITIES)
+        p = self.ports(orchestrator=orch, wrappers=(Wrapper("w1", self.log),))
+        res = open_lane(self.request(), p, self.state, self.persona)
+        self.assertTrue(res.ok)
+        self.assertEqual(p.harness.seen[0], "")
+        spec = orch.spec(res.handle)
+        self.assertEqual(spec.template, "bosun-builder-standard")
+        self.assertEqual(orch.templates["bosun-builder-standard"], "persona:builder")
+        self.assertEqual(spec.argv, ("w1", "agent"))
+        self.assertIn("DEMO-1", spec.task or p.harness.seen[1])
+
+    def test_templates_off_persona_in_harness(self):
+        p = self.ports()
+        res = open_lane(self.request(), p, self.state, self.persona)
+        self.assertEqual(p.harness.seen[0], "persona:builder")
+        self.assertIsNone(p.orchestrator.spec(res.handle).template)
+        self.assertEqual(p.orchestrator.templates, {})
+
+    def test_claude_harness_omits_persona_flag_when_empty(self):
+        from bosun.builtin.claude import ClaudeHarness
+        h = ClaudeHarness({"standard": "claude:opus"})
+        ws = Workspace(Path("/tmp/ws"), "b", "main")
+        self.assertNotIn("--append-system-prompt", h.launch(self.request(), "", "t", ws).argv)
+        self.assertIn("--append-system-prompt", h.launch(self.request(), "p", "t", ws).argv)
+
+    def test_files_placed_in_workspace(self):
+        class FilesWrapper(Wrapper):
+            def wrap(self, spec, request, workspace):
+                return replace(spec, files={"policy/p.json": "{}", "x.txt": "x"})
+        d = Path(self.tmp.name) / "ws"
+        d.mkdir()
+        p = self.ports(workspace=Workspaces(self.log, path=d), wrappers=(FilesWrapper("f", self.log),))
+        self.assertTrue(open_lane(self.request(), p, self.state, self.persona).ok)
+        self.assertEqual((d / "policy/p.json").read_text(), "{}")
+        self.assertEqual((d / "x.txt").read_text(), "x")
+
+    def test_files_outside_workspace_refused(self):
+        for bad in ("/etc/x", "../x", "a/../../x"):
+            class FilesWrapper(Wrapper):
+                def wrap(self, spec, request, workspace, bad=bad):
+                    return replace(spec, files={"ok.txt": "1", bad: "x"})
+            d = Path(self.tmp.name) / "ws"
+            d.mkdir(exist_ok=True)
+            self.log.clear()
+            p = self.ports(workspace=Workspaces(self.log, path=d), wrappers=(FilesWrapper("f", self.log),))
+            res = open_lane(self.request(), p, self.state, self.persona)
+            self.assertEqual((res.status, res.step), ("failed", 7))
+            self.assertFalse((d / "ok.txt").exists())
+            self.assertNotIn("spawn", self.log)
 
     def test_success(self):
         hook = Hook()

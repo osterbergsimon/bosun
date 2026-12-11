@@ -12,8 +12,11 @@ The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
 - `next_event` -> `hc wait --children any --json`, then a diff of the lane terminals (see the class docstring).
 - `install_persona` -> `~/.config/herdr-core/templates/bosun-<role>-<tier>.md`.
 
-hc limits: no env flag (env is applied via `env K=V`, refused with a template); a plain launch cannot carry a
-first message, so the task is sent after `hc wait` for readiness; `spec.files` is not placed.
+hc limits: no env flag (env is applied via `env K=V` on a plain launch; a template launch with env is refused
+with a PortError, since the template is shared by every lane of its role and tier); a plain launch cannot carry
+a first message, so the task is sent after `hc wait` for readiness, while a template launch passes the task to
+`hc run` and never waits-then-sends. `spec.files` is placed by the pipeline, not the adapter. The template's
+`command` is one string (hc's manual: "`command` (including model)").
 Integration test: `BOSUN_HERDR_IT=1 python -m unittest tests.test_herdr_orchestrator` (spawns `sleep`, kills it).
 
 ## The sidebar: `mods/bosun-sidebar`

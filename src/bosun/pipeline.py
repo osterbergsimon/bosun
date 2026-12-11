@@ -12,13 +12,13 @@ import re
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Mapping
 
 from .errors import PortError
 from .model import (
     Decision, Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Workspace,
 )
-from .ports import Gate, Harness, Hook, Orchestrator, Tracker, Wrapper, WorkspaceProvider
+from .ports import PERSONA_TEMPLATES, Gate, Harness, Hook, Orchestrator, Tracker, Wrapper, WorkspaceProvider
 from .state import LaneRecord, StateStore
 
 PersonaLoader = Callable[[str], str]  # role -> persona text
@@ -97,6 +97,21 @@ def _task(issue: Issue, request: LaneRequest) -> str:
     return text
 
 
+def _place_files(files: Mapping[str, str], root: Path) -> list[Path]:
+    """Write each `spec.files` entry under `root`. Absolute paths and `..` are refused (PortError)
+    before anything is written. Returns the paths written."""
+    targets = []
+    for rel in files:
+        p = Path(rel)
+        if p.is_absolute() or ".." in p.parts or not p.parts:
+            raise PortError(f"spec.files path {rel!r} must be relative to the workspace, without '..'")
+        targets.append(root / p)
+    for target, content in zip(targets, files.values()):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+    return targets
+
+
 class _Run:
     """Event emission and error collection shared by open and close."""
 
@@ -166,7 +181,9 @@ def open_lane(
             undo.append(("workspace", lambda: ports.workspace.remove(ws, force=False)))
 
         step = 5
-        spec = ports.harness.launch(request, persona, _task(issue, request), ws)
+        # With persona templates the persona lives in the template, so the harness gets none.
+        templated = PERSONA_TEMPLATES in ports.orchestrator.capabilities()
+        spec = ports.harness.launch(request, "" if templated else persona, _task(issue, request), ws)
 
         step = 6
         spec = _stamp(spec, request)
@@ -177,6 +194,16 @@ def open_lane(
         spec = _stamp(spec, request)
 
         step = 7
+        if templated:  # after the wrappers, so the template's command is the final argv
+            name = ports.orchestrator.install_persona(request.role, request.tier, persona, spec.argv)
+            if not name:
+                raise PortError("orchestrator has persona_templates but install_persona returned no name")
+            spec = replace(spec, template=name)
+        if spec.files:
+            if ws.machine is not None:
+                raise PortError("spec.files cannot be placed in a remote workspace")
+            placed = _place_files(spec.files, ws.path)
+            undo.append(("files", lambda: [f.unlink(missing_ok=True) for f in placed]))
         handle = ports.orchestrator.spawn(spec)
         undo.append(("spawn", lambda: ports.orchestrator.stop(handle)))
 

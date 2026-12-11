@@ -70,7 +70,7 @@ These are frozen dataclasses in `src/bosun/model.py`. Ports take and return them
 | `Issue` | `id`, `title`, `body`, `labels`, `status` |
 | `LaneRequest` | `project`, `issue`, `role`, `tier`, `parent` (the coordinator's lane handle), `brief` (path), `lane_id` |
 | `Workspace` | `path`, `branch`, `base`, `machine` (None means this computer), `created` (by this run?) |
-| `LaunchSpec` | `argv`, `env`, `cwd`, `files` (to place before start), `labels`, `name`, `machine`, `template`, `task`, `parent` (copied from the request, so every orchestrator gets the starter the same way) |
+| `LaunchSpec` | `argv`, `env`, `cwd`, `files` (path relative to the workspace -> content; the pipeline writes them just before spawn and refuses absolute paths and `..`), `labels`, `name`, `machine`, `template` (set by the pipeline when the orchestrator has `persona_templates`), `task`, `parent` (copied from the request, so every orchestrator gets the starter the same way) |
 | `LaneHandle` | `lane_id`, `address` (orchestrator-specific, opaque to the core), `machine` |
 | `Event` | `kind`, `lane_id`, `at`, `data`; kinds listed below |
 | `Verdict` | `allow` · `defer(reason, retry_after)` · `deny(reason)` |
@@ -208,7 +208,11 @@ took a little longer.
 `adapters/herdr/`:
 
 - **orchestrator.py**: `spawn` runs `hc run --bg --name <lane> --cwd <ws> --label …` with
-  `bosun-<role>-<tier>` as the template when installed. When the coordinator itself runs in an hc terminal
+  `bosun-<role>-<tier>` as the template when installed. The pipeline installs the persona after the wrappers
+  ran (so `command` is the final argv, launched without the persona) and sets `spec.template`; the task
+  goes to `hc run` as the first message, never wait-then-send. Env is refused on a template launch (the
+  template is shared per role and tier), so a wrapper that sets env needs an orchestrator without
+  `persona_templates`. When the coordinator itself runs in an hc terminal
   (`$HC_TERMINAL_ID`), its lanes become its children, so Herdr nests them and reports to it.
   `next_event` is `hc wait --children any`; `send` is `hc send`; `list` is `hc ls --json` filtered on
   `bosun.*` labels.
