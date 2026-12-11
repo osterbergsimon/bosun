@@ -169,7 +169,7 @@ class HerdrOrchestrator:
         dialog, fails the send as blocked): the terminal exists and must be recorded, so the failure is
         kept for `undelivered(handle)` instead of raised. N is made from spec.name and the bosun.project
         label (`_terminal_name`); the lane id itself stays in the bosun.lane label. With spec.parent: `--parent P --outlive-parent --no-notify`; without: `--no-parent`
-        and, for a bosun project, labels herdr.space=bosun-<project> and herdr.tab=<lane> so Herdr gives it a pane.
+        and, for a bosun project, labels herdr.space=bosun-<project> and herdr.tab=<project>.<lane> so Herdr gives it a pane.
 
         With spec.machine (`--on M`) hc resolves --parent on M: a bare `tN` names a stranger's terminal
         there and a qualified one is refused, so --parent is never passed. A parent is accepted only when it
@@ -185,7 +185,7 @@ class HerdrOrchestrator:
             # A top-level terminal (a coordinator, or a lane the owner opened by hand) gets its own Herdr
             # space and tab: Herdr adopts a terminal labelled with an id it doesn't know as a new one.
             labels.setdefault("herdr.space", f"bosun-{project}")
-            labels.setdefault("herdr.tab", lane_id)
+            labels.setdefault("herdr.tab", f"{project}.{lane_id}")
         if spec.machine and spec.parent is not None and spec.parent.address != self.caller_address():
             raise PortError(
                 f"herdr: cannot start a lane on {spec.machine} with parent {spec.parent.address}: hc would look "

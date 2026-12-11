@@ -315,10 +315,12 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 - **Parents on Herdr:** a lane opened by a coordinator runs with `--parent <coordinator> --outlive-parent`
   (it nests under the coordinator but survives its restarts). A terminal without a parent (the coordinator, or
   a lane opened by hand) runs with `--no-parent`, so it never ends with the shell that ran `bosun`, and gets
-  the labels `herdr.space=bosun-<project>` and `herdr.tab=<lane>`, which Herdr adopts as a space and tab.
+  the labels `herdr.space=bosun-<project>` and `herdr.tab=<project>.<lane>`, which Herdr adopts as a space and tab.
 - **mods/bosun-sidebar**: a sidebar showing projects → coordinator → lanes → each lane's reviewers, nested.
   Each row shows live status (working, blocked, done, idle), issue, tier, branch and PR state. Each project
-  shows its count of workable ready issues (a fold-out list, each opening `bd show`) and a ratchet badge. Clicking focuses or peeks the terminal. Data: `agents()`
+  shows its count of workable ready issues (a fold-out list, each opening `bd show`) and a ratchet badge. Clicking focuses or peeks the terminal;
+  a lane with a parent starts without a pane, so the first click labels it as above, which gives it a pane,
+  then focuses it. Data: `agents()`
   and `terminals()` (labels, parent) for live state, plus `bosun status --json` (shape:
   `docs/status-json.md`) for PRs, the queue and the ratchet, refreshed with `watchFolder` on the state
   directory. Without the CLI it shows the live lanes from their labels.

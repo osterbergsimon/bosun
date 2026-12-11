@@ -2,6 +2,7 @@
 
 The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
 `labels`, `persona_templates`, `remote`, `ui`.
+What works across machines, and what does not: [docs/multi-host.md](docs/multi-host.md).
 
     registry.load_extension("bosun_herdr", path="adapters/herdr")
     registry.create("Orchestrator", "herdr")
@@ -103,9 +104,15 @@ Other agents                                  3
   line with "needs you", "failed", "needs tier" or "blocked · 1 major" (the worst severity) in the needs-you
   color, in place of the phase "reported". Its dot turns needs-you unless the agent is working, folded rows
   show it too, and the tooltip has the report's summary. `bosun lane send` to the lane clears the mark.
-- Click a row to focus that agent; right-click to peek at it. Chevrons fold projects and lanes; folds are
-  kept across restarts. Agent navigation (`agent.next`, `agent.select`) follows the tree's order.
-  Agents that aren't bosun lanes sit in a folded "Other agents" group.
+- Click a row to focus that agent; right-click to peek at it. A lane is started without a pane, so the
+  first click gives it one: the sidebar labels its terminal `herdr.space=bosun-<project>` and
+  `herdr.tab=<project>.<lane id>`, Herdr adopts it as a new tab of the project's space, and it is focused
+  (`open.js`). **From then on, closing its pane, its tab or the project's space ends the lane's program.**
+  To put it away and keep it running, send it back (the pane's menu, "Send back"); it loses those labels
+  and gets them again on the next click.
+- Chevrons fold projects and lanes; folds are kept across restarts. Agent navigation (`agent.next`,
+  `agent.select`) follows the tree's order. Agents that aren't bosun lanes sit in a folded "Other agents"
+  group.
 - Narrower than 160 px, it becomes a rail of status dots.
 
 Data: live status comes from Herdr itself (`agents()`, `terminals()` and their `bosun.*` labels). PRs,
