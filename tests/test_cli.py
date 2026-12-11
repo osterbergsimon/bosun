@@ -394,7 +394,8 @@ class LaneFlowTest(CliCase):
         self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
         self.assertEqual(turn_ends(), (2, ""))  # that report is taken
         self.ok("lane", "send", "abc-1", "fix round")
-        self.assertEqual(turn_ends(), (2, ""))  # still the same file
+        for _ in range(2):  # that report answers an earlier round: every silent stop is news, without it
+            self.assertEqual(turn_ends(), (0, "lane.reported abc-1 orchard\n"))
 
         for kind in ("lane.asked", "lane.stuck", "lane.exited"):
             orch.emit(kind, "abc-1")
@@ -404,6 +405,22 @@ class LaneFlowTest(CliCase):
         os.utime(report, (later, later))  # rewritten: new, and the turn's end arrives with it
         self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
         self.assertEqual(turn_ends(), (2, ""))
+
+    def test_wait_does_not_lose_a_report_it_could_not_deliver(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+
+        report.write_text("## Result\nstatus: done\n")
+        with mock.patch.object(cli, "parse_result", side_effect=KeyboardInterrupt):  # killed mid-read
+            self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 130)
+        self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
+
+        report.write_bytes(b"## Result\nstatus: done\nsummary: \xe2")  # not UTF-8: announced, unparsed
+        later = report.stat().st_mtime + 5
+        os.utime(report, (later, later))
+        out = self.ok("lane", "wait", "--timeout", "0")
+        self.assertTrue(out.startswith("lane.reported abc-1 orchard report="), out)
 
     def test_status_shows_a_report_until_the_lane_gets_a_message(self):
         self.init_project()

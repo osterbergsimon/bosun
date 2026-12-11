@@ -305,9 +305,11 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 - **Wait:** scans every open lane's `report.md`; one newer than the last seen sets the phase to `reported`
   and gives `lane.reported` with the parsed `## Result` lines in `data.result`. Between scans it takes
   `Orchestrator.next_event` for this project's open lanes; events of a coordinator are dropped. A
-  `lane.reported` from the orchestrator (a turn ended) is dropped when the lane's report was already
-  taken, so one report wakes `wait` once; a lane that stopped with no report still gives it. Each event it
-  returns is appended to `events.jsonl`.
+  `lane.reported` from the orchestrator (a turn ended) is dropped when the lane's report is current
+  (newer than the last `lane send`) and already taken, so one report wakes `wait` once. A turn that ends
+  with no current report still gives it, without `report` or `result`. A report counts as taken only
+  after it was read; one that cannot be read is announced with an empty result. Each event it returns is
+  appended to `events.jsonl`.
 - **Status:** PRs come from `gh pr list --head <branch> --state all`, at most ~8 s per run, cached 60 s;
   a `gh` failure gives the cached value or null, never an error. `lane send` records its time in the lane
   record (`times.sent`); status reads each open lane's `report.md` and drops one that is not newer than it. A broken tracker gives `ready_count` 0 and an empty `ready`
