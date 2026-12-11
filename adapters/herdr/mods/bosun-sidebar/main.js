@@ -8,9 +8,10 @@
 // `bd show <issue>` (run in repo) instead of the tree.
 
 import { View, div } from "gpui-kit";
-import { agents, checking, closeOverlay, exec, focused, home, openOverlay, props, readTextFile, run, setAgentOrder, terminals, theme, watchFolder, window } from "herdr";
+import { agents, checking, closeOverlay, exec, focused, hc, home, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, terminals, theme, watchFolder, window } from "herdr";
 import { buildTree, parseStatus, treeOrder } from "./tree.js";
 import { renderIssue } from "./issue.js";
+import { openTerminal } from "./open.js";
 import { renderSidebar } from "./view.js";
 
 const POLL_MS = 45000;
@@ -24,6 +25,8 @@ export default class BosunSidebar extends View {
     this.width = null;
     this.busy = false;
     this.again = false;
+    this.cx = cx; // the async context: a click's own work (open) runs on it
+    this.clicks = 0;
     try { this.folds = JSON.parse(localStorage.getItem("folds") ?? "{}"); } catch { this.folds = {}; }
     if (!this.folds || typeof this.folds !== "object" || Array.isArray(this.folds)) this.folds = {};
     if (checking()) return;
@@ -121,6 +124,16 @@ export default class BosunSidebar extends View {
     }
   }
 
+  // Focuses a row's terminal, giving it a pane first when it has none (open.js).
+  open(terminal) {
+    const click = ++this.clicks;
+    this.cx.spawn(async (cx) => openTerminal(terminal, {
+      terminals, panes, hc, run, notify,
+      sleep: (ms) => cx.sleep(ms),
+      stale: () => click !== this.clicks,
+    }));
+  }
+
   isFolded(key, dflt) {
     return typeof this.folds[key] === "boolean" ? this.folds[key] : dflt;
   }
@@ -150,7 +163,7 @@ export default class BosunSidebar extends View {
       sample: this.sample ?? null,
       isFolded: (k, d) => this.isFolded(k, d),
       toggle: (k, d) => this.toggle(k, d),
-      focus: (terminal) => run("agent.focus", { terminal }),
+      focus: (terminal) => this.open(terminal),
       peek: (terminal) => run("terminal.peek", { terminal }),
       openIssue: (project, r) => openOverlay({
         mod: "bosun-sidebar", kind: "dialog", width: 720, height: 520,

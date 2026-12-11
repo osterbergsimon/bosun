@@ -166,7 +166,7 @@ class HerdrOrchestrator:
         dialog, fails the send as blocked): the terminal exists and must be recorded, so the failure is
         kept for `undelivered(handle)` instead of raised. N is made from spec.name and the bosun.project
         label (`_terminal_name`); the lane id itself stays in the bosun.lane label. With spec.parent: `--parent P --outlive-parent --no-notify`; without: `--no-parent`
-        and, for a bosun project, labels herdr.space=bosun-<project> and herdr.tab=<lane> so Herdr gives it a pane.
+        and, for a bosun project, labels herdr.space=bosun-<project> and herdr.tab=<project>.<lane> so Herdr gives it a pane.
         """
         lane_id = spec.labels.get(LANE_LABEL) or spec.name
         labels = dict(spec.labels)
@@ -176,7 +176,7 @@ class HerdrOrchestrator:
             # A top-level terminal (a coordinator, or a lane the owner opened by hand) gets its own Herdr
             # space and tab: Herdr adopts a terminal labelled with an id it doesn't know as a new one.
             labels.setdefault("herdr.space", f"bosun-{project}")
-            labels.setdefault("herdr.tab", lane_id)
+            labels.setdefault("herdr.tab", f"{project}.{lane_id}")
         task = spec.task
         if spec.parent is not None and (task or spec.template):  # a plain program with no task reads nothing
             task = "\n\n".join(filter(None, (task, NO_SEND.format(parent=spec.parent.address))))
