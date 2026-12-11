@@ -1,0 +1,130 @@
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from bosun.builtin import register_builtins  # noqa: E402
+from bosun.builtin.claude import ClaudeHarness  # noqa: E402
+from bosun.builtin.gates import CleanCheckout, LaneCap  # noqa: E402
+from bosun.builtin.ledger import Ledger  # noqa: E402
+from bosun.errors import PortError  # noqa: E402
+from bosun.model import Decision, Event, LaneRequest, Workspace  # noqa: E402
+from bosun.ports import Gate, Harness, Hook  # noqa: E402
+from bosun.registry import Registry  # noqa: E402
+from bosun.state import LaneRecord, StateStore  # noqa: E402
+
+TIERS = {"swift": "none", "standard": "claude:sonnet", "deep": "claude:opus", "top": "opencode:x"}
+
+
+def req(tier="standard", brief=None, lane="D-1"):
+    return LaneRequest("demo", "D-1", "builder", tier, lane, brief)
+
+
+WS = Workspace(Path("/w/D-1"), "b", "main")
+
+
+class ClaudeTest(unittest.TestCase):
+    def test_tiers_and_protocol(self):
+        h = ClaudeHarness(TIERS)
+        self.assertIsInstance(h, Harness)
+        self.assertEqual(h.tiers(), {"standard": "sonnet", "deep": "opus"})
+
+    def test_launch(self):
+        h = ClaudeHarness(TIERS, ["--foo"])
+        s = h.launch(req(), "be good", "do it", WS)
+        self.assertEqual(s.argv[:3], ("claude", "--model", "sonnet"))
+        self.assertIn("--foo", s.argv)
+        self.assertEqual(s.argv[-2:], ("--append-system-prompt", "be good"))
+        self.assertEqual((s.cwd, s.name, s.task), (WS.path, "D-1", "do it"))
+        for bad in ("-p", "--print", "--dangerously-skip-permissions"):
+            self.assertNotIn(bad, s.argv)
+
+    def test_brief_and_empty_persona(self):
+        s = ClaudeHarness(TIERS).launch(req(brief=Path("/b.md")), "", "ignored", WS)
+        self.assertEqual(s.task, "Read /b.md and do what it says.")
+        self.assertNotIn("--append-system-prompt", s.argv)
+
+    def test_bad_tier(self):
+        for t in ("swift", "top"):
+            with self.assertRaises(PortError):
+                ClaudeHarness(TIERS).launch(req(t), "", "x", WS)
+
+    def test_resume_none(self):
+        self.assertIsNone(ClaudeHarness(TIERS).resume(None))
+
+
+class Fake:
+    def __init__(self, dirty="", behind="0", fetch_rc=0):
+        self.dirty, self.behind, self.fetch_rc, self.calls = dirty, behind, fetch_rc, []
+
+    def __call__(self, argv, cwd):
+        self.calls.append(list(argv))
+        out = {"status": self.dirty, "rev-list": self.behind + "\n"}.get(argv[1], "")
+        return subprocess.CompletedProcess(argv, self.fetch_rc if argv[1] == "fetch" else 0, out, "")
+
+
+class GateTest(unittest.TestCase):
+    def test_clean(self):
+        g = CleanCheckout("/r", Fake())
+        self.assertIsInstance(g, Gate)
+        self.assertEqual(g.check(req()).decision, Decision.ALLOW)
+
+    def test_dirty_and_behind(self):
+        self.assertEqual(CleanCheckout("/r", Fake(dirty=" M a\n")).check(req()).decision, Decision.DENY)
+        self.assertEqual(CleanCheckout("/r", Fake(behind="2")).check(req()).decision, Decision.DENY)
+
+    def test_fetch_failure_tolerated(self):
+        self.assertEqual(CleanCheckout("/r", Fake(fetch_rc=1)).check(req()).decision, Decision.ALLOW)
+
+    def test_missing_git(self):
+        def boom(argv, cwd):
+            raise FileNotFoundError("git")
+        self.assertEqual(CleanCheckout("/r", boom).check(req()).decision, Decision.DENY)
+
+    def test_lane_cap(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = StateStore(d)
+            for i, phase in enumerate(["started", "reported", "merged", "requested", "started"]):
+                store.write_lane(LaneRecord(req(lane=f"L{i}"), phase=phase))
+            self.assertEqual(LaneCap(store, 4).check(req()).decision, Decision.ALLOW)
+            v = LaneCap(store, 3).check(req())
+            self.assertEqual((v.decision, v.retry_after), (Decision.DEFER, 300))
+            self.assertEqual(LaneCap(store).check(LaneRequest("other", "x", "builder", "swift", "o")).decision,
+                             Decision.ALLOW)
+
+
+class LedgerTest(unittest.TestCase):
+    def test_writes_only_merged_and_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            h = Ledger(StateStore(d), "demo")
+            self.assertIsInstance(h, Hook)
+            h.on_event(Event("lane.started", "A", 1.0))
+            h.on_event(Event("lane.merged", "A", 2.0, {"pr": 5}))
+            h.on_event(Event("lane.closed", "B", 3.0))
+            lines = (Path(d) / "demo" / "ledger.jsonl").read_text().splitlines()
+            self.assertEqual([json.loads(x)["kind"] for x in lines], ["lane.merged", "lane.closed"])
+            self.assertEqual(json.loads(lines[0])["data"], {"pr": 5})
+
+    def test_never_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "demo").write_text("a file, not a dir")
+            Ledger(StateStore(d), "demo").on_event(Event("lane.merged", "A", 1.0))
+            Ledger(StateStore(d), "../x").on_event(Event("lane.merged", "A", 1.0))
+
+
+class RegistryTest(unittest.TestCase):
+    def test_registered(self):
+        r = Registry()
+        register_builtins(r)
+        self.assertEqual(r.names("Harness"), ["claude"])
+        self.assertEqual(r.names("Gate"), ["clean-checkout", "lane-cap"])
+        self.assertEqual(r.names("Hook"), ["ledger"])
+        r.create("Harness", "claude", tiers=TIERS)
+
+
+if __name__ == "__main__":
+    unittest.main()
