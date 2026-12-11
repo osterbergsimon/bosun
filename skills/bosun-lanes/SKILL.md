@@ -14,9 +14,9 @@ and what to ask the owner, is your coordinator persona.
 1. `bd search`, then one issue per lane. `bosun lane open` claims it.
 2. Write the brief from `templates/brief.md` to a file outside the repo; the templates are two folders
    above this skill's real folder. `bosun` fills `<lane>`, `<branch>`, `<base>` and `<report path>` with
-   the new lane's own. A review brief names the commit: `commit <full sha>` in its header line in place of
-   `branch <branch> from <base>` (that reads `branch none`), and the reviewed branch, base and sha in "For
-   a review lane".
+   the new lane's own. In a review brief's header line, write `commit <commit> from <base>` in place of
+   `branch <branch> from <base>` (`bosun` fills `<commit>` from `--commit`); the reviewed branch, base and
+   sha go in "For a review lane".
 3. `bosun lane open <issue> --role <role> --tier <tier> --brief <file>` prints `<lane> <address> <branch>`.
    - Reviewers and design reviewers also take `--commit <full sha>` and work in a detached checkout of
      it; builders and debuggers get a new branch from the base in a worktree; scouts the main checkout.
@@ -48,8 +48,8 @@ and what to ask the owner, is your coordinator persona.
 
 1. Open a `reviewer` lane on the same issue with `--commit <the builder's head>`.
 2. Its report says `verdict: approve` or `block`. Copy it next to the brief file, outside the repo: closing
-   removes the worktree, report and all. Then, before `lane merge`: `bosun lane close <reviewer> --outcome
-   abandoned`, `bd update <issue> --claim`. Never close a reviewer `merged` or after its issue closed.
+   removes the worktree, report and all. Then close the reviewer at once, always before `lane merge`:
+   `bosun lane close <reviewer> --outcome abandoned`. Never close it `merged` or after its issue closed.
 3. On the owner's yes, or a Standing yes: `bosun lane merge <builder lane> --head <sha>`, the commit the
    review passed. It refuses with one line when the PR is not ready; success closes the lane and the issue.
 
@@ -72,4 +72,4 @@ own and opens a replacement PR. Once that merges, close the old PR on the host, 
   checks no PR and removes unpushed and uncommitted work.
 - A refused `abandoned` still closes the lane and releases the issue; only the worktree stays, and it
   exits 1 naming why. A second close fails ("already closed"): get the owner's word on `--force` first.
-  When unsure, use `kept`. Closing any lane releases or closes its issue, a reviewer's too.
+  When unsure, use `kept`. An issue is released only when no other open lane holds it.
