@@ -176,7 +176,7 @@ test("a report that needs someone marks its lane", () => {
   const [bosun] = buildTree(fixture(), [], []).projects;
   const [hka, eny] = bosun.lanes;
   assert.equal(eny.mark, "needs you");
-  assert.equal(hka.children[0].mark, "1 major finding");
+  assert.equal(hka.children[0].mark, "1 major");
   assert.equal(hka.mark, null);
 });
 
@@ -192,7 +192,7 @@ test("reportMark words", () => {
   assert.equal(mark({ status: "failed" }), "failed");
   assert.equal(mark({ status: "needs-tier" }), "needs tier");
   assert.equal(mark({ verdict: "block", counts: "blocker 2 · major 1 · minor 0 · nit 0" }), "2 blockers");
-  assert.equal(mark({ verdict: "block", counts: "blocker 0 · major 3" }), "3 major findings");
+  assert.equal(mark({ verdict: "block", counts: "blocker 0 · major 3" }), "3 majors");
   assert.equal(mark({ verdict: "block" }), "blocks merge");
   assert.equal(mark({ status: "blocked", verdict: "block" }), "needs you");
   assert.equal(mark({ verdict: "approve" }), null);
@@ -217,8 +217,8 @@ test("a review's mark counts the findings of the worst severity, as nouns", () =
   const block = (counts) => reportMark({ status: "done", verdict: "block", counts });
   assert.equal(block("blocker 2 · major 5"), "2 blockers");
   assert.equal(block("blocker 1 · major 0"), "1 blocker");
-  assert.equal(block("blocker 0 · major 12"), "12 major findings");
-  assert.equal(block("blocker 0 · major 1"), "1 major finding");
+  assert.equal(block("blocker 0 · major 12"), "12 majors");
+  assert.equal(block("blocker 0 · major 1"), "1 major");
   assert.equal(block(null), "blocks merge");
 });
 
@@ -275,4 +275,27 @@ test("the mark's text color reads at 4.5:1 on the light sidebar and its hover fi
   for (const bg of ["#f1f1ee", "#e6e6e3"]) assert.ok(contrast(red, bg) >= 4.5, `${red} on ${bg}`);
   assert.equal(markColor("#c93c2cff", "#1f1f1fff"), red);
   assert.equal(markColor("#c93c2c", undefined), "#c93c2c");
+});
+
+test("a summary cut through an emoji leaves no half character", () => {
+  const l = lane1({ mark: "failed", report: { summary: `${"x".repeat(158)}\u{1F600}${"y".repeat(20)}` } });
+  for (const tip of [rowTip(l), railTip(l)]) {
+    assert.ok(tip.isWellFormed(), "lone surrogate in the tooltip");
+    assert.ok(tip.includes(`report: ${"x".repeat(158)}\u{1F600}…`));
+  }
+});
+
+test("a marked row's tooltip still says exited, not seen, working or idle", () => {
+  for (const [status, word] of [["exited", "Exited"], ["unknown", "Not seen"], ["working", "Working"], ["idle", "Idle"]]) {
+    assert.match(rowTip(lane1({ ...needs, status })), new RegExp(`^builder · needs you · ${word}$`, "m"));
+  }
+  for (const status of ["done", "blocked"]) assert.match(rowTip(lane1({ ...needs, status })), /^builder · needs you$/m);
+});
+
+test("a marked row with a PR gives the tier's room to the id", () => {
+  const pr = { number: 128, state: "open", checks: "failing" };
+  assert.equal(rowMeta(lane1({ ...needs, role: "design-reviewer", pr }), null), "demo-1");
+  assert.equal(rowMeta(lane1({ pr }), null), "demo-1 · reported · standard");
+  assert.equal(rowMeta(lane1(needs), null), "demo-1 · standard");
+  assert.equal(rowMeta(lane1({ ...needs, role: "reviewer", pr }), lane1()), "standard");
 });

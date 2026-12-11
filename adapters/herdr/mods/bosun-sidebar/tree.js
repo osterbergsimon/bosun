@@ -56,7 +56,7 @@ export function reportMark(report) {
   if (report.verdict !== "block") return null;
   // The worst severity only: a row is narrow, and the tooltip has the summary. The words are about
   // the change under review, not the reviewer, who is not stuck.
-  for (const [kind, noun] of [["blocker", "blocker"], ["major", "major finding"]]) {
+  for (const [kind, noun] of [["blocker", "blocker"], ["major", "major"]]) {
     const n = Number(new RegExp(`${kind} (\\d+)`).exec(report.counts ?? "")?.[1]);
     if (n > 0) return `${n} ${noun}${n === 1 ? "" : "s"}`;
   }
@@ -73,12 +73,14 @@ export const rowTitle = (l) => (MAIN.includes(l.role) ? (l.issue_title ?? l.issu
 
 // Line 2 of a row. The issue id leads, unless it already is the title or the parent row above shows
 // it for this reviewer. Phase before tier: when the line truncates, the tier goes first. A report
-// mark says more than "reported", so it takes that phase's place (ahead of this text).
+// mark says more than "reported", so it takes that phase's place (ahead of this text). With a mark
+// and a PR there is no room for both id and tier: the id stays, the tooltip has the tier.
 export function rowMeta(l, parent) {
   const parentHasId = parent && REVIEWERS.includes(l.role) && parent.issue === l.issue;
   const id = parentHasId || rowTitle(l) === l.issue ? null : l.issue;
   const phase = l.phase === "started" || (l.mark && l.phase === "reported") ? null : l.phase;
-  return [id, phase, l.tier].filter(Boolean).join(" · ");
+  const tier = l.mark && l.pr && id ? null : l.tier;
+  return [id, phase, tier].filter(Boolean).join(" · ");
 }
 
 // The theme's red is just under 4.5:1 as small text on a light sidebar. A little of the text color
@@ -96,7 +98,9 @@ const SUMMARY_MAX = 160;
 function reportLine(l) {
   const s = l.mark && l.report?.summary;
   if (!s) return null;
-  return `report: ${s.length > SUMMARY_MAX ? `${s.slice(0, SUMMARY_MAX - 1).trimEnd()}…` : s}`;
+  // By code points: half an emoji is a string Herdr cannot convert, and the whole sidebar goes blank.
+  const c = [...s];
+  return `report: ${c.length > SUMMARY_MAX ? `${c.slice(0, SUMMARY_MAX - 1).join("").trimEnd()}…` : s}`;
 }
 
 // The marks of every lane under this one, for a folded row, which hides their words.
@@ -104,7 +108,10 @@ const hiddenMarks = (l) => (l.children ?? []).flatMap((c) =>
   [...(c.mark ? [`${c.role}: ${c.mark}`] : []), ...hiddenMarks(c)]);
 
 export function rowTip(l, folded = false) {
-  return [l.issue, l.issue_title, `${l.role} · ${l.mark ?? WORD[l.status] ?? l.status}`,
+  const word = WORD[l.status] ?? l.status;
+  // A mark stands in for "Done" and "Needs you"; exited or working still has to be said.
+  const state = !l.mark ? word : ["done", "blocked"].includes(l.status) ? l.mark : `${l.mark} · ${word}`;
+  return [l.issue, l.issue_title, `${l.role} · ${state}`,
     l.phase && !(l.mark && l.phase === "reported") && `phase ${l.phase}`, l.tier && `tier ${l.tier}`,
     reportLine(l), ...(folded ? hiddenMarks(l) : []), l.branch && `branch ${l.branch}`, l.address]
     .filter(Boolean).join("\n");
