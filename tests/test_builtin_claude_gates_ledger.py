@@ -191,7 +191,7 @@ class RegistryTest(unittest.TestCase):
     def test_registered(self):
         r = Registry()
         register_builtins(r)
-        self.assertEqual(r.names("Harness"), ["claude"])
+        self.assertEqual(r.names("Harness"), ["claude", "opencode"])
         self.assertEqual(r.names("Gate"), ["clean-checkout", "lane-cap"])
         self.assertEqual(r.names("Hook"), ["ledger"])
         r.create("Harness", "claude", tiers=TIERS)
