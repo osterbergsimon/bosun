@@ -9,7 +9,25 @@ The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
 - `spawn` -> `hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P] --keep (TEMPLATE [TASK] | -- ARGV...)`
 - `send` -> `hc send`; `stop` -> `hc kill`; `list` -> `hc ls --json` + `hc get --json` per terminal
   (ls omits labels), kept when any `bosun.*` label is set.
-- `next_event` -> `hc wait --children any --json`, then a diff of the lane terminals (see the class docstring).
+- `next_event` -> a diff of the lane terminals against what was last seen; if nothing changed,
+  `hc wait --children any --json`, then the diff again (see the class docstring). What was last seen, and
+  events found but not yet returned, are kept in `<state dir>/herdr/seen-<caller terminal>.json` (written
+  atomically and fsynced, under a lock). The diff runs before the wait because a change made between two
+  calls is no news to `hc wait`: hc may already have shown it to the caller as a note.
+
+  The guarantee: a caller in a terminal (`$HC_TERMINAL_ID` set, as a coordinator is) gets each lane.asked,
+  lane.stuck and lane.exited of a lane its file knows at most once across separate `bosun lane wait` calls,
+  and once in practice. Its gaps:
+  - No caller terminal (a shell, a script, cron): memory only, as before this file existed, so only changes
+    during one call are seen. A shared file would let `lane wait --project A` consume project B's events.
+  - At most once: an event is written as taken when `next_event` returns it, before the CLI prints it. A
+    process killed in between (milliseconds; timeouts land in `hc wait`, which takes nothing) loses it.
+  - A lane the caller's file does not know yet (opened from a shell, or before the coordinator moved to a
+    new terminal and so a new file) is reported on first sight only if it is blocked or in error. One that
+    already finished is only recorded: no lane.exited. A lane that wrote its report is still found by the
+    report-file scan.
+  - Cost: every call runs `hc ls --all` plus `hc get` per terminal, even when nothing changed.
+  - Files of terminals that are gone are not pruned (one small file per coordinator terminal).
 - `caller_address()` (optional, outside the port) -> `$HC_TERMINAL_ID`, so `bosun lane open` run by a
   coordinator makes it the lane's parent.
 - `install_persona` -> `~/.config/herdr-core/templates/bosun-<role>-<tier>-<hash>.md`, the hash taken over

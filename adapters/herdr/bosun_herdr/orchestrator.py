@@ -11,9 +11,11 @@ import shlex
 import subprocess
 import time
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Iterator
+from urllib.parse import quote
 
 from bosun.errors import PortError
 from bosun.model import ROLES, TIERS, AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
@@ -82,14 +84,35 @@ class HerdrOrchestrator:
       status error            -> lane.stuck
       status done, or idle after the turn counter advanced -> lane.reported
     A timeout (nothing changed) returns None.
+
+    Every `bosun lane wait` is a new process, so what was last seen (and events found but not yet
+    returned) is kept in a file, one per caller terminal, since `hc wait --children` is the caller's:
+    <seen_path>, else <store.root>/herdr/seen-<caller>.json; with no store or no caller terminal
+    ($HC_TERMINAL_ID unset: a shell, a script), memory only, as before.
+    next_event diffs before it waits: a change made between two calls is not news to `hc wait` (hc may
+    already have shown it to the caller as a note), so only the diff against that file finds it.
+    A lane missing from the file that is blocked or in error when first seen is reported once (it still
+    needs someone); any other first sight is only recorded.
     """
 
     def __init__(self, runner: Runner | None = None, templates_dir: str | Path | None = None,
-                 wait_slack: float = 15.0, keep: bool = True) -> None:
+                 wait_slack: float = 15.0, keep: bool = True, store: object | None = None,
+                 seen_path: str | Path | None = None) -> None:
         self._keep = keep
         self._run = runner or subprocess_runner
         self._templates = Path(templates_dir or DEFAULT_TEMPLATES_DIR).expanduser()
         self._wait_slack = wait_slack
+        root = getattr(store, "root", None)
+        caller = self.caller_address()
+        if seen_path is not None:
+            self._seen_path: Path | None = Path(seen_path).expanduser()
+        elif root is not None and caller:
+            # quote() is one-to-one, so two addresses never share a file ("vps/t1" -> "vps%2Ft1").
+            self._seen_path = Path(root) / "herdr" / f"seen-{quote(caller, safe='')}.json"
+        else:
+            # No caller terminal (a shell, a script, cron): callers waiting on different projects would
+            # consume each other's events from a shared file, so such a caller keeps memory only.
+            self._seen_path = None
         self._seen: dict[str, _Seen] = {}
         self._undelivered: dict[str, str] = {}  # address -> why spawn's first message did not arrive
         self._queue: deque[Event] = deque()
@@ -154,7 +177,8 @@ class HerdrOrchestrator:
         if not address:
             raise PortError(f"herdr: hc run returned no address: {out!r}")
         handle = LaneHandle(lane_id=lane_id, address=str(address), machine=spec.machine)
-        self._seen[handle.address] = _Seen(AgentStatus.WORKING, None, 0, lane_id)
+        with self._persisted():
+            self._seen[handle.address] = _Seen(AgentStatus.WORKING, None, 0, lane_id)
         if send_after is not None:
             try:
                 self._call(["hc", "wait", handle.address, "--timeout", "60"])
@@ -178,8 +202,11 @@ class HerdrOrchestrator:
         return [s for s, _ in self._snapshot(all_=False).values()]
 
     def next_event(self, timeout: float | None = None) -> Event | None:
-        if self._queue:
-            return self._queue.popleft()
+        with self._persisted():  # what changed since the last call, in this process or an earlier one
+            if not self._queue:
+                self._diff(self._snapshot(all_=True))
+            if self._queue:
+                return self._queue.popleft()
         cmd = ["hc", "wait", "--children", "any", "--json"]
         if timeout is not None:
             cmd += ["--timeout", str(max(1, int(timeout)))]
@@ -187,8 +214,10 @@ class HerdrOrchestrator:
         reason = _loads(res.stdout).get("reason") if res.stdout.strip() else None
         if reason == "timeout":
             return None
-        self._diff(self._snapshot(all_=True))
-        return self._queue.popleft() if self._queue else None
+        with self._persisted():
+            if not self._queue:
+                self._diff(self._snapshot(all_=True))
+            return self._queue.popleft() if self._queue else None
 
     def install_persona(self, role: str, tier: str, text: str, argv: Iterable[str]) -> str:
         """Write <templates_dir>/bosun-<role>-<tier>-<hash>.md: frontmatter name, description, command (hc's
@@ -258,6 +287,49 @@ class HerdrOrchestrator:
 
     # -- internals ---------------------------------------------------------
 
+    @contextmanager
+    def _persisted(self) -> Iterator[None]:
+        """Load the seen file under its lock, run the body, write it back atomically. Without a file
+        this only runs the body. The lock is never held across `hc wait`."""
+        if self._seen_path is None:
+            yield
+            return
+        path = self._seen_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path.with_name(path.name + ".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # released on close
+            self._load(path)
+            yield
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            try:
+                with open(tmp, "w") as f:
+                    f.write(json.dumps(self._dump(), sort_keys=True) + "\n")
+                    f.flush()
+                    os.fsync(f.fileno())  # never an empty file after a crash
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+
+    def _load(self, path: Path) -> None:
+        try:
+            d = json.loads(path.read_text())
+            seen = {str(a): _Seen(AgentStatus(v["status"]), v.get("raw"), int(v.get("turn", 0)), str(v["lane_id"]))
+                    for a, v in d.get("seen", {}).items()}
+            queue = deque(Event(str(e["kind"]), e.get("lane_id"), float(e["at"]), dict(e.get("data") or {}))
+                          for e in d.get("queue", []))
+        except FileNotFoundError:
+            return  # nothing persisted yet: keep what this process knows
+        except (ValueError, KeyError, TypeError, AttributeError, OSError):
+            return  # unreadable: start from what this process knows; the next write replaces it
+        self._seen, self._queue = seen, queue
+
+    def _dump(self) -> dict:
+        return {
+            "seen": {a: {"status": s.status.value, "raw": s.raw, "turn": s.turn, "lane_id": s.lane_id}
+                     for a, s in self._seen.items()},
+            "queue": [{"kind": e.kind, "lane_id": e.lane_id, "at": e.at, "data": dict(e.data)} for e in self._queue],
+        }
+
     def _snapshot(self, all_: bool) -> dict[str, tuple[LaneStatus, _Seen]]:
         cmd = ["hc", "ls", "--json"] + (["--all"] if all_ else [])
         listing = self._json(cmd)
@@ -288,7 +360,11 @@ class HerdrOrchestrator:
         for address, (ls, new) in snap.items():
             old = self._seen.get(address)
             self._seen[address] = new
-            if old is None or old.status == AgentStatus.EXITED:
+            if old is None:
+                if new.status != AgentStatus.BLOCKED:
+                    continue  # working, done, idle or finished before we ever saw it: not news
+                old = _Seen(AgentStatus.WORKING, None, new.turn, new.lane_id)  # still needs someone
+            if old.status == AgentStatus.EXITED:
                 continue
             data = {"address": address, "turn": new.turn}
             if new.status == AgentStatus.EXITED:
