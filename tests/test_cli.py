@@ -715,6 +715,20 @@ class LaneFlowTest(CliCase):
         self.assertEqual(rc, 1)
         self.assertEqual(self.status()["projects"][0]["lanes"][0]["report"]["status"], "failed")
 
+    def test_lanes_without_a_branch_report_branch_null_in_status_and_list_json(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "reviewer", "--commit", self.head())
+        self.ok("lane", "open", "orchard-abc.2", "--role", "scout")
+        by_id = {r["lane_id"]: r for r in json.loads(self.ok("lane", "list", "--json"))}
+        self.assertIsInstance(by_id["abc-1"]["branch"], str)
+        self.assertIsNone(by_id["abc-1-r1"]["branch"])
+        self.assertIsNone(by_id["abc-2"]["branch"])
+        lanes = {l["lane_id"]: l for l in self.status()["projects"][0]["lanes"]}
+        self.assertIsInstance(lanes["abc-1"]["branch"], str)
+        self.assertIsNone(lanes["abc-1-r1"]["branch"])
+        self.assertIsNone(lanes["abc-2"]["branch"])
+
     def test_second_lane_on_an_issue_gets_a_new_id(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")

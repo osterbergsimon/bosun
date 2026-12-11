@@ -1042,7 +1042,7 @@ def lane_json(rec: LaneRecord, titles: Mapping[str, str], live: Mapping[str, Age
     q, h = rec.request, rec.handle
     return {
         "lane_id": q.lane_id, "issue": q.issue, "issue_title": titles.get(q.issue), "role": q.role,
-        "tier": q.tier, "branch": rec.workspace.branch if rec.workspace else None, "pr": pr,
+        "tier": q.tier, "branch": (rec.workspace.branch or None) if rec.workspace else None, "pr": pr,
         "phase": rec.phase, "address": h.address if h else None,
         "parent": q.parent.lane_id if q.parent else None,
         "status": live.get(h.address, AgentStatus.UNKNOWN) if h else AgentStatus.UNKNOWN,

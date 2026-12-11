@@ -66,7 +66,7 @@ Lane {                            // also the shape of a `parked` entry
   issue_title: string or null,
   role: "builder" | "reviewer" | "design-reviewer" | "debugger" | "scout",
   tier: "swift" | "standard" | "deep" | "top",
-  branch: string or null,          // null until the workspace exists
+  branch: string or null,          // null until the workspace exists, and for lanes with no branch (review, scout)
   pr: { number: number, state: PrState, checks: Checks, url: string or null } or null,
                                    // url: the PR's web address, as gh gives it (null: gh did not say)
   phase: "requested" | "started" | "reported" | "merged" | "closed" | "failed",
