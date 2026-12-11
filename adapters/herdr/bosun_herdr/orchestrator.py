@@ -27,6 +27,7 @@ TEMPLATE_FILE = re.compile(rf"bosun-(?:.+-[0-9a-f]{{10}}|(?:{'|'.join(ROLES)})-(
 # The optional quote: templates written before bosun-hka.13 quoted the description.
 DESCRIPTION = re.compile(r'^description: "?bosun ', re.MULTILINE)
 LOCK_FILE = ".bosun.lock"  # held across install and prune
+PRUNE_TIMEOUT = 5.0  # seconds per hc call: the cleanup must not hang a lane open
 PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
 
 
@@ -235,8 +236,9 @@ class HerdrOrchestrator:
                      and p.stem != keep and p.stat().st_mtime < cutoff and self._ours(p)]
             if not stale:
                 return
-            used = {self._json(["hc", "get", "--json", t["address"]]).get("template")
-                    for t in self._json(["hc", "ls", "--json", "--all"]).get("terminals", [])}
+            listing = self._json(["hc", "ls", "--json", "--all"], timeout=PRUNE_TIMEOUT)
+            used = {self._json(["hc", "get", "--json", t["address"]], timeout=PRUNE_TIMEOUT).get("template")
+                    for t in listing.get("terminals", [])}
             for p in stale:
                 if p.stem not in used and p.stat().st_mtime < cutoff:  # not reinstalled meanwhile
                     p.unlink(missing_ok=True)
@@ -312,8 +314,8 @@ class HerdrOrchestrator:
     def _call(self, cmd: list[str]) -> HcResult:
         return self._run_checked(cmd)
 
-    def _json(self, cmd: list[str]) -> dict:
-        return _loads(self._run_checked(cmd).stdout)
+    def _json(self, cmd: list[str], timeout: float | None = None) -> dict:
+        return _loads(self._run_checked(cmd, timeout).stdout)
 
 
 def _loads(text: str) -> dict:

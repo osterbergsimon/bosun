@@ -279,6 +279,17 @@ class Prune(unittest.TestCase):
         self.LEGACY = (*self.LEGACY, used)
         self.assertEqual(self.run_install([*self.LEGACY], f), {used})
 
+    def test_prune_hc_calls_have_a_short_timeout(self):
+        timeouts = []
+
+        def hc(argv, timeout=None):
+            timeouts.append(timeout)
+            return self.fake()(argv, timeout)
+
+        self.run_install([self.STALE], hc)
+        self.assertTrue(timeouts)
+        self.assertTrue(all(t is not None and t <= 10 for t in timeouts), timeouts)
+
     def test_nothing_is_removed_when_hc_cannot_say_what_is_in_use(self):
         def broken(argv, timeout=None):
             return HcResult(1, "", "no core")
