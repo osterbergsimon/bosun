@@ -391,10 +391,11 @@ def _link_target(link: Path) -> Path:
 
 def _made_by_bosun(old: Path, name: str, folder: str = "skills") -> bool:
     """A link bosun made points at <a bosun checkout>/<folder>/<name> (skills/<name>, or bin/bosun): into a
-    checkout that has bin/bosun, or one that is gone (a checkout that moved)."""
+    checkout (bin/bosun and src/bosun/cli.py), or one that is gone (a checkout that moved)."""
     if old.name != name or old.parent.name != folder:
         return False
-    return not old.exists() or (old.parent.parent / "bin" / "bosun").is_file()
+    checkout = old.parent.parent  # for bin/bosun, `old` itself is bin/bosun, so also look for the core
+    return not old.exists() or ((checkout / "bin" / "bosun").is_file() and (checkout / "src" / "bosun" / "cli.py").is_file())
 
 
 def cmd_install(args: argparse.Namespace) -> int:

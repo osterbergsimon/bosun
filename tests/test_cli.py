@@ -179,8 +179,8 @@ class InstallTest(CliCase):
     def test_install_refuses_to_repoint_a_users_own_bin_link(self):
         bindir = self.tmp / "bin"
         bindir.mkdir()
-        mine = self.tmp / "my-tools" / "bosun"
-        mine.parent.mkdir()
+        mine = self.tmp / "my-tools" / "bin" / "bosun"  # exists, and looks like <checkout>/bin/bosun
+        mine.parent.mkdir(parents=True)
         mine.write_text("#!/bin/sh\n")
         (bindir / "bosun").symlink_to(mine)
         rc, _, err = self.run_cli("install", "--bin-dir", str(bindir))
