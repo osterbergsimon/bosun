@@ -125,8 +125,9 @@ class HerdrOrchestrator:
 
     A lane on another machine missing from `hc ls` is not proof that it is gone: a lost link leaves the
     machine's terminals out, at first still calling it connected. It counts as gone only when `hc get` says
-    finished, not_found or machine_unknown (the machine was removed from hc, or renamed); a machine whose state is not connected is not even asked. Otherwise list() gives
-    the lane as unknown, what was last seen is kept, and no event is made until it can be compared with
+    finished, not_found or machine_unknown (the machine was removed from hc, or renamed; its `lane.exited`
+    then says `unreachable`, not that the lane stopped); a machine whose state is not connected is not
+    even asked. Otherwise list() gives the lane as unknown, what was last seen is kept, and no event is made until it can be compared with
     that again (bosun-t7h.7).
 
     Every `bosun lane wait` is a new process, so what was last seen (and events found but not yet
@@ -164,6 +165,7 @@ class HerdrOrchestrator:
             self._seen_path = None
         self._seen: dict[str, _Seen] = {}
         self._unremoved: set[str] = set()  # stopped lane terminals not yet finished: removed once they are
+        self._unreachable: set[str] = set()  # addresses whose machine hc no longer knows, found this call
         self._others: set[str] = set()  # live terminals already read that carry no bosun.* label
         self._undelivered: dict[str, str] = {}  # address -> why spawn's first message did not arrive
         self._queue: deque[Event] = deque()
@@ -582,6 +584,8 @@ class HerdrOrchestrator:
                     else:
                         kind = _error_kind(res.stderr)
                         if kind in GONE:
+                            if kind == "machine_unknown":
+                                self._unreachable.add(address)
                             continue
                         if kind == "unavailable":
                             silent.add(machine)
@@ -615,7 +619,11 @@ class HerdrOrchestrator:
         for address in [a for a in self._seen if a not in snap]:
             old = self._seen.pop(address)
             if old.status != AgentStatus.EXITED:
-                self._queue.append(Event("lane.exited", old.lane_id, now, {"address": address}))
+                data = {"address": address}
+                if address in self._unreachable:  # the terminal may still run: bosun just cannot reach it
+                    data["unreachable"] = (f"machine {_machine(address)} is no longer known to hc (removed or renamed); "
+                                           f"the terminal may still be running: end it by hand on that machine")
+                self._queue.append(Event("lane.exited", old.lane_id, now, data))
 
     def _run_checked(self, cmd: list[str], timeout: float | None = None) -> HcResult:
         res = self._run(cmd, timeout)

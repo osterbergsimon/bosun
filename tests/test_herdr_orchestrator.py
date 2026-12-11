@@ -855,6 +855,8 @@ class LostLink(unittest.TestCase):
         self.assertEqual(self.listed(), [])
         ev = self.wait()
         self.assertEqual((ev.kind, ev.lane_id), ("lane.exited", "a"))
+        self.assertIn("removed or renamed", ev.data["unreachable"])  # not "it stopped": it may still run
+        self.assertIn("by hand", ev.data["unreachable"])
         self.assertEqual(self.listed(), [])
         self.assertIsNone(self.wait())  # dropped: no second event
 
