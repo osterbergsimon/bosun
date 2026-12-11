@@ -1,0 +1,197 @@
+"""Durable state: lane records, ratchet state and the event log. Standard library only.
+
+Layout under the root (default $XDG_STATE_HOME/bosun, else ~/.local/state/bosun):
+    events.jsonl
+    <project>/lanes/<lane_id>.json
+    <project>/ratchet.json
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterator, Mapping
+
+from .model import Event, LaneHandle, LaneRequest, Workspace
+
+PHASES = ("requested", "started", "reported", "merged", "closed", "failed")
+
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def default_root() -> Path:
+    base = os.environ.get("XDG_STATE_HOME")
+    return (Path(base) if base else Path.home() / ".local" / "state") / "bosun"
+
+
+def check_name(kind: str, name: str) -> str:
+    """Refuse names that could leave the state directory (separators, '..', hidden, empty)."""
+    if not isinstance(name, str) or not _NAME.match(name) or ".." in name:
+        raise ValueError(f"invalid {kind} name {name!r}")
+    return name
+
+
+@dataclass(frozen=True)
+class LaneRecord:
+    request: LaneRequest
+    workspace: Workspace | None = None
+    handle: LaneHandle | None = None
+    phase: str = "requested"
+    times: Mapping[str, float] = field(default_factory=dict)  # phase -> when it was entered
+
+    def __post_init__(self) -> None:
+        if self.phase not in PHASES:
+            raise ValueError(f"unknown phase {self.phase!r}; one of {', '.join(PHASES)}")
+
+
+def _handle_to(h: LaneHandle | None) -> dict | None:
+    return None if h is None else {"lane_id": h.lane_id, "address": h.address, "machine": h.machine}
+
+
+def _handle_from(d: dict | None) -> LaneHandle | None:
+    return None if d is None else LaneHandle(d["lane_id"], d["address"], d.get("machine"))
+
+
+def record_to_dict(r: LaneRecord) -> dict:
+    q = r.request
+    w = r.workspace
+    return {
+        "request": {
+            "project": q.project, "issue": q.issue, "role": q.role, "tier": q.tier,
+            "lane_id": q.lane_id, "brief": None if q.brief is None else str(q.brief),
+            "parent": _handle_to(q.parent),
+        },
+        "workspace": None if w is None else {
+            "path": str(w.path), "branch": w.branch, "base": w.base,
+            "machine": w.machine, "created": w.created,
+        },
+        "handle": _handle_to(r.handle),
+        "phase": r.phase,
+        "times": dict(r.times),
+    }
+
+
+def record_from_dict(d: dict) -> LaneRecord:
+    q = d["request"]
+    w = d.get("workspace")
+    return LaneRecord(
+        request=LaneRequest(
+            project=q["project"], issue=q["issue"], role=q["role"], tier=q["tier"],
+            lane_id=q["lane_id"],
+            brief=None if q.get("brief") is None else Path(q["brief"]),
+            parent=_handle_from(q.get("parent")),
+        ),
+        workspace=None if w is None else Workspace(
+            Path(w["path"]), w["branch"], w["base"], w.get("machine"), w.get("created", False)
+        ),
+        handle=_handle_from(d.get("handle")),
+        phase=d["phase"],
+        times=dict(d.get("times", {})),
+    )
+
+
+def event_to_line(e: Event) -> bytes:
+    obj = {"kind": e.kind, "lane_id": e.lane_id, "at": e.at, "data": dict(e.data)}
+    return (json.dumps(obj, separators=(",", ":")) + "\n").encode()
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+class StateStore:
+    def __init__(self, root: Path | str | None = None):
+        self.root = Path(root) if root is not None else default_root()
+
+    # -- lanes
+    def _lane_path(self, project: str, lane_id: str) -> Path:
+        return self.root / check_name("project", project) / "lanes" / (check_name("lane", lane_id) + ".json")
+
+    def write_lane(self, record: LaneRecord) -> None:
+        q = record.request
+        _atomic_write(self._lane_path(q.project, q.lane_id),
+                      json.dumps(record_to_dict(record), indent=2, sort_keys=True) + "\n")
+
+    def read_lane(self, project: str, lane_id: str) -> LaneRecord:
+        """Raises FileNotFoundError when there is no such lane."""
+        return record_from_dict(json.loads(self._lane_path(project, lane_id).read_text()))
+
+    def list_lanes(self, project: str) -> list[LaneRecord]:
+        d = self.root / check_name("project", project) / "lanes"
+        if not d.is_dir():
+            return []
+        return [record_from_dict(json.loads(p.read_text())) for p in sorted(d.glob("*.json"))]
+
+    def update_phase(self, project: str, lane_id: str, phase: str, at: float | None = None) -> LaneRecord:
+        old = self.read_lane(project, lane_id)
+        times = dict(old.times)
+        times[phase] = time.time() if at is None else at
+        new = LaneRecord(old.request, old.workspace, old.handle, phase, times)  # validates phase
+        self.write_lane(new)
+        return new
+
+    # -- ratchet
+    def _ratchet_path(self, project: str) -> Path:
+        return self.root / check_name("project", project) / "ratchet.json"
+
+    def get_ratchet(self, project: str) -> dict[str, Any]:
+        try:
+            return json.loads(self._ratchet_path(project).read_text())
+        except FileNotFoundError:
+            return {}
+
+    def put_ratchet(self, project: str, data: Mapping[str, Any]) -> None:
+        _atomic_write(self._ratchet_path(project), json.dumps(dict(data), indent=2, sort_keys=True) + "\n")
+
+    # -- events
+    @property
+    def events_path(self) -> Path:
+        return self.root / "events.jsonl"
+
+    def append_event(self, event: Event) -> None:
+        """One write() on an O_APPEND descriptor, so concurrent appenders never interleave lines."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        line = event_to_line(event)
+        fd = os.open(self.events_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            if os.write(fd, line) != len(line):
+                raise OSError("short write to events.jsonl")
+        finally:
+            os.close(fd)
+
+    def read_events(self, offset: int = 0) -> Iterator[tuple[Event, int]]:
+        """Yield (event, next_offset) for each complete line at or after byte `offset`.
+        A trailing line without a newline (a write in progress) is left for the next call."""
+        try:
+            f = open(self.events_path, "rb")
+        except FileNotFoundError:
+            return
+        with f:
+            f.seek(offset)
+            pos = offset
+            for raw in f:
+                if not raw.endswith(b"\n"):
+                    return
+                pos += len(raw)
+                if not raw.strip():
+                    continue
+                d = json.loads(raw)
+                yield Event(d["kind"], d.get("lane_id"), d["at"], d.get("data", {})), pos

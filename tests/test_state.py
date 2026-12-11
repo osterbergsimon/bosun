@@ -1,0 +1,147 @@
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from bosun import state  # noqa: E402
+from bosun.model import Event, LaneHandle, LaneRequest, Workspace  # noqa: E402
+from bosun.state import LaneRecord, StateStore  # noqa: E402
+
+
+def record(lane_id="DEMO-1", project="demo", **kw):
+    parent = LaneHandle("COORD", "pane:1", None)
+    req = LaneRequest(project, "bosun-1", "builder", "standard", lane_id, Path("/tmp/brief.md"), parent)
+    base = dict(request=req, workspace=Workspace(Path("/w/x"), "b", "main", "box", True),
+                handle=LaneHandle(lane_id, "pane:2", "box"), phase="started", times={"requested": 1.0})
+    base.update(kw)
+    return LaneRecord(**base)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.addCleanup(self._d.cleanup)
+        self.root = Path(self._d.name) / "st"
+        self.store = StateStore(self.root)
+
+
+class LaneTest(Base):
+    def test_round_trip(self):
+        r = record()
+        self.store.write_lane(r)
+        self.assertEqual(self.store.read_lane("demo", "DEMO-1"), r)
+
+    def test_round_trip_minimal(self):
+        r = LaneRecord(LaneRequest("demo", "i", "scout", "swift", "L1"))
+        self.store.write_lane(r)
+        self.assertEqual(self.store.read_lane("demo", "L1"), r)
+
+    def test_list_per_project(self):
+        self.store.write_lane(record("A-2"))
+        self.store.write_lane(record("A-1"))
+        self.store.write_lane(record("B-1", project="other"))
+        self.assertEqual([r.request.lane_id for r in self.store.list_lanes("demo")], ["A-1", "A-2"])
+        self.assertEqual(self.store.list_lanes("none"), [])
+
+    def test_update_phase(self):
+        self.store.write_lane(record())
+        new = self.store.update_phase("demo", "DEMO-1", "reported", at=5.0)
+        self.assertEqual(new.phase, "reported")
+        self.assertEqual(self.store.read_lane("demo", "DEMO-1").times, {"requested": 1.0, "reported": 5.0})
+        with self.assertRaises(ValueError):
+            self.store.update_phase("demo", "DEMO-1", "bogus")
+        with self.assertRaises(FileNotFoundError):
+            self.store.update_phase("demo", "NOPE", "closed")
+
+    def test_failed_write_leaves_old_file_and_no_temp(self):
+        self.store.write_lane(record())
+        with mock.patch("bosun.state.os.replace", side_effect=OSError("boom")):
+            with self.assertRaises(OSError):
+                self.store.write_lane(record(phase="closed"))
+        d = self.root / "demo" / "lanes"
+        self.assertEqual([p.name for p in d.iterdir()], ["DEMO-1.json"])
+        self.assertEqual(self.store.read_lane("demo", "DEMO-1").phase, "started")
+
+    def test_failed_first_write_leaves_nothing(self):
+        with mock.patch("bosun.state.json.dumps", side_effect=ValueError("x")):
+            with self.assertRaises(ValueError):
+                self.store.write_lane(record())
+        self.assertEqual(list((self.root / "demo" / "lanes").glob("*")) if (self.root / "demo" / "lanes").exists() else [], [])
+
+    def test_names_validated(self):
+        for bad in ("", "..", "a/b", "../x", ".hidden", "a\\b", "a..b"):
+            with self.assertRaises(ValueError, msg=bad):
+                self.store.read_lane("demo", bad)
+            with self.assertRaises(ValueError, msg=bad):
+                self.store.list_lanes(bad)
+            with self.assertRaises(ValueError, msg=bad):
+                self.store.get_ratchet(bad)
+        with self.assertRaises(ValueError):
+            self.store.write_lane(record("../evil"))
+        self.assertFalse(self.root.exists())
+
+
+class RatchetTest(Base):
+    def test_get_put(self):
+        self.assertEqual(self.store.get_ratchet("demo"), {})
+        self.store.put_ratchet("demo", {"on": True, "n": [1, 2]})
+        self.assertEqual(self.store.get_ratchet("demo"), {"on": True, "n": [1, 2]})
+        self.assertEqual(self.store.get_ratchet("other"), {})
+
+
+class EventTest(Base):
+    def test_append_and_read_from_offset(self):
+        self.assertEqual(list(self.store.read_events()), [])
+        e1 = Event("lane.requested", "L1", 1.0, {"issue": "x"})
+        e2 = Event("ratchet.on", None, 2.0)
+        self.store.append_event(e1)
+        self.store.append_event(e2)
+        got = list(self.store.read_events())
+        self.assertEqual([g[0] for g in got], [e1, e2])
+        self.assertEqual(got[-1][1], self.store.events_path.stat().st_size)
+        self.assertEqual([g[0] for g in self.store.read_events(got[0][1])], [e2])
+        self.assertEqual(list(self.store.read_events(got[-1][1])), [])
+        self.assertEqual(len(self.store.events_path.read_text().splitlines()), 2)
+
+    def test_partial_trailing_line_is_left_for_later(self):
+        self.store.append_event(Event("ratchet.on", None, 1.0))
+        with open(self.store.events_path, "ab") as f:
+            f.write(b'{"kind":"ratchet.off"')
+        got = list(self.store.read_events())
+        self.assertEqual(len(got), 1)
+
+    def test_concurrent_appenders_do_not_interleave(self):
+        big = {"pad": "x" * 5000}
+
+        def work(i):
+            for j in range(25):
+                self.store.append_event(Event("lane.started", f"L{i}", float(j), big))
+
+        ts = [threading.Thread(target=work, args=(i,)) for i in range(4)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        lines = self.store.events_path.read_text().splitlines()
+        self.assertEqual(len(lines), 100)
+        for ln in lines:
+            json.loads(ln)
+
+
+class RootTest(unittest.TestCase):
+    def test_default_root_honours_xdg(self):
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": "/x/state"}):
+            self.assertEqual(state.default_root(), Path("/x/state/bosun"))
+            self.assertEqual(StateStore().root, Path("/x/state/bosun"))
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch("pathlib.Path.home", return_value=Path("/h")):
+            self.assertEqual(state.default_root(), Path("/h/.local/state/bosun"))
+
+
+if __name__ == "__main__":
+    unittest.main()
