@@ -1207,6 +1207,18 @@ class HarnessPerTierTest(CliCase):
         self.ok("install", "--bin-dir", str(self.tmp / "bin"))
         self.assertTrue((Path(os.environ["HOME"]) / ".agents" / "skills" / "lanes" / "SKILL.md").is_file())
 
+    def test_an_invalid_default_tiers_table_only_stops_commands_that_start_an_agent(self):
+        self.init_project()
+        self.use_default_harness("badtiers")
+        rc, out, err = self.run_cli("status")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("default harness:", err)
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.assertEqual(rc, 1)
+        self.assertIn("default_tiers()", err)
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("harness error", out)
+
     def test_status_capacity_follows_the_lane_cap_config(self):
         path = self.tmp / "config" / "bosun" / "config.toml"
         self.init_project()

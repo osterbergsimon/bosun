@@ -220,19 +220,20 @@ def optional(impl: Any, method: str) -> list[Any]:
 
 def default_tiers(reg: Registry, cfg: Config, lenient: bool = False) -> dict[str, str]:
     """Every tier "none", then what the machine's default harness's optional `default_tiers()` gives.
-    Lenient (commands that never launch an agent): a default harness that cannot be built gives a
-    warning and no defaults, instead of failing the command. doctor reports it."""
+    Lenient (commands that never launch an agent): a default harness that cannot be built, or whose
+    default_tiers() is invalid, gives a warning and no defaults, instead of failing the command.
+    doctor reports it."""
     tiers = {t: "none" for t in TIERS}
     try:
         harness = create(reg, "Harness", cfg.harness, {"tiers": {}})
+        get = getattr(harness, "default_tiers", None)
+        if callable(get):
+            tiers.update(check_tiers(get(), f"harness {cfg.harness!r}: default_tiers()"))
     except ConfigError as e:
         if not lenient:
             raise
         warn(f"default harness: {e}")
-        return tiers
-    get = getattr(harness, "default_tiers", None)
-    if callable(get):
-        tiers.update(check_tiers(get(), f"harness {cfg.harness!r}: default_tiers()"))
+        return {t: "none" for t in TIERS}
     return tiers
 
 
