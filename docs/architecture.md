@@ -293,8 +293,10 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 
 `adapters/herdr/`:
 
-- **orchestrator.py**: `spawn` runs `hc run --bg --name <lane> --cwd <ws> --label …` with the persona
-  template when one is installed (naming and pruning: `adapters/herdr/README.md`). The pipeline installs the
+- **orchestrator.py**: `spawn` runs `hc run --bg --name <derived name> --cwd <ws> --label …` with the persona
+  template when one is installed. The terminal name is derived from the project and the lane id to fit what the
+  orchestrator accepts; the lane id itself stays in the `bosun.lane` label (the naming rule and template
+  pruning: `adapters/herdr/README.md`). The pipeline installs the
   persona after the wrappers ran (so `command` is the final argv, launched without the persona) and sets
   `spec.template`; the task goes to `hc run` as the first message, never wait-then-send. Env is refused on a
   template launch (a template is shared by identical launches and carries no env), so a wrapper that sets env
