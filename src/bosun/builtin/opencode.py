@@ -1,4 +1,5 @@
-"""Harness for opencode: an interactive session (`opencode mini`), never `run`, never `--auto`.
+"""Harness for opencode: an interactive session (`opencode mini`), never `run`, never `--auto`. That does
+not make it ask: opencode's own permission config applies, and its default runs shell commands unprompted.
 
 `mini` is the interactive interface that takes a model on the command line. `--standalone` gives the
 session its own server: with the shared background service the agent's commands would run outside the

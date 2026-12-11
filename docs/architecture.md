@@ -130,10 +130,12 @@ without them still works (no default tiers, nothing to check, no skill folder of
 
 **The built-in harnesses.** `claude` runs `claude --model <model>` and passes the persona as an appended
 system prompt. `opencode` runs `opencode mini --standalone --model <provider>/<model>`: interactive, with
-a server of its own so the agent's commands run in the lane's terminal, and without auto-approve. The model
-comes only from the tier table (no default tiers); a model not in `<provider>/<model>` form fails the open.
-It has no system prompt flag, so a persona leads the first message. Skills reach it through
-`~/.agents/skills`.
+a server of its own so the agent's commands run in the lane's terminal. bosun passes no `--auto`, but
+opencode's own permission config applies, and **its default runs shell commands without asking**: a lane or
+coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
+permissions. The model comes only from the tier table (no default tiers); a model not in
+`<provider>/<model>` form fails the open. It has no system prompt flag, so a persona leads the first
+message. Skills reach it through `~/.agents/skills`.
 
 ### Orchestrator capabilities
 
