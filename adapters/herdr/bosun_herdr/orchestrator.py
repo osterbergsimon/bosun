@@ -67,8 +67,8 @@ def _terminal_name(name: str, project: str | None) -> str:
         return name
     digest = hashlib.sha256(f"{project or ''}\0{name}".encode()).hexdigest()[:NAME_HASH]
     head, tail = _slug(project or ""), _slug(name)
-    if head and (tail == head or tail.startswith(f"{head}-")):  # "<project>-coord"
-        head, tail = "", tail
+    if head and (tail == head or tail.startswith(f"{head}-")):  # "<project>-coord": say the project once
+        tail = tail[len(head):].lstrip("-_")
     room = NAME_MAX - NAME_HASH - 1
     if head and len(head) + 1 + len(tail) > room:
         head = head[:max(8, room - 1 - len(tail))].rstrip("-_")  # a long project leaves room for the lane

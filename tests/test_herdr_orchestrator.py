@@ -491,6 +491,13 @@ class TerminalNames(unittest.TestCase):
         self.assertEqual(len(set(names)), 4)
         self.assertIn("hka-20-review", names[0])  # a long project name leaves room for the lane
 
+    def test_a_long_projects_coordinator_still_says_coord(self):
+        for project in ("p" * 20, "p" * 40, "orchard-inventory-service"):
+            with self.subTest(project):
+                name = spawned_name(f"{project}-coord", project)
+                self.assertRegex(name, self.VALID)
+                self.assertRegex(name, r"-coord-[0-9a-f]{6}$")
+
     def test_ambiguous_joins_differ(self):
         self.assertNotEqual(spawned_name("b-c", "a"), spawned_name("c", "a-b"))
 
