@@ -283,27 +283,30 @@ def print_json(obj: Any) -> None:
 # -- install, doctor, project ----------------------------------------------------------------------
 
 def cmd_install(args: argparse.Namespace) -> int:
+    """Links bin/bosun into --bin-dir and each skills/<name> into both agent skill folders."""
     bin_dir = Path(args.bin_dir).expanduser()
-    src = ROOT / "bin" / "bosun"
-    target = bin_dir / "bosun"
-    if target.exists() or target.is_symlink():
-        if not target.is_symlink():
+    links = [(bin_dir / "bosun", ROOT / "bin" / "bosun")]
+    links += [(Path.home() / home / "skills" / skill.name, skill)
+              for home in (".claude", ".agents") for skill in sorted((ROOT / "skills").iterdir())]
+    for target, _ in links:  # check every target first, so a refusal changes nothing
+        if target.exists() and not target.is_symlink():
             raise CliError(f"{target} exists and is not a symlink; remove it first")
-        if target.resolve() == src.resolve():
-            print(f"bosun: already installed: {target} -> {src}")
-        else:
-            tmp = bin_dir / ".bosun.tmp"
+    for target, src in links:
+        if target.is_symlink() or target.exists():
+            if target.resolve() == src.resolve():
+                print(f"bosun: already installed: {target} -> {src}")
+                continue
+            tmp = target.with_name(f".{target.name}.tmp")
             tmp.unlink(missing_ok=True)
             tmp.symlink_to(src)
             os.replace(tmp, target)
             print(f"bosun: relinked {target} -> {src}")
-    else:
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        target.symlink_to(src)
-        print(f"bosun: installed {target} -> {src}")
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(src)
+            print(f"bosun: installed {target} -> {src}")
     if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
         warn(f"{bin_dir} is not on PATH")
-    # TODO(bosun-a8k.3): also link the skills into ~/.claude/skills and ~/.agents/skills.
     return EXIT_OK
 
 
