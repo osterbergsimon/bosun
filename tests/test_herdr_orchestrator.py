@@ -725,14 +725,14 @@ class HerdrTest(unittest.TestCase):
             self.assertGreater(path.stat().st_mtime, 0)  # but counts as in use again
             self.assertEqual({p.name for p in Path(d).iterdir()}, {f"{a}.md", ".bosun.lock"})
 
-    def test_install_and_prune_hold_the_templates_lock(self):
+    def test_prune_makes_no_hc_call_under_the_templates_lock(self):
         with tempfile.TemporaryDirectory() as d:
             stale = Path(d) / "bosun-builder-deep-0000000000.md"
             stale.write_text(bosun_template(stale.name))
             os.utime(stale, (0, 0))
             locked = []
 
-            def hc(argv, timeout=None):  # called from inside the prune
+            def hc(argv, timeout=None):  # a slow hc here would stall every other lane open (bosun-hka.14)
                 with open(Path(d) / ".bosun.lock", "a") as other:
                     try:
                         fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -743,7 +743,21 @@ class HerdrTest(unittest.TestCase):
 
             HerdrOrchestrator(hc, templates_dir=d).install_persona("scout", "swift", "x", ["claude"])
             self.assertTrue(locked)
-            self.assertTrue(all(locked))
+            self.assertFalse(any(locked))
+            self.assertFalse(stale.exists())  # and the prune still removed it
+
+    def test_a_template_reinstalled_during_the_hc_calls_is_not_pruned(self):
+        with tempfile.TemporaryDirectory() as d:
+            stale = Path(d) / "bosun-builder-deep-0000000000.md"
+            stale.write_text(bosun_template(stale.name))
+            os.utime(stale, (0, 0))
+
+            def hc(argv, timeout=None):  # another lane installs it while this one asks hc
+                os.utime(stale)
+                return Fake()(argv, timeout)
+
+            HerdrOrchestrator(hc, templates_dir=d).install_persona("scout", "swift", "x", ["claude"])
+            self.assertTrue(stale.exists())
 
     def test_failed_write_leaves_no_tmp_file(self):
         with tempfile.TemporaryDirectory() as d:

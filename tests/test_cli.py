@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -763,6 +764,49 @@ class LaneFlowTest(CliCase):
         lane()
         bosun_clifake.ORCH.set_status(handle, AgentStatus.WORKING)
         self.assertEqual(lane()["phase"], "started")
+
+    def test_resumed_lane_list_says_started_too(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        report.write_text("## Result\nstatus: blocked\n")
+        handle = bosun_clifake.ORCH.list()[0].handle
+        self.ok("lane", "wait", "--timeout", "0")
+        bosun_clifake.ORCH.set_status(handle, AgentStatus.BLOCKED)
+        self.status()
+        bosun_clifake.ORCH.set_status(handle, AgentStatus.WORKING)
+        self.status()
+        rows = json.loads(self.ok("lane", "list", "--json"))
+        self.assertEqual([r["phase"] for r in rows if r["lane_id"] == "abc-1"], ["started"])
+
+    def test_hidden_report_that_shows_again_puts_the_phase_back_to_reported(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        report.write_text("## Result\nstatus: blocked\n")
+        handle = bosun_clifake.ORCH.list()[0].handle
+        self.ok("lane", "wait", "--timeout", "0")
+        for st in (AgentStatus.BLOCKED, AgentStatus.WORKING):
+            bosun_clifake.ORCH.set_status(handle, st)
+            lane = self.status()["projects"][0]["lanes"][0]
+        self.assertEqual((lane["phase"], lane["report"]), ("started", None))
+        bosun_clifake.ORCH.set_status(handle, AgentStatus.DONE)
+        lane = self.status()["projects"][0]["lanes"][0]
+        self.assertEqual((lane["phase"], lane["report"]["status"]), ("reported", "blocked"))
+        rows = json.loads(self.ok("lane", "list", "--json"))
+        self.assertEqual([r["phase"] for r in rows if r["lane_id"] == "abc-1"], ["reported"])
+
+    def test_resumed_does_not_rewrite_an_idle_mark_another_status_wrote(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        report.write_text("## Result\nstatus: blocked\n")
+        store = cli.StateStore()
+        stale = store.read_lane("orchard", "abc-1")  # read before the other status wrote its mark
+        mark = report.stat().st_mtime + 1
+        store.update_lane("orchard", "abc-1", lambda r: dataclasses.replace(r, times={**r.times, "idle": mark}))
+        cli.resumed(store, "orchard", stale, AgentStatus.IDLE)
+        self.assertEqual(store.read_lane("orchard", "abc-1").times["idle"], mark)
 
     def test_wait_ignores_a_report_older_than_the_last_send(self):
         self.init_project()

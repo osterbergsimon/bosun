@@ -1197,19 +1197,45 @@ def report_of(rec: LaneRecord) -> dict[str, str | None] | None:
 
 def resumed(store: StateStore, project: str, rec: LaneRecord, status: AgentStatus) -> bool:
     """Is the lane's agent at work again after a report it was seen waiting on? A fresh report of a lane
-    that never stopped (it waits on a reviewer, polls CI) stays. Notes, on the lane, the first time its
-    agent is seen not working after the report."""
+    that never stopped (it waits on a reviewer, polls CI) stays. "Waiting" includes a permission prompt
+    (BLOCKED). Writes the lane record, always through the locked `update_lane`, which re-reads it: the
+    first time the agent is seen not working after the report it notes `times["idle"]`; when it works
+    again, a `reported` phase goes back to `started`, so `lane list` and `status` agree; when the agent
+    stops working and the report shows again, the phase goes back to `reported`."""
     path = report_path(rec)
     try:
         mtime = path.stat().st_mtime if path else 0.0
     except OSError:
         return False
-    idle = rec.times.get("idle", 0)
-    if status is AgentStatus.WORKING:
-        return idle >= mtime > 0
-    if status in (AgentStatus.BLOCKED, AgentStatus.DONE, AgentStatus.IDLE) and idle < mtime:
-        store.update_lane(project, rec.request.lane_id,
-                          lambda now: dataclasses.replace(now, times={**now.times, "idle": time.time()}))
+    lane_id = rec.request.lane_id
+
+    def note_idle(now: LaneRecord) -> LaneRecord | None:
+        if now.times.get("idle", 0) >= mtime:
+            return None  # another status got there first
+        return dataclasses.replace(now, times={**now.times, "idle": time.time()})
+
+    def back_to_started(now: LaneRecord) -> LaneRecord | None:
+        if now.phase != "reported" or now.times.get("idle", 0) < now.times.get("reported", 0):
+            return None  # a newer report was taken since we looked
+        return dataclasses.replace(now, phase="started")
+
+    def back_to_reported(now: LaneRecord) -> LaneRecord | None:
+        if now.phase != "started" or now.times.get("reported", 0) != mtime or now.times.get("sent", 0) >= mtime:
+            return None
+        return dataclasses.replace(now, phase="reported")
+
+    try:
+        if status is AgentStatus.WORKING:
+            if not rec.times.get("idle", 0) >= mtime > 0:
+                return False
+            store.update_lane(project, lane_id, back_to_started)
+            return True
+        if status in (AgentStatus.BLOCKED, AgentStatus.DONE, AgentStatus.IDLE) and rec.times.get("idle", 0) < mtime:
+            store.update_lane(project, lane_id, note_idle)
+        if rec.phase == "started" and rec.times.get("reported", 0) == mtime > 0:
+            store.update_lane(project, lane_id, back_to_reported)  # hidden before, shown again
+    except FileNotFoundError:  # the lane was removed under us
+        return False
     return False
 
 
@@ -1519,6 +1545,11 @@ def build_status(store: StateStore) -> dict[str, Any]:
                 report = None
                 if row["phase"] == "reported":
                     row["phase"] = "started"
+            elif report is not None and rec.phase == "started":
+                try:  # `resumed` may have put a shown-again report's phase back to reported
+                    row["phase"] = store.read_lane(name, rec.request.lane_id).phase
+                except FileNotFoundError:
+                    pass
             lanes.append({**row, "report": report})
         out.append({
             "name": name, "repo": str(repo), "ready_count": len(ready), "ready": ready[:READY_CAP],

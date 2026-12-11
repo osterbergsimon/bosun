@@ -87,7 +87,11 @@ Lane {                            // also the shape of a `parked` entry
   report: Report or null           // what the lane's report says. null: no report with a `## Result`, a
                                    // lane on another machine, `bosun lane send` since it was written, or the
                                    // agent was seen waiting after it and works again (answered by hand;
-                                   // phase "reported" then reads "started")
+                                   // the stored phase "reported" goes back to "started", so `lane list` says
+                                   // so too). "Waiting" includes a permission prompt (status "blocked"): a
+                                   // report is hidden when the owner approves one mid-turn, until the agent
+                                   // stops working again; the phase then goes back to "reported". `status` writes the lane record for
+                                   // this (times.idle), under the same lock as `lane send` and `lane wait`
 }
 
 Report {                           // the `## Result` values of the report, as written (templates/report.md)

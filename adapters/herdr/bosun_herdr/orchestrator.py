@@ -30,7 +30,7 @@ REMOTE_TEMPLATES_DIR = ".config/herdr-core/templates"
 TEMPLATE_FILE = re.compile(rf"bosun-(?:.+-[0-9a-f]{{10}}|(?:{'|'.join(ROLES)})-(?:{'|'.join(TIERS)}))\.md")
 # The optional quote: templates written before bosun-hka.13 quoted the description.
 DESCRIPTION = re.compile(r'^description: "?bosun ', re.MULTILINE)
-LOCK_FILE = ".bosun.lock"  # held across install and prune
+LOCK_FILE = ".bosun.lock"  # held across install and the prune's removals, never across an hc call
 PRUNE_TIMEOUT = 5.0  # seconds per hc call: the cleanup must not hang a lane open
 PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
 LOCK_TIMEOUT = 35.0  # seconds per hc call made under the seen-file lock: above the 30 s a lost remote takes to answer
@@ -420,6 +420,7 @@ class HerdrOrchestrator:
                    f"command: {command}\n---\n\n{body}")
         path = self._templates / f"{name}.md"
         self._templates.mkdir(parents=True, exist_ok=True)
+        used = self._in_use()  # slow hc calls stay outside the lock: a hung hc must not stall other lane opens
         # One lane open at a time, so another's prune cannot remove the file between check and reuse.
         with open(self._templates / LOCK_FILE, "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)  # released on close
@@ -432,7 +433,7 @@ class HerdrOrchestrator:
                     os.replace(tmp, path)  # a concurrent `hc run` never reads half a file
                 finally:
                     tmp.unlink(missing_ok=True)
-            self._prune(keep=name)
+            self._prune(keep=name, used=used)
         return name
 
     def _ours(self, path: Path) -> bool:
@@ -442,26 +443,37 @@ class HerdrOrchestrator:
         front = path.read_text(errors="replace").split("\n---\n", 1)[0]
         return front.startswith(f"---\nname: {path.stem}\n") and bool(DESCRIPTION.search(front))
 
-    def _prune(self, keep: str) -> None:
+    def _in_use(self) -> set[str | None] | None:
+        """The templates `hc ls --all` terminals were started from, or None when there is nothing stale to
+        prune or hc cannot answer for every terminal. Takes no lock: a template installed after this
+        has a fresh mtime, which `_prune` re-checks under the lock."""
+        try:
+            cutoff = time.time() - PRUNE_AFTER
+            if not any(TEMPLATE_FILE.fullmatch(p.name) and p.stat().st_mtime < cutoff and self._ours(p)
+                       for p in self._templates.iterdir()):
+                return None
+            listing = self._json(["hc", "ls", "--json", "--all"], timeout=PRUNE_TIMEOUT)
+            return {self._json(["hc", "get", "--json", t["address"]], timeout=PRUNE_TIMEOUT).get("template")
+                    for t in listing.get("terminals", [])}
+        except (PortError, OSError, KeyError):
+            return None
+
+    def _prune(self, keep: str, used: set[str | None] | None) -> None:
         """Remove templates nothing uses: not installed within PRUNE_AFTER and named by no terminal in
-        `hc ls --all` (`hc get` records the template that started each one). Best effort: if hc cannot
-        answer for every terminal nothing is removed, and a launch never fails over it."""
+        `used` (see `_in_use`). Runs under the templates lock and makes no hc call. Best effort: with no
+        `used` nothing is removed, and a launch never fails over it."""
         try:
             cutoff = time.time() - PRUNE_AFTER
             for tmp in self._templates.glob(".bosun-*.tmp"):  # left by a process that died mid-write
                 if tmp.stat().st_mtime < cutoff:
                     tmp.unlink(missing_ok=True)
-            stale = [p for p in self._templates.iterdir() if TEMPLATE_FILE.fullmatch(p.name)
-                     and p.stem != keep and p.stat().st_mtime < cutoff and self._ours(p)]
-            if not stale:
+            if used is None:
                 return
-            listing = self._json(["hc", "ls", "--json", "--all"], timeout=PRUNE_TIMEOUT)
-            used = {self._json(["hc", "get", "--json", t["address"]], timeout=PRUNE_TIMEOUT).get("template")
-                    for t in listing.get("terminals", [])}
-            for p in stale:
-                if p.stem not in used and p.stat().st_mtime < cutoff:  # not reinstalled meanwhile
+            for p in self._templates.iterdir():
+                if (TEMPLATE_FILE.fullmatch(p.name) and p.stem != keep and p.stem not in used
+                        and p.stat().st_mtime < cutoff and self._ours(p)):  # not reinstalled meanwhile
                     p.unlink(missing_ok=True)
-        except (PortError, OSError, KeyError):
+        except (PortError, OSError):
             pass
 
     def caller_address(self) -> str | None:
