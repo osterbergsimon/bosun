@@ -30,7 +30,7 @@ OUTCOMES = ("merged", "abandoned", "kept")  # kept: stop the lane, leave the wor
 class Ports:
     tracker: Tracker
     workspace: WorkspaceProvider
-    harness: Harness
+    harness: Harness | None  # the harness of the lane's tier; None when the tier is "none"
     orchestrator: Orchestrator
     gates: tuple[Gate, ...] = ()
     wrappers: tuple[Wrapper, ...] = ()
@@ -197,6 +197,8 @@ def open_lane(
                               errors=tuple(run.errors))
 
         step = 4
+        if ports.harness is None:
+            raise PortError(f'tier {request.tier!r} is "none": no lane runs on it')
         persona = persona_loader(request.role)
         workspace = ports.workspace.create(request)
         ws = workspace

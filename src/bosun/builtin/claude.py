@@ -61,6 +61,18 @@ class ClaudeHarness:
         return (f"Claude Code has not trusted {repo}: every agent there and in its lane worktrees would stop "
                 f"at the trust prompt. Once, run `claude` in {repo} and accept the dialog")
 
+    def default_tiers(self) -> dict[str, str]:
+        """Optional: the tiers a project gets when claude is the machine's default harness."""
+        return {"swift": "none", "standard": "claude:sonnet", "deep": "claude:opus", "top": "claude:opus"}
+
+    def requires(self) -> list[str]:
+        """Optional: the programs `bosun doctor` checks for."""
+        return ["claude"]
+
+    def skill_dirs(self) -> list[Path]:
+        """Optional: where Claude Code reads skills (`bosun install` links them there)."""
+        return [Path.home() / ".claude" / "skills"]
+
     def tiers(self) -> dict[str, str]:
         out = {}
         for tier, entry in self._table.items():

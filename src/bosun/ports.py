@@ -62,7 +62,15 @@ class WorkspaceProvider(Protocol):
 
 @runtime_checkable
 class Harness(Protocol):
-    """Turns a request into the command for one agent program (claude, opencode, ...)."""
+    """Turns a request into the command for one agent program. A tier's "harness:model" names the
+    harness that runs it; the harness gets the whole tier table and launches only its own tiers.
+
+    Optional, found with getattr (not part of the port's API version):
+    `default_tiers() -> {tier: "harness:model" | "none"}`: the tiers a project gets when this is the
+    machine's default harness and the project does not set them; `requires() -> [program]`: programs
+    that must be on PATH (`bosun doctor`); `skill_dirs() -> [Path]`: where this agent program reads
+    skills (`bosun install`); `trust_problem(repo) -> str | None`: an owner action when an agent there
+    would stop at a folder-trust prompt."""
 
     def tiers(self) -> dict[str, str]: ...  # tier -> model this harness uses for it
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec: ...

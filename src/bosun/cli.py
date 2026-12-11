@@ -21,8 +21,8 @@ import traceback
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from .builtin import register_builtins
-from .config import Config, ConfigError, build_registry, load_config
+from .builtin import DEFAULT_HARNESS, register_builtins
+from .config import Config, ConfigError, build_registry, check_tiers, load_config, tier_harness
 from .errors import ApiMismatch, PortError
 from .model import ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Workspace
 from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane, record_merged, undelivered
@@ -32,7 +32,6 @@ from .state import LaneRecord, StateStore, check_name
 
 ROOT = Path(__file__).resolve().parents[2]  # the bosun checkout: personas/, templates/, adapters/, bin/
 LANE_DIR = Path(".bosun") / "lanes"  # inside a lane's workspace: brief.md and report.md, gitignored
-DEFAULT_TIERS = {"swift": "none", "standard": "claude:sonnet", "deep": "claude:opus", "top": "claude:opus"}
 LANE_ROLES = tuple(r for r in ROLES if r != "coordinator")
 PR_CACHE_SECONDS = 60
 GH_BUDGET_SECONDS = 8.0  # total time `bosun status` spends asking GitHub; stale beats slow
@@ -129,7 +128,7 @@ def default_base(repo: Path) -> str:
 
 def machine_defaults() -> dict[str, Any]:
     """What a machine without ~/.config/bosun/config.toml gets."""
-    return {"orchestrator": "herdr" if shutil.which("hc") else "", "harness": "claude",
+    return {"orchestrator": "herdr" if shutil.which("hc") else "", "harness": DEFAULT_HARNESS,
             "gates": ["clean-checkout", "lane-cap"], "hooks": ["ledger"]}
 
 
@@ -138,7 +137,7 @@ def load(repo: Path | None) -> Config:
     return dataclasses.replace(
         cfg,
         orchestrator=cfg.orchestrator or ("herdr" if shutil.which("hc") else ""),
-        harness=cfg.harness or "claude", tracker=cfg.tracker or "beads",
+        harness=cfg.harness or DEFAULT_HARNESS, tracker=cfg.tracker or "beads",
         workspace=cfg.workspace or "git-worktree",
     )
 
@@ -189,8 +188,54 @@ def worktree_root() -> Path:
     return Path(base) / "bosun" / "worktrees"
 
 
-def context(name: str, repo: Path, cfg: Config, store: StateStore) -> dict[str, Any]:
-    tiers = {**DEFAULT_TIERS, **cfg.tiers}
+def optional(impl: Any, method: str) -> list[Any]:
+    """A port implementation's optional list-returning method (`requires`, `skill_dirs`); [] without it."""
+    get = getattr(impl, method, None)
+    return list(get()) if callable(get) else []
+
+
+def default_tiers(reg: Registry, cfg: Config) -> dict[str, str]:
+    """Every tier "none", then what the machine's default harness's optional `default_tiers()` gives."""
+    tiers = {t: "none" for t in TIERS}
+    harness = create(reg, "Harness", cfg.harness, {"tiers": {}})
+    get = getattr(harness, "default_tiers", None)
+    if callable(get):
+        tiers.update(check_tiers(get(), f"harness {cfg.harness!r}: default_tiers()"))
+    return tiers
+
+
+def harness_names(tiers: Mapping[str, str]) -> list[str]:
+    """The harnesses a tier table uses, in tier order, each once."""
+    return list(dict.fromkeys(h for t in TIERS if (h := tier_harness(tiers, t))))
+
+
+def harnesses_in_use(cfg: Config, reg: Registry) -> tuple[dict[str, Any], list[str]]:
+    """The harnesses the registered projects' tiers use (with no project, the default tiers'), built
+    once each by name, and one line per problem met on the way."""
+    defaults = default_tiers(reg, cfg)
+    tables, problems = [], []
+    try:
+        projects = read_projects()
+    except ConfigError as e:
+        projects, problems = {}, [str(e)]
+    for n, repo in sorted(projects.items()):
+        try:
+            tables.append({**defaults, **load(repo).tiers})
+        except ConfigError as e:
+            problems.append(f"{n}: {e}")
+    if not projects:
+        tables.append(defaults)
+    out = {}
+    for name in dict.fromkeys(h for table in tables for h in harness_names(table)):
+        try:
+            out[name] = create(reg, "Harness", name, {"tiers": defaults})
+        except ConfigError as e:
+            problems.append(str(e))
+    return out, problems
+
+
+def context(name: str, repo: Path, cfg: Config, store: StateStore, reg: Registry) -> dict[str, Any]:
+    tiers = {**default_tiers(reg, cfg), **cfg.tiers}
     return {"repo": repo, "project": name, "store": store, "tiers": tiers, "base": default_base(repo),
             "root": worktree_root()}
 
@@ -200,13 +245,16 @@ def build_orchestrator(cfg: Config, store: StateStore, reg: Registry | None = No
     return create(reg, "Orchestrator", cfg.orchestrator, {"store": store})
 
 
-def build_ports(name: str, repo: Path, cfg: Config, store: StateStore) -> Ports:
+def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str | None = None) -> Ports:
+    """The project's ports. The harness is the one `tier` runs on (its "harness:model" prefix); None
+    without a tier, or when the tier is "none"."""
     reg = make_registry(cfg)
-    ctx = context(name, repo, cfg, store)
+    ctx = context(name, repo, cfg, store, reg)
+    harness = tier_harness(ctx["tiers"], tier) if tier else None
     return Ports(
         tracker=create(reg, "Tracker", cfg.tracker, ctx),
         workspace=create(reg, "Workspace", cfg.workspace, ctx),
-        harness=create(reg, "Harness", cfg.harness, ctx),
+        harness=create(reg, "Harness", harness, ctx) if harness else None,
         orchestrator=create(reg, "Orchestrator", cfg.orchestrator, ctx),
         gates=tuple(create(reg, "Gate", g, ctx, cfg.gate_options.get(g)) for g in cfg.gates),
         wrappers=tuple(create(reg, "Wrapper", w, ctx) for w in cfg.wrappers),
@@ -225,12 +273,15 @@ def trust_problem(harness: Any, repo: Path) -> str | None:
 
 
 def project_trust_problem(name: str, repo: Path) -> str | None:
+    """Every harness the project's tiers use, asked for its trust problem in this checkout."""
     try:
         cfg = load(repo)
-        harness = create(make_registry(cfg), "Harness", cfg.harness, context(name, repo, cfg, StateStore()))
+        reg = make_registry(cfg)
+        ctx = context(name, repo, cfg, StateStore(), reg)
+        harnesses = [create(reg, "Harness", h, ctx) for h in harness_names(ctx["tiers"])]
     except (ConfigError, ApiMismatch, PortError, CliError):
         return None
-    return trust_problem(harness, repo)
+    return "; ".join(p for h in harnesses if (p := trust_problem(h, repo))) or None
 
 
 def persona_meta(role: str) -> dict[str, str]:
@@ -306,11 +357,17 @@ def _made_by_bosun(old: Path, name: str) -> bool:
 
 
 def cmd_install(args: argparse.Namespace) -> int:
-    """Links bin/bosun into --bin-dir and each skills/<name> into both agent skill folders."""
+    """Links bin/bosun into --bin-dir and each skills/<name> into the skill folders of the harnesses in
+    use (their optional `skill_dirs()`) and into ~/.agents/skills."""
     bin_dir = Path(args.bin_dir).expanduser()
+    cfg = load(None)
+    harnesses, problems = harnesses_in_use(cfg, make_registry(cfg))
+    for problem in problems:
+        warn(problem)
+    homes = [Path(d).expanduser() for h in harnesses.values() for d in optional(h, "skill_dirs")]
+    homes = list(dict.fromkeys([*homes, Path.home() / ".agents" / "skills"]))
     links = [(bin_dir / "bosun", ROOT / "bin" / "bosun")]
-    links += [(Path.home() / home / "skills" / skill.name, skill)
-              for home in (".claude", ".agents") for skill in sorted((ROOT / "skills").iterdir())]
+    links += [(home / skill.name, skill) for home in homes for skill in sorted((ROOT / "skills").iterdir())]
     for target, src in links:  # check every target first, so a refusal changes nothing
         folder = _in_the_way(target.parent)
         if folder is not None:
@@ -344,6 +401,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     path = config_dir() / "config.toml"
     print(f"config: {path}" + ("" if path.exists() else " (missing: using defaults)"))
     ok = True
+    harnesses: dict[str, Any] = {}
     try:
         cfg = load(None)
         print(f"orchestrator: {cfg.orchestrator or 'MISSING (install Herdr so `hc` is on PATH, or set it)'}")
@@ -351,7 +409,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"harness: {cfg.harness}   tracker: {cfg.tracker}   workspace: {cfg.workspace}")
         print(f"gates: {', '.join(cfg.gates) or 'none'}   wrappers: {', '.join(cfg.wrappers) or 'none'}"
               f"   hooks: {', '.join(cfg.hooks) or 'none'}")
-        make_registry(cfg)
+        harnesses, problems = harnesses_in_use(cfg, make_registry(cfg))
+        print(f"harnesses in use: {', '.join(harnesses) or 'none'}")
+        for problem in problems:
+            print(f"harness error: {problem}")
+            ok = False
     except (ConfigError, ApiMismatch) as e:
         print(f"config error: {e}")
         ok = False
@@ -368,15 +430,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"projects error: {e}")
         ok = False
     print(f"state: {StateStore().root}")
-    for tool, needed in (("git", True), ("bd", True), ("hc", False), ("gh", False), ("claude", True)):
+    tools = {"git": True, "bd": True, "hc": False, "gh": False}
+    for h in harnesses.values():
+        tools.update((program, True) for program in optional(h, "requires"))
+    for tool, needed in tools.items():
         where = shutil.which(tool)
-        print(f"  {tool:7s}{where or ('MISSING' if needed else 'missing (optional)')}")
+        print(f"  {tool:6s} {where or ('MISSING' if needed else 'missing (optional)')}")
         ok &= bool(where) or not needed
     return EXIT_OK if ok else EXIT_ERROR
 
 
-def parse_tiers(items: Sequence[str] | None) -> dict[str, str]:
-    tiers = dict(DEFAULT_TIERS)
+def parse_tiers(items: Sequence[str] | None, defaults: Mapping[str, str]) -> dict[str, str]:
+    tiers = dict(defaults)
     for item in items or ():
         for part in item.split(","):
             tier, sep, value = part.strip().partition("=")
@@ -409,7 +474,8 @@ def cmd_project_init(args: argparse.Namespace) -> int:
     if toml.exists() and not args.force:
         print(f"bosun: kept {toml} (exists; --force rewrites it)")
     else:
-        tiers = parse_tiers(args.tiers)
+        cfg = load(None)
+        tiers = parse_tiers(args.tiers, default_tiers(make_registry(cfg), cfg))
         toml.parent.mkdir(parents=True, exist_ok=True)
         body = ", ".join(f"{t} = {json.dumps(tiers[t])}" for t in TIERS)
         toml.write_text(f"key = {json.dumps(args.key)}\ntiers = {{ {body} }}\n")
@@ -467,7 +533,10 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
     name, repo = resolve_project(args.project)
     store = StateStore()
     cfg = load(repo)
-    ports = build_ports(name, repo, cfg, store)
+    tier = args.tier or persona_meta("coordinator").get("default_tier") or "deep"
+    ports = build_ports(name, repo, cfg, store, tier)
+    if ports.harness is None:
+        raise CliError(f'tier {tier!r} is "none" in {name}: no agent runs on it; pass another --tier')
     orch = ports.orchestrator
     old = store.get_coordinator(name)
     if old is not None:
@@ -475,7 +544,6 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
         if status is not None and status is not AgentStatus.EXITED:
             raise CliError(f"{name} already has a coordinator ({old['lane_id']} at {old['address']}, "
                            f"{status.value}); `bosun coordinator stop {name}` first")
-    tier = args.tier or persona_meta("coordinator").get("default_tier") or "deep"
     lane_id = coordinator_id(name)
     request = LaneRequest(project=name, issue="", role="coordinator", tier=tier, lane_id=lane_id)
     branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], repo) or ""
@@ -527,7 +595,7 @@ def cmd_coordinator_stop(args: argparse.Namespace) -> int:
         raise CliError(f"{name} has no coordinator recorded")
     cfg = load(repo)
     reg = make_registry(cfg)
-    ctx = context(name, repo, cfg, store)
+    ctx = context(name, repo, cfg, store, reg)
     orch = create(reg, "Orchestrator", cfg.orchestrator, ctx)
     hooks = [create(reg, "Hook", h, ctx) for h in cfg.hooks]
     try:
@@ -674,10 +742,10 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     if mode != "commit" and args.commit:
         raise CliError(f"--commit is for review roles; a {args.role} lane gets "
                        + ("a new branch" if mode == "branch" else "no worktree"))
-    ports = build_ports(name, repo, cfg, store)
     tier = args.tier or meta.get("default_tier") or "standard"
     if tier not in TIERS:
         raise CliError(f"tier {tier!r}: one of {', '.join(TIERS)}")
+    ports = build_ports(name, repo, cfg, store, tier)
     taken = {r.request.lane_id for r in store.list_lanes(name)} | {coordinator_id(name)}
     lane_id = args.lane or derive_lane_id(args.issue, cfg.project_key, args.role, taken)
     try:
@@ -1203,7 +1271,8 @@ def build_status(store: StateStore) -> dict[str, Any]:
         ready: list[dict[str, Any]] = []
         try:
             cfg = load(repo)
-            tracker = create(make_registry(cfg), "Tracker", cfg.tracker, context(name, repo, cfg, store))
+            reg = make_registry(cfg)
+            tracker = create(reg, "Tracker", cfg.tracker, context(name, repo, cfg, store, reg))
             ready = workable(tracker.ready())
         except (ConfigError, ApiMismatch, PortError) as e:
             warn(f"{name}: ready count: {e}")
@@ -1250,7 +1319,8 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="bosun", description="Run software projects with coding agents.")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
-    text = ("link bin/bosun into --bin-dir and each skill into ~/.claude/skills and ~/.agents/skills; "
+    text = ("link bin/bosun into --bin-dir and each skill into ~/.agents/skills and the skill folders of "
+            "the harnesses in use; "
             "replaces only links bosun made, and changes nothing when it refuses one")
     p = sub.add_parser("install", help=text, description=text)
     p.add_argument("--bin-dir", default="~/.local/bin", help="where bin/bosun is linked (default: %(default)s)")
@@ -1270,7 +1340,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--key", required=True, help="short prefix for lane ids, e.g. ORC")
     p.add_argument("--name", help="project name (default: the repo folder's name)")
     p.add_argument("--tiers", action="append", metavar="TIER=HARNESS:MODEL",
-                   help="e.g. standard=claude:sonnet,swift=none (repeatable)")
+                   help="set tiers, e.g. swift=none (repeatable, comma-separated); the rest come from "
+                        "the machine's default harness")
     p.add_argument("--force", action="store_true", help="rewrite an existing project.toml")
     p.set_defaults(fn=cmd_project_init)
     p = proj.add_parser("list", help="registered projects")

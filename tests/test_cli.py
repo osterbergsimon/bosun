@@ -639,6 +639,95 @@ class CoordinatorTest(CliCase):
         self.assertIn("no coordinator recorded", err)
 
 
+class HarnessPerTierTest(CliCase):
+    """Each tier runs on the harness its "harness:model" names; defaults, programs and skill folders come
+    from the harnesses (bosun-eny.17). `fakeagent` is the second harness, in tests/clifake."""
+
+    def init_tiers(self, *tiers):
+        self.ok("project", "init", "--key", "ORC", "--force", *(a for t in tiers for a in ("--tiers", t)))
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "bosun", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
+
+    def argv_of(self, n):
+        return bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[n].handle).argv
+
+    def test_each_tier_runs_on_its_own_harness(self):
+        self.init_tiers("deep=fakeagent:big")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "deep")
+        self.assertEqual(self.argv_of(0), ("fakeagent", "big"))
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder", "--tier", "standard")
+        self.assertEqual(self.argv_of(1)[0], "claude")
+        self.ok("coordinator", "start", "orchard", "--tier", "deep")
+        self.assertEqual(self.argv_of(2), ("fakeagent", "big"))
+
+    def test_a_none_tier_opens_no_lane(self):
+        self.init_tiers("swift=none")
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "swift")
+        self.assertEqual(rc, 1)
+        self.assertIn('tier \'swift\' is "none"', err)
+        self.assertEqual(bosun_clifake.ORCH.list(), [])
+        self.assertFalse((self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1").exists())
+        self.assertNotIn(("claim", "orchard-abc.1", "abc-1"), bosun_clifake.FakeTracker.log)
+        rc, _, err = self.run_cli("coordinator", "start", "orchard", "--tier", "swift")
+        self.assertEqual(rc, 1)
+        self.assertIn("no agent runs on it", err)
+        self.assertEqual(bosun_clifake.ORCH.list(), [])
+
+    def use_default_harness(self, name):
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        path.write_text(path.read_text().replace('harness = "claude"', f'harness = "{name}"'))
+
+    def test_default_tiers_come_from_the_default_harness(self):
+        self.use_default_harness("fakeagent")
+        self.init_tiers("swift=fakeagent:tiny")
+        toml = (self.repo / ".bosun" / "project.toml").read_text()
+        self.assertIn('swift = "fakeagent:tiny"', toml)
+        self.assertIn('standard = "fakeagent:small"', toml)
+        self.assertNotIn("claude", toml)
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.assertEqual(self.argv_of(0), ("fakeagent", "small"))
+
+    def test_project_tiers_left_out_fall_back_to_the_default_harness(self):
+        self.ok("project", "init", "--key", "ORC")
+        (self.repo / ".bosun" / "project.toml").write_text('key = "ORC"\ntiers = { deep = "fakeagent:big" }\n')
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "bosun", cwd=self.repo)
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "standard")
+        self.assertEqual(self.argv_of(0)[0], "claude")
+
+    def doctor_line(self, out, program):
+        return next(l for l in out.splitlines() if l.split()[:1] == [program])
+
+    def test_doctor_checks_the_programs_of_the_harnesses_in_use(self):
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("harnesses in use: claude\n", out)
+        self.assertNotIn("fakeagent-bin", out)
+        self.init_tiers("deep=fakeagent:big")
+        rc, out, _ = self.run_cli("doctor")
+        self.assertIn("harnesses in use: claude, fakeagent\n", out)
+        self.assertEqual(rc, 1)
+        self.assertIn("MISSING", self.doctor_line(out, "fakeagent-bin"))
+        (self.fakebin / "fakeagent-bin").write_text("#!/bin/sh\n")
+        (self.fakebin / "fakeagent-bin").chmod(0o755)
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn(str(self.fakebin / "fakeagent-bin"), self.doctor_line(out, "fakeagent-bin"))
+
+    def test_doctor_names_a_harness_nobody_registered(self):
+        self.init_tiers("deep=nosuch:big")
+        rc, out, _ = self.run_cli("doctor")
+        self.assertEqual(rc, 1)
+        self.assertIn("harness error: no Harness named 'nosuch'", out)
+
+    def test_install_links_skills_for_the_harnesses_in_use(self):
+        self.init_tiers("deep=fakeagent:big")
+        self.ok("install", "--bin-dir", str(self.tmp / "bin"))
+        home = Path(os.environ["HOME"])
+        for base in (".claude", ".fakeagent", ".agents"):
+            with self.subTest(base=base):
+                self.assertTrue((home / base / "skills" / "lanes" / "SKILL.md").is_file())
+
+
 class TrustTest(CliCase):
     """Claude Code's folder trust is checked (read-only), never accepted by bosun."""
 
