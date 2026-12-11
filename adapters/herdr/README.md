@@ -17,10 +17,11 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
   refused. So a remote spawn never passes `--parent`. A lane with a parent is started only from that
   parent's own terminal (`$HC_TERMINAL_ID` is the parent's address), where hc's default parent, the
   caller, is right; it keeps `--outlive-parent --no-notify`. Any other parent is refused with a PortError
-  before anything starts. A lane without a parent keeps `--no-parent`.
-- A remote template launch first copies the template from the local templates folder to
-  `~/.config/herdr-core/templates/` on M (`hc file write --on M`), since hc there reads only its own
-  folder. A template that is not in the local folder, or a copy that fails, refuses the spawn. Copies on
+  before anything starts. A remote spawn with no parent is refused with a PortError: nobody would hear the lane (a local
+  lane with no parent is the owner's hand-opened one and keeps `--no-parent`).
+- A remote template launch of a template this adapter wrote (a `bosun-...` name) first copies it from the
+  local templates folder to `~/.config/herdr-core/templates/` on M (`hc file write --on M`), overwriting a
+  file of that name, since hc there reads only its own folder. Any other template name goes to hc unchanged. A template that is not in the local folder, or a copy that fails, refuses the spawn. Copies on
   M are not pruned.
 - `send` -> `hc send`.
 - `stop` -> `hc get`, `hc kill` unless it already finished, then `hc rm` once it has finished (up to 10 s),

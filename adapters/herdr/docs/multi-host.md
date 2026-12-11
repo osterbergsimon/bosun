@@ -4,7 +4,7 @@ What the adapter can and cannot do when lanes run on another machine. Facts abou
 hc 0.1.23 on 2026-12-11, against one real remote machine or, for bare parent ids and templates, a
 loopback machine; anything marked **untested** was not. `<hub>` and `<remote>` stand for machine names.
 
-**Today: a remote lane is started from its parent's own terminal, or with no parent.** The adapter's `spawn` never passes
+**Today: a remote lane is started from its parent's own terminal; with no parent it is refused.** The adapter's `spawn` never passes
 a parent that hc would look up on the target machine, and copies the persona template there:
 
 - A lane with a parent can be placed on another machine only from that parent's terminal (the
@@ -55,7 +55,7 @@ terminals on connected machines, including ones that other remote terminals star
 - With a parent in the spec, it starts the lane only when that parent is the caller's own terminal
   (`$HC_TERMINAL_ID`), leaving hc's default parent, the caller, in place, which is the right one. It keeps
   `--outlive-parent --no-notify`. Any other parent is refused with a PortError before anything starts.
-- Without a parent in the spec, it passes `--no-parent`, so the remote lane has no parent to report to.
+- Without a parent in the spec, it refuses with a PortError: a remote lane with no parent has nobody to report to, and it is not shown that Herdr gives it a pane.
 - A lane with a parent is told to write its report and end its turn, not to `hc send` its parent. That
   is an instruction, not a block: hc still accepts the send, and it reaches the hub terminal that
   started the lane.

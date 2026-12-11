@@ -123,37 +123,58 @@ class HerdrTest(unittest.TestCase):
                     HerdrOrchestrator(f).spawn(spec)
             self.assertEqual(f.calls, [])  # nothing started
 
-    def test_remote_spawn_without_a_parent_has_none(self):
+    def test_remote_spawn_without_a_parent_is_refused(self):
         f = Fake()
-        HerdrOrchestrator(f, keep=False).spawn(LaunchSpec(("sh",), Path("/w"), "n", machine="vps"))
-        self.assertEqual(f.calls[0][-5:], ["--on", "vps", "--no-parent", "--", "sh"])
+        with self.assertRaisesRegex(PortError, "no parent on vps|on vps with no parent"):
+            HerdrOrchestrator(f, keep=False).spawn(LaunchSpec(("sh",), Path("/w"), "n", machine="vps"))
+        self.assertEqual(f.calls, [])  # nothing started
 
+    @mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"})
     def test_remote_template_launch_copies_the_template_there_first(self):
         with tempfile.TemporaryDirectory() as d:
             f = Fake()
             o = HerdrOrchestrator(f, templates_dir=d, keep=False)
             name = o.install_persona("builder", "deep", "You build.", ["claude", "--model", "opus"])
             f.calls.clear()
-            o.spawn(LaunchSpec(("x",), Path("/w"), "n", machine="vps", template=name, task="go"))
+            o.spawn(LaunchSpec(("x",), Path("/w"), "n", machine="vps", template=name, task="go",
+                               parent=LaneHandle("coord", "t1")))
             self.assertEqual(f.calls[0], ["hc", "file", "write", "--on", "vps",
                                           f".config/herdr-core/templates/{name}.md"])
             self.assertEqual(f.inputs[0], (Path(d) / f"{name}.md").read_text())
             self.assertEqual(f.calls[1][:2], ["hc", "run"])
-            self.assertEqual(f.calls[1][-2:], [name, "go"])
+            self.assertEqual(f.calls[1][-2], name)
+            self.assertTrue(f.calls[1][-1].startswith("go\n\n"))
 
+    @mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"})
     def test_remote_template_launch_is_refused_when_the_template_cannot_get_there(self):
+        name = "bosun-builder-standard"
         with tempfile.TemporaryDirectory() as d:
             f = Fake()
-            with self.assertRaisesRegex(PortError, "template bosun-x is not in .*cannot be copied to vps"):
+            with self.assertRaisesRegex(PortError, f"template {name} is not in .*cannot be copied to vps"):
                 HerdrOrchestrator(f, templates_dir=d).spawn(
-                    LaunchSpec(("x",), Path("/w"), "n", machine="vps", template="bosun-x", task="go"))
+                    LaunchSpec(("x",), Path("/w"), "n", machine="vps", template=name, task="go",
+                               parent=LaneHandle("coord", "t1")))
             self.assertEqual(f.calls, [])
-            (Path(d) / "bosun-x.md").write_text("---\nname: bosun-x\n---\n")
-            f.fail = {"file": "unknown machine"}
-            with self.assertRaisesRegex(PortError, "could not copy template bosun-x to vps: .*unknown machine"):
+            (Path(d) / f"{name}.md").write_text(f"---\nname: {name}\n---\n")
+            f.fail = {"file": 'unknown machine "vps"'}
+            # hc's JSON error is reduced to its message, as for every other hc failure
+            with self.assertRaisesRegex(PortError, f'^herdr: could not copy template {name} to vps: unknown machine "vps"$'):
                 HerdrOrchestrator(f, templates_dir=d).spawn(
-                    LaunchSpec(("x",), Path("/w"), "n", machine="vps", template="bosun-x", task="go"))
+                    LaunchSpec(("x",), Path("/w"), "n", machine="vps", template=name, task="go",
+                               parent=LaneHandle("coord", "t1")))
             self.assertEqual([c[1] for c in f.calls], ["file"])  # never started
+
+    @mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"})
+    def test_remote_launch_of_a_template_bosun_did_not_write_is_not_copied(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "mine.md").write_text("owner's own\n")
+            f = Fake()
+            HerdrOrchestrator(f, templates_dir=d, keep=False).spawn(
+                LaunchSpec(("x",), Path("/w"), "n", machine="vps", template="mine", task="go",
+                           parent=LaneHandle("coord", "t1")))
+            self.assertEqual([c[1] for c in f.calls[:1]], ["run"])  # no `hc file write`
+            self.assertEqual(f.calls[0][-2], "mine")
+            self.assertTrue(f.calls[0][-1].startswith("go\n\n"))
 
     def test_spawn_returns_the_handle_when_the_first_message_fails(self):
         for cmd in ("send", "wait"):
