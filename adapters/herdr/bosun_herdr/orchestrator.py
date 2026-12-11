@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
+from urllib.parse import quote
 
 from bosun.errors import PortError
 from bosun.model import ROLES, TIERS, AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
@@ -86,7 +87,8 @@ class HerdrOrchestrator:
 
     Every `bosun lane wait` is a new process, so what was last seen (and events found but not yet
     returned) is kept in a file, one per caller terminal, since `hc wait --children` is the caller's:
-    <seen_path>, else <store.root>/herdr/seen-<caller>.json, else (no store: tests) memory only.
+    <seen_path>, else <store.root>/herdr/seen-<caller>.json; with no store or no caller terminal
+    ($HC_TERMINAL_ID unset: a shell, a script), memory only, as before.
     next_event diffs before it waits: a change made between two calls is not news to `hc wait` (hc may
     already have shown it to the caller as a note), so only the diff against that file finds it.
     A lane missing from the file that is blocked or in error when first seen is reported once (it still
@@ -101,12 +103,15 @@ class HerdrOrchestrator:
         self._templates = Path(templates_dir or DEFAULT_TEMPLATES_DIR).expanduser()
         self._wait_slack = wait_slack
         root = getattr(store, "root", None)
+        caller = self.caller_address()
         if seen_path is not None:
             self._seen_path: Path | None = Path(seen_path).expanduser()
-        elif root is not None:
-            caller = re.sub(r"[^A-Za-z0-9_-]", "_", self.caller_address() or "none")
-            self._seen_path = Path(root) / "herdr" / f"seen-{caller}.json"
+        elif root is not None and caller:
+            # quote() is one-to-one, so two addresses never share a file ("vps/t1" -> "vps%2Ft1").
+            self._seen_path = Path(root) / "herdr" / f"seen-{quote(caller, safe='')}.json"
         else:
+            # No caller terminal (a shell, a script, cron): callers waiting on different projects would
+            # consume each other's events from a shared file, so such a caller keeps memory only.
             self._seen_path = None
         self._seen: dict[str, _Seen] = {}
         self._undelivered: dict[str, str] = {}  # address -> why spawn's first message did not arrive
@@ -297,7 +302,10 @@ class HerdrOrchestrator:
             yield
             tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
             try:
-                tmp.write_text(json.dumps(self._dump(), sort_keys=True) + "\n")
+                with open(tmp, "w") as f:
+                    f.write(json.dumps(self._dump(), sort_keys=True) + "\n")
+                    f.flush()
+                    os.fsync(f.fileno())  # never an empty file after a crash
                 os.replace(tmp, path)
             finally:
                 tmp.unlink(missing_ok=True)

@@ -243,6 +243,26 @@ class HerdrTest(unittest.TestCase):
             self.assertIsNone(HerdrOrchestrator(Fake(), seen_path=path).next_event(1))
             self.assertIn("t2", json.loads(path.read_text())["seen"])
 
+    def test_no_caller_terminal_keeps_state_in_memory_only(self):
+        # A shell `lane wait --project A` must not consume project B's events for another shell.
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HC_TERMINAL_ID", None)
+            store = mock.Mock(root=Path(d))
+            f = Fake()
+            self.assertIsNone(HerdrOrchestrator(f, store=store).next_event(1))
+            f.ls = self._with_status(None, "finished", 0)
+            HerdrOrchestrator(f, store=store).next_event(1)
+            self.assertFalse((Path(d) / "herdr").exists())
+
+    def test_caller_key_is_one_to_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = mock.Mock(root=Path(d))
+            for caller in ("vps/t1", "vps_t1", "none"):
+                with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": caller}):
+                    HerdrOrchestrator(Fake(), store=store).next_event(1)
+            names = sorted(p.name for p in (Path(d) / "herdr").glob("*.json"))
+            self.assertEqual(names, ["seen-none.json", "seen-vps%2Ft1.json", "seen-vps_t1.json"])
+
     def test_no_store_keeps_state_in_memory_only(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_STATE_HOME": d}):
             HerdrOrchestrator(Fake()).next_event(1)
