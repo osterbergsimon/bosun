@@ -1,3 +1,4 @@
+import contextlib
 import fcntl
 import json
 import os
@@ -31,9 +32,11 @@ GET = {
 
 class Fake:
     def __init__(self, ls=LS, get=GET, wait=None):
+        ls, get = json.loads(json.dumps(ls)), json.loads(json.dumps(get))  # kill and rm change them
         self.calls, self.ls, self.get, self.wait = [], ls, get, wait or {"reason": "timeout"}
         self.out = {}
         self.fail = {}  # hc subcommand -> error message
+        self.during_wait = None  # a listing that takes effect while `hc wait --children` runs
 
     def __call__(self, argv, timeout=None):
         self.calls.append(list(argv))
@@ -41,8 +44,20 @@ class Fake:
         if cmd == "ls":
             return HcResult(0, json.dumps(self.ls))
         if cmd == "get":
+            if argv[-1] not in self.get:
+                return HcResult(3, "", json.dumps({"error": {"kind": "not_found", "message": "no terminal"}}))
             return HcResult(0, json.dumps(self.get[argv[-1]]))
+        if cmd in ("kill", "rm") and cmd not in self.fail:
+            address = argv[-1]
+            for t in [*self.ls.get("terminals", []), self.get.get(address, {})]:
+                if t.get("address") == address:
+                    t["state"] = "finished"
+            if cmd == "rm":
+                self.ls["terminals"] = [t for t in self.ls["terminals"] if t["address"] != address]
+                self.get.pop(address, None)
         if cmd == "wait" and argv[2] == "--children":
+            if self.during_wait is not None:
+                self.ls, self.during_wait = self.during_wait, None
             return HcResult(0, json.dumps(self.wait))
         if cmd == "run":
             return HcResult(0, json.dumps({"address": "t9", "agent": "sh", "name": "x", "state": "live", "turn": 0}))
@@ -121,7 +136,123 @@ class HerdrTest(unittest.TestCase):
         o = HerdrOrchestrator(f)
         o.send(LaneHandle("a", "t2"), "hi")
         o.stop(LaneHandle("a", "t2"))
-        self.assertEqual(f.calls, [["hc", "send", "t2", "hi"], ["hc", "kill", "t2"]])
+        self.assertEqual(f.calls, [["hc", "send", "t2", "hi"], ["hc", "get", "--json", "t2"],
+                                   ["hc", "kill", "t2"], ["hc", "get", "--json", "t2"], ["hc", "rm", "t2"]])
+
+    def test_stop_removes_a_finished_lane_without_killing_it(self):
+        f = Fake()
+        f.get["t2"]["state"] = "finished"
+        HerdrOrchestrator(f).stop(LaneHandle("a", "t2"))
+        self.assertEqual([c[1] for c in f.calls], ["get", "rm"])
+
+    def test_stop_waits_for_the_killed_terminal_to_finish_before_rm(self):
+        f = Fake()
+
+        def slow(argv, timeout=None):  # kill returns before the program has ended
+            if argv[1] == "kill":
+                f.calls.append(list(argv))
+                return HcResult(0, "{}")
+            if argv[1] == "get" and [c[1] for c in f.calls].count("get") == 2:
+                f.get["t2"]["state"] = "finished"  # ends by the second look after the kill
+            return f(argv, timeout)
+        with mock.patch("bosun_herdr.orchestrator.time.sleep"):
+            HerdrOrchestrator(slow).stop(LaneHandle("a", "t2"))
+        self.assertEqual([c[1] for c in f.calls], ["get", "kill", "get", "get", "rm"])
+
+    def test_stop_never_removes_what_is_not_this_lane(self):
+        cases = {
+            "no bosun label": {"herdr.space": "sp1"},
+            "another lane": {"bosun.lane": "b", "bosun.role": "builder"},
+            "a coordinator": {"bosun.lane": "a", "bosun.role": "coordinator"},
+        }
+        for why, labels in cases.items():
+            with self.subTest(why):
+                f = Fake()
+                f.get["t2"]["labels"] = labels
+                HerdrOrchestrator(f).stop(LaneHandle("a", "t2"))
+                self.assertEqual([c[1] for c in f.calls], ["get", "kill"])
+        with self.subTest("the caller's own terminal"), mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t2"}):
+            f = Fake()
+            HerdrOrchestrator(f).stop(LaneHandle("a", "t2"))
+            self.assertEqual([c[1] for c in f.calls], ["get", "kill"])
+
+    def test_stop_of_a_terminal_that_is_gone_is_done(self):
+        f = Fake()
+        del f.get["t2"]
+        HerdrOrchestrator(f).stop(LaneHandle("a", "t2"))
+        self.assertEqual([c[1] for c in f.calls], ["get"])
+
+    def test_stop_raises_when_hc_cannot_say(self):
+        o = HerdrOrchestrator(lambda argv, timeout=None: HcResult(1, "", json.dumps({"error": {"message": "server down"}})))
+        with self.assertRaisesRegex(PortError, "server down"):
+            o.stop(LaneHandle("a", "t2"))
+
+    def test_stop_raises_when_the_killed_terminal_never_finishes(self):
+        f = Fake()
+
+        def stuck(argv, timeout=None):
+            if argv[1] == "kill":
+                f.calls.append(list(argv))
+                return HcResult(0, "{}")  # the program ignores it
+            return f(argv, timeout)
+        with mock.patch("bosun_herdr.orchestrator.STOP_TIMEOUT", 0.0):
+            with self.assertRaisesRegex(PortError, "not removed"):
+                HerdrOrchestrator(stuck).stop(LaneHandle("a", "t2"))
+        self.assertNotIn("rm", [c[1] for c in f.calls])
+
+    def test_a_closed_lane_whose_terminal_is_removed_is_no_event(self):
+        for removed in (True, False):  # gone from `hc ls --all`, or only finished
+            with self.subTest(removed=removed), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"}):
+                store = mock.Mock(root=Path(d))
+                f = Fake()
+                self.assertIsNone(HerdrOrchestrator(f, store=store).next_event(1))  # lane a seen working
+                if not removed:
+                    f.fail["rm"] = "not now"
+                with contextlib.suppress(PortError):
+                    HerdrOrchestrator(f, store=store).stop(LaneHandle("a", "t2"))  # `bosun lane close`
+                self.assertEqual("t2" in [t["address"] for t in f.ls["terminals"]], not removed)
+                f.wait = {"reason": "children"}
+                self.assertIsNone(HerdrOrchestrator(f, store=store).next_event(1))
+                self.assertIsNone(HerdrOrchestrator(f, store=store).next_event(1))
+
+    def test_an_open_lane_whose_terminal_disappears_is_still_exited(self):
+        # Only a stop makes a disappearance quiet; a lane terminal removed by anything else is news.
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            f = Fake()
+            self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1))
+            f.ls = {"terminals": [LS["terminals"][0]]}
+            ev = HerdrOrchestrator(f, seen_path=path).next_event(1)
+            self.assertEqual((ev.kind, ev.lane_id), ("lane.exited", "a"))
+
+    def test_next_event_gets_only_terminals_it_needs(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            ls = json.loads(json.dumps(LS))
+            ls["terminals"] += [{"address": f"t{n}", "agent": "sh", "state": "finished", "turn": 0} for n in (3, 4)]
+            get = dict(GET, **{f"t{n}": {"address": f"t{n}", "labels": {}, "state": "finished"} for n in (3, 4)})
+            f = Fake(ls=ls, get=get)
+            self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1))
+            gets = [c[-1] for c in f.calls if c[1] == "get"]
+            self.assertEqual(sorted(gets), ["t1", "t2"])  # never the finished terminals
+            f.calls.clear()
+            f.wait = {"reason": "children"}
+            self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1))  # a new process
+            self.assertEqual([c for c in f.calls if c[1] == "get"], [])  # t1 is not a lane, t2 is known
+            f.ls["terminals"][1]["status"] = "blocked"
+            ev = HerdrOrchestrator(f, seen_path=path).next_event(1)
+            self.assertEqual((ev.kind, ev.lane_id), ("lane.asked", "a"))  # still seen without a get
+
+    def test_list_gets_only_terminals_it_needs(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            f = Fake()
+            HerdrOrchestrator(f, seen_path=path).next_event(1)  # t1 found to be no lane
+            f.calls.clear()
+            got = HerdrOrchestrator(f, seen_path=path).list()
+            self.assertEqual([c[-1] for c in f.calls if c[1] == "get"], ["t2"])
+            self.assertEqual(got[0].labels["bosun.role"], "builder")  # list still carries labels
 
     def test_error_becomes_port_error(self):
         o = HerdrOrchestrator(lambda argv, timeout=None: HcResult(3, "", json.dumps({"error": {"message": "no terminal"}})))
@@ -156,7 +287,7 @@ class HerdrTest(unittest.TestCase):
                 f = Fake()
                 o = HerdrOrchestrator(f)
                 o.list(); o._diff(o._snapshot(all_=True))  # prime
-                f.ls = self._with_status(status, state, turn)
+                f.during_wait = self._with_status(status, state, turn)  # changes while we wait
                 f.wait = {"reason": "children", "children": []}
                 ev = o.next_event(5)
                 self.assertEqual((ev.kind, ev.lane_id), (kind, "a"))
@@ -177,6 +308,93 @@ class HerdrTest(unittest.TestCase):
         f.ls = {"terminals": [LS["terminals"][0]]}
         f.wait = {"reason": "children"}
         self.assertEqual(o.next_event(1).kind, "lane.exited")
+
+    def test_events_between_separate_wait_processes(self):
+        # Each `bosun lane wait` is a new process: a fresh orchestrator over the same state dir.
+        cases = [
+            ("blocked", "live", 0, "lane.asked"),
+            ("error", "live", 0, "lane.stuck"),
+            (None, "finished", 0, "lane.exited"),
+        ]
+        for status, state, turn, kind in cases:
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as d:
+                store = mock.Mock(root=Path(d))
+                f = Fake()
+                with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"}):
+                    self.assertIsNone(HerdrOrchestrator(f, store=store).next_event(1))  # first wait: lane working
+                    f.ls = self._with_status(status, state, turn)  # changes while no wait runs
+                    f.calls.clear()
+                    ev = HerdrOrchestrator(f, store=store).next_event(1)  # second wait
+                    self.assertEqual((ev.kind, ev.lane_id), (kind, "a"))
+                    self.assertNotIn("wait", [c[1] for c in f.calls])  # found before waiting
+                    self.assertIsNone(HerdrOrchestrator(f, store=store).next_event(1))  # not again
+                    self.assertTrue((Path(d) / "herdr" / "seen-t1.json").is_file())
+
+    def test_spawned_lane_is_known_to_the_next_process(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            f = Fake()
+            HerdrOrchestrator(f, seen_path=path).spawn(LaunchSpec(("sh",), Path("/w"), "n", labels={"bosun.lane": "n"}))
+            f.ls = {"terminals": [{"address": "t9", "state": "finished", "turn": 0}]}
+            f.get = {"t9": {"address": "t9", "labels": {"bosun.lane": "n"}, "state": "finished"}}
+            ev = HerdrOrchestrator(f, seen_path=path).next_event(1)  # exited before any wait saw it
+            self.assertEqual((ev.kind, ev.lane_id), ("lane.exited", "n"))
+
+    def test_queued_events_survive_the_process(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            ls = json.loads(json.dumps(LS))
+            ls["terminals"].append({"address": "t3", "state": "live", "turn": 0})
+            get = dict(GET, t3={"address": "t3", "labels": {"bosun.lane": "b"}, "state": "live", "status": None})
+            f = Fake(ls=ls, get=get)
+            self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1))
+            for t in f.ls["terminals"][1:]:
+                t["state"] = "finished"  # both lanes exit between two waits
+            got = [HerdrOrchestrator(f, seen_path=path).next_event(1) for _ in range(3)]
+            self.assertEqual(sorted(e.lane_id for e in got[:2]), ["a", "b"])  # one per wait, none lost
+            self.assertEqual({e.kind for e in got[:2]}, {"lane.exited"})
+            self.assertIsNone(got[2])
+
+    def test_first_sight_reports_only_a_lane_that_needs_someone(self):
+        for status, state, turn, kind in [("blocked", "live", 0, "lane.asked"), ("error", "live", 0, "lane.stuck"),
+                                          ("done", "live", 3, None), ("idle", "live", 3, None),
+                                          (None, "finished", 0, None), (None, "live", 0, None)]:
+            with self.subTest(status=status, state=state), tempfile.TemporaryDirectory() as d:
+                f = Fake(ls=self._with_status(status, state, turn))
+                ev = HerdrOrchestrator(f, seen_path=Path(d) / "s.json").next_event(1)
+                self.assertEqual(ev and ev.kind, kind)
+
+    def test_unreadable_seen_file_is_replaced(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            path.write_text("{not json")
+            self.assertIsNone(HerdrOrchestrator(Fake(), seen_path=path).next_event(1))
+            self.assertIn("t2", json.loads(path.read_text())["seen"])
+
+    def test_no_caller_terminal_keeps_state_in_memory_only(self):
+        # A shell `lane wait --project A` must not consume project B's events for another shell.
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HC_TERMINAL_ID", None)
+            store = mock.Mock(root=Path(d))
+            f = Fake()
+            self.assertIsNone(HerdrOrchestrator(f, store=store).next_event(1))
+            f.ls = self._with_status(None, "finished", 0)
+            HerdrOrchestrator(f, store=store).next_event(1)
+            self.assertFalse((Path(d) / "herdr").exists())
+
+    def test_caller_key_is_one_to_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = mock.Mock(root=Path(d))
+            for caller in ("vps/t1", "vps_t1", "none"):
+                with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": caller}):
+                    HerdrOrchestrator(Fake(), store=store).next_event(1)
+            names = sorted(p.name for p in (Path(d) / "herdr").glob("*.json"))
+            self.assertEqual(names, ["seen-none.json", "seen-vps%2Ft1.json", "seen-vps_t1.json"])
+
+    def test_no_store_keeps_state_in_memory_only(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_STATE_HOME": d}):
+            HerdrOrchestrator(Fake()).next_event(1)
+            self.assertEqual(os.listdir(d), [])
 
     def test_install_persona(self):
         with tempfile.TemporaryDirectory() as d:
