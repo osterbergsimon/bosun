@@ -65,7 +65,7 @@ its own worktree). Two lanes that touch the same files run one after the other.
 - **The contract changes with the code,** in the same commit.
   *Why:* if code and contract disagree, one of them is a bug.
 - **The repo is public.** Fixtures, tests, docs and examples use made-up names, never the owner's other
-  projects, hosts or paths.
+  projects, hosts or paths (naming lane-control, bosun's first prototype, in docs is fine).
   *Why:* anyone can read it.
 - **Commits carry the owner's git identity only,** with no AI attribution.
   *Why:* it is the owner's rule for this repo.
