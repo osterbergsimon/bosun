@@ -7,8 +7,15 @@ The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
     registry.create("Orchestrator", "herdr")
 
 - `spawn` -> `hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P] --keep (TEMPLATE [TASK] | -- ARGV...)`
-- `send` -> `hc send`; `stop` -> `hc kill`; `list` -> `hc ls --json` + `hc get --json` per terminal
-  (ls omits labels), kept when any `bosun.*` label is set.
+- `send` -> `hc send`.
+- `stop` -> `hc get`, `hc kill` unless it already finished, then `hc rm` once it has finished (up to 10 s),
+  so closed lanes do not pile up in `hc ls --all`. A closed lane's scrollback is gone with it; its report
+  lives in the lane folder. Only the handle's own lane is removed: its `bosun.lane` label is the handle's
+  lane id, it is not a coordinator (`bosun.role=coordinator`) and it is not the caller's own terminal. Any
+  other terminal is only killed, as before. A terminal hc no longer knows counts as stopped. The caller's
+  seen file then records it as exited, so its end and its removal are no lane.exited.
+- `list` -> `hc ls --json` + `hc get --json` per terminal (ls omits labels), kept when any `bosun.*` label
+  is set; a terminal once found to carry none is not asked again.
 - `next_event` -> a diff of the lane terminals against what was last seen; if nothing changed,
   `hc wait --children any --json`, then the diff again (see the class docstring). What was last seen, and
   events found but not yet returned, are kept in `<state dir>/herdr/seen-<caller terminal>.json` (written
@@ -26,7 +33,11 @@ The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
     new terminal and so a new file) is reported on first sight only if it is blocked or in error. One that
     already finished is only recorded: no lane.exited. A lane that wrote its report is still found by the
     report-file scan.
-  - Cost: every call runs `hc ls --all` plus `hc get` per terminal, even when nothing changed.
+  - Cost: every call runs `hc ls --all`, plus `hc get` only for a terminal it has not seen yet (a live one,
+    or a finished one its file knows as not yet exited). Lanes it knows are read from `hc ls`; terminals
+    without a `bosun.*` label are remembered in the file and not asked again.
+  - A lane closed by another terminal (so another seen file) whose terminal is then removed is still a
+    lane.exited for this caller; `bosun lane wait` drops events of lanes that are no longer open.
   - Files of terminals that are gone are not pruned (one small file per coordinator terminal).
 - `caller_address()` (optional, outside the port) -> `$HC_TERMINAL_ID`, so `bosun lane open` run by a
   coordinator makes it the lane's parent.
