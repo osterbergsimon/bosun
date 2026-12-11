@@ -3,12 +3,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from bosun.builtin import register_builtins  # noqa: E402
-from bosun.builtin.claude import ClaudeHarness  # noqa: E402
+from bosun.builtin.claude import ClaudeHarness, claude_config_path, folder_trusted  # noqa: E402
 from bosun.builtin.gates import CleanCheckout, LaneCap  # noqa: E402
 from bosun.builtin.ledger import Ledger  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
@@ -25,6 +26,45 @@ def req(tier="standard", brief=None, lane="D-1"):
 
 
 WS = Workspace(Path("/w/D-1"), "b", "main")
+
+
+class ClaudeTrustTest(unittest.TestCase):
+    """Folder trust is read from Claude Code's config, never written (docs/research/folder-trust.md)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bosun-trust-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
+        self.repo = self.tmp / "code" / "orchard"
+        self.repo.mkdir(parents=True)
+        self.config = self.tmp / "claude.json"
+
+    def write(self, projects):
+        self.config.write_text(json.dumps({"projects": projects, "oauthAccount": {"x": "secret"}}))
+
+    def test_trusted_untrusted_unknown(self):
+        self.assertIsNone(folder_trusted(self.repo, self.config))  # no config: unknown
+        self.write({str(self.repo): {"hasTrustDialogAccepted": True}})
+        self.assertTrue(folder_trusted(self.repo, self.config))
+        self.write({str(self.repo): {"hasTrustDialogAccepted": False}})
+        self.assertFalse(folder_trusted(self.repo, self.config))
+        # A trusted parent folder does not cover a repository inside it.
+        self.write({str(self.tmp / "code"): {"hasTrustDialogAccepted": True}})
+        self.assertFalse(folder_trusted(self.repo, self.config))
+        self.config.write_text("not json")
+        self.assertIsNone(folder_trusted(self.repo, self.config))
+
+    def test_trust_problem_names_the_owner_action(self):
+        h = ClaudeHarness(TIERS, config=self.config)
+        self.assertIsNone(h.trust_problem(self.repo))
+        self.write({})
+        problem = h.trust_problem(self.repo)
+        self.assertIn(f"run `claude` in {self.repo}", problem)
+        self.write({str(self.repo): {"hasTrustDialogAccepted": True}})
+        self.assertIsNone(h.trust_problem(self.repo))
+
+    def test_config_path_follows_claude_config_dir(self):
+        with unittest.mock.patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(self.tmp)}):
+            self.assertEqual(claude_config_path(), self.tmp / ".claude.json")
 
 
 class ClaudeTest(unittest.TestCase):

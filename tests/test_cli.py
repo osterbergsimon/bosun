@@ -289,6 +289,77 @@ class CoordinatorTest(CliCase):
         self.assertIsNone(self.status()["projects"][0]["coordinator"])
         self.ok("coordinator", "start", "orchard")  # a stopped coordinator can be started again
 
+    def test_undelivered_first_message_still_records_the_coordinator(self):
+        self.init_project()
+        bosun_clifake.ORCH.refuse_first_message = "blocked (permission)"
+        rc, out, err = self.run_cli("coordinator", "start", "orchard")
+        self.assertEqual((rc, out.split()), (0, ["orchard-coord", "h1"]))
+        self.assertIn("did not reach orchard-coord", err)
+        self.assertIn("bosun coordinator send orchard", err)
+        coord = self.status()["projects"][0]["coordinator"]
+        self.assertEqual(coord, {"lane_id": "orchard-coord", "address": "h1", "status": "blocked"})
+        rc, _, err = self.run_cli("coordinator", "start", "orchard")
+        self.assertIn("already has a coordinator", err)  # known, so never started twice
+
+    def test_send_and_list_know_the_coordinator(self):
+        self.init_project()
+        self.ok("coordinator", "start", "orchard")
+        handle = bosun_clifake.ORCH.list()[0].handle
+        self.assertEqual(self.ok("coordinator", "send", "orchard", "hello").strip(), "sent to orchard-coord")
+        self.ok("lane", "send", "orchard-coord", "again")
+        self.assertEqual(bosun_clifake.ORCH.sent(handle)[-2:], ["hello", "again"])
+        rc, _, err = self.run_cli("lane", "close", "orchard-coord", "--outcome", "kept")
+        self.assertIn("is a coordinator", err)
+
+        listed = self.ok("lane", "list").splitlines()
+        self.assertTrue(listed[0].startswith("orchard-coord  started/working  coordinator·deep  -  -  h1"), listed)
+        self.assertEqual(listed[1], "no open lanes")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        rows = json.loads(self.ok("lane", "list", "--json"))
+        self.assertEqual([(r["lane_id"], r["role"]) for r in rows], [("orchard-coord", "coordinator"), ("abc-1", "builder")])
+        self.assertEqual(set(rows[0]), set(rows[1]))
+        self.assertEqual((rows[0]["issue"], rows[0]["branch"], rows[0]["status"]), (None, None, "working"))
+        self.assertNotIn("no open lanes", self.ok("lane", "list"))
+
+    def test_coordinator_send_without_one(self):
+        self.init_project()
+        rc, _, err = self.run_cli("coordinator", "send", "orchard", "hello")
+        self.assertEqual(rc, 1)
+        self.assertIn("no coordinator recorded", err)
+
+
+class TrustTest(CliCase):
+    """Claude Code's folder trust is checked (read-only), never accepted by bosun."""
+
+    def claude_json(self, trusted):
+        home = Path(os.environ["HOME"])
+        home.mkdir(parents=True, exist_ok=True)
+        (home / ".claude.json").write_text(json.dumps(
+            {"projects": {str(self.repo): {"hasTrustDialogAccepted": trusted}}}))
+        return home / ".claude.json"
+
+    def test_doctor_names_the_untrusted_checkout(self):
+        self.init_project()
+        path = self.claude_json(False)
+        before = path.read_text()
+        rc, out, _ = self.run_cli("doctor")
+        self.assertIn(f"UNTRUSTED: Claude Code has not trusted {self.repo}", out)
+        self.assertIn(f"run `claude` in {self.repo}", out)
+        self.assertEqual(path.read_text(), before)  # read, never written
+        self.claude_json(True)
+        _, out, _ = self.run_cli("doctor")
+        self.assertNotIn("UNTRUSTED", out)
+
+    def test_open_and_start_warn_on_an_untrusted_checkout(self):
+        self.init_project()
+        self.claude_json(False)
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.assertEqual(rc, 0)
+        self.assertIn("has not trusted", err)
+        rc, _, err = self.run_cli("coordinator", "start", "orchard")
+        self.assertEqual(rc, 0)
+        self.assertIn("has not trusted", err)
+
 
 class ErrorTest(CliCase):
     def test_port_error_is_one_line(self):

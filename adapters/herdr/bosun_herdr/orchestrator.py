@@ -81,6 +81,7 @@ class HerdrOrchestrator:
         self._templates = Path(templates_dir or DEFAULT_TEMPLATES_DIR).expanduser()
         self._wait_slack = wait_slack
         self._seen: dict[str, _Seen] = {}
+        self._undelivered: dict[str, str] = {}  # address -> why spawn's first message did not arrive
         self._queue: deque[Event] = deque()
 
     # -- Orchestrator port -------------------------------------------------
@@ -97,7 +98,10 @@ class HerdrOrchestrator:
         carry per-lane values); a plain launch cannot carry a first message, so the task is sent after
         `hc wait <t>` for readiness (a send to a booting agent can be dropped). A template launch passes
         the task to `hc run` as the first message and never waits-then-sends. `spec.files` is placed by
-        the pipeline before spawn, not here. With spec.parent: `--parent P --outlive-parent`; without: `--no-parent`
+        the pipeline before spawn, not here. Once `hc run` has returned an address, spawn returns the
+        handle even if the wait or the send fails (an agent stopped at a prompt, such as a folder-trust
+        dialog, fails the send as blocked): the terminal exists and must be recorded, so the failure is
+        kept for `undelivered(handle)` instead of raised. With spec.parent: `--parent P --outlive-parent`; without: `--no-parent`
         and, for a bosun project, labels herdr.space=bosun-<project> and herdr.tab=<lane> so Herdr gives it a pane.
         """
         lane_id = spec.labels.get(LANE_LABEL) or spec.name
@@ -142,9 +146,17 @@ class HerdrOrchestrator:
         handle = LaneHandle(lane_id=lane_id, address=str(address), machine=spec.machine)
         self._seen[handle.address] = _Seen(AgentStatus.WORKING, None, 0, lane_id)
         if send_after is not None:
-            self._call(["hc", "wait", handle.address, "--timeout", "60"])
-            self.send(handle, send_after)
+            try:
+                self._call(["hc", "wait", handle.address, "--timeout", "60"])
+                self.send(handle, send_after)
+            except PortError as e:
+                self._undelivered[handle.address] = e.reason
         return handle
+
+    def undelivered(self, handle: LaneHandle) -> str | None:
+        """Why spawn's first message did not reach this terminal, or None (delivered, or there was
+        none). Optional; not part of the port: the caller records the handle first, then asks."""
+        return self._undelivered.get(handle.address)
 
     def send(self, handle: LaneHandle, text: str) -> None:
         self._call(["hc", "send", handle.address, text])

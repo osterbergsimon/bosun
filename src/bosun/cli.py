@@ -25,7 +25,7 @@ from .builtin import register_builtins
 from .config import Config, ConfigError, build_registry, load_config
 from .errors import ApiMismatch, PortError
 from .model import ROLES, TIERS, AgentStatus, Event, LaneHandle, LaneRequest, Workspace
-from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane
+from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane, undelivered
 from .ports import PORTS
 from .registry import Registry
 from .state import LaneRecord, StateStore, check_name
@@ -214,6 +214,25 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore) -> Ports:
     )
 
 
+def trust_problem(harness: Any, repo: Path) -> str | None:
+    """The harness's optional `trust_problem(repo)`: an owner action when an agent started in this main
+    checkout (or a worktree of it) would stop at a folder-trust prompt. bosun never accepts trust."""
+    get = getattr(harness, "trust_problem", None)
+    try:
+        return get(repo) if callable(get) else None
+    except Exception:  # noqa: BLE001 - a diagnostic must not break a command
+        return None
+
+
+def project_trust_problem(name: str, repo: Path) -> str | None:
+    try:
+        cfg = load(repo)
+        harness = create(make_registry(cfg), "Harness", cfg.harness, context(name, repo, cfg, StateStore()))
+    except (ConfigError, ApiMismatch, PortError, CliError):
+        return None
+    return trust_problem(harness, repo)
+
+
 def persona_meta(role: str) -> dict[str, str]:
     try:
         text = (ROOT / "personas" / f"{role}.md").read_text()
@@ -308,6 +327,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"projects: {projects_path()} ({len(projects)})")
         for n, repo in sorted(projects.items()):
             print(f"  {n}: {repo}" + ("" if (repo / '.bosun' / 'project.toml').exists() else "  (no .bosun/project.toml)"))
+            problem = project_trust_problem(n, repo) if repo.is_dir() else None
+            if problem:
+                print(f"    UNTRUSTED: {problem}")
+                ok = False
     except ConfigError as e:
         print(f"projects error: {e}")
         ok = False
@@ -430,14 +453,36 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
     spec = ports.harness.launch(request, persona, task, ws)
     labels = {"bosun.project": name, "bosun.role": "coordinator", "bosun.lane": lane_id, "bosun.tier": tier}
     spec = dataclasses.replace(spec, labels={**spec.labels, **labels}, name=lane_id)
+    trust = trust_problem(ports.harness, repo)
+    if trust:
+        warn(trust)
     handle = orch.spawn(spec)
+    # The terminal exists from here on: record it before anything else can fail.
     store.put_coordinator(name, {"lane_id": lane_id, "address": handle.address, "machine": handle.machine,
                                  "tier": tier, "started_at": time.time()})
     emit(store, ports.hooks, "coordinator.started", lane_id, project=name, address=handle.address)
+    problem = undelivered(orch, handle)
+    if problem:
+        warn(f"the first message did not reach {lane_id} at {handle.address} ({problem}); it is recorded, "
+             f"but may be waiting at a prompt" + (" (folder trust, see above)" if trust else "")
+             + f": answer it in that terminal, then `bosun coordinator send {name} <text>`")
     if args.json:
-        print_json({"project": name, "lane_id": lane_id, "address": handle.address, "tier": tier})
+        print_json({"project": name, "lane_id": lane_id, "address": handle.address, "tier": tier,
+                    "undelivered": problem})
     else:
         print(f"{lane_id} {handle.address}")
+    return EXIT_OK
+
+
+def cmd_coordinator_send(args: argparse.Namespace) -> int:
+    name, repo = resolve_project(args.project)
+    store = StateStore()
+    rec = store.get_coordinator(name)
+    if rec is None:
+        raise CliError(f"{name} has no coordinator recorded; `bosun coordinator start {name}`")
+    build_orchestrator(load(repo), store).send(LaneHandle(rec["lane_id"], rec["address"], rec.get("machine")),
+                                               args.text)
+    print(f"sent to {rec['lane_id']}")
     return EXIT_OK
 
 
@@ -591,6 +636,9 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     if lane_id in taken:
         raise CliError(f"lane {lane_id} already exists in {name}")
     parent = caller_handle(name, store, ports.orchestrator)
+    trust = trust_problem(ports.harness, repo)
+    if trust:
+        warn(trust)
     request = LaneRequest(project=name, issue=args.issue, role=args.role, tier=tier, lane_id=lane_id,
                           brief=LANE_DIR / lane_id / "brief.md", parent=parent)
     ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text))
@@ -686,6 +734,16 @@ def lane_json(rec: LaneRecord, titles: Mapping[str, str], live: Mapping[str, Age
     }
 
 
+def coordinator_json(coord: Mapping[str, Any], live: Mapping[str, AgentStatus]) -> dict[str, Any]:
+    """A `lane list` row for the coordinator: the lane keys, role "coordinator", no issue or branch."""
+    address = coord.get("address")
+    return {
+        "lane_id": coord["lane_id"], "issue": None, "issue_title": None, "role": "coordinator",
+        "tier": coord.get("tier"), "branch": None, "pr": None, "phase": "started", "address": address,
+        "parent": None, "status": live.get(address, AgentStatus.UNKNOWN) if address else AgentStatus.UNKNOWN,
+    }
+
+
 def open_lanes(store: StateStore, project: str) -> list[LaneRecord]:
     recs = [r for r in store.list_lanes(project) if r.phase != "closed"]
     return sorted(recs, key=lambda r: (r.times.get("requested", r.times.get("started", 0)), r.request.lane_id))
@@ -707,17 +765,23 @@ def cmd_lane_list(args: argparse.Namespace) -> int:
     except (ConfigError, PortError) as e:
         warn(f"no live status: {e}")
     rows = []
+    lanes = 0
     for n in names:
         titles = issue_titles(store, n)
-        rows += [{"project": n, **lane_json(r, titles, live)} for r in open_lanes(store, n)]
+        coord = store.get_coordinator(n)
+        if coord is not None:  # first, so `lane send` targets are all in one list
+            rows.append({"project": n, **coordinator_json(coord, live)})
+        recs = open_lanes(store, n)
+        lanes += len(recs)
+        rows += [{"project": n, **lane_json(r, titles, live)} for r in recs]
     if args.json:
         print_json(rows)
         return EXIT_OK
     for r in rows:
         status = to_json(r["status"])
-        print(f"{r['lane_id']}  {r['phase']}/{status}  {r['role']}·{r['tier']}  {r['issue']}  "
+        print(f"{r['lane_id']}  {r['phase']}/{status}  {r['role']}·{r['tier']}  {r['issue'] or '-'}  "
               f"{r['branch'] or '-'}  {r['address'] or '-'}" + (f"  parent {r['parent']}" if r["parent"] else ""))
-    if not rows:
+    if not lanes:
         print("no open lanes")
     return EXIT_OK
 
@@ -1027,7 +1091,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_project_list)
 
-    coord = sub.add_parser("coordinator", help="start or stop a project's coordinator").add_subparsers(
+    coord = sub.add_parser("coordinator", help="start, stop or message a project's coordinator").add_subparsers(
         dest="sub", required=True, metavar="SUBCOMMAND")
     p = coord.add_parser("start")
     p.add_argument("project")
@@ -1037,6 +1101,10 @@ def parser() -> argparse.ArgumentParser:
     p = coord.add_parser("stop")
     p.add_argument("project")
     p.set_defaults(fn=cmd_coordinator_stop)
+    p = coord.add_parser("send", help="send a message to the project's coordinator")
+    p.add_argument("project")
+    p.add_argument("text")
+    p.set_defaults(fn=cmd_coordinator_send)
 
     lane = sub.add_parser("lane", help="open, wait on, message, list and close lanes").add_subparsers(
         dest="sub", required=True, metavar="SUBCOMMAND")
@@ -1054,7 +1122,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--project")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_lane_wait)
-    p = lane.add_parser("send", help="send a message to a lane")
+    p = lane.add_parser("send", help="send a message to a lane (or the coordinator, by its lane id)")
     p.add_argument("lane")
     p.add_argument("text")
     p.add_argument("--project")

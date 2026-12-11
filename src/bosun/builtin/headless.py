@@ -26,6 +26,8 @@ class HeadlessOrchestrator:
         self._sent: dict[str, list[str]] = {}
         self._events: deque[Event] = deque()
         self.templates: dict[str, str] = {}  # name -> text, filled by install_persona
+        self.refuse_first_message: str | None = None  # set: every spawn's first message is undelivered
+        self._undelivered: dict[str, str] = {}
 
     # -- Orchestrator port -------------------------------------------------
 
@@ -45,7 +47,14 @@ class HeadlessOrchestrator:
         self._sent[address] = []
         if spec.parent is not None:
             self.set_parent(handle, spec.parent)
+        if self.refuse_first_message:
+            self._undelivered[address] = self.refuse_first_message
+            self._status[address] = AgentStatus.BLOCKED
         return handle
+
+    def undelivered(self, handle: LaneHandle) -> str | None:
+        """Optional (not part of the port): why spawn's first message did not arrive, or None."""
+        return self._undelivered.get(handle.address)
 
     def send(self, handle: LaneHandle, text: str) -> None:
         self._known(handle)

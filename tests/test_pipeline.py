@@ -228,6 +228,16 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(self.log[-2:], ["w1.teardown", "ws.remove:force=False"])
         self.assertNotIn("tracker.claim", self.log)
 
+    def test_undelivered_first_message_keeps_the_lane(self):
+        orch = LoggedOrchestrator(self.log)
+        orch.refuse_first_message = "blocked (permission)"
+        res = open_lane(self.request(), self.ports(orchestrator=orch), self.state, self.persona)
+        self.assertTrue(res.ok)  # the terminal runs, so the lane is recorded, never left unrecorded
+        self.assertNotIn("stop", self.log)
+        self.assertIn("tracker.claim", self.log)
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").handle, res.handle)
+        self.assertTrue(any("first message not delivered" in e and "blocked (permission)" in e for e in res.errors))
+
     def test_preexisting_workspace_is_not_removed(self):
         p = self.ports(workspace=Workspaces(self.log, created=False),
                        orchestrator=LoggedOrchestrator(self.log, fail=True))
