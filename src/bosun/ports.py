@@ -89,7 +89,13 @@ class Wrapper(Protocol):
 
 @runtime_checkable
 class Orchestrator(Protocol):
-    """Starts, messages, watches and stops terminals (Herdr, Orca, tmux, headless)."""
+    """Starts, messages, watches and stops terminals.
+
+    Optional, found with getattr on the registered factory (a class's `requires` staticmethod, so no
+    instance is built): `requires() -> [program]`: programs that must be on PATH for it to be usable
+    here. With no `orchestrator` configured, the default is the first registered one that declares it
+    and has all its programs on PATH; one that declares nothing is never the default.
+    With several usable, the first by name (alphabetical) wins; set `orchestrator` to choose."""
 
     def capabilities(self) -> frozenset[str]: ...
     def spawn(self, spec: LaunchSpec) -> LaneHandle: ...

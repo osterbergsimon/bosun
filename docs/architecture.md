@@ -116,7 +116,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()` | `git-worktree` | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?` | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
-| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?` | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
+| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured) | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
 | **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | lessons (Basic Memory), notifications, metrics |
 | **Lessons** | `search(query, limit) → [Lesson]`, `record(lesson)` | none (off) | `basic-memory` |
 
@@ -168,7 +168,7 @@ can add to it or turn things off, but a project can never remove a gate that the
 
 ```toml
 # ~/.config/bosun/config.toml
-orchestrator = "herdr"                # default when this file is missing: herdr if `hc` is on PATH
+orchestrator = "herdr"                # default when unset: the first (alphabetical) adapter whose `requires()` programs are on PATH; set it when several are
 harness = "claude"                    # the default harness: its default_tiers() fill a project's unset tiers
 tracker = "beads"                     # default
 workspace = "git-worktree"            # default
@@ -193,8 +193,8 @@ tiers = { swift = "none", standard = "claude:sonnet", deep = "opencode:demo/big"
 wrappers = ["+sandbox-srt"]           # + adds to the machine's list, - removes (not for required ones)
 ```
 
-With no machine file at all, bosun uses `orchestrator = "herdr"` (when `hc` is on PATH, else it stops
-with a hint), `harness = "claude"` (the built-in default harness), `gates = ["clean-checkout", "lane-cap"]`
+With no machine file at all, bosun uses the first installed orchestrator adapter that declares `requires()`
+with all its programs on PATH (Herdr declares `hc`; else it stops with a hint; the core names none), `harness = "claude"` (the built-in default harness), `gates = ["clean-checkout", "lane-cap"]`
 and `hooks = ["ledger"]`. A project's tiers are every tier `none`, then the default harness's
 `default_tiers()`, then the project's own `tiers`; each tier may name a different harness (above, `deep`
 runs on the `opencode` harness).
@@ -271,7 +271,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | Command | Does |
 |---|---|
 | `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there, and each `skills/<name>` into the `skill_dirs()` of the harnesses in use (those the registered projects' tiers name; with no project, the default tiers') and `~/.agents/skills` (idempotent; a project that starts using another harness needs `bosun install` again). It checks every target first and changes nothing when one is refused: a file or folder that is not a symlink, a skill link that bosun did not make (one not pointing at `<a bosun checkout>/skills/<name>`, a dangling one from a moved checkout included), or a skills folder that cannot be made |
-| `bosun doctor` | prints the configuration, the harnesses in use (as for `install`) and which of git, bd, hc, gh and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); exit 1 if something needed is missing or a project is untrusted |
+| `bosun doctor` | prints the configuration, the harnesses in use (as for `install`) and which of git, bd, gh, the configured orchestrator's and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); exit 1 if something needed is missing or a project is untrusted |
 | `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--force]` | writes `.bosun/project.toml` (tiers the `--tiers` do not set come from the default harness's `default_tiers()`; for `claude`: `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`), adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |
 | `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |

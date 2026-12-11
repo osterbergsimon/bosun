@@ -33,6 +33,8 @@ AGENT_NAMES = re.compile(
     r"\b(claude|anthropic|opencode|codex|openai|gpt|o\d-|opus|sonnet|haiku|gemini|llama|qwen|deepseek|mistral|grok|kimi|glm|o\d\b|aider|cursor-agent)",
     re.IGNORECASE,
 )
+# ... and no orchestrator (bosun-7ok): adapters/<name>/ name theirs, the core learns it from registration.
+ORCHESTRATOR_NAMES = re.compile(r"\b(herdr|orca|orca-ide|hc|tmux)\b", re.IGNORECASE)
 CORE = ROOT / "src" / "bosun"
 
 REPORT_HEADINGS = (
@@ -169,4 +171,14 @@ class AgentAgnosticCoreTest(unittest.TestCase):
         for path in files:
             for n, line in enumerate(path.read_text().splitlines(), 1):
                 match = AGENT_NAMES.search(line)
+                self.assertIsNone(match, f"{path.relative_to(ROOT)}:{n} names {match and match.group(0)!r}")
+
+
+class OrchestratorAgnosticCoreTest(unittest.TestCase):
+    def test_no_core_file_names_an_orchestrator(self):
+        files = sorted(CORE.rglob("*.py"))
+        self.assertIn(CORE / "cli.py", files)
+        for path in files:
+            for n, line in enumerate(path.read_text().splitlines(), 1):
+                match = ORCHESTRATOR_NAMES.search(line)
                 self.assertIsNone(match, f"{path.relative_to(ROOT)}:{n} names {match and match.group(0)!r}")

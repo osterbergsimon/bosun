@@ -126,23 +126,8 @@ def default_base(repo: Path) -> str:
 
 # -- configuration and ports ---------------------------------------------------------------------
 
-def machine_defaults() -> dict[str, Any]:
-    """What a machine without ~/.config/bosun/config.toml gets."""
-    return {"orchestrator": "herdr" if shutil.which("hc") else "", "harness": DEFAULT_HARNESS,
-            "gates": ["clean-checkout", "lane-cap"], "hooks": ["ledger"]}
-
-
-def load(repo: Path | None) -> Config:
-    cfg = load_config(repo, defaults=machine_defaults())
-    return dataclasses.replace(
-        cfg,
-        orchestrator=cfg.orchestrator or ("herdr" if shutil.which("hc") else ""),
-        harness=cfg.harness or DEFAULT_HARNESS, tracker=cfg.tracker or "beads",
-        workspace=cfg.workspace or "git-worktree",
-    )
-
-
-def make_registry(cfg: Config) -> Registry:
+def adapter_registry() -> Registry:
+    """Built-ins and the installed adapters, before any configured extension."""
     reg = Registry()
     register_builtins(reg)
     for pkg in sorted(ROOT.glob("adapters/*/bosun_*/__init__.py")):
@@ -150,7 +135,40 @@ def make_registry(cfg: Config) -> Registry:
             reg.load_extension(pkg.parent.name, pkg.parent.parent)
         except (ImportError, ApiMismatch, ValueError) as e:
             raise ConfigError(f"adapter {pkg.parent.name}: {e}") from None
-    return build_registry(cfg, reg)
+    return reg
+
+
+def default_orchestrator(reg: Registry) -> str:
+    """The first registered Orchestrator that declares `requires()` and has all its programs on PATH
+    ("" if none). The core names none: an adapter says what it needs to be usable here, and one that
+    declares nothing (headless, for tests) is never picked by default."""
+    for name in reg.names("Orchestrator"):
+        factory = reg.factory("Orchestrator", name)
+        if callable(getattr(factory, "requires", None)) and all(shutil.which(p) for p in optional(factory, "requires")):
+            return name
+    return ""
+
+
+def machine_defaults(reg: Registry | None = None) -> dict[str, Any]:
+    """What a machine without ~/.config/bosun/config.toml gets."""
+    reg = reg or adapter_registry()
+    return {"orchestrator": default_orchestrator(reg), "harness": DEFAULT_HARNESS,
+            "gates": ["clean-checkout", "lane-cap"], "hooks": ["ledger"]}
+
+
+def load(repo: Path | None) -> Config:
+    reg = adapter_registry()
+    cfg = load_config(repo, defaults=machine_defaults(reg))
+    return dataclasses.replace(
+        cfg,
+        orchestrator=cfg.orchestrator or default_orchestrator(reg),
+        harness=cfg.harness or DEFAULT_HARNESS, tracker=cfg.tracker or "beads",
+        workspace=cfg.workspace or "git-worktree",
+    )
+
+
+def make_registry(cfg: Config) -> Registry:
+    return build_registry(cfg, adapter_registry())
 
 
 def create(reg: Registry, port: str, name: str, ctx: Mapping[str, Any],
@@ -158,7 +176,7 @@ def create(reg: Registry, port: str, name: str, ctx: Mapping[str, Any],
     """Build a port implementation. Its factory gets the context values it names (repo, project,
     store, tiers, base, root) plus this name's options ([gate.<name>] for gates)."""
     if not name:
-        hint = ' (install Herdr so `hc` is on PATH, or set orchestrator = "..." in ' \
+        hint = ' (install an orchestrator adapter whose program is on PATH, or set orchestrator = "..." in ' \
                f"{config_dir() / 'config.toml'})" if port == "Orchestrator" else ""
         raise ConfigError(f"no {port} configured{hint}")
     try:
@@ -402,14 +420,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print(f"config: {path}" + ("" if path.exists() else " (missing: using defaults)"))
     ok = True
     harnesses: dict[str, Any] = {}
+    orch_requires: list[str] = []
     try:
         cfg = load(None)
-        print(f"orchestrator: {cfg.orchestrator or 'MISSING (install Herdr so `hc` is on PATH, or set it)'}")
+        print(f"orchestrator: {cfg.orchestrator or 'MISSING (install an orchestrator adapter whose program is on PATH, or set it)'}")
         ok &= bool(cfg.orchestrator)
         print(f"harness: {cfg.harness}   tracker: {cfg.tracker}   workspace: {cfg.workspace}")
         print(f"gates: {', '.join(cfg.gates) or 'none'}   wrappers: {', '.join(cfg.wrappers) or 'none'}"
               f"   hooks: {', '.join(cfg.hooks) or 'none'}")
-        harnesses, problems = harnesses_in_use(cfg, make_registry(cfg))
+        reg = make_registry(cfg)
+        if cfg.orchestrator in reg.names("Orchestrator"):
+            orch_requires = optional(reg.factory("Orchestrator", cfg.orchestrator), "requires")
+        harnesses, problems = harnesses_in_use(cfg, reg)
         print(f"harnesses in use: {', '.join(harnesses) or 'none'}")
         for problem in problems:
             print(f"harness error: {problem}")
@@ -430,7 +452,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"projects error: {e}")
         ok = False
     print(f"state: {StateStore().root}")
-    tools = {"git": True, "bd": True, "hc": False, "gh": False}
+    tools = {"git": True, "bd": True, "gh": False}
+    tools.update((program, True) for program in orch_requires)
     for h in harnesses.values():
         tools.update((program, True) for program in optional(h, "requires"))
     for tool, needed in tools.items():
