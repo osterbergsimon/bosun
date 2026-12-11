@@ -1,0 +1,242 @@
+"""The lane pipeline: open a lane (steps 1-8 of docs/architecture.md) and close it again.
+
+Ports arrive already constructed, bundled in `Ports`. A failure at step N unwinds the steps before it in
+reverse. Gate DEFER/DENY and port failures come back as an `OpenResult`, never an exception; an
+unexpected error (a bug) is raised after the unwind. Hooks never break the pipeline: their failures are
+recorded in the result's `errors`.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Callable
+
+from .errors import PortError
+from .model import (
+    Decision, Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Workspace,
+)
+from .ports import Gate, Harness, Hook, Orchestrator, Tracker, Wrapper, WorkspaceProvider
+from .state import LaneRecord, StateStore
+
+PersonaLoader = Callable[[str], str]  # role -> persona text
+
+OUTCOMES = ("merged", "abandoned", "kept")  # kept: stop the lane, leave the workspace in place
+
+
+@dataclass(frozen=True)
+class Ports:
+    tracker: Tracker
+    workspace: WorkspaceProvider
+    harness: Harness
+    orchestrator: Orchestrator
+    gates: tuple[Gate, ...] = ()
+    wrappers: tuple[Wrapper, ...] = ()
+    hooks: tuple[Hook, ...] = ()
+
+
+@dataclass(frozen=True)
+class OpenResult:
+    status: str  # "started" | "deferred" | "denied" | "failed"
+    request: LaneRequest
+    handle: LaneHandle | None = None
+    workspace: Workspace | None = None
+    reason: str = ""
+    retry_after: float | None = None  # seconds, for "deferred"
+    step: int | None = None  # pipeline step that stopped the open (3 for a gate, 4..8 for the rest)
+    errors: tuple[str, ...] = ()  # hook, state and unwind problems that did not stop anything
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "started"
+
+
+@dataclass(frozen=True)
+class CloseResult:
+    lane_id: str
+    outcome: str
+    workspace_removed: bool = False
+    errors: tuple[str, ...] = ()  # steps that failed; the close carried on past each of them
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
+def file_persona_loader(repo_root: Path | str) -> PersonaLoader:
+    """Read `<repo_root>/personas/<role>.md` and return its body (frontmatter removed)."""
+    root = Path(repo_root)
+
+    def load(role: str) -> str:
+        text = (root / "personas" / f"{role}.md").read_text()
+        return re.sub(r"\A---\n.*?\n---\n", "", text, count=1, flags=re.DOTALL).strip()
+
+    return load
+
+
+def lane_labels(request: LaneRequest) -> dict[str, str]:
+    labels = {
+        "bosun.project": request.project, "bosun.role": request.role, "bosun.lane": request.lane_id,
+        "bosun.issue": request.issue, "bosun.tier": request.tier,
+    }
+    if request.parent is not None:
+        labels["bosun.parent"] = request.parent.address
+    return labels
+
+
+def _stamp(spec: LaunchSpec, request: LaneRequest) -> LaunchSpec:
+    return replace(spec, labels={**spec.labels, **lane_labels(request)}, parent=request.parent)
+
+
+def _task(issue: Issue, request: LaneRequest) -> str:
+    text = f"Issue {issue.id}: {issue.title}"
+    if request.brief is not None:
+        text += f"\n\nYour brief is at {request.brief}. Read it first."
+    return text
+
+
+class _Run:
+    """Event emission and error collection shared by open and close."""
+
+    def __init__(self, ports: Ports, state: StateStore, project: str):
+        self.ports, self.state, self.project, self.errors = ports, state, project, []
+
+    def note(self, what: str, exc: Exception) -> None:
+        self.errors.append(f"{what}: {exc}")
+
+    def emit(self, kind: str, lane_id: str, **data: object) -> None:
+        event = Event(kind, lane_id, time.time(), {"project": self.project, **data})
+        try:
+            self.state.append_event(event)
+        except Exception as exc:  # noqa: BLE001 - the log must not break the pipeline
+            self.note(f"event log {kind}", exc)
+        for hook in self.ports.hooks:
+            try:
+                hook.on_event(event)
+            except Exception as exc:  # noqa: BLE001 - hooks must never break the pipeline
+                self.note(f"hook {type(hook).__name__} on {kind}", exc)
+
+
+def open_lane(
+    request: LaneRequest,
+    ports: Ports,
+    state: StateStore,
+    persona_loader: PersonaLoader,
+) -> OpenResult:
+    run = _Run(ports, state, request.project)
+    undo: list[tuple[str, Callable[[], None]]] = []  # pushed in step order, run in reverse
+    step = 1
+    workspace: Workspace | None = None
+
+    def unwind() -> None:
+        for what, fn in reversed(undo):
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001 - keep unwinding past a failed undo
+                run.note(f"unwind {what}", exc)
+
+    def failed(reason: str) -> OpenResult:
+        unwind()
+        return OpenResult("failed", request, workspace=None, reason=reason, step=step,
+                          errors=tuple(run.errors))
+
+    try:
+        issue = ports.tracker.get(request.issue)  # 1
+        step = 2
+        run.emit("lane.requested", request.lane_id, issue=request.issue, role=request.role, tier=request.tier)
+        step = 3
+        for gate in ports.gates:
+            verdict = gate.check(request)
+            if verdict.decision is Decision.ALLOW:
+                continue
+            kind = "lane.deferred" if verdict.decision is Decision.DEFER else "lane.denied"
+            run.emit(kind, request.lane_id, reason=verdict.reason, retry_after=verdict.retry_after,
+                     gate=type(gate).__name__)
+            return OpenResult("deferred" if verdict.decision is Decision.DEFER else "denied", request,
+                              reason=verdict.reason, retry_after=verdict.retry_after, step=3,
+                              errors=tuple(run.errors))
+
+        step = 4
+        persona = persona_loader(request.role)
+        workspace = ports.workspace.create(request)
+        ws = workspace
+        if ws.created:
+            undo.append(("workspace", lambda: ports.workspace.remove(ws, force=False)))
+
+        step = 5
+        spec = ports.harness.launch(request, persona, _task(issue, request), ws)
+
+        step = 6
+        spec = _stamp(spec, request)
+        for wrapper in ports.wrappers:
+            undo.append((f"wrapper {type(wrapper).__name__}", lambda w=wrapper: w.teardown(request.lane_id)))
+            wrapper.prepare(request, ws)
+            spec = wrapper.wrap(spec, request, ws)
+        spec = _stamp(spec, request)
+
+        step = 7
+        handle = ports.orchestrator.spawn(spec)
+        undo.append(("spawn", lambda: ports.orchestrator.stop(handle)))
+
+        step = 8
+        ports.tracker.claim(request.issue, request.lane_id)
+        undo.append(("claim", lambda: ports.tracker.release(request.issue)))
+        now = time.time()
+        state.write_lane(LaneRecord(request, ws, handle, "started", {"requested": now, "started": now}))
+    except PortError as exc:
+        return failed(exc.reason)
+    except Exception:
+        unwind()
+        raise
+
+    run.emit("lane.started", request.lane_id, issue=request.issue, address=handle.address)
+    return OpenResult("started", request, handle=handle, workspace=ws, step=8, errors=tuple(run.errors))
+
+
+def close_lane(
+    project: str,
+    lane_id: str,
+    outcome: str,
+    ports: Ports,
+    state: StateStore,
+    reason: str = "",
+    force: bool = False,
+) -> CloseResult:
+    """Stop the lane, tear down its wrappers (reverse), remove its workspace (merged or abandoned only),
+    close (merged) or release (otherwise) the issue, record the phase and emit lane.closed.
+    Each step is attempted even if an earlier one failed; failures come back in `errors`.
+    Raises FileNotFoundError for an unknown lane."""
+    if outcome not in OUTCOMES:
+        raise ValueError(f"unknown outcome {outcome!r}; one of {', '.join(OUTCOMES)}")
+    record = state.read_lane(project, lane_id)
+    request, run = record.request, _Run(ports, state, project)
+    removed = False
+
+    def attempt(what: str, fn: Callable[[], None]) -> bool:
+        try:
+            fn()
+            return True
+        except Exception as exc:  # noqa: BLE001
+            run.note(what, exc)
+            return False
+
+    if record.handle is not None:
+        h = record.handle
+        attempt("stop", lambda: ports.orchestrator.stop(h))
+    for wrapper in reversed(ports.wrappers):
+        attempt(f"teardown {type(wrapper).__name__}", lambda w=wrapper: w.teardown(lane_id))
+    if record.workspace is not None and outcome in ("merged", "abandoned"):
+        ws = record.workspace
+        # A merged lane was squash-merged after the merge gate checked it, so its branch never looks
+        # merged to git; removing it must not wait for that.
+        removed = attempt("workspace remove",
+                          lambda: ports.workspace.remove(ws, force=force or outcome == "merged"))
+    if outcome == "merged":
+        attempt("tracker close", lambda: ports.tracker.close(request.issue, reason or "merged"))
+    else:
+        attempt("tracker release", lambda: ports.tracker.release(request.issue))
+    attempt("state", lambda: state.update_phase(project, lane_id, "closed"))
+    run.emit("lane.closed", lane_id, issue=request.issue, outcome=outcome, workspace_removed=removed)
+    return CloseResult(lane_id, outcome, removed, tuple(run.errors))

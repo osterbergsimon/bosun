@@ -13,15 +13,18 @@ KINDS = ("lane.merged", "lane.closed")
 
 
 class Ledger:
-    def __init__(self, store: StateStore, project: str) -> None:
+    def __init__(self, store: StateStore, project: str | None = None) -> None:
         self.store = store
-        self.project = project
+        self.project = project  # fallback for events without data["project"]
 
     def on_event(self, event: Event) -> None:
         if event.kind not in KINDS:
             return
         try:
-            d = self.store.root / check_name("project", self.project)
+            project = event.data.get("project") or self.project
+            if not project:
+                raise ValueError(f"{event.kind} for {event.lane_id} names no project")
+            d = self.store.root / check_name("project", str(project))
             d.mkdir(parents=True, exist_ok=True)
             line = json.dumps({"kind": event.kind, "lane_id": event.lane_id, "at": event.at,
                                "data": dict(event.data)}, separators=(",", ":"), default=str) + "\n"

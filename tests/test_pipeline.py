@@ -1,0 +1,255 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
+from bosun.errors import PortError  # noqa: E402
+from bosun.model import Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Verdict, Workspace  # noqa: E402
+from bosun.pipeline import Ports, close_lane, file_persona_loader, open_lane  # noqa: E402
+from bosun.state import StateStore  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+class Log(list):
+    pass
+
+
+class Tracker:
+    def __init__(self, log):
+        self.log = log
+
+    def ready(self): return []
+    def get(self, issue_id): self.log.append("tracker.get"); return Issue(issue_id, "Do it")
+    def claim(self, issue_id, lane_id): self.log.append("tracker.claim")
+    def release(self, issue_id): self.log.append("tracker.release")
+    def close(self, issue_id, reason): self.log.append(f"tracker.close:{reason}")
+    def comment(self, issue_id, text): pass
+
+
+class Workspaces:
+    def __init__(self, log, created=True):
+        self.log, self.created = log, created
+
+    def create(self, request):
+        self.log.append("ws.create")
+        return Workspace(Path("/tmp/ws"), "b", "main", None, self.created)
+
+    def remove(self, workspace, force=False): self.log.append(f"ws.remove:force={force}")
+    def list(self): return []
+
+
+class Harness:
+    def tiers(self): return {}
+    def resume(self, handle): return None
+
+    def launch(self, request, persona, task, workspace):
+        self.seen = (persona, task)
+        return LaunchSpec(("agent",), workspace.path, request.lane_id)
+
+
+class Wrapper:
+    def __init__(self, name, log, fail_wrap=False):
+        self.name, self.log, self.fail_wrap = name, log, fail_wrap
+
+    def prepare(self, request, workspace): self.log.append(f"{self.name}.prepare")
+
+    def wrap(self, spec, request, workspace):
+        self.log.append(f"{self.name}.wrap")
+        if self.fail_wrap:
+            raise PortError("wrap broke")
+        return LaunchSpec((self.name, *spec.argv), spec.cwd, spec.name, labels=spec.labels)
+
+    def teardown(self, lane_id): self.log.append(f"{self.name}.teardown")
+
+
+class Gate:
+    def __init__(self, verdict): self.verdict = verdict
+    def check(self, request): return self.verdict
+
+
+class Hook:
+    def __init__(self, fail=False): self.events, self.fail = [], fail
+
+    def on_event(self, event):
+        self.events.append(event.kind)
+        if self.fail:
+            raise RuntimeError("hook boom")
+
+
+class LoggedOrchestrator(HeadlessOrchestrator):
+    def __init__(self, log, fail=False):
+        super().__init__()
+        self.log, self.fail = log, fail
+
+    def spawn(self, spec):
+        self.log.append("spawn")
+        if self.fail:
+            raise PortError("no terminal")
+        return super().spawn(spec)
+
+    def stop(self, handle):
+        self.log.append("stop")
+        super().stop(handle)
+
+
+class PipelineTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = StateStore(self.tmp.name)
+        self.log = Log()
+        self.persona = lambda role: f"persona:{role}"
+
+    def ports(self, **kw):
+        base = dict(
+            tracker=Tracker(self.log), workspace=Workspaces(self.log), harness=Harness(),
+            orchestrator=LoggedOrchestrator(self.log),
+        )
+        base.update(kw)
+        return Ports(**base)
+
+    def request(self, parent=None):
+        return LaneRequest("demo", "DEMO-1", "builder", "standard", "DEMO-1-b", parent=parent)
+
+    def kinds(self):
+        return [e.kind for e, _ in self.state.read_events()]
+
+    def test_success(self):
+        hook = Hook()
+        wr = [Wrapper("w1", self.log), Wrapper("w2", self.log)]
+        parent = LaneHandle("coord", "h0")
+        p = self.ports(wrappers=tuple(wr), hooks=(hook,), gates=(Gate(Verdict.allow()),))
+        res = open_lane(self.request(parent), p, self.state, self.persona)
+        self.assertTrue(res.ok)
+        self.assertEqual(self.log, ["tracker.get", "ws.create", "w1.prepare", "w1.wrap", "w2.prepare",
+                                    "w2.wrap", "spawn", "tracker.claim"])
+        spec = p.orchestrator.spec(res.handle)
+        self.assertEqual(spec.argv, ("w2", "w1", "agent"))
+        self.assertEqual(spec.parent, parent)
+        self.assertEqual(dict(spec.labels), {
+            "bosun.project": "demo", "bosun.role": "builder", "bosun.lane": "DEMO-1-b",
+            "bosun.issue": "DEMO-1", "bosun.tier": "standard", "bosun.parent": "h0"})
+        self.assertEqual(p.harness.seen[0], "persona:builder")
+        self.assertIn("DEMO-1", p.harness.seen[1])
+        rec = self.state.read_lane("demo", "DEMO-1-b")
+        self.assertEqual((rec.phase, rec.handle), ("started", res.handle))
+        self.assertEqual(self.kinds(), ["lane.requested", "lane.started"])
+        self.assertEqual(hook.events, ["lane.requested", "lane.started"])
+
+    def test_defer_and_deny(self):
+        for verdict, status, kind in ((Verdict.defer("busy", 30), "deferred", "lane.deferred"),
+                                      (Verdict.deny("no"), "denied", "lane.denied")):
+            self.log.clear()
+            res = open_lane(self.request(), self.ports(gates=(Gate(Verdict.allow()), Gate(verdict))),
+                            self.state, self.persona)
+            self.assertEqual((res.status, res.step), (status, 3))
+            self.assertEqual(self.log, ["tracker.get"])  # nothing created, nothing claimed
+            self.assertIn(kind, self.kinds())
+        self.assertEqual(res.reason, "no")
+        with self.assertRaises(FileNotFoundError):
+            self.state.read_lane("demo", "DEMO-1-b")
+
+    def test_defer_carries_retry_after(self):
+        res = open_lane(self.request(), self.ports(gates=(Gate(Verdict.defer("busy", 30)),)),
+                        self.state, self.persona)
+        self.assertEqual((res.reason, res.retry_after), ("busy", 30))
+
+    def test_wrap_failure_unwinds(self):
+        wr = (Wrapper("w1", self.log), Wrapper("w2", self.log, fail_wrap=True))
+        res = open_lane(self.request(), self.ports(wrappers=wr), self.state, self.persona)
+        self.assertEqual((res.status, res.reason, res.step), ("failed", "wrap broke", 6))
+        self.assertEqual(self.log[self.log.index("w2.wrap") + 1:],
+                         ["w2.teardown", "w1.teardown", "ws.remove:force=False"])
+        self.assertNotIn("spawn", self.log)
+        self.assertNotIn("tracker.claim", self.log)
+        self.assertNotIn("lane.started", self.kinds())
+
+    def test_spawn_failure_unwinds_and_never_claims(self):
+        p = self.ports(wrappers=(Wrapper("w1", self.log),), orchestrator=LoggedOrchestrator(self.log, fail=True))
+        res = open_lane(self.request(), p, self.state, self.persona)
+        self.assertEqual((res.status, res.step), ("failed", 7))
+        self.assertEqual(self.log[-2:], ["w1.teardown", "ws.remove:force=False"])
+        self.assertNotIn("tracker.claim", self.log)
+
+    def test_preexisting_workspace_is_not_removed(self):
+        p = self.ports(workspace=Workspaces(self.log, created=False),
+                       orchestrator=LoggedOrchestrator(self.log, fail=True))
+        open_lane(self.request(), p, self.state, self.persona)
+        self.assertFalse([x for x in self.log if x.startswith("ws.remove")])
+
+    def test_claim_failure_stops_the_lane(self):
+        p = self.ports()
+        p.tracker.claim = lambda i, l: (_ for _ in ()).throw(PortError("taken"))
+        res = open_lane(self.request(), p, self.state, self.persona)
+        self.assertEqual((res.status, res.step), ("failed", 8))
+        self.assertEqual(self.log[-2:], ["stop", "ws.remove:force=False"])
+
+    def test_hook_failure_does_not_break(self):
+        hook = Hook(fail=True)
+        res = open_lane(self.request(), self.ports(hooks=(hook,)), self.state, self.persona)
+        self.assertTrue(res.ok)
+        self.assertTrue(any("hook boom" in e for e in res.errors))
+        self.assertEqual(hook.events, ["lane.requested", "lane.started"])
+
+    def test_close_merged(self):
+        wr = (Wrapper("w1", self.log), Wrapper("w2", self.log))
+        hook = Hook()
+        p = self.ports(wrappers=wr, hooks=(hook,))
+        open_lane(self.request(), p, self.state, self.persona)
+        self.log.clear()
+        res = close_lane("demo", "DEMO-1-b", "merged", p, self.state, reason="done")
+        self.assertTrue(res.ok and res.workspace_removed)
+        # every event names its project, so machine-wide hooks (the ledger) can file it
+        events = [e for e, _ in self.state.read_events()]
+        self.assertTrue(events)
+        self.assertTrue(all(e.data.get("project") == "demo" for e in events))
+        self.assertEqual(self.log, ["stop", "w2.teardown", "w1.teardown", "ws.remove:force=True",
+                                    "tracker.close:done"])
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").phase, "closed")
+        self.assertEqual(hook.events[-1], "lane.closed")
+        self.assertEqual(self.kinds()[-1], "lane.closed")
+
+    def test_close_abandoned_releases(self):
+        p = self.ports()
+        open_lane(self.request(), p, self.state, self.persona)
+        self.log.clear()
+        close_lane("demo", "DEMO-1-b", "abandoned", p, self.state)
+        self.assertEqual(self.log, ["stop", "ws.remove:force=False", "tracker.release"])
+
+    def test_close_kept_leaves_workspace(self):
+        p = self.ports()
+        open_lane(self.request(), p, self.state, self.persona)
+        self.log.clear()
+        res = close_lane("demo", "DEMO-1-b", "kept", p, self.state)
+        self.assertFalse(res.workspace_removed)
+        self.assertEqual(self.log, ["stop", "tracker.release"])
+
+    def test_close_continues_past_failures(self):
+        p = self.ports()
+        open_lane(self.request(), p, self.state, self.persona)
+        p.workspace.remove = lambda ws, force=False: (_ for _ in ()).throw(PortError("has commits"))
+        res = close_lane("demo", "DEMO-1-b", "merged", p, self.state)
+        self.assertFalse(res.ok)
+        self.assertFalse(res.workspace_removed)
+        self.assertIn("tracker.close:merged", self.log)
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").phase, "closed")
+
+    def test_close_unknown_lane_and_outcome(self):
+        with self.assertRaises(FileNotFoundError):
+            close_lane("demo", "nope", "merged", self.ports(), self.state)
+        with self.assertRaises(ValueError):
+            close_lane("demo", "x", "bogus", self.ports(), self.state)
+
+    def test_file_persona_loader_strips_frontmatter(self):
+        text = file_persona_loader(REPO)("builder")
+        self.assertTrue(text.startswith("# Builder"))
+        self.assertNotIn("default_tier", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
