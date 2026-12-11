@@ -385,9 +385,12 @@ export function menuRowKeys(tree) {
 // Fold or unfold `key` on the sidebar state ({ folds, menuKey, menuSnap }). A fold hides rows without
 // removing them from the tree, so an open right-click menu is closed here: the popover of a hidden row
 // sends no close event, and the menu would reopen with frozen entries when the row is shown again.
+export function isFolded(folds, key, dflt) {
+  return typeof folds[key] === "boolean" ? folds[key] : dflt;
+}
+
 export function toggleFold(state, key, dflt) {
-  const cur = typeof state.folds[key] === "boolean" ? state.folds[key] : dflt;
-  state.folds[key] = !cur;
+  state.folds[key] = !isFolded(state.folds, key, dflt);
   state.menuKey = null;
   state.menuSnap = null;
 }

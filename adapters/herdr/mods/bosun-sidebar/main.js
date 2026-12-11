@@ -9,7 +9,7 @@
 
 import { View, div } from "gpui-kit";
 import { agents, checking, closeOverlay, exec, focused, hc, home, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, terminals, theme, watchFolder, window } from "herdr";
-import { buildTree, menuRowKeys, parseStatus, toggleFold, treeOrder } from "./tree.js";
+import { buildTree, isFolded, menuRowKeys, parseStatus, toggleFold, treeOrder } from "./tree.js";
 import { renderIssue, renderLane } from "./issue.js";
 import { loadLaneDoc, safeUrl } from "./lane.js";
 import { openTerminal } from "./open.js";
@@ -147,7 +147,7 @@ export default class BosunSidebar extends View {
   }
 
   isFolded(key, dflt) {
-    return typeof this.folds[key] === "boolean" ? this.folds[key] : dflt;
+    return isFolded(this.folds, key, dflt);
   }
 
   toggle(key, dflt) {
