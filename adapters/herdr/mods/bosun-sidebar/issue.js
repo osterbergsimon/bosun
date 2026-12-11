@@ -36,7 +36,7 @@ export function renderLane(t, st, ui) {
   const line = (l, i) => {
     if (l.kind === "blank") return div().h(8);
     const text = div().flex_1().min_w(0).child(l.text);
-    if (l.kind === "heading") return div().mt(i === 0 ? 0 : 12).text_size(13.5).font_semibold().child(l.text);
+    if (l.kind === "heading") return div().mt(i === 0 ? 0 : 14).text_size(15).font_bold().text_color(t.accent).child(l.text);
     if (l.kind === "bullet") return h_flex().pl(l.indent * 4).gap(6).items_start()
       .child(div().flex_none().text_color(t.dim).child(l.marker)).child(text);
     return div().pl(l.indent * 4).child(l.text);
@@ -51,7 +51,6 @@ export function renderLane(t, st, ui) {
     .child(h_flex().h(34).flex_none().px(12).gap(8).items_center()
       .child(div().flex_none().text_size(11.5).text_color(t.dim).child([st.role, st.id].filter(Boolean).join(" ")))
       .child(div().flex_1().min_w(0).truncate().font_semibold().child(st.title ?? ""))
-      .when(lines.length > SCROLLS_AFTER, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("scrolls ↓")))
       .when(Boolean(st.name), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(st.name)))
       .when(Boolean(st.url), (el) => el.child(h_flex().id("bs-lane-pr").flex_none().h(22).px(6).items_center().rounded(5)
         .text_size(11).text_color(t.accent).cursor_pointer().hover((s) => s.bg(t.hover))
@@ -59,5 +58,7 @@ export function renderLane(t, st, ui) {
       .child(h_flex().id("bs-lane-close").size(22).flex_none().items_center().justify_center().rounded(5)
         .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip("Close (Esc)").on_click(() => ui.close()).child("✕")))
-    .child(v_flex().id("bs-lane-scroll").flex_1().min_h(0).px(12).pb(12).overflow_y_scrollbar().child(body));
+    .child(v_flex().id("bs-lane-scroll").flex_1().min_h(0).px(12).pb(12).overflow_y_scrollbar().child(body))
+    .when(lines.length > SCROLLS_AFTER, (el) => el.child(div().flex_none().h(20).px(12).text_size(11).text_color(t.foreground)
+      .child("↓ scroll for more")));
 }

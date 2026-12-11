@@ -74,5 +74,7 @@ test("menuRowKeys: a lane that moves to Open PRs has another row id, so a stale 
 test("docLines: a heading drops its # marks and keeps its text", () => {
   assert.deepEqual(docLines("# h\n### m1 [minor] a finding").map((l) => l.text), ["h", "m1 [minor] a finding"]);
   assert.equal(docLines("#nospace")[0].kind, "text");
+  assert.equal(docLines("#  ")[0].kind, "text");
+  assert.equal(docLines("# ")[0].text, "#");
   assert.ok(SCROLLS_AFTER > 10);
 });

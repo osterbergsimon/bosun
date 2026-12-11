@@ -1183,9 +1183,10 @@ def report_of(rec: LaneRecord) -> dict[str, str | None] | None:
     path = report_path(rec)
     if path is None:
         return None
+    st = plain_file(path, rec.workspace.path)
+    if st is None or st.st_mtime <= rec.times.get("sent", 0):
+        return None
     try:
-        if path.stat().st_mtime <= rec.times.get("sent", 0):
-            return None
         result = parse_result(path.read_text())
     except (OSError, UnicodeError):
         return None

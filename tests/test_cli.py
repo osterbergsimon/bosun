@@ -720,6 +720,20 @@ class LaneFlowTest(CliCase):
         moved.rename(folder)
         self.assertEqual(doc()["name"], "report")
 
+    def test_status_report_is_not_read_through_a_link(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        secret = self.tmp / "secret.md"
+        secret.write_text("## Result\nstatus: done\nsummary: leaked\n")
+        shown = lambda: self.status()["projects"][0]["lanes"][0]["report"]  # noqa: E731
+        report.unlink(missing_ok=True)
+        report.symlink_to(secret)
+        self.assertIsNone(shown())
+        report.unlink()
+        os.link(secret, report)
+        self.assertIsNone(shown())
+
     def test_status_report_goes_when_the_lane_resumes_after_waiting(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
