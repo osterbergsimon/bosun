@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from bosun.builtin.git_worktree import GitWorktreeProvider  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
-from bosun.model import LaneRequest  # noqa: E402
+from bosun.model import LaneRequest, Workspace  # noqa: E402
 from bosun.ports import WorkspaceProvider  # noqa: E402
 
 ENV = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
@@ -77,6 +77,118 @@ class WorktreeTest(unittest.TestCase):
         self.assertIn("uncommitted", cm.exception.reason)
         self.p.remove(ws, force=True)
         self.assertFalse(ws.path.exists())
+
+    # -- review checkouts (workspace: commit) and lanes without a worktree (workspace: none) --------
+    def review(self, sha, lane="lane-r1"):
+        return LaneRequest("proj", "My Issue", "reviewer", "standard", lane, workspace="commit", commit=sha)
+
+    def pushed_commit(self):
+        """A commit on a pushed branch that the main checkout has not fetched yet: the PR under review."""
+        other = self.clone.parent / "other"
+        git(self.clone.parent, "clone", "-q", "origin.git", "other")
+        git(other, "checkout", "-q", "-b", "feature")
+        (other / "g").write_text("2")
+        git(other, "add", "g")
+        git(other, "commit", "-q", "-m", "feature")
+        git(other, "push", "-q", "origin", "feature")
+        return git(other, "rev-parse", "HEAD").strip()
+
+    def test_create_review_checkout_is_detached_at_the_commit(self):
+        sha = self.pushed_commit()
+        ws = self.p.create(self.review(sha[:12]))
+        self.assertEqual((ws.mode, ws.commit, ws.branch, ws.created), ("commit", sha, "", True))
+        self.assertEqual(ws.path, self.root / "proj" / "lane-r1")
+        self.assertEqual(git(ws.path, "rev-parse", "HEAD").strip(), sha)
+        r = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=ws.path)
+        self.assertNotEqual(r.returncode, 0)  # detached
+        branches = git(self.clone, "branch", "--list").split()
+        self.assertEqual(branches, ["*", "main"])  # no branch was made
+
+    def test_create_review_checkout_refuses_an_unknown_commit(self):
+        with self.assertRaises(PortError) as cm:
+            self.p.create(self.review("0" * 40))
+        self.assertIn("push it first", cm.exception.reason)
+        self.assertFalse((self.root / "proj" / "lane-r1").exists())
+        with self.assertRaises(PortError):
+            self.p.create(self.review("main; rm -rf /"))
+
+    def test_remove_review_checkout(self):
+        ws = self.p.create(self.review(self.pushed_commit()))
+        (ws.path / ".bosun").mkdir()  # an ignored lane folder (brief, report) does not block removal
+        (ws.path / ".bosun" / ".gitignore").write_text("*\n")
+        self.p.remove(ws)
+        self.assertFalse(ws.path.exists())
+        self.assertNotIn(str(ws.path), git(self.clone, "worktree", "list"))
+
+    def test_review_checkout_with_uncommitted_changes_stays_even_with_force(self):
+        ws = self.p.create(self.review(self.pushed_commit()))
+        (ws.path / "f").write_text("changed")
+        with self.assertRaises(PortError) as cm:
+            self.p.remove(ws, force=True)
+        self.assertIn("uncommitted", cm.exception.reason)
+        self.assertTrue((ws.path / "f").exists())
+
+    def test_review_checkout_with_unpushed_commits_stays_even_with_force(self):
+        ws = self.p.create(self.review(self.pushed_commit()))
+        (ws.path / "h").write_text("x")
+        git(ws.path, "add", "h")
+        git(ws.path, "commit", "-q", "-m", "local only")
+        with self.assertRaises(PortError) as cm:
+            self.p.remove(ws, force=True)
+        self.assertIn("not pushed", cm.exception.reason)
+        self.assertTrue(ws.path.exists())
+
+    def test_review_checkout_moved_onto_a_branch_stays(self):
+        ws = self.p.create(self.review(self.pushed_commit()))
+        git(ws.path, "checkout", "-q", "-b", "someones-work")
+        with self.assertRaises(PortError) as cm:
+            self.p.remove(ws, force=True)
+        self.assertIn("on a branch", cm.exception.reason)
+        self.assertTrue(ws.path.exists())
+
+    def test_branch_worktree_recorded_as_review_checkout_stays(self):
+        built = self.p.create(self.req)
+        with self.assertRaises(PortError) as cm:
+            self.p.remove(replace(built, mode="commit", commit=None), force=True)
+        self.assertIn("on a branch", cm.exception.reason)
+        self.assertTrue(built.path.exists())
+        self.assertIn(built.branch, git(self.clone, "branch", "--list"))
+
+    def test_main_checkout_is_never_removed(self):
+        head = git(self.clone, "rev-parse", "HEAD").strip()
+        for ws in (Workspace(self.clone, "", "main", mode="commit", commit=head),
+                   Workspace(self.clone, "main", "main"),
+                   Workspace(self.clone, "", "main", mode="none")):
+            with self.subTest(mode=ws.mode), self.assertRaises(PortError) as cm:
+                self.p.remove(ws, force=True)
+            self.assertIn("main checkout", cm.exception.reason)
+            self.assertTrue((self.clone / "f").exists())
+
+    def test_review_checkout_outside_the_root_stays(self):
+        sha = self.pushed_commit()
+        elsewhere = self.clone.parent / "elsewhere"
+        git(self.clone, "fetch", "-q", "origin")
+        git(self.clone, "worktree", "add", "-q", "--detach", str(elsewhere), sha)
+        with self.assertRaises(PortError) as cm:
+            self.p.remove(Workspace(elsewhere, "", "main", mode="commit", commit=sha))
+        self.assertIn("did not create", cm.exception.reason)
+        self.assertTrue(elsewhere.exists())
+
+    def test_no_worktree_is_the_main_checkout(self):
+        req = LaneRequest("proj", "x", "scout", "deep", "lane-s", workspace="none")
+        ws = self.p.create(req)
+        self.assertEqual((ws.path, ws.mode, ws.branch, ws.created), (self.clone, "none", "", False))
+        self.assertFalse(self.root.exists())
+        with self.assertRaises(PortError):
+            self.p.remove(ws)
+
+    def test_list_includes_review_checkouts(self):
+        sha = self.pushed_commit()
+        a = self.p.create(self.req)
+        b = self.p.create(self.review(sha))
+        found = {w.path: w for w in self.p.list()}
+        self.assertEqual(set(found), {a.path, b.path})
+        self.assertEqual((found[b.path].mode, found[b.path].commit), ("commit", sha))
 
     def test_list_limited_to_root(self):
         self.assertEqual(self.p.list(), [])

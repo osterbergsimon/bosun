@@ -2,6 +2,7 @@
 role: reviewer
 default_tier: standard
 readonly: true
+workspace: commit
 reviews: one lane's code change, at the exact commit named in the brief
 ---
 

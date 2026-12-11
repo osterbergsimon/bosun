@@ -2,6 +2,7 @@
 role: design-reviewer
 default_tier: standard
 readonly: true
+workspace: commit
 reviews: how one lane's change looks and works for a user, in a running UI
 ---
 

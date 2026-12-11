@@ -65,11 +65,11 @@ def record_to_dict(r: LaneRecord) -> dict:
         "request": {
             "project": q.project, "issue": q.issue, "role": q.role, "tier": q.tier,
             "lane_id": q.lane_id, "brief": None if q.brief is None else str(q.brief),
-            "parent": _handle_to(q.parent),
+            "parent": _handle_to(q.parent), "workspace": q.workspace, "commit": q.commit,
         },
         "workspace": None if w is None else {
             "path": str(w.path), "branch": w.branch, "base": w.base,
-            "machine": w.machine, "created": w.created,
+            "machine": w.machine, "created": w.created, "mode": w.mode, "commit": w.commit,
         },
         "handle": _handle_to(r.handle),
         "phase": r.phase,
@@ -86,9 +86,11 @@ def record_from_dict(d: dict) -> LaneRecord:
             lane_id=q["lane_id"],
             brief=None if q.get("brief") is None else Path(q["brief"]),
             parent=_handle_from(q.get("parent")),
+            workspace=q.get("workspace", "branch"), commit=q.get("commit"),
         ),
         workspace=None if w is None else Workspace(
-            Path(w["path"]), w["branch"], w["base"], w.get("machine"), w.get("created", False)
+            Path(w["path"]), w["branch"], w["base"], w.get("machine"), w.get("created", False),
+            w.get("mode", "branch"), w.get("commit"),
         ),
         handle=_handle_from(d.get("handle")),
         phase=d["phase"],
