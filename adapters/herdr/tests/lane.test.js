@@ -1,7 +1,7 @@
 // node --test adapters/herdr/tests  (no dependencies)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { docLines, loadLaneDoc, menuItems, safeUrl } from "../mods/bosun-sidebar/lane.js";
+import { SCROLLS_AFTER, docLines, loadLaneDoc, menuItems, safeUrl } from "../mods/bosun-sidebar/lane.js";
 import { buildTree, menuRowKeys, prBadge } from "../mods/bosun-sidebar/tree.js";
 
 test("safeUrl: only a GitHub pull request URL", () => {
@@ -69,4 +69,12 @@ test("menuRowKeys: a lane that moves to Open PRs has another row id, so a stale 
   const k1 = menuRowKeys(buildTree(open)), k2 = menuRowKeys(buildTree(parked));
   assert.ok(k1.has("bs-row-demo/x") && !k1.has("bs-pk-demo/x"));
   assert.ok(k2.has("bs-pk-demo/x") && !k2.has("bs-row-demo/x"));
+});
+
+test("docLines: a heading drops its # marks and keeps its text", () => {
+  assert.deepEqual(docLines("# h\n### m1 [minor] a finding").map((l) => l.text), ["h", "m1 [minor] a finding"]);
+  assert.equal(docLines("#nospace")[0].kind, "text");
+  assert.equal(docLines("#  ")[0].kind, "text");
+  assert.equal(docLines("# ")[0].text, "#");
+  assert.ok(SCROLLS_AFTER > 10);
 });

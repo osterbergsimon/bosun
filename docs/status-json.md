@@ -80,8 +80,10 @@ Lane {                            // also the shape of a `parked` entry
                                    // another machine. Also set on `parked` entries
   doc: { name: "report" | "brief", path: string } or null,
                                    // what a UI shows for the lane: its report.md when that is a plain file
-                                   // (not a symlink or pipe) written after the last `bosun lane send`, else
-                                   // its brief.md when that is a plain file, else null
+                                   // (not a symlink, pipe or hard link, and no symlinked folder between the
+                                   // workspace and it) written after the last `bosun lane send`, else its
+                                   // brief.md under the same rule, else null. Checked when status runs, not
+                                   // when the file is read
   report: Report or null           // what the lane's report says. null: no report with a `## Result`, a
                                    // lane on another machine, `bosun lane send` since it was written, or the
                                    // agent was seen waiting after it and works again (answered by hand;
