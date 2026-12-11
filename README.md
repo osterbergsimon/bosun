@@ -18,6 +18,19 @@ Agents speak only `bosun`. Which orchestrator starts a terminal (Herdr first, Or
 lane (a sandbox, a budget gate) are decided by configuration, behind ports. So the core stays
 orchestrator-agnostic and new behaviour arrives as extensions.
 
+## Get started
+
+```sh
+~/code/bosun/bin/bosun install            # links bosun into ~/.local/bin
+bosun doctor                              # what is configured, what is missing
+cd ~/code/orchard && bosun project init --key ORC
+git add .bosun .gitignore && git commit -m "bosun" && git push
+bosun coordinator start orchard
+bosun status
+```
+
+Commands: [the CLI](docs/architecture.md#the-cli).
+
 ## Develop
 
 ```sh

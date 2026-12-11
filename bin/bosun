@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""The bosun launcher: finds its checkout through its own realpath (so a symlink on PATH works), puts
+src/ and adapters/* on sys.path and runs bosun.cli.main."""
+import os
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit(f"bosun: needs Python 3.11 or newer (this is {sys.version.split()[0]})")
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+adapters = os.path.join(ROOT, "adapters")
+for name in sorted(os.listdir(adapters)) if os.path.isdir(adapters) else ():
+    if os.path.isdir(os.path.join(adapters, name)):
+        sys.path.insert(1, os.path.join(adapters, name))
+
+from bosun.cli import main  # noqa: E402
+
+sys.exit(main())

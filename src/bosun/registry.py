@@ -34,6 +34,14 @@ class Registry:
     def names(self, port: str) -> list[str]:
         return sorted(self._impls[port])
 
+    def factory(self, port: str, name: str) -> Callable[..., object]:
+        """The registered factory, uncalled (KeyError naming the known ones when missing)."""
+        try:
+            return self._impls[port][name]
+        except KeyError:
+            known = ", ".join(self.names(port)) or "none"
+            raise KeyError(f"no {port} named {name!r} (registered: {known})") from None
+
     def create(self, port: str, name: str, **config: object) -> object:
         try:
             factory = self._impls[port][name]

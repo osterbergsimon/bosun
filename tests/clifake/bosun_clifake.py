@@ -1,0 +1,57 @@
+"""A test-only extension for tests/test_cli.py: an in-memory tracker and one shared headless
+orchestrator, so state survives between cli.main() calls in one test process."""
+
+from bosun.builtin.headless import HeadlessOrchestrator
+from bosun.errors import PortError
+from bosun.model import Issue
+
+API = {"Tracker": 1, "Orchestrator": 1}
+
+
+class FakeTracker:
+    issues: dict = {}
+    log: list = []
+
+    def __init__(self, repo=None):
+        self.repo = repo
+
+    def ready(self):
+        return [i for i in self.issues.values() if i.status == "open"]
+
+    def get(self, issue_id):
+        if issue_id not in self.issues:
+            raise PortError(f"no such issue: {issue_id}")
+        return self.issues[issue_id]
+
+    def claim(self, issue_id, lane_id):
+        self.log.append(("claim", issue_id, lane_id))
+        i = self.get(issue_id)
+        self.issues[issue_id] = Issue(i.id, i.title, status="in_progress")
+
+    def release(self, issue_id):
+        self.log.append(("release", issue_id))
+        i = self.get(issue_id)
+        self.issues[issue_id] = Issue(i.id, i.title, status="open")
+
+    def close(self, issue_id, reason):
+        self.log.append(("close", issue_id, reason))
+        i = self.get(issue_id)
+        self.issues[issue_id] = Issue(i.id, i.title, status="closed")
+
+    def comment(self, issue_id, text):
+        pass
+
+
+ORCH = HeadlessOrchestrator()
+
+
+def reset(issues):
+    global ORCH
+    ORCH = HeadlessOrchestrator()
+    FakeTracker.issues = {i.id: i for i in issues}
+    FakeTracker.log = []
+
+
+def register(registry):
+    registry.add("Tracker", "fake", FakeTracker)
+    registry.add("Orchestrator", "headless-shared", lambda: ORCH)

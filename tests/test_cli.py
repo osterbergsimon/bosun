@@ -1,0 +1,359 @@
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS.parent / "src"))
+sys.path.insert(0, str(TESTS / "clifake"))
+
+import bosun_clifake  # noqa: E402
+from bosun import cli  # noqa: E402
+from bosun.model import AgentStatus, Issue  # noqa: E402
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_NOSYSTEM": "1"}
+
+GH_JSON = json.dumps([{"number": 41, "state": "OPEN", "isDraft": False,
+                       "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"},
+                                             {"status": "IN_PROGRESS", "conclusion": ""}]}])
+
+MACHINE = """
+orchestrator = "headless-shared"
+tracker = "fake"
+harness = "claude"
+gates = ["clean-checkout", "lane-cap"]
+hooks = ["ledger"]
+
+[extensions]
+clifake = {{ module = "bosun_clifake", path = "{path}" }}
+"""
+
+STATUSES = {s.value for s in AgentStatus}
+
+
+def git(*args, cwd):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+
+
+class CliCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bosun-cli-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
+        fakebin = self.tmp / "fakebin"
+        fakebin.mkdir()
+        (fakebin / "gh").write_text(f"#!/bin/sh\ncat <<'X'\n{GH_JSON}\nX\n")
+        (fakebin / "gh").chmod(0o755)
+        env = {"HOME": str(self.tmp / "home"), "XDG_CONFIG_HOME": str(self.tmp / "config"),
+               "XDG_STATE_HOME": str(self.tmp / "state"), "XDG_DATA_HOME": str(self.tmp / "data"),
+               "PATH": f"{fakebin}{os.pathsep}{os.environ.get('PATH', '')}", **GIT_ENV}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for k in ("BOSUN_LANE", "BOSUN_DEBUG", "HC_TERMINAL_ID"):
+            os.environ.pop(k, None)
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+
+        (self.tmp / "config" / "bosun").mkdir(parents=True)
+        (self.tmp / "config" / "bosun" / "config.toml").write_text(MACHINE.format(path=TESTS / "clifake"))
+        bosun_clifake.reset([Issue("orchard-abc.1", "Faster import of large CSV files"),
+                             Issue("orchard-abc.2", "Second thing")])
+
+        origin = self.tmp / "origin.git"
+        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.tmp)
+        self.repo = self.tmp / "orchard"
+        git("clone", "-q", str(origin), str(self.repo), cwd=self.tmp)
+        git("checkout", "-q", "-b", "main", cwd=self.repo)
+        (self.repo / "README.md").write_text("orchard\n")
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "init", cwd=self.repo)
+        git("push", "-q", "-u", "origin", "main", cwd=self.repo)
+        git("remote", "set-head", "origin", "main", cwd=self.repo)
+
+    def run_cli(self, *argv, cwd=None):
+        os.chdir(cwd or self.repo)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(list(argv))
+        return rc, out.getvalue(), err.getvalue()
+
+    def ok(self, *argv, cwd=None):
+        rc, out, err = self.run_cli(*argv, cwd=cwd)
+        self.assertEqual(rc, 0, f"bosun {' '.join(argv)} -> {rc}\nstdout: {out}\nstderr: {err}")
+        return out
+
+    def init_project(self):
+        self.ok("project", "init", "--key", "ORC")
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "bosun", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
+
+    def status(self):
+        data = json.loads(self.ok("status", "--json"))
+        check_status_contract(self, data)
+        return data
+
+
+def check_status_contract(t, data):
+    """Every key docs/status-json.md lists, with its type."""
+    t.assertEqual(data["version"], 1)
+    t.assertIsInstance(data["generated_at"], float)
+    names = [p["name"] for p in data["projects"]]
+    t.assertEqual(names, sorted(names))
+    for p in data["projects"]:
+        t.assertEqual(set(p), {"name", "repo", "ready_count", "ratchet", "coordinator", "lanes"})
+        t.assertTrue(Path(p["repo"]).is_absolute())
+        t.assertIsInstance(p["ready_count"], int)
+        if p["ratchet"] is not None:
+            t.assertEqual(set(p["ratchet"]), {"on", "phase", "until"})
+        if p["coordinator"] is not None:
+            t.assertEqual(set(p["coordinator"]), {"lane_id", "address", "status"})
+            t.assertIn(p["coordinator"]["status"], STATUSES)
+        for lane in p["lanes"]:
+            t.assertEqual(set(lane), {"lane_id", "issue", "issue_title", "role", "tier", "branch", "pr",
+                                      "phase", "address", "parent", "status"})
+            t.assertIn(lane["role"], ("builder", "reviewer", "design-reviewer", "debugger", "scout"))
+            t.assertIn(lane["tier"], ("swift", "standard", "deep", "top"))
+            t.assertIn(lane["phase"], ("requested", "started", "reported", "merged", "closed", "failed"))
+            t.assertIn(lane["status"], STATUSES)
+            if lane["pr"] is not None:
+                t.assertEqual(set(lane["pr"]), {"number", "state", "checks"})
+                t.assertIn(lane["pr"]["state"], ("open", "draft", "merged", "closed"))
+                t.assertIn(lane["pr"]["checks"], ("pending", "passing", "failing", "none"))
+
+
+class InstallTest(CliCase):
+    def test_install_links_and_is_idempotent(self):
+        bindir = self.tmp / "bin"
+        self.ok("install", "--bin-dir", str(bindir))
+        link = bindir / "bosun"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(link.resolve(), (cli.ROOT / "bin" / "bosun").resolve())
+        self.assertIn("already installed", self.ok("install", "--bin-dir", str(bindir)))
+
+    def test_install_refuses_a_regular_file(self):
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        (bindir / "bosun").write_text("mine\n")
+        rc, _, err = self.run_cli("install", "--bin-dir", str(bindir))
+        self.assertEqual(rc, 1)
+        self.assertIn("not a symlink", err)
+        self.assertEqual((bindir / "bosun").read_text(), "mine\n")
+
+    def test_launcher_runs_through_a_symlink(self):
+        bindir = self.tmp / "bin"
+        self.ok("install", "--bin-dir", str(bindir))
+        p = subprocess.run([str(bindir / "bosun"), "project", "list"], capture_output=True, text=True,
+                           env=os.environ.copy(), cwd=self.tmp)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("no bosun projects yet", p.stdout)
+
+
+class ProjectTest(CliCase):
+    def test_init_writes_registers_and_ignores(self):
+        out = self.ok("project", "init", "--key", "ORC", "--tiers", "swift=claude:haiku")
+        self.assertIn("registered orchard", out)
+        toml = (self.repo / ".bosun" / "project.toml").read_text()
+        self.assertIn('key = "ORC"', toml)
+        self.assertIn('swift = "claude:haiku"', toml)
+        self.assertIn('deep = "claude:opus"', toml)
+        self.assertIn(".bosun/lanes/", (self.repo / ".gitignore").read_text())
+        self.assertEqual(cli.read_projects(), {"orchard": self.repo.resolve()})
+        self.ok("project", "init", "--key", "ORC")  # again: no change
+        self.assertEqual((self.repo / ".gitignore").read_text().count(".bosun/lanes/"), 1)
+        self.assertIn("orchard  ORC", self.ok("project", "list"))
+        rows = json.loads(self.ok("project", "list", "--json"))
+        self.assertEqual(rows, [{"name": "orchard", "repo": str(self.repo.resolve()), "key": "ORC"}])
+
+    def test_init_outside_a_repo_is_one_line(self):
+        rc, _, err = self.run_cli("project", "init", str(self.tmp), "--key", "ORC", cwd=self.tmp)
+        self.assertEqual(rc, 1)
+        self.assertEqual(err.count("\n"), 1)
+        self.assertIn("not a git repository", err)
+
+
+class LaneFlowTest(CliCase):
+    def test_open_list_status_wait_send_close(self):
+        self.init_project()
+        brief = self.tmp / "brief.md"
+        brief.write_text("# Brief\n\nLane <lane> · branch <branch> from <base>\nReport to: <report path>\n")
+        out = self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--brief", str(brief))
+        lane_id, address, branch = out.split()
+        self.assertEqual((lane_id, address), ("abc-1", "h1"))
+
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        report = ws / ".bosun" / "lanes" / "abc-1" / "report.md"
+        placed = (ws / ".bosun" / "lanes" / "abc-1" / "brief.md").read_text()
+        self.assertIn(f"Report to: {report}", placed)
+        self.assertIn(f"Lane abc-1 · branch {branch} from main", placed)
+        spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
+        self.assertIn(".bosun/lanes/abc-1/brief.md", spec.task)
+        self.assertEqual(spec.cwd, ws)
+        self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=ws, capture_output=True,
+                                        text=True).stdout, "")  # the lane folder is ignored
+        self.assertIn(("claim", "orchard-abc.1", "abc-1"), bosun_clifake.FakeTracker.log)
+
+        listed = self.ok("lane", "list")
+        self.assertIn("abc-1  started/working  builder·standard  orchard-abc.1", listed)
+
+        data = self.status()
+        (proj,) = data["projects"]
+        self.assertEqual(proj["ready_count"], 1)
+        self.assertIsNone(proj["ratchet"])
+        self.assertIsNone(proj["coordinator"])
+        (lane,) = proj["lanes"]
+        self.assertEqual(lane["issue_title"], "Faster import of large CSV files")
+        self.assertEqual(lane["pr"], {"number": 41, "state": "open", "checks": "pending"})
+        self.assertEqual((lane["status"], lane["phase"], lane["parent"]), ("working", "started", None))
+
+        rc, out, _ = self.run_cli("lane", "wait", "--timeout", "0")
+        self.assertEqual((rc, out), (2, ""))
+
+        bosun_clifake.ORCH.emit("lane.asked", "abc-1")
+        bosun_clifake.ORCH.emit("lane.asked", "not-ours")
+        self.assertTrue(self.ok("lane", "wait", "--timeout", "0").startswith("lane.asked abc-1 orchard"))
+
+        report.write_text("# Report\n\n## Result\nlane: abc-1\nstatus: done\npr: 41\nsummary: it works\n\n"
+                          "Prose.\n\n## Verification\nnone\n")
+        out = self.ok("lane", "wait", "--timeout", "0")
+        self.assertTrue(out.startswith("lane.reported abc-1 orchard status=done lane=abc-1 pr=41"), out)
+        rc, _, _ = self.run_cli("lane", "wait", "--timeout", "0")
+        self.assertEqual(rc, 2)  # the same report is not reported twice
+        os.utime(report, (report.stat().st_atime, report.stat().st_mtime + 5))
+        event = json.loads(self.ok("lane", "wait", "--timeout", "0", "--json"))
+        self.assertEqual(event["data"]["result"]["status"], "done")
+        self.assertEqual(self.status()["projects"][0]["lanes"][0]["phase"], "reported")
+
+        self.ok("lane", "send", "abc-1", "carry on")
+        handle = bosun_clifake.ORCH.list()[0].handle
+        self.assertEqual(bosun_clifake.ORCH.sent(handle)[-1], "carry on")
+
+        out = self.ok("lane", "close", "abc-1", "--outcome", "abandoned")
+        self.assertIn("workspace removed", out)
+        self.assertFalse(ws.exists())
+        self.assertIn(("release", "orchard-abc.1"), bosun_clifake.FakeTracker.log)
+        self.assertEqual(self.status()["projects"][0]["lanes"], [])
+        self.assertIn("no open lanes", self.ok("lane", "list"))
+        rc, _, err = self.run_cli("lane", "close", "abc-1", "--outcome", "abandoned")
+        self.assertEqual(rc, 1)
+        self.assertIn("already closed", err)
+
+    def test_second_lane_on_an_issue_gets_a_new_id(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        out = self.ok("lane", "open", "orchard-abc.1", "--role", "reviewer", "--json")
+        result = json.loads(out)
+        self.assertEqual(result["status"], "started")
+        self.assertEqual(result["request"]["lane_id"], "abc-1-r1")
+        self.assertEqual(result["request"]["tier"], "standard")  # the reviewer persona's default tier
+        result = json.loads(self.ok("lane", "open", "orchard-abc.2", "--role", "scout", "--json"))
+        self.assertEqual(result["request"]["tier"], "deep")  # the scout persona's default tier
+
+    def test_open_from_a_dirty_checkout_is_denied(self):
+        self.ok("project", "init", "--key", "ORC")  # not committed: the checkout is dirty
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.assertEqual(rc, 1)
+        self.assertIn("lane abc-1 denied", err)
+        self.assertEqual(bosun_clifake.ORCH.list(), [])
+
+
+class CoordinatorTest(CliCase):
+    def test_start_refuse_parent_stop(self):
+        self.init_project()
+        self.assertEqual(self.ok("coordinator", "start", "orchard").split(), ["orchard-coord", "h1"])
+        spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
+        self.assertEqual(spec.labels["bosun.role"], "coordinator")
+        self.assertEqual(spec.labels["bosun.lane"], "orchard-coord")
+        self.assertEqual(spec.cwd, self.repo.resolve())
+        rc, _, err = self.run_cli("coordinator", "start", "orchard")
+        self.assertEqual(rc, 1)
+        self.assertIn("already has a coordinator", err)
+
+        os.environ["BOSUN_LANE"] = "orchard-coord"
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
+        del os.environ["BOSUN_LANE"]
+        (proj,) = self.status()["projects"]
+        self.assertEqual(proj["coordinator"], {"lane_id": "orchard-coord", "address": "h1", "status": "working"})
+        self.assertEqual(proj["lanes"][0]["parent"], "orchard-coord")
+        spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[1].handle)
+        self.assertEqual(spec.parent.address, "h1")
+
+        self.ok("coordinator", "stop", "orchard")
+        self.assertIsNone(self.status()["projects"][0]["coordinator"])
+        self.ok("coordinator", "start", "orchard")  # a stopped coordinator can be started again
+
+
+class ErrorTest(CliCase):
+    def test_port_error_is_one_line(self):
+        self.init_project()
+        rc, out, err = self.run_cli("lane", "open", "orchard-nope", "--role", "builder")
+        self.assertEqual((rc, out), (1, ""))
+        self.assertEqual(err, "bosun: lane nope failed: no such issue: orchard-nope\n")
+
+    def test_unknown_project_and_lane(self):
+        rc, _, err = self.run_cli("lane", "open", "x-1", "--role", "builder", "--project", "nope")
+        self.assertEqual(rc, 1)
+        self.assertEqual(err.count("\n"), 1)
+        self.assertIn("no project named 'nope'", err)
+        self.init_project()
+        rc, _, err = self.run_cli("lane", "send", "ghost", "hi")
+        self.assertEqual((rc, err), (1, "bosun: no lane 'ghost' in orchard\n"))
+
+    def test_missing_orchestrator_has_a_hint(self):
+        self.init_project()
+        cfg = self.tmp / "config" / "bosun" / "config.toml"
+        cfg.write_text(MACHINE.format(path=TESTS / "clifake").replace('orchestrator = "headless-shared"\n', ""))
+        with mock.patch.object(cli.shutil, "which", return_value=None):
+            rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.assertEqual(rc, 1)
+        self.assertIn("no Orchestrator configured", err)
+        self.assertIn("orchestrator =", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_internal_error_is_one_line_unless_debug(self):
+        with mock.patch.object(cli, "read_projects", side_effect=RuntimeError("boom")):
+            rc, _, err = self.run_cli("project", "list")
+            self.assertEqual((rc, err.count("\n")), (1, 1))
+            self.assertIn("internal error: RuntimeError: boom", err)
+            os.environ["BOSUN_DEBUG"] = "1"
+            rc, _, err = self.run_cli("project", "list")
+            self.assertIn("Traceback", err)
+
+    def test_status_survives_a_broken_tracker(self):
+        self.init_project()
+        with mock.patch.object(bosun_clifake.FakeTracker, "ready", side_effect=cli.PortError("bd broke")):
+            rc, out, err = self.run_cli("status", "--json")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["projects"][0]["ready_count"], 0)
+        self.assertIn("bd broke", err)
+
+
+class HelpersTest(unittest.TestCase):
+    def test_parse_result(self):
+        text = "## Result\nstatus: blocked\nlane: x\n\nWhy: prose\n## Notes\nkey: no\n"
+        self.assertEqual(cli.parse_result(text), {"status": "blocked", "lane": "x"})
+        self.assertEqual(cli.parse_result("no headings"), {})
+
+    def test_derive_lane_id(self):
+        self.assertEqual(cli.derive_lane_id("bosun-hka.3", "BSN", "builder", set()), "hka-3")
+        self.assertEqual(cli.derive_lane_id("42", "ORC", "builder", set()), "orc-42")
+        self.assertEqual(cli.derive_lane_id("bosun-hka.3", "BSN", "builder", {"hka-3"}), "hka-3-2")
+        self.assertEqual(cli.derive_lane_id("bosun-hka.3", "BSN", "reviewer", {"hka-3", "hka-3-r1"}), "hka-3-r2")
+
+    def test_pr_mapping(self):
+        self.assertEqual(cli.pr_of({"number": 3, "state": "OPEN", "isDraft": True, "statusCheckRollup": []}),
+                         {"number": 3, "state": "draft", "checks": "none"})
+        self.assertEqual(cli.checks_of([{"status": "COMPLETED", "conclusion": "FAILURE"}]), "failing")
+        self.assertEqual(cli.checks_of([{"state": "SUCCESS"}]), "passing")
+        self.assertEqual(cli.pr_of({"number": 3, "state": "MERGED"})["state"], "merged")
+
+
+if __name__ == "__main__":
+    unittest.main()

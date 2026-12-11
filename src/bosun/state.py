@@ -3,6 +3,7 @@
 Layout under the root (default $XDG_STATE_HOME/bosun, else ~/.local/state/bosun):
     events.jsonl
     <project>/lanes/<lane_id>.json
+    <project>/coordinator.json
     <project>/ratchet.json
 """
 
@@ -147,6 +148,24 @@ class StateStore:
         new = LaneRecord(old.request, old.workspace, old.handle, phase, times)  # validates phase
         self.write_lane(new)
         return new
+
+    # -- coordinator (one per project; not a lane, so the lane cap never counts it)
+    def _coordinator_path(self, project: str) -> Path:
+        return self.root / check_name("project", project) / "coordinator.json"
+
+    def get_coordinator(self, project: str) -> dict[str, Any] | None:
+        try:
+            return json.loads(self._coordinator_path(project).read_text())
+        except FileNotFoundError:
+            return None
+
+    def put_coordinator(self, project: str, data: Mapping[str, Any] | None) -> None:
+        """Record the project's coordinator; None forgets it."""
+        path = self._coordinator_path(project)
+        if data is None:
+            path.unlink(missing_ok=True)
+        else:
+            _atomic_write(path, json.dumps(dict(data), indent=2, sort_keys=True) + "\n")
 
     # -- ratchet
     def _ratchet_path(self, project: str) -> Path:

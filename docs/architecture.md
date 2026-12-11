@@ -127,8 +127,10 @@ can add to it or turn things off, but a project can never remove a gate that the
 
 ```toml
 # ~/.config/bosun/config.toml
-orchestrator = "herdr"
+orchestrator = "herdr"                # default when this file is missing: herdr if `hc` is on PATH
 harness = "claude"
+tracker = "beads"                     # default
+workspace = "git-worktree"            # default
 gates = ["clean-checkout", "lane-cap"]
 wrappers = []                         # e.g. ["sandbox-srt"]
 hooks = ["ledger"]
@@ -148,6 +150,12 @@ key = "BSN"
 tiers = { swift = "none", standard = "claude:sonnet", deep = "claude:opus", top = "claude:opus" }
 wrappers = ["+sandbox-srt"]           # + adds to the machine's list, - removes (not for required ones)
 ```
+
+With no machine file at all, bosun uses `orchestrator = "herdr"` (when `hc` is on PATH, else it stops
+with a hint), `harness = "claude"`, `gates = ["clean-checkout", "lane-cap"]` and `hooks = ["ledger"]`.
+The CLI builds each port from its registered factory, passing whichever of these keyword arguments the
+factory names: `repo` (the main checkout), `project`, `store` (the `StateStore`), `tiers`, `base` (the
+default branch) and `root` (the worktree root), plus a gate's `[gate.<name>]` options.
 
 **Exec extensions** (planned; an issue tracks it): a built-in bridge loads any executable that answers a
 port's methods as JSON on stdin/stdout (`<cmd> wrap < request.json`). That way a sandbox or a gate can be
@@ -192,10 +200,56 @@ took a little longer.
 | Where | What |
 |---|---|
 | tracker (beads) | issues: the queue, what each lane is for |
+| `~/.config/bosun/projects.toml` | the machine's projects: `[projects]` `name = "/path/to/main/checkout"`. Written by `bosun project init`; `bosun status` lists exactly these. |
+| `<repo>/.bosun/project.toml` | the project's key (lane id prefix) and tier table; committed |
+| `<workspace>/.bosun/lanes/<lane>/` | the lane's `brief.md` (copied in by `bosun lane open`, report path filled in) and `report.md` (written by the lane). Gitignored: `.bosun/lanes/` in the repo's `.gitignore`, and the folder ignores itself. |
 | `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase. Written atomically. |
+| `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier. Not a lane, so the lane cap does not count it. |
+| `~/.local/state/bosun/<project>/issues.json` | issue id → title, recorded at `lane open`, for `bosun status` |
+| `~/.local/state/bosun/pr-cache.json` | `gh pr list` results per repo and branch, reused for 60 s |
 | `~/.local/state/bosun/<project>/ratchet.json` | ratchet state (one file, not five) |
 | `~/.local/state/bosun/events.jsonl` | every event, appended; the sidebar and hooks read it |
 | orchestrator labels | `bosun.project`, `bosun.role`, `bosun.lane`, `bosun.issue`, `bosun.tier`, `bosun.parent` (UI only; never the source of truth) |
+
+## The CLI
+
+`bin/bosun` finds its checkout through its own realpath (so the symlink `bosun install` makes works), puts
+`src/` and `adapters/*` on `sys.path` and runs `bosun.cli.main`. Every port error, configuration error or
+usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=1` shows it).
+
+| Command | Does |
+|---|---|
+| `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there (idempotent; refuses to replace a file that is not a symlink) |
+| `bosun doctor` | prints the configuration and which of git, bd, hc, gh, claude are missing; exit 1 if something needed is |
+| `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--force]` | writes `.bosun/project.toml` (tiers default `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`), adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
+| `bosun project list [--json]` | the registered projects |
+| `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live |
+| `bosun coordinator stop <project>` | stops it and forgets it |
+| `bosun lane open <issue> --role R [--tier T] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. Prints `<lane> <address> <branch>`; exit 3 when a gate defers, 1 when denied or failed. |
+| `bosun lane wait [--timeout S] [--project P] [--json]` | the next lane event, one line (`<kind> <lane> <project> key=value...`); exit 2 on timeout |
+| `bosun lane send <lane> <text>` | a message to a lane (or the coordinator) |
+| `bosun lane list [--project P] [--json]` | open lanes |
+| `bosun lane close <lane> --outcome merged\|abandoned\|kept [--force] [--reason R]` | the close pipeline; exit 1 if a step failed (each is printed) |
+| `bosun status [--json]` | every project; `--json` is `docs/status-json.md` |
+
+- **Project:** `--project`, else the registered project whose main checkout holds the current directory
+  (a lane's worktree counts as its project's).
+- **Lane id:** the issue id without its tracker prefix (`bosun-hka.3` → `hka-3`), or `<key>-<issue>` when
+  the id has no prefix. A taken id gets `-r1`, `-r2`… for a review role and `-2`, `-3`… otherwise.
+- **Tier:** `--tier`, else the persona's `default_tier`.
+- **Parent:** the lane calling the CLI: `$BOSUN_LANE` (a lane id) when set, else the orchestrator's
+  optional `caller_address()` (Herdr: `$HC_TERMINAL_ID`) matched against the project's coordinator and
+  open lanes. Neither matches: the owner opened it, parent null.
+- **Brief and report:** the brief (`--brief`, or a minimal one) is copied to
+  `<workspace>/.bosun/lanes/<lane>/brief.md` with `<report path>`, `<lane>`, `<branch>` and `<base>` filled
+  in; the report path is `<workspace>/.bosun/lanes/<lane>/report.md`. The lane's request carries the brief
+  as that relative path, which the agent reads from its working directory.
+- **Wait:** scans every open lane's `report.md`; one newer than the last seen sets the phase to `reported`
+  and gives `lane.reported` with the parsed `## Result` lines in `data.result`. Between scans it takes
+  `Orchestrator.next_event` for this project's lanes. Each event it returns is appended to `events.jsonl`.
+- **Status:** PRs come from `gh pr list --head <branch> --state all`, at most ~8 s per run, cached 60 s;
+  a `gh` failure gives the cached value or null, never an error. A broken tracker gives `ready_count` 0
+  and a warning on stderr.
 
 ## Events
 

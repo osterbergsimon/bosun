@@ -17,7 +17,8 @@ from .model import TIERS
 from .registry import Registry
 
 LIST_FIELDS = ("gates", "wrappers", "hooks")
-MACHINE_KEYS = {"orchestrator", "harness", "gates", "wrappers", "hooks", "lessons", "extensions", "gate"}
+MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wrappers", "hooks", "lessons",
+                "extensions", "gate"}
 PROJECT_KEYS = {"key", "tiers", "gates", "wrappers", "hooks", "lessons", "gate"}
 
 
@@ -36,6 +37,8 @@ class ExtensionSpec:
 class Config:
     orchestrator: str = ""
     harness: str = ""
+    tracker: str = ""  # "" means the CLI's default (beads)
+    workspace: str = ""  # "" means the CLI's default (git-worktree)
     gates: tuple[str, ...] = ()
     wrappers: tuple[str, ...] = ()
     hooks: tuple[str, ...] = ()
@@ -144,10 +147,15 @@ def _tiers(data: Mapping[str, Any], path: Path) -> dict[str, str]:
     return out
 
 
-def load_config(repo: str | Path | None = None, machine_path: str | Path | None = None) -> Config:
-    """Load the machine file (missing means defaults) and, when `repo` is given, its .bosun/project.toml."""
+def load_config(repo: str | Path | None = None, machine_path: str | Path | None = None,
+                defaults: Mapping[str, Any] | None = None) -> Config:
+    """Load the machine file and, when `repo` is given, its .bosun/project.toml.
+
+    A missing machine file reads as `defaults` (machine-file keys; empty when not given)."""
     mpath = Path(machine_path) if machine_path is not None else default_machine_path()
     mdata = _read(mpath)
+    if not mdata and defaults and not mpath.exists():
+        mdata = dict(defaults)
     _check_keys(mdata, MACHINE_KEYS, mpath)
 
     gate_tables = _gate_tables(mdata, mpath)
@@ -164,7 +172,8 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             raise ConfigError(f"{mpath}: gate {name!r} is marked required but is not in gates")
 
     lists = {f: _names(mdata, f, mpath) for f in LIST_FIELDS}
-    orchestrator, harness, lessons = (_str(mdata, k, mpath) for k in ("orchestrator", "harness", "lessons"))
+    orchestrator, harness, tracker, workspace, lessons = (
+        _str(mdata, k, mpath) for k in ("orchestrator", "harness", "tracker", "workspace", "lessons"))
     project_key, tiers = "", {}
 
     if repo is not None:
@@ -183,7 +192,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             gate_tables.setdefault(name, {}).update(opts)
 
     return Config(
-        orchestrator=orchestrator, harness=harness,
+        orchestrator=orchestrator, harness=harness, tracker=tracker, workspace=workspace,
         gates=tuple(lists["gates"]), wrappers=tuple(lists["wrappers"]), hooks=tuple(lists["hooks"]),
         lessons=lessons, extensions=_extensions(mdata, mpath),
         gate_options={k: dict(v) for k, v in gate_tables.items()},
@@ -200,6 +209,8 @@ def check_names(config: Config, registry: Registry) -> None:
     wanted = [("Gate", config.gates), ("Wrapper", config.wrappers), ("Hook", config.hooks),
               ("Orchestrator", [config.orchestrator] if config.orchestrator else []),
               ("Harness", [config.harness] if config.harness else []),
+              ("Tracker", [config.tracker] if config.tracker else []),
+              ("Workspace", [config.workspace] if config.workspace else []),
               ("Lessons", [_lessons_name(config.lessons)] if config.lessons else [])]
     for port, names in wanted:
         known = registry.names(port)

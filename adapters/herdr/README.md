@@ -10,6 +10,8 @@ The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
 - `send` -> `hc send`; `stop` -> `hc kill`; `list` -> `hc ls --json` + `hc get --json` per terminal
   (ls omits labels), kept when any `bosun.*` label is set.
 - `next_event` -> `hc wait --children any --json`, then a diff of the lane terminals (see the class docstring).
+- `caller_address()` (optional, outside the port) -> `$HC_TERMINAL_ID`, so `bosun lane open` run by a
+  coordinator makes it the lane's parent.
 - `install_persona` -> `~/.config/herdr-core/templates/bosun-<role>-<tier>.md`.
 
 hc limits: no env flag (env is applied via `env K=V` on a plain launch; a template launch with env is refused

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
 import time
@@ -169,6 +170,11 @@ class HerdrOrchestrator:
         self._templates.mkdir(parents=True, exist_ok=True)
         (self._templates / f"{name}.md").write_text(front + text.rstrip("\n") + "\n")
         return name
+
+    def caller_address(self) -> str | None:
+        """The address of the terminal this process runs in ($HC_TERMINAL_ID), so the CLI can tell
+        which lane (or coordinator) is calling it. Optional; not part of the port."""
+        return os.environ.get("HC_TERMINAL_ID") or None
 
     # -- internals ---------------------------------------------------------
 

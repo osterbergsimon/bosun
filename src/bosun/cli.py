@@ -1,0 +1,1099 @@
+"""The `bosun` command: the only thing agents and UIs call. Standard library only (argparse).
+
+Every PortError, ConfigError or usage problem becomes one line on stderr and exit 1, never a traceback
+(BOSUN_DEBUG=1 shows it). Command reference: docs/architecture.md (The CLI).
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import inspect
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+import traceback
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from .builtin import register_builtins
+from .config import Config, ConfigError, build_registry, load_config
+from .errors import ApiMismatch, PortError
+from .model import ROLES, TIERS, AgentStatus, Event, LaneHandle, LaneRequest, Workspace
+from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane
+from .ports import PORTS
+from .registry import Registry
+from .state import LaneRecord, StateStore, check_name
+
+ROOT = Path(__file__).resolve().parents[2]  # the bosun checkout: personas/, templates/, adapters/, bin/
+LANE_DIR = Path(".bosun") / "lanes"  # inside a lane's workspace: brief.md and report.md, gitignored
+DEFAULT_TIERS = {"swift": "none", "standard": "claude:sonnet", "deep": "claude:opus", "top": "claude:opus"}
+LANE_ROLES = tuple(r for r in ROLES if r != "coordinator")
+PR_CACHE_SECONDS = 60
+GH_BUDGET_SECONDS = 8.0  # total time `bosun status` spends asking GitHub; stale beats slow
+WAIT_SLICE = 2.0  # seconds between report-file scans in `bosun lane wait`
+
+EXIT_OK, EXIT_ERROR, EXIT_TIMEOUT, EXIT_DEFERRED = 0, 1, 2, 3
+
+
+class CliError(Exception):
+    """A usage or state problem; shown as one line."""
+
+
+# -- paths and the project registry --------------------------------------------------------------
+
+def config_dir() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "bosun"
+
+
+def projects_path() -> Path:
+    return config_dir() / "projects.toml"
+
+
+def read_projects() -> dict[str, Path]:
+    """name -> main checkout, from ~/.config/bosun/projects.toml ([projects] name = "path")."""
+    path = projects_path()
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except FileNotFoundError:
+        return {}
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path}: invalid TOML: {e}") from None
+    table = data.get("projects", {})
+    if not isinstance(table, dict) or not all(isinstance(v, str) for v in table.values()):
+        raise ConfigError(f'{path}: [projects] must map names to repo paths (name = "/path")')
+    return {k: Path(v) for k, v in table.items()}
+
+
+def write_projects(projects: Mapping[str, Path]) -> None:
+    path = projects_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["# bosun projects on this machine: name = main checkout. Written by `bosun project init`.",
+             "[projects]"]
+    lines += [f"{json.dumps(n)} = {json.dumps(str(p))}" for n, p in sorted(projects.items())]
+    tmp = path.with_suffix(".toml.tmp")
+    tmp.write_text("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+
+
+def _git(args: Sequence[str], cwd: Path) -> str | None:
+    try:
+        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def main_checkout(path: Path) -> Path | None:
+    """The main checkout of the git repo containing `path` (a lane's worktree maps to its project)."""
+    common = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)
+    if common is None:
+        return None
+    common_path = Path(common)
+    if common_path.name == ".git":
+        return common_path.parent.resolve()
+    top = _git(["rev-parse", "--show-toplevel"], path)
+    return Path(top).resolve() if top else None
+
+
+def resolve_project(name: str | None, cwd: Path | None = None) -> tuple[str, Path]:
+    projects = read_projects()
+    if name:
+        if name not in projects:
+            known = ", ".join(sorted(projects)) or "none; run `bosun project init`"
+            raise CliError(f"no project named {name!r} (registered: {known})")
+        return name, projects[name]
+    here = main_checkout(cwd or Path.cwd())
+    if here is not None:
+        for n, repo in projects.items():
+            if repo.resolve() == here:
+                return n, repo
+    raise CliError("no bosun project here; pass --project, or run `bosun project init` in the repo")
+
+
+def default_base(repo: Path) -> str:
+    ref = _git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], repo)
+    if ref and "/" in ref:
+        return ref.split("/", 1)[1]
+    return "main"
+
+
+# -- configuration and ports ---------------------------------------------------------------------
+
+def machine_defaults() -> dict[str, Any]:
+    """What a machine without ~/.config/bosun/config.toml gets."""
+    return {"orchestrator": "herdr" if shutil.which("hc") else "", "harness": "claude",
+            "gates": ["clean-checkout", "lane-cap"], "hooks": ["ledger"]}
+
+
+def load(repo: Path | None) -> Config:
+    cfg = load_config(repo, defaults=machine_defaults())
+    return dataclasses.replace(
+        cfg,
+        orchestrator=cfg.orchestrator or ("herdr" if shutil.which("hc") else ""),
+        harness=cfg.harness or "claude", tracker=cfg.tracker or "beads",
+        workspace=cfg.workspace or "git-worktree",
+    )
+
+
+def make_registry(cfg: Config) -> Registry:
+    reg = Registry()
+    register_builtins(reg)
+    for pkg in sorted(ROOT.glob("adapters/*/bosun_*/__init__.py")):
+        try:
+            reg.load_extension(pkg.parent.name, pkg.parent.parent)
+        except (ImportError, ApiMismatch, ValueError) as e:
+            raise ConfigError(f"adapter {pkg.parent.name}: {e}") from None
+    return build_registry(cfg, reg)
+
+
+def create(reg: Registry, port: str, name: str, ctx: Mapping[str, Any],
+           opts: Mapping[str, Any] | None = None) -> Any:
+    """Build a port implementation. Its factory gets the context values it names (repo, project,
+    store, tiers, base, root) plus this name's options ([gate.<name>] for gates)."""
+    if not name:
+        hint = ' (install Herdr so `hc` is on PATH, or set orchestrator = "..." in ' \
+               f"{config_dir() / 'config.toml'})" if port == "Orchestrator" else ""
+        raise ConfigError(f"no {port} configured{hint}")
+    try:
+        factory = reg.factory(port, name)
+    except KeyError as e:
+        raise ConfigError(str(e.args[0])) from None
+    try:
+        params = inspect.signature(factory).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        kwargs = dict(ctx)
+    else:
+        kwargs = {k: v for k, v in ctx.items() if k in params}
+    kwargs.update(opts or {})
+    try:
+        impl = factory(**kwargs)
+    except TypeError as e:
+        raise ConfigError(f"{port} {name!r}: {e}") from None
+    if not isinstance(impl, PORTS[port]):
+        raise ConfigError(f"{port} {name!r} does not implement the {port} port")
+    return impl
+
+
+def worktree_root() -> Path:
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "bosun" / "worktrees"
+
+
+def context(name: str, repo: Path, cfg: Config, store: StateStore) -> dict[str, Any]:
+    tiers = {**DEFAULT_TIERS, **cfg.tiers}
+    return {"repo": repo, "project": name, "store": store, "tiers": tiers, "base": default_base(repo),
+            "root": worktree_root()}
+
+
+def build_orchestrator(cfg: Config, store: StateStore, reg: Registry | None = None) -> Any:
+    reg = reg or make_registry(cfg)
+    return create(reg, "Orchestrator", cfg.orchestrator, {"store": store})
+
+
+def build_ports(name: str, repo: Path, cfg: Config, store: StateStore) -> Ports:
+    reg = make_registry(cfg)
+    ctx = context(name, repo, cfg, store)
+    return Ports(
+        tracker=create(reg, "Tracker", cfg.tracker, ctx),
+        workspace=create(reg, "Workspace", cfg.workspace, ctx),
+        harness=create(reg, "Harness", cfg.harness, ctx),
+        orchestrator=create(reg, "Orchestrator", cfg.orchestrator, ctx),
+        gates=tuple(create(reg, "Gate", g, ctx, cfg.gate_options.get(g)) for g in cfg.gates),
+        wrappers=tuple(create(reg, "Wrapper", w, ctx) for w in cfg.wrappers),
+        hooks=tuple(create(reg, "Hook", h, ctx) for h in cfg.hooks),
+    )
+
+
+def persona_meta(role: str) -> dict[str, str]:
+    try:
+        text = (ROOT / "personas" / f"{role}.md").read_text()
+    except FileNotFoundError:
+        return {}
+    m = re.match(r"\A---\n(.*?)\n---\n", text, re.DOTALL)
+    if not m:
+        return {}
+    return {k.strip(): v.strip() for k, _, v in (l.partition(":") for l in m.group(1).splitlines()) if k.strip()}
+
+
+def emit(store: StateStore, hooks: Sequence[Any], kind: str, lane_id: str | None, **data: Any) -> Event:
+    event = Event(kind, lane_id, time.time(), data)
+    try:
+        store.append_event(event)
+    except OSError as e:
+        warn(f"event log: {e}")
+    for hook in hooks:
+        try:
+            hook.on_event(event)
+        except Exception as e:  # noqa: BLE001 - hooks must never break a command
+            warn(f"hook {type(hook).__name__}: {e}")
+    return event
+
+
+def warn(text: str) -> None:
+    print(f"bosun: warning: {text}", file=sys.stderr)
+
+
+def to_json(obj: Any) -> Any:
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return {f.name: to_json(getattr(obj, f.name)) for f in dataclasses.fields(obj)}
+    if isinstance(obj, Mapping):
+        return {str(k): to_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [to_json(v) for v in obj]
+    if isinstance(obj, Path):
+        return str(obj)
+    if hasattr(obj, "value") and isinstance(getattr(obj, "value"), str):  # enums
+        return obj.value
+    return obj
+
+
+def print_json(obj: Any) -> None:
+    print(json.dumps(to_json(obj), indent=2))
+
+
+# -- install, doctor, project ----------------------------------------------------------------------
+
+def cmd_install(args: argparse.Namespace) -> int:
+    bin_dir = Path(args.bin_dir).expanduser()
+    src = ROOT / "bin" / "bosun"
+    target = bin_dir / "bosun"
+    if target.exists() or target.is_symlink():
+        if not target.is_symlink():
+            raise CliError(f"{target} exists and is not a symlink; remove it first")
+        if target.resolve() == src.resolve():
+            print(f"bosun: already installed: {target} -> {src}")
+        else:
+            tmp = bin_dir / ".bosun.tmp"
+            tmp.unlink(missing_ok=True)
+            tmp.symlink_to(src)
+            os.replace(tmp, target)
+            print(f"bosun: relinked {target} -> {src}")
+    else:
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(src)
+        print(f"bosun: installed {target} -> {src}")
+    if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
+        warn(f"{bin_dir} is not on PATH")
+    # TODO(bosun-a8k.3): also link the skills into ~/.claude/skills and ~/.agents/skills.
+    return EXIT_OK
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    path = config_dir() / "config.toml"
+    print(f"config: {path}" + ("" if path.exists() else " (missing: using defaults)"))
+    ok = True
+    try:
+        cfg = load(None)
+        print(f"orchestrator: {cfg.orchestrator or 'MISSING (install Herdr so `hc` is on PATH, or set it)'}")
+        ok &= bool(cfg.orchestrator)
+        print(f"harness: {cfg.harness}   tracker: {cfg.tracker}   workspace: {cfg.workspace}")
+        print(f"gates: {', '.join(cfg.gates) or 'none'}   wrappers: {', '.join(cfg.wrappers) or 'none'}"
+              f"   hooks: {', '.join(cfg.hooks) or 'none'}")
+        make_registry(cfg)
+    except (ConfigError, ApiMismatch) as e:
+        print(f"config error: {e}")
+        ok = False
+    try:
+        projects = read_projects()
+        print(f"projects: {projects_path()} ({len(projects)})")
+        for n, repo in sorted(projects.items()):
+            print(f"  {n}: {repo}" + ("" if (repo / '.bosun' / 'project.toml').exists() else "  (no .bosun/project.toml)"))
+    except ConfigError as e:
+        print(f"projects error: {e}")
+        ok = False
+    print(f"state: {StateStore().root}")
+    for tool, needed in (("git", True), ("bd", True), ("hc", False), ("gh", False), ("claude", True)):
+        where = shutil.which(tool)
+        print(f"  {tool:7s}{where or ('MISSING' if needed else 'missing (optional)')}")
+        ok &= bool(where) or not needed
+    return EXIT_OK if ok else EXIT_ERROR
+
+
+def parse_tiers(items: Sequence[str] | None) -> dict[str, str]:
+    tiers = dict(DEFAULT_TIERS)
+    for item in items or ():
+        for part in item.split(","):
+            tier, sep, value = part.strip().partition("=")
+            if not sep or tier not in TIERS:
+                raise CliError(f"--tiers {part!r}: want tier=harness:model or tier=none ({', '.join(TIERS)})")
+            if value != "none" and not re.fullmatch(r"[\w.-]+:[\w.:-]+", value):
+                raise CliError(f"--tiers {part!r}: want tier=harness:model or tier=none")
+            tiers[tier] = value
+    return tiers
+
+
+def cmd_project_init(args: argparse.Namespace) -> int:
+    start = Path(args.repo or ".").expanduser().resolve()
+    top = _git(["rev-parse", "--show-toplevel"], start) if start.is_dir() else None
+    if top is None:
+        raise CliError(f"{start} is not a git repository")
+    repo = Path(top).resolve()
+    name = args.name or re.sub(r"[^A-Za-z0-9._-]+", "-", repo.name).strip(".-")
+    try:
+        check_name("project", name)
+    except ValueError as e:
+        raise CliError(f"{e}; pass --name") from None
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,9}", args.key):
+        raise CliError(f"--key {args.key!r}: want a short word of letters and digits, like ORC")
+    projects = read_projects()
+    if name in projects and projects[name].resolve() != repo:
+        raise CliError(f"project {name!r} is already registered at {projects[name]}; pass --name")
+
+    toml = repo / ".bosun" / "project.toml"
+    if toml.exists() and not args.force:
+        print(f"bosun: kept {toml} (exists; --force rewrites it)")
+    else:
+        tiers = parse_tiers(args.tiers)
+        toml.parent.mkdir(parents=True, exist_ok=True)
+        body = ", ".join(f"{t} = {json.dumps(tiers[t])}" for t in TIERS)
+        toml.write_text(f"key = {json.dumps(args.key)}\ntiers = {{ {body} }}\n")
+        print(f"bosun: wrote {toml}")
+    load_config(repo)  # validate what is there now
+
+    gitignore = repo / ".gitignore"
+    lines = gitignore.read_text().splitlines() if gitignore.exists() else []
+    if not any(l.strip() in (".bosun/lanes/", ".bosun/lanes", "/.bosun/lanes/", "/.bosun/lanes") for l in lines):
+        prefix = "" if not lines or gitignore.read_text().endswith("\n") else "\n"
+        with open(gitignore, "a") as f:
+            f.write(f"{prefix}# bosun: lane briefs and reports\n.bosun/lanes/\n")
+        print(f"bosun: added .bosun/lanes/ to {gitignore}")
+
+    projects[name] = repo
+    write_projects(projects)
+    print(f"bosun: registered {name} -> {repo} in {projects_path()}")
+    print("bosun: commit .bosun/project.toml and .gitignore so lanes branch from them")
+    return EXIT_OK
+
+
+def cmd_project_list(args: argparse.Namespace) -> int:
+    rows = []
+    for n, repo in sorted(read_projects().items()):
+        try:
+            key = load_config(repo).project_key
+        except ConfigError:
+            key = ""
+        rows.append({"name": n, "repo": str(repo), "key": key or None})
+    if args.json:
+        print_json(rows)
+    elif not rows:
+        print("no bosun projects yet; run `bosun project init --key KEY` in a repo")
+    for r in rows if not args.json else ():
+        print(f"{r['name']}  {r['key'] or '-'}  {r['repo']}")
+    return EXIT_OK
+
+
+# -- coordinator -------------------------------------------------------------------------------------
+
+def live_status(orch: Any) -> dict[str, AgentStatus]:
+    """address -> status for every terminal the orchestrator lists; {} when it cannot list."""
+    try:
+        return {s.handle.address: s.status for s in orch.list()}
+    except PortError as e:
+        warn(f"orchestrator list: {e.reason}")
+        return {}
+
+
+def coordinator_id(project: str) -> str:
+    return f"{project}-coord"
+
+
+def cmd_coordinator_start(args: argparse.Namespace) -> int:
+    name, repo = resolve_project(args.project)
+    store = StateStore()
+    cfg = load(repo)
+    ports = build_ports(name, repo, cfg, store)
+    orch = ports.orchestrator
+    old = store.get_coordinator(name)
+    if old is not None:
+        status = live_status(orch).get(old.get("address"))
+        if status is not None and status is not AgentStatus.EXITED:
+            raise CliError(f"{name} already has a coordinator ({old['lane_id']} at {old['address']}, "
+                           f"{status.value}); `bosun coordinator stop {name}` first")
+    tier = args.tier or persona_meta("coordinator").get("default_tier") or "deep"
+    lane_id = coordinator_id(name)
+    request = LaneRequest(project=name, issue="", role="coordinator", tier=tier, lane_id=lane_id)
+    branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], repo) or ""
+    ws = Workspace(path=repo, branch=branch, base=default_base(repo), created=False)
+    persona = file_persona_loader(ROOT)("coordinator")
+    task = (f"You are the coordinator of the bosun project {name} (repo {repo}). Read the bd memories "
+            f"standing-yes and handover, run `bosun status` and `bosun lane list`, then wait for the owner.")
+    spec = ports.harness.launch(request, persona, task, ws)
+    labels = {"bosun.project": name, "bosun.role": "coordinator", "bosun.lane": lane_id, "bosun.tier": tier}
+    spec = dataclasses.replace(spec, labels={**spec.labels, **labels}, name=lane_id)
+    handle = orch.spawn(spec)
+    store.put_coordinator(name, {"lane_id": lane_id, "address": handle.address, "machine": handle.machine,
+                                 "tier": tier, "started_at": time.time()})
+    emit(store, ports.hooks, "coordinator.started", lane_id, project=name, address=handle.address)
+    if args.json:
+        print_json({"project": name, "lane_id": lane_id, "address": handle.address, "tier": tier})
+    else:
+        print(f"{lane_id} {handle.address}")
+    return EXIT_OK
+
+
+def cmd_coordinator_stop(args: argparse.Namespace) -> int:
+    name, repo = resolve_project(args.project)
+    store = StateStore()
+    rec = store.get_coordinator(name)
+    if rec is None:
+        raise CliError(f"{name} has no coordinator recorded")
+    cfg = load(repo)
+    reg = make_registry(cfg)
+    ctx = context(name, repo, cfg, store)
+    orch = create(reg, "Orchestrator", cfg.orchestrator, ctx)
+    hooks = [create(reg, "Hook", h, ctx) for h in cfg.hooks]
+    try:
+        orch.stop(LaneHandle(rec["lane_id"], rec["address"], rec.get("machine")))
+    except PortError as e:
+        warn(f"stop {rec['address']}: {e.reason} (forgetting it anyway)")
+    store.put_coordinator(name, None)
+    emit(store, hooks, "coordinator.stopped", rec["lane_id"], project=name, address=rec["address"])
+    print(f"{rec['lane_id']} stopped")
+    return EXIT_OK
+
+
+# -- lanes -------------------------------------------------------------------------------------------
+
+def derive_lane_id(issue: str, key: str, role: str, taken: set[str]) -> str:
+    """bosun-hka.3 -> hka-3 (the part after the tracker prefix); 42 -> <key>-42. A taken id gets
+    -r1, -r2 ... for a review role and -2, -3 ... otherwise."""
+    head, sep, rest = issue.partition("-")
+    raw = rest if sep and rest else f"{key or 'lane'}-{issue}"
+    base = re.sub(r"[^A-Za-z0-9]+", "-", raw).strip("-").lower() or f"{(key or 'lane').lower()}-1"
+    if base not in taken:
+        return base
+    review = role in ("reviewer", "design-reviewer")
+    n = 1 if review else 2
+    while True:
+        cand = f"{base}-r{n}" if review else f"{base}-{n}"
+        if cand not in taken:
+            return cand
+        n += 1
+
+
+def caller_handle(project: str, store: StateStore, orch: Any) -> LaneHandle | None:
+    """The lane calling the CLI: $BOSUN_LANE (a lane id), else the orchestrator's caller_address()
+    (optional method) matched against the project's coordinator and open lanes. None: the owner."""
+    known: list[LaneHandle] = []
+    coord = store.get_coordinator(project)
+    if coord is not None:
+        known.append(LaneHandle(coord["lane_id"], coord["address"], coord.get("machine")))
+    known += [r.handle for r in store.list_lanes(project) if r.handle is not None and r.phase != "closed"]
+    lane = os.environ.get("BOSUN_LANE")
+    if lane:
+        for h in known:
+            if h.lane_id == lane:
+                return h
+        raise CliError(f"BOSUN_LANE={lane} is not an open lane or the coordinator of {project}")
+    get = getattr(orch, "caller_address", None)
+    address = get() if callable(get) else None
+    if address:
+        for h in known:
+            if h.address == address:
+                return h
+    return None
+
+
+def fill_brief(text: str, report: Path, lane: str, ws: Workspace) -> str:
+    out = text.replace("<report path>", str(report)).replace("<lane>", lane)
+    out = out.replace("<branch>", ws.branch).replace("<base>", ws.base)
+    if str(report) not in out:
+        out = out.rstrip("\n") + f"\n\nReport to: {report}\n"
+    return out
+
+
+def default_brief(request: LaneRequest) -> str:
+    return (f"# Brief: {request.issue}\n\n"
+            f"Lane <lane> · role {request.role} · tier {request.tier} · issue {request.issue} · "
+            f"branch <branch> from <base>\nReport to: <report path>\n\n"
+            f"Read AGENTS.md and `bd show {request.issue}`, then do what the issue asks, in this "
+            f"worktree only. When you stop, for any reason, write your report to <report path> in the "
+            f"shape of the report template (`templates/report.md`), then end your turn.\n")
+
+
+class BriefPlacer:
+    """A Workspace provider around another: after create, writes the lane's brief (report path filled
+    in) to <workspace>/.bosun/lanes/<lane>/brief.md. The folder ignores itself."""
+
+    def __init__(self, inner: Any, brief_text: str | None):
+        self.inner, self.brief_text = inner, brief_text
+
+    def create(self, request: LaneRequest) -> Workspace:
+        ws = self.inner.create(request)
+        if ws.machine is not None:
+            return ws  # another machine: the orchestrator places files there (not yet supported)
+        try:
+            folder = ws.path / LANE_DIR / request.lane_id
+            folder.mkdir(parents=True, exist_ok=True)
+            ignore = ws.path / LANE_DIR / ".gitignore"
+            if not ignore.exists():
+                ignore.write_text("*\n")
+            text = self.brief_text if self.brief_text is not None else default_brief(request)
+            (folder / "brief.md").write_text(fill_brief(text, folder / "report.md", request.lane_id, ws))
+        except OSError as e:
+            raise PortError(f"could not write the brief into {ws.path}: {e}") from None
+        return ws
+
+    def remove(self, workspace: Workspace, force: bool = False) -> None:
+        self.inner.remove(workspace, force=force)
+
+    def list(self) -> list[Workspace]:
+        return self.inner.list()
+
+
+def issue_titles(store: StateStore, project: str) -> dict[str, str]:
+    try:
+        return json.loads((store.root / project / "issues.json").read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def remember_title(store: StateStore, project: str, issue: str, title: str) -> None:
+    titles = issue_titles(store, project)
+    titles[issue] = title
+    path = store.root / project / "issues.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(titles, indent=2, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
+def cmd_lane_open(args: argparse.Namespace) -> int:
+    name, repo = resolve_project(args.project)
+    store = StateStore()
+    cfg = load(repo)
+    brief_text = None
+    if args.brief:
+        try:
+            brief_text = Path(args.brief).expanduser().read_text()
+        except OSError as e:
+            raise CliError(f"--brief: {e}") from None
+    ports = build_ports(name, repo, cfg, store)
+    tier = args.tier or persona_meta(args.role).get("default_tier") or "standard"
+    if tier not in TIERS:
+        raise CliError(f"tier {tier!r}: one of {', '.join(TIERS)}")
+    taken = {r.request.lane_id for r in store.list_lanes(name)} | {coordinator_id(name)}
+    lane_id = args.lane or derive_lane_id(args.issue, cfg.project_key, args.role, taken)
+    try:
+        check_name("lane", lane_id)
+    except ValueError as e:
+        raise CliError(str(e)) from None
+    if lane_id in taken:
+        raise CliError(f"lane {lane_id} already exists in {name}")
+    parent = caller_handle(name, store, ports.orchestrator)
+    request = LaneRequest(project=name, issue=args.issue, role=args.role, tier=tier, lane_id=lane_id,
+                          brief=LANE_DIR / lane_id / "brief.md", parent=parent)
+    ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text))
+    result = open_lane(request, ports, store, file_persona_loader(ROOT))
+    for err in result.errors:
+        warn(err)
+    if result.ok:
+        try:
+            remember_title(store, name, args.issue, ports.tracker.get(args.issue).title)
+        except (PortError, OSError) as e:
+            warn(f"issue title: {e}")
+    if args.json:
+        print_json(result)
+    elif result.ok:
+        print(f"{lane_id} {result.handle.address} {result.workspace.branch}")
+    if result.ok:
+        return EXIT_OK
+    if not args.json:
+        extra = f" (retry after {int(result.retry_after)}s)" if result.retry_after else ""
+        print(f"bosun: lane {lane_id} {result.status}: {result.reason}{extra}", file=sys.stderr)
+    return EXIT_DEFERRED if result.status == "deferred" else EXIT_ERROR
+
+
+def find_lane(lane_id: str, project: str | None) -> tuple[str, Path, LaneRecord | None, dict | None]:
+    """(project, repo, lane record or None, coordinator record or None) for a lane id."""
+    store = StateStore()
+    projects = read_projects()
+    if project is None:
+        try:
+            project = resolve_project(None)[0]
+        except CliError:
+            project = None
+    order = [project] if project else sorted(projects)
+    hits = []
+    for p in order:
+        if p not in projects:
+            raise CliError(f"no project named {p!r}")
+        try:
+            hits.append((p, projects[p], store.read_lane(p, lane_id), None))
+        except (FileNotFoundError, ValueError):
+            coord = store.get_coordinator(p)
+            if coord is not None and coord.get("lane_id") == lane_id:
+                hits.append((p, projects[p], None, coord))
+    if not hits:
+        raise CliError(f"no lane {lane_id!r}" + (f" in {project}" if project else ""))
+    if len(hits) > 1:
+        raise CliError(f"lane {lane_id!r} is in several projects ({', '.join(h[0] for h in hits)}); pass --project")
+    return hits[0]
+
+
+def cmd_lane_send(args: argparse.Namespace) -> int:
+    project, repo, rec, coord = find_lane(args.lane, args.project)
+    if rec is not None:
+        if rec.handle is None or rec.phase == "closed":
+            raise CliError(f"lane {args.lane} is {rec.phase}; nothing to send to")
+        handle = rec.handle
+    else:
+        handle = LaneHandle(coord["lane_id"], coord["address"], coord.get("machine"))
+    store = StateStore()
+    build_orchestrator(load(repo), store).send(handle, args.text)
+    print(f"sent to {args.lane}")
+    return EXIT_OK
+
+
+def cmd_lane_close(args: argparse.Namespace) -> int:
+    project, repo, rec, _ = find_lane(args.lane, args.project)
+    if rec is None:
+        raise CliError(f"{args.lane} is a coordinator; use `bosun coordinator stop {project}`")
+    if rec.phase == "closed":
+        raise CliError(f"lane {args.lane} is already closed")
+    store = StateStore()
+    ports = build_ports(project, repo, load(repo), store)
+    result = close_lane(project, args.lane, args.outcome, ports, store, reason=args.reason or "",
+                        force=args.force)
+    if args.json:
+        print_json(result)
+    else:
+        print(f"{args.lane} closed ({args.outcome}" + (", workspace removed)" if result.workspace_removed else ")"))
+    for err in result.errors:
+        print(f"bosun: {args.lane}: {err}", file=sys.stderr)
+    return EXIT_OK if result.ok else EXIT_ERROR
+
+
+def lane_json(rec: LaneRecord, titles: Mapping[str, str], live: Mapping[str, AgentStatus],
+              pr: Any = None) -> dict[str, Any]:
+    q, h = rec.request, rec.handle
+    return {
+        "lane_id": q.lane_id, "issue": q.issue, "issue_title": titles.get(q.issue), "role": q.role,
+        "tier": q.tier, "branch": rec.workspace.branch if rec.workspace else None, "pr": pr,
+        "phase": rec.phase, "address": h.address if h else None,
+        "parent": q.parent.lane_id if q.parent else None,
+        "status": live.get(h.address, AgentStatus.UNKNOWN) if h else AgentStatus.UNKNOWN,
+    }
+
+
+def open_lanes(store: StateStore, project: str) -> list[LaneRecord]:
+    recs = [r for r in store.list_lanes(project) if r.phase != "closed"]
+    return sorted(recs, key=lambda r: (r.times.get("requested", r.times.get("started", 0)), r.request.lane_id))
+
+
+def cmd_lane_list(args: argparse.Namespace) -> int:
+    projects = read_projects()
+    if args.project:
+        names = [resolve_project(args.project)[0]]
+    else:
+        try:
+            names = [resolve_project(None)[0]]
+        except CliError:
+            names = sorted(projects)
+    store = StateStore()
+    live: dict[str, AgentStatus] = {}
+    try:
+        live = live_status(build_orchestrator(load(None), store))
+    except (ConfigError, PortError) as e:
+        warn(f"no live status: {e}")
+    rows = []
+    for n in names:
+        titles = issue_titles(store, n)
+        rows += [{"project": n, **lane_json(r, titles, live)} for r in open_lanes(store, n)]
+    if args.json:
+        print_json(rows)
+        return EXIT_OK
+    for r in rows:
+        status = to_json(r["status"])
+        print(f"{r['lane_id']}  {r['phase']}/{status}  {r['role']}·{r['tier']}  {r['issue']}  "
+              f"{r['branch'] or '-'}  {r['address'] or '-'}" + (f"  parent {r['parent']}" if r["parent"] else ""))
+    if not rows:
+        print("no open lanes")
+    return EXIT_OK
+
+
+# -- wait ---------------------------------------------------------------------------------------------
+
+def parse_result(text: str) -> dict[str, str]:
+    """The `key: value` lines at the top of a report's `## Result` section."""
+    out: dict[str, str] = {}
+    lines = text.splitlines()
+    try:
+        start = next(i for i, l in enumerate(lines) if l.strip() == "## Result")
+    except StopIteration:
+        return out
+    for line in lines[start + 1:]:
+        s = line.strip()
+        if s.startswith("## "):
+            break
+        if not s:
+            if out:
+                break
+            continue
+        m = re.match(r"^([a-z][a-z0-9_-]*):\s*(.*)$", s)
+        if not m:
+            break
+        out[m.group(1)] = m.group(2).strip()
+    return out
+
+
+def report_path(rec: LaneRecord) -> Path | None:
+    if rec.workspace is None or rec.workspace.machine is not None:
+        return None
+    return rec.workspace.path / LANE_DIR / rec.request.lane_id / "report.md"
+
+
+def scan_reports(store: StateStore, projects: Sequence[str]) -> Event | None:
+    """lane.reported for the first open lane whose report.md is newer than the last one seen."""
+    for project in projects:
+        for rec in open_lanes(store, project):
+            path = report_path(rec)
+            if path is None:
+                continue
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            if mtime <= rec.times.get("reported", 0):
+                continue
+            store.update_phase(project, rec.request.lane_id, "reported", at=mtime)
+            try:
+                result = parse_result(path.read_text())
+            except OSError:
+                result = {}
+            return Event("lane.reported", rec.request.lane_id, time.time(),
+                         {"project": project, "report": str(path), "result": result, "source": "report"})
+    return None
+
+
+def lane_index(store: StateStore, projects: Sequence[str]) -> dict[str, tuple[str, LaneRecord | None]]:
+    out: dict[str, tuple[str, LaneRecord | None]] = {}
+    for p in projects:
+        coord = store.get_coordinator(p)
+        if coord is not None:
+            out[coord["lane_id"]] = (p, None)
+        for r in open_lanes(store, p):
+            out[r.request.lane_id] = (p, r)
+    return out
+
+
+def adopt(event: Event, store: StateStore, projects: Sequence[str]) -> Event | None:
+    """An orchestrator event for one of our lanes, with its project (and report, when one is there)."""
+    index = lane_index(store, projects)
+    if event.lane_id not in index:
+        return None
+    project, rec = index[event.lane_id]
+    data = {**dict(event.data), "project": project, "source": "orchestrator"}
+    if event.kind == "lane.reported" and rec is not None:
+        path = report_path(rec)
+        if path is not None and path.exists():
+            mtime = path.stat().st_mtime
+            if mtime > rec.times.get("reported", 0):
+                store.update_phase(project, rec.request.lane_id, "reported", at=mtime)
+            data["report"] = str(path)
+            data["result"] = parse_result(path.read_text())
+    return Event(event.kind, event.lane_id, event.at, data)
+
+
+def format_event(e: Event) -> str:
+    parts = [e.kind, e.lane_id or "-", str(e.data.get("project", "-"))]
+    result = e.data.get("result")
+    if isinstance(result, Mapping):
+        keys = ["status"] + [k for k in result if k != "status"]
+        parts += [f"{k}={result[k]}" for k in keys if k in result and k != "summary"]
+        if "summary" in result:
+            parts.append(f"summary={result['summary']}")
+    for k in ("report", "reason"):
+        if e.data.get(k):
+            parts.append(f"{k}={e.data[k]}")
+    return " ".join(parts)
+
+
+def cmd_lane_wait(args: argparse.Namespace) -> int:
+    if args.project:
+        projects = [resolve_project(args.project)[0]]
+    else:
+        try:
+            projects = [resolve_project(None)[0]]
+        except CliError:
+            projects = sorted(read_projects())
+    store = StateStore()
+    orch = build_orchestrator(load(None), store)
+    deadline = None if args.timeout is None else time.monotonic() + max(0.0, args.timeout)
+    while True:
+        event = scan_reports(store, projects)
+        if event is None:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            slice_ = WAIT_SLICE if remaining is None else max(0.0, min(WAIT_SLICE, remaining))
+            started = time.monotonic()
+            raw = orch.next_event(timeout=slice_)
+            event = adopt(raw, store, projects) if raw is not None else None
+            if event is None and raw is None:
+                left = slice_ - (time.monotonic() - started)
+                if left > 0:
+                    time.sleep(left)
+        if event is not None:
+            try:
+                store.append_event(event)
+            except OSError as e:
+                warn(f"event log: {e}")
+            if args.json:
+                print_json({"kind": event.kind, "lane_id": event.lane_id, "at": event.at, "data": event.data})
+            else:
+                print(format_event(event))
+            return EXIT_OK
+        if deadline is not None and time.monotonic() >= deadline:
+            print("bosun: timeout: no lane event", file=sys.stderr)
+            return EXIT_TIMEOUT
+
+
+# -- status -------------------------------------------------------------------------------------------
+
+_FAIL = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+
+
+def checks_of(rollup: Any) -> str:
+    if not rollup:
+        return "none"
+    pending = False
+    for c in rollup:
+        conclusion = str(c.get("conclusion") or "").upper()
+        state = str(c.get("state") or "").upper()
+        status = str(c.get("status") or "").upper()
+        if conclusion in _FAIL or state in _FAIL:
+            return "failing"
+        if (status and status != "COMPLETED") or state in ("PENDING", "EXPECTED"):
+            pending = True
+    return "pending" if pending else "passing"
+
+
+def pr_of(item: Mapping[str, Any]) -> dict[str, Any]:
+    state = str(item.get("state", "")).upper()
+    pr_state = {"MERGED": "merged", "CLOSED": "closed"}.get(state, "draft" if item.get("isDraft") else "open")
+    return {"number": int(item["number"]), "state": pr_state, "checks": checks_of(item.get("statusCheckRollup"))}
+
+
+class PrLookup:
+    """`gh pr list --head <branch>` per branch, cached in <state>/pr-cache.json for 60 s. Best effort:
+    any failure gives the cached value (however old) or null, never an error."""
+
+    def __init__(self, store: StateStore):
+        self.path = store.root / "pr-cache.json"
+        try:
+            self.cache = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            self.cache = {}
+        self.spent = 0.0
+        self.gh_missing = shutil.which("gh") is None
+        self.dirty = False
+
+    def get(self, repo: Path, branch: str | None) -> dict[str, Any] | None:
+        if not branch:
+            return None
+        key = f"{repo}|{branch}"
+        hit = self.cache.get(key)
+        if hit and time.time() - hit.get("at", 0) <= PR_CACHE_SECONDS:
+            return hit.get("pr")
+        if self.gh_missing or self.spent >= GH_BUDGET_SECONDS:
+            return hit.get("pr") if hit else None
+        started = time.monotonic()
+        try:
+            p = subprocess.run(
+                ["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "1",
+                 "--json", "number,state,statusCheckRollup,isDraft"],
+                cwd=repo, capture_output=True, text=True, timeout=max(1.0, GH_BUDGET_SECONDS - self.spent))
+            items = json.loads(p.stdout) if p.returncode == 0 else None
+            pr = pr_of(items[0]) if items else None
+            if items is None:
+                return hit.get("pr") if hit else None
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+            return hit.get("pr") if hit else None
+        finally:
+            self.spent += time.monotonic() - started
+        self.cache[key] = {"at": time.time(), "pr": pr}
+        self.dirty = True
+        return pr
+
+    def save(self) -> None:
+        if not self.dirty:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self.cache))
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+
+def ratchet_of(data: Mapping[str, Any]) -> dict[str, Any] | None:
+    if not data.get("on"):
+        return None
+    return {"on": True, "phase": data.get("phase"), "until": data.get("until")}
+
+
+def build_status(store: StateStore) -> dict[str, Any]:
+    projects = read_projects()
+    live: dict[str, AgentStatus] = {}
+    try:
+        live = live_status(build_orchestrator(load(None), store))
+    except (ConfigError, ApiMismatch, PortError) as e:
+        warn(f"no live status: {e}")
+    prs = PrLookup(store)
+    out = []
+    for name, repo in sorted(projects.items()):
+        ready = 0
+        try:
+            cfg = load(repo)
+            tracker = create(make_registry(cfg), "Tracker", cfg.tracker, context(name, repo, cfg, store))
+            ready = len(tracker.ready())
+        except (ConfigError, ApiMismatch, PortError) as e:
+            warn(f"{name}: ready count: {e}")
+        coord = store.get_coordinator(name)
+        titles = issue_titles(store, name)
+        lanes = []
+        for rec in open_lanes(store, name):
+            branch = rec.workspace.branch if rec.workspace else None
+            lanes.append(lane_json(rec, titles, live, prs.get(repo, branch)))
+        out.append({
+            "name": name, "repo": str(repo), "ready_count": ready,
+            "ratchet": ratchet_of(store.get_ratchet(name)),
+            "coordinator": None if coord is None else {
+                "lane_id": coord["lane_id"], "address": coord.get("address"),
+                "status": live.get(coord.get("address"), AgentStatus.UNKNOWN)},
+            "lanes": lanes,
+        })
+    prs.save()
+    return to_json({"version": 1, "generated_at": time.time(), "projects": out})
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    status = build_status(StateStore())
+    if args.json:
+        print(json.dumps(status, indent=2))
+        return EXIT_OK
+    if not status["projects"]:
+        print("no bosun projects yet; run `bosun project init --key KEY` in a repo")
+    for p in status["projects"]:
+        badge = f"  [ratchet · {p['ratchet']['phase'] or 'on'}]" if p["ratchet"] else ""
+        print(f"{p['name']}  {p['ready_count']} ready{badge}  {p['repo']}")
+        c = p["coordinator"]
+        print(f"  coordinator: {c['lane_id']} {c['address']} {c['status']}" if c else "  coordinator: none")
+        for l in p["lanes"]:
+            pr = f"  #{l['pr']['number']} {l['pr']['state']}/{l['pr']['checks']}" if l["pr"] else ""
+            print(f"  {l['lane_id']}  {l['phase']}/{l['status']}  {l['role']}·{l['tier']}  {l['issue']}"
+                  f"  {l['branch'] or '-'}{pr}")
+    return EXIT_OK
+
+
+# -- argument parsing ---------------------------------------------------------------------------------
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="bosun", description="Run software projects with coding agents.")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
+
+    p = sub.add_parser("install", help="put bosun on PATH (a symlink in --bin-dir)")
+    p.add_argument("--bin-dir", default="~/.local/bin")
+    p.set_defaults(fn=cmd_install)
+
+    p = sub.add_parser("doctor", help="show the configuration and what is missing")
+    p.set_defaults(fn=cmd_doctor)
+
+    p = sub.add_parser("status", help="every project, coordinator and lane (--json: docs/status-json.md)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_status)
+
+    proj = sub.add_parser("project", help="register projects").add_subparsers(dest="sub", required=True,
+                                                                              metavar="SUBCOMMAND")
+    p = proj.add_parser("init", help="write <repo>/.bosun/project.toml and register the repo")
+    p.add_argument("repo", nargs="?")
+    p.add_argument("--key", required=True, help="short prefix for lane ids, e.g. ORC")
+    p.add_argument("--name", help="project name (default: the repo folder's name)")
+    p.add_argument("--tiers", action="append", metavar="TIER=HARNESS:MODEL",
+                   help="e.g. standard=claude:sonnet,swift=none (repeatable)")
+    p.add_argument("--force", action="store_true", help="rewrite an existing project.toml")
+    p.set_defaults(fn=cmd_project_init)
+    p = proj.add_parser("list", help="registered projects")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_project_list)
+
+    coord = sub.add_parser("coordinator", help="start or stop a project's coordinator").add_subparsers(
+        dest="sub", required=True, metavar="SUBCOMMAND")
+    p = coord.add_parser("start")
+    p.add_argument("project")
+    p.add_argument("--tier", choices=TIERS)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_coordinator_start)
+    p = coord.add_parser("stop")
+    p.add_argument("project")
+    p.set_defaults(fn=cmd_coordinator_stop)
+
+    lane = sub.add_parser("lane", help="open, wait on, message, list and close lanes").add_subparsers(
+        dest="sub", required=True, metavar="SUBCOMMAND")
+    p = lane.add_parser("open", help="open a lane for an issue")
+    p.add_argument("issue")
+    p.add_argument("--role", required=True, choices=LANE_ROLES)
+    p.add_argument("--tier", choices=TIERS)
+    p.add_argument("--brief", help="brief file; copied into the lane with its report path filled in")
+    p.add_argument("--project")
+    p.add_argument("--lane", help="lane id (default: derived from the issue)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_lane_open)
+    p = lane.add_parser("wait", help="wait for the next lane event (exit 2 on timeout)")
+    p.add_argument("--timeout", type=float)
+    p.add_argument("--project")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_lane_wait)
+    p = lane.add_parser("send", help="send a message to a lane")
+    p.add_argument("lane")
+    p.add_argument("text")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_lane_send)
+    p = lane.add_parser("list", help="open lanes")
+    p.add_argument("--project")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_lane_list)
+    p = lane.add_parser("close", help="stop a lane and settle its issue and workspace")
+    p.add_argument("lane")
+    p.add_argument("--outcome", required=True, choices=OUTCOMES)
+    p.add_argument("--reason")
+    p.add_argument("--force", action="store_true", help="remove the workspace even with unmerged work")
+    p.add_argument("--project")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_lane_close)
+    return ap
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        return args.fn(args)
+    except PortError as e:
+        return _fail(e.reason)
+    except (ConfigError, ApiMismatch, CliError) as e:
+        return _fail(str(e))
+    except KeyboardInterrupt:
+        return 130
+    except Exception as e:  # noqa: BLE001 - agents get one line, never a traceback
+        return _fail(f"internal error: {type(e).__name__}: {e} (BOSUN_DEBUG=1 shows the traceback)")
+
+
+def _fail(message: str) -> int:
+    if os.environ.get("BOSUN_DEBUG"):
+        traceback.print_exc()
+    print(f"bosun: {message}", file=sys.stderr)
+    return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    sys.exit(main())
