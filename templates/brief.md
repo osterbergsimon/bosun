@@ -1,10 +1,13 @@
 # Brief template
 
 The coordinator fills this in for every lane, saves it outside the repo and opens the lane with
-`bosun lane open <issue> --role <role> --tier <tier> --brief <file>`. The lane reads it first. It is
-also the contract the coordinator checks the lane's work against.
+`bosun lane open <issue> --role <role> --tier <tier> --brief <file>`; a review lane (`reviewer`,
+`design-reviewer`) also takes `--commit <sha>`. The lane reads it first. It is also the contract the
+coordinator checks the lane's work against.
 
 - Fill every `<...>`. Delete a line that does not apply; never leave a heading empty.
+- In a review lane's header line, write `commit <commit> from <base>` in place of
+  `branch <branch> from <base>`; `bosun` fills `<commit>` from `--commit`.
 - Quote the owner wherever they decided something, with the date, so the lane neither asks again nor
   widens it.
 - The brief narrows the lane's persona; it never widens it. No brief lets a lane merge, close an issue
@@ -54,7 +57,8 @@ attempts at the same check, and when the work needs a higher tier than <tier>.
 ## For a review lane
 
 <Delete this section for any other role.>
-- Review commit <full sha> on <branch> against <base>. You are not given the lane's report, on purpose.
+- Review commit <full sha> on <reviewed branch> against <base>. You are not given the lane's
+  report, on purpose.
 - <A later round: the commit reviewed last, <sha>, and its findings, quoted whole. Check each is fixed,
   then review only what changed since and what it touches.>
 
