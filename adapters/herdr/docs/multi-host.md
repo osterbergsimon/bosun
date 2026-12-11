@@ -4,7 +4,7 @@ What the adapter can and cannot do when lanes run on another machine. Facts abou
 hc 0.1.23 on 2026-12-11, against one real remote machine or, for bare parent ids and templates, a
 loopback machine; anything marked **untested** was not. `<hub>` and `<remote>` stand for machine names.
 
-**Today: a remote lane is started from its parent's own terminal.** The adapter's `spawn` never passes
+**Today: a remote lane is started from its parent's own terminal, or with no parent.** The adapter's `spawn` never passes
 a parent that hc would look up on the target machine, and copies the persona template there:
 
 - A lane with a parent can be placed on another machine only from that parent's terminal (the
@@ -111,7 +111,8 @@ while `hc ls` already left the terminals out. So the adapter does not take a mis
 - When the link returns, the lane is compared with what was last seen, so one that ended in the meantime
   is reported then.
 - This covers the lanes the caller's seen file holds. A caller without one (a shell, a script) does not
-  list them at all; `bosun lane list` shows a lane that is not listed as `unknown` too.
+  list them at all, so the adapter gives them no `unknown` entry. `bosun lane list` still shows every recorded
+  lane that is not live as `unknown`.
 - hc retries by itself (its manual says up to every 10 minutes; recovery took about 2 minutes in the
   test) and comes back with the terminals intact.
 - `hc machine login <remote>` needs a person.
@@ -131,13 +132,10 @@ This table is what the adapter's calls and hc allow for a terminal that is on an
 | start it | `spec.machine` becomes `--on`; template copied there | yes, from the parent's own terminal (or with no parent); any other parent is refused |
 | see, list, wait on and stop it from the hub | `ls`, `wait`, `kill`, `rm` | while the link is up; listed as `unknown` while it does not answer |
 | send it messages | `send` | yes |
-| have it send to its parent on the hub | `hc send` | yes for a lane started from its parent's terminal; bosun still has it write a report instead |
+| have it send to its parent on the hub | `hc send` | yes for a lane started from its parent's terminal |
 | keep it running through logout | linger on | yes, with linger |
 | keep it running through link loss | the terminal lives in the remote machine's core | yes |
 | show a lost login as a clear error, not a hang | `unavailable`, `machines[].state` | in part: calls naming the lane fail `unavailable`; lists say `unknown` without the reason |
-
-bosun does not ask lanes to `hc send` their parent: a lane with a parent is told to write its report and end
-its turn.
 
 **hc allows it, bosun does not do it yet:** writing files and running commands on the machine
 (`file --on`, `exec --on`). The adapter has no method for either, and the core cannot prepare a remote
@@ -157,6 +155,6 @@ The adapter cannot:
 - promise a multi-hop relay (untested).
 
 In capability terms, hc allows starting on another machine and reach from a lane to the coordinator that
-started it, but not a lane on one machine starting lanes on another. The adapter reports `remote`; starting a
-lane there and reach back to its parent work from the parent's own terminal, a lane starting lanes
+started it, but not a lane on one machine starting lanes on another. The adapter reports `remote`. Starting a
+lane there, and the lane reaching its parent, work from the parent's own terminal. A lane starting lanes
 elsewhere does not.
