@@ -65,11 +65,11 @@ own and opens a replacement PR. Once that merges, close the old PR on the host, 
 | Outcome | Worktree | Issue |
 |---|---|---|
 | `merged` | removed with its branch, unchecked | closed |
-| `abandoned` | removed; kept with unmerged work unless `--force` (only the owner asks for it) | released |
-| `kept` | left in place | released |
+| `abandoned` | removed; kept with unmerged work unless `--force` (only the owner asks for it) | claim given up |
+| `kept` | left in place | claim given up |
 
 - `merged` is only for a PR already confirmed merged on the host with nothing left in the worktree: it
   checks no PR and removes unpushed and uncommitted work.
-- A refused `abandoned` still closes the lane and releases the issue; only the worktree stays, and it
+- A refused `abandoned` still closes the lane and gives up its claim; only the worktree stays, and it
   exits 1 naming why. A second close fails ("already closed"): get the owner's word on `--force` first.
   When unsure, use `kept`. An issue is released only when no other open lane holds it.
