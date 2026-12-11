@@ -192,6 +192,7 @@ class HerdrTest(unittest.TestCase):
         h = o.spawn(LaunchSpec(("claude",), Path("/w/a"), "a", task="hello"))
         self.assertIsNone(o.undelivered(h))
 
+    @mock.patch.dict(os.environ, {}, clear=True)
     def test_spawn_template_takes_task_last(self):
         f = Fake()
         spec = LaunchSpec(("x",), Path("/w"), "n", labels={}, template="bosun-builder-deep", task="go")
@@ -214,6 +215,24 @@ class HerdrTest(unittest.TestCase):
             self.assertTrue(cmd[at + 1].startswith(task))
             self.assertIn("Never run `hc send t1`", cmd[at + 1])
             self.assertIn("end your turn", cmd[at + 1])
+
+    def test_parentless_lane_from_an_hc_terminal_is_told_not_to_hc_send_the_caller(self):
+        spec = LaunchSpec(("x",), Path("/w"), "n", template="bosun-builder-deep", task="go")
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t9"}):
+            f = Fake()
+            HerdrOrchestrator(f).spawn(spec)
+            cmd = f.calls[0]
+            self.assertIn("--no-parent", cmd)
+            self.assertIn("Never run `hc send t9`", cmd[-1])
+            f = Fake()  # a coordinator is top-level on purpose: nothing to forbid
+            HerdrOrchestrator(f).spawn(LaunchSpec(("x",), Path("/w"), "n", template="bosun-coordinator-deep",
+                                                  task="go", labels={"bosun.role": "coordinator"}))
+            self.assertEqual(f.calls[0][-1], "go")
+        env = {k: v for k, v in os.environ.items() if k != "HC_TERMINAL_ID"}
+        with mock.patch.dict(os.environ, env, clear=True):  # no caller terminal: nobody to name
+            f = Fake()
+            HerdrOrchestrator(f).spawn(spec)
+            self.assertEqual(f.calls[0][-1], "go")
 
     def test_plain_lane_with_a_parent_and_no_task_is_sent_nothing(self):
         f = Fake()
