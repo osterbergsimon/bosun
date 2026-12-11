@@ -16,18 +16,24 @@ improving the product on an `away/<date>` branch while the owner is away, is par
 2. The lane builds, proves the change, pushes, opens the PR and writes a report. It never merges.
 3. The coordinator checks the diff and reruns the checks. It does not trust the lane's numbers.
 4. A fresh reviewer, which did not write the change and never sees the lane's report, reviews the exact
-   commit. Every code change gets one; docs or tests only may skip it when checks pass.
+   commit. Every code change gets one; docs or tests only may skip it when checks pass. A change to what a
+   user sees also gets a design reviewer.
 5. Blocker and major findings go back to the builder lane, and a fresh reviewer reads the new commit.
    At most two rounds.
 6. On the owner's yes, or a standing yes that covers it, the coordinator merges the reviewed commit with
    green checks, and the issue closes.
+
+Independent ready issues run as parallel child lanes, each in the workspace its work needs (a builder gets
+its own worktree). Two lanes that touch the same files run one after the other.
 
 ## The core
 
 - **Agents speak only `bosun`.** Personas, skills, briefs and reports never name an orchestrator, a
   harness's flags or an extension.
   *Why:* lane-control's instructions called one orchestrator directly, so its core never was agnostic.
-- **The core is orchestrator-agnostic.** Orchestrator code lives only in `adapters/<name>/`.
+- **The core is orchestrator-agnostic.** Real orchestrators live only in `adapters/<name>/`; the test-only
+  `headless` one is built in. Not yet fully met: the core still defaults to one orchestrator by name
+  (`bosun-7ok`).
   *Why:* changing the orchestrator should not change the core or what agents are told.
 - **The core is to be agent-agnostic too.** This is the direction, not yet fully met (`bosun-eny.17`).
   *Why:* which agent program and model runs a lane should be configuration.
@@ -51,6 +57,8 @@ improving the product on an `away/<date>` branch while the owner is away, is par
   *Why:* a relayed "approved" is not an approval.
 - **The coordinator never edits project files.** A change of any size is a lane.
   *Why:* its job is to plan, decide and check.
+- **Reviewers and scouts never change tracked files.** They may run checks.
+  *Why:* they judge or propose; lanes that build make the changes.
 
 ## Working on bosun
 

@@ -5,7 +5,8 @@ branch, one PR each), reviewers, and the ratchet (unattended improvement). It re
 (`~/code/lane-control`, frozen as reference) with a small, orchestrator-agnostic core.
 
 **Read first:** `docs/tenets.md` (the core tenets: what bosun does and how we work),
-`docs/architecture.md` (the contract: ports, pipeline, state) and `docs/scope.md` (what is in and out). Change the contract in the same commit as the code that needs it.
+`docs/architecture.md` (the contract: ports, pipeline, state) and `docs/scope.md` (what is in and out).
+Change the contract in the same commit as the code that needs it.
 
 ## Rules for this repo
 
