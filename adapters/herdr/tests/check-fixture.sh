@@ -72,5 +72,8 @@ if printf '%s' "$rail" | grep -qF 'rounded[Number(8.0)]'; then echo 'the rail gr
 head=$(printf '%s' "$out" | grep -A6 'id\[Str("bs-w-bosun")\]')
 printf '%s' "$head" | grep -qF 'svg "mods/bosun-sidebar/pr.svg" .size[Number(11.0)] .text_color[Str("#f0705f")]' || { printf 'the folded Open PRs header has no red PR icon\n%s\n' "$head"; exit 1; }
 if printf '%s' "$head" | grep -qF 'rounded[Number(8.0)]'; then echo 'the folded header draws a lane dot'; exit 1; fi
+# A project header with no cap has nothing under its name: it is centred; one with a cap hangs the word line below.
+printf '%s' "$out" | grep -F 'id[Str("bs-ph-demo")]' | grep -qF '.items_center .cursor_pointer' || { echo 'a header with no cap is not centred'; exit 1; }
+printf '%s' "$out" | grep -F 'id[Str("bs-ph-orchard")]' | grep -qF '.items_start .cursor_pointer' || { echo 'a header with a cap is not top-aligned'; exit 1; }
 if printf '%s' "$out" | grep -E '^ *text ".*(hka-3-sidebar|eny-6-cli|away/)'; then echo 'a branch name is drawn in a row'; exit 1; fi
 [ "${PRINT:-}" ] && printf "%s\n" "$out"; printf "%s\n" "$out" | tail -n 1
