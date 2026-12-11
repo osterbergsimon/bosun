@@ -9,7 +9,12 @@ The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
 - `spawn` -> `hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P] --keep (TEMPLATE [TASK] | -- ARGV...)`
 - `send` -> `hc send`; `stop` -> `hc kill`; `list` -> `hc ls --json` + `hc get --json` per terminal
   (ls omits labels), kept when any `bosun.*` label is set.
-- `next_event` -> `hc wait --children any --json`, then a diff of the lane terminals (see the class docstring).
+- `next_event` -> a diff of the lane terminals against what was last seen; if nothing changed,
+  `hc wait --children any --json`, then the diff again (see the class docstring). What was last seen, and
+  events found but not yet returned, are kept in `<state dir>/herdr/seen-<caller terminal>.json` (written
+  atomically, under a lock), so each separate `bosun lane wait` reports a lane that asked, got stuck or
+  exited since the previous one exactly once. The diff runs before the wait because a change made between
+  two calls is no news to `hc wait`: hc may already have shown it to the caller as a note.
 - `caller_address()` (optional, outside the port) -> `$HC_TERMINAL_ID`, so `bosun lane open` run by a
   coordinator makes it the lane's parent.
 - `install_persona` -> `~/.config/herdr-core/templates/bosun-<role>-<tier>-<hash>.md`, the hash taken over
