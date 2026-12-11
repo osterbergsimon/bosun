@@ -517,6 +517,61 @@ class LaneFlowTest(CliCase):
         path.write_text(json.dumps(rec))
         self.assertEqual(self.parked(), [])
 
+    def gh_calls(self):
+        log = self.fakebin / "gh.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_status_does_not_ask_gh_again_for_a_kept_lane_with_no_pr(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        (self.fakebin / "gh").write_text(f"#!/bin/sh\necho \"$@\" >> '{self.fakebin}/gh.log'\necho '[]'\n")
+        self.assertEqual(self.parked(), [])
+        asked = len(self.gh_calls())
+        self.assertGreater(asked, 0)
+        cache = self.tmp / "state" / "bosun" / "pr-cache.json"
+        data = json.loads(cache.read_text())
+        for hit in data.values():
+            hit["at"] -= 120  # past the 60 s cache
+        cache.write_text(json.dumps(data))
+        self.assertEqual(self.parked(), [])
+        self.assertEqual(len(self.gh_calls()), asked)
+
+    def test_status_does_not_park_a_lane_whose_branch_is_gone(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        self.assertEqual(len(self.parked()), 1)
+        git("worktree", "remove", "--force", str(self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"),
+            cwd=self.repo)
+        branch = self.status()["projects"][0]["parked"][0]["branch"]
+        git("branch", "-D", branch, cwd=self.repo)
+        self.assertEqual(self.parked(), [])
+
+    def test_status_asks_gh_for_parked_lanes_after_every_projects_open_lanes(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        parked_branch = self.status()["projects"][0]["parked"][0]["branch"]
+        from bosun.model import LaneRequest, Workspace
+        from bosun.state import LaneRecord, StateStore
+        StateStore().write_lane(LaneRecord(LaneRequest("zed", "zed-1", "builder", "standard", "z-1"),
+                                           Workspace(self.repo, "zed-branch", "main"), None, "started"))
+        (self.tmp / "state" / "bosun" / "pr-cache.json").unlink()
+        (self.fakebin / "gh.log").unlink()
+        with mock.patch.object(cli, "read_projects", return_value={"orchard": self.repo, "zed": self.repo}):
+            cli.build_status(StateStore())
+        asked = [c.split("--head ")[1].split()[0] for c in self.gh_calls() if "--head" in c]
+        self.assertLess(asked.index("zed-branch"), asked.index(parked_branch))
+
+    def test_status_text_lists_parked_lanes(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        out = self.ok("status")
+        self.assertIn("parked", out)
+        self.assertRegex(out, r"abc-1 .*orchard-abc\.1 .*#41 open/")
+
     def test_status_shows_a_report_until_the_lane_gets_a_message(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")

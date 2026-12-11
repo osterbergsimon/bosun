@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTip, railTip, markColor } from "../mods/bosun-sidebar/tree.js";
+import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTip, railTip, markColor, parkedSummary } from "../mods/bosun-sidebar/tree.js";
 
 const fixturePath = fileURLToPath(new URL("../mods/bosun-sidebar/fixture.json", import.meta.url));
 const fixture = () => parseStatus(readFileSync(fixturePath, "utf8"));
@@ -333,4 +333,17 @@ test("parked: closed lanes with an open PR, no address, no phase, never focusabl
   assert.deepEqual(tree.projects[0].lanes, []);
   assert.deepEqual(tree.others.map((a) => a.address), ["t9"]); // a reused terminal id stays its own agent
   assert.deepEqual(buildTree({ projects: [{ name: "y" }] }).projects[0].parked, []);
+});
+
+test("parked: the row says what it waits on, the group says its worst PR", () => {
+  const mk = (n, checks, state = "open") => ({ lane_id: `l${n}`, issue: `x-${n}`, role: "builder", tier: "standard", branch: `b${n}`, pr: { number: n, state, checks } });
+  const [a] = buildTree({ projects: [{ name: "x", parked: [mk(7, "passing")] }] }).projects[0].parked;
+  const tip = rowTip(a);
+  assert.match(tip, /builder · lane closed\nPR #7 open, checks passing/);
+  assert.doesNotMatch(tip, /Exited/);
+  assert.equal(parkedSummary([]), null);
+  assert.deepEqual(parkedSummary([mk(7, "passing"), mk(9, "failing"), mk(8, "pending")]),
+    { text: "Open PRs · 3", status: "blocked", tip: "Open PRs · 3: #7 passing, #9 failing, #8 pending" });
+  assert.equal(parkedSummary([mk(1, "pending"), mk(2, "passing")]).status, "done");
+  assert.equal(parkedSummary([mk(1, "none"), mk(2, "passing", "draft")]).status, null);
 });

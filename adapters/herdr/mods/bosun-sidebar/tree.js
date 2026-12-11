@@ -107,7 +107,14 @@ function reportLine(l) {
 const hiddenMarks = (l) => (l.children ?? []).flatMap((c) =>
   [...(c.mark ? [`${c.role}: ${c.mark}`] : []), ...hiddenMarks(c)]);
 
+// What a parked lane is waiting on, in words: "PR #7 open, checks passing".
+const parkedLine = (l) => `PR #${l.pr.number} ${l.pr.state}${l.pr.checks && l.pr.checks !== "none" ? `, checks ${l.pr.checks}` : ""}`;
+
 export function rowTip(l, folded = false) {
+  if (l.parked) {
+    return [l.issue, l.issue_title, `${l.role} · lane closed`, parkedLine(l), l.tier && `tier ${l.tier}`,
+      l.branch && `branch ${l.branch}`].filter(Boolean).join("\n");
+  }
   const word = WORD[l.status] ?? l.status;
   // A mark stands in for "Done" and "Needs you"; exited or working still has to be said.
   const state = !l.mark ? word : ["done", "blocked"].includes(l.status) ? l.mark : `${l.mark} · ${word}`;
@@ -214,7 +221,7 @@ export function buildTree(status, terms = [], agentList = []) {
     // reused terminal id must not borrow its status), no phase (the row says only the issue and tier).
     for (const l of Array.isArray(p.parked) ? p.parked : []) {
       if (l && l.lane_id != null && l.pr && typeof l.pr.number === "number") {
-        P.parked.push({ ...laneFromFile(p.name, l), address: null, phase: null, status: "exited" });
+        P.parked.push({ ...laneFromFile(p.name, l), address: null, phase: null, status: "exited", parked: true });
       }
     }
   }
@@ -318,6 +325,18 @@ export function prBadge(pr) {
   else if (pr.checks === "pending") tone = "working";
   const words = [pr.state, pr.checks && pr.checks !== "none" ? `checks ${pr.checks}` : null].filter(Boolean).join(", ");
   return { text: `#${pr.number}${mark ? " " + mark : ""}`, tone, tip: `PR #${pr.number}: ${words}` };
+}
+
+// The group of parked lanes: its header text, the status of its worst PR (a dot while folded, a
+// rail cell) and a tooltip naming each PR. A failing PR needs the owner most, then a passing one
+// (ready to merge), then a pending one; a draft or unchecked PR adds no dot.
+export function parkedSummary(parked) {
+  if (!parked?.length) return null;
+  const of = (l) => (l.pr.state === "draft" ? null : { failing: "blocked", passing: "done", pending: "working" }[l.pr.checks] ?? null);
+  const order = ["blocked", "done", "working"];
+  const status = parked.map(of).filter(Boolean).sort((a, b) => order.indexOf(a) - order.indexOf(b))[0] ?? null;
+  const tip = `Open PRs · ${parked.length}: ` + parked.map((l) => `#${l.pr.number}${l.pr.checks && l.pr.checks !== "none" ? ` ${l.pr.checks}` : ""}`).join(", ");
+  return { text: `Open PRs · ${parked.length}`, status, tip };
 }
 
 // The ratchet badge: shown only while it is on.
