@@ -7,7 +7,7 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
     registry.load_extension("bosun_herdr", path="adapters/herdr")
     registry.create("Orchestrator", "herdr")
 
-- `spawn` -> `hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P] --keep (TEMPLATE [TASK] | -- ARGV...)`
+- `spawn` -> `hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P --outlive-parent --no-notify] --keep (TEMPLATE [TASK] | -- ARGV...)`
   `N` is `<project>-<lane id>-<6 hex>`: lowercased, other characters turned into `-`, cut to hc's 32, a
   project prefix the id already has (`<project>-coord`) not repeated. The hash of project and lane id keeps
   two projects, or two ids that read the same after that, apart. Without a `bosun.project` label a name hc
@@ -25,7 +25,11 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
   `hc wait --children any --json`, then the diff again (see the class docstring). What was last seen, and
   events found but not yet returned, are kept in `<state dir>/herdr/seen-<caller terminal>.json` (written
   atomically and fsynced, under a lock). The diff runs before the wait because a change made between two
-  calls is no news to `hc wait`: hc may already have shown it to the caller as a note.
+  calls may be no news to `hc wait`. A lane with a parent is started with `--no-notify`, so hc types no
+  notes of its own about it into the parent's input. That does not stop the lane itself: hc tags its first
+  message with `reach="hc send <parent> ..."`, so `spawn` ends the task of such a lane with an instruction
+  not to `hc send` the parent but to write its report and end its turn. This is an instruction to the agent,
+  not a block: hc still accepts the send.
 
   The guarantee: a caller in a terminal (`$HC_TERMINAL_ID` set, as a coordinator is) gets each lane.asked,
   lane.stuck and lane.exited of a lane its file knows at most once across separate `bosun lane wait` calls,
