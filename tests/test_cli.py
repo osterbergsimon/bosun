@@ -372,6 +372,15 @@ class FillBriefTest(unittest.TestCase):
         out = self.fill("> quote <lane>\ncontinued <lane>\n\nafter <lane>\n")
         self.assertEqual(out, "> quote <lane>\ncontinued <lane>\n\nafter r9\n\nReport to: /w/report.md\n")
 
+    def test_a_lazy_quote_ends_at_a_list_item_heading_or_fence(self):
+        out = self.fill("> q\n- item <lane>\n> q2\n# Head <lane>\n> q3\n1. n <lane>\n> q4\n```\nx\n```\n")
+        self.assertEqual(out, "> q\n- item r9\n> q2\n# Head r9\n> q3\n1. n r9\n> q4\n```\nx\n```\n"
+                         "\nReport to: /w/report.md\n")
+
+    def test_a_code_span_does_not_cross_list_items(self):
+        out = self.fill("- uses a ` char <lane>\n- lane <lane> here\n- another ` char\n")
+        self.assertEqual(out, "- uses a ` char r9\n- lane r9 here\n- another ` char\n\nReport to: /w/report.md\n")
+
     def test_a_report_path_only_quoted_is_still_added(self):
         out = self.fill("> Report to: <report path>\n")
         self.assertEqual(out, "> Report to: <report path>\n\nReport to: /w/report.md\n")

@@ -697,13 +697,15 @@ def caller_handle(project: str, store: StateStore, orch: Any) -> LaneHandle | No
 
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.S)  # may span lines of one paragraph
 PLACEHOLDER = re.compile(r"(branch <branch>(?: from <base>)?)|<(report path|lane|branch|base|commit)>")
+BLOCK_START = re.compile(r" {0,3}(?:[-*+]|\d+[.)])(?:\s|$)| {0,3}#{1,6}(?:\s|$)")  # list item, heading
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def fill_brief(text: str, report: Path, lane: str, ws: Workspace) -> str:
     """Fill <report path>, <lane>, <branch>, <base> and <commit>, except in text that is quoted: lines
-    starting with `>` (and the unprefixed lines right after one, a lazy continuation), fenced code blocks
-    and inline code spans (which may wrap across lines of a paragraph) stay word for word. A header
+    starting with `>` (and the unprefixed text lines right after one, a lazy continuation; a list item, heading, fence or
+    blank line ends it), fenced code blocks
+    and inline code spans (which may wrap across lines of a paragraph, not across list items) stay word for word. A header
     phrase `branch <branch> from <base>` of a lane with no branch reads `commit <sha> from <base>`
     (a review lane) or `no branch, base <base>` (a lane in the main checkout), never "branch none"."""
     values = {"report path": str(report), "lane": lane, "branch": ws.branch or "none", "base": ws.base,
@@ -748,7 +750,8 @@ def fill_brief(text: str, report: Path, lane: str, ws: Workspace) -> str:
             out.append(line)
             if closes(line, fence):
                 fence = ""
-        elif line.lstrip().startswith(">") or (quoted and line.strip() and not opens):
+        elif line.lstrip().startswith(">") or (
+                quoted and line.strip() and not opens and not BLOCK_START.match(line)):
             flush()
             quoted = True
             out.append(line)
@@ -759,6 +762,8 @@ def fill_brief(text: str, report: Path, lane: str, ws: Workspace) -> str:
         else:
             quoted = False
             if line.strip():
+                if BLOCK_START.match(line):  # a list item or heading starts a new block: no span across it
+                    flush()
                 plain.append(line)
             else:
                 flush()
