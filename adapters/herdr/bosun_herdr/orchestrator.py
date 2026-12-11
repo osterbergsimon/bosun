@@ -156,6 +156,7 @@ class HerdrOrchestrator:
             # consume each other's events from a shared file, so such a caller keeps memory only.
             self._seen_path = None
         self._seen: dict[str, _Seen] = {}
+        self._unremoved: set[str] = set()  # stopped lane terminals not yet finished: removed once they are
         self._others: set[str] = set()  # live terminals already read that carry no bosun.* label
         self._undelivered: dict[str, str] = {}  # address -> why spawn's first message did not arrive
         self._queue: deque[Event] = deque()
@@ -308,8 +309,10 @@ class HerdrOrchestrator:
         deadline = time.monotonic() + STOP_TIMEOUT
         while got.get("state") != "finished":
             if time.monotonic() >= deadline:
-                raise PortError(f"herdr: {address} was killed but has not finished; not removed "
-                                f"(`bosun lane close` again removes it once it has)")
+                with self._persisted():
+                    self._unremoved.add(address)
+                raise PortError(f"herdr: {address} was killed but has not finished; not removed yet "
+                                f"(a later `bosun lane wait` removes it once it has; or `hc rm {address}`)")
             time.sleep(0.2)
             res = self._run(["hc", "get", "--json", address], None)
             if res.returncode != 0:
@@ -320,6 +323,20 @@ class HerdrOrchestrator:
         res = self._run(["hc", "rm", address], None)
         if res.returncode != 0 and _error_kind(res.stderr) != "not_found":
             self._run_checked(["hc", "rm", address])  # raises with hc's message
+
+    def _reap(self) -> None:
+        """`hc rm` the terminals a slow kill left behind, once finished; drop those hc no longer knows."""
+        for address in sorted(self._unremoved):
+            res = self._run(["hc", "get", "--json", address], None)
+            if res.returncode == 0:
+                if _loads(res.stdout).get("state") != "finished":
+                    continue
+                res = self._run(["hc", "rm", address], None)
+                if res.returncode != 0 and _error_kind(res.stderr) != "not_found":
+                    continue
+            elif _error_kind(res.stderr) != "not_found":
+                continue  # hc cannot say now: keep it for the next call
+            self._unremoved.discard(address)
 
     def _forget(self, address: str) -> None:
         """Record a terminal bosun is stopping as exited, so neither its end nor its removal is news."""
@@ -335,6 +352,7 @@ class HerdrOrchestrator:
 
     def next_event(self, timeout: float | None = None) -> Event | None:
         with self._persisted():  # what changed since the last call, in this process or an earlier one
+            self._reap()
             if not self._queue:
                 self._diff(self._snapshot(all_=True, labels=False))
             if self._queue:
@@ -450,11 +468,12 @@ class HerdrOrchestrator:
             queue = deque(Event(str(e["kind"]), e.get("lane_id"), float(e["at"]), dict(e.get("data") or {}))
                           for e in d.get("queue", []))
             others = {str(a) for a in d.get("others", [])}
+            unremoved = {str(a) for a in d.get("unremoved", [])}
         except FileNotFoundError:
             return  # nothing persisted yet: keep what this process knows
         except (ValueError, KeyError, TypeError, AttributeError, OSError):
             return  # unreadable: start from what this process knows; the next write replaces it
-        self._seen, self._queue, self._others = seen, queue, others
+        self._seen, self._queue, self._others, self._unremoved = seen, queue, others, unremoved
 
     def _dump(self) -> dict:
         return {
@@ -462,6 +481,7 @@ class HerdrOrchestrator:
                      for a, s in self._seen.items()},
             "queue": [{"kind": e.kind, "lane_id": e.lane_id, "at": e.at, "data": dict(e.data)} for e in self._queue],
             "others": sorted(self._others),
+            "unremoved": sorted(self._unremoved),
         }
 
     def _snapshot(self, all_: bool, labels: bool = True) -> dict[str, tuple[LaneStatus, _Seen]]:

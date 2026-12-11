@@ -360,6 +360,33 @@ class HerdrTest(unittest.TestCase):
             ev = o.next_event(1)
             self.assertEqual((ev.kind, ev.lane_id), ("lane.asked", "new"))
 
+    def test_a_slow_killed_terminal_is_removed_by_a_later_wait(self):  # bosun-hka.26 m4, review M1
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            f = Fake()
+            o = HerdrOrchestrator(f, seen_path=path)
+            self.assertIsNone(o.next_event(1))
+
+            def stuck(argv, timeout=None):
+                if argv[1] == "kill":
+                    f.calls.append(list(argv))
+                    return HcResult(0, "{}")
+                return f(argv, timeout)
+            o._run = stuck
+            with mock.patch("bosun_herdr.orchestrator.STOP_TIMEOUT", 0.0):
+                with self.assertRaisesRegex(PortError, "hc rm t2"):
+                    o.stop(LaneHandle("a", "t2"))
+            f.wait = {"reason": "children"}
+            o2 = HerdrOrchestrator(f, seen_path=path)  # a later process
+            self.assertIsNone(o2.next_event(1))
+            self.assertNotIn("rm", [c[1] for c in f.calls])  # still running: not removed
+            f.get["t2"]["state"] = "finished"
+            f.ls["terminals"][1]["state"] = "finished"
+            o2.next_event(1)  # may report the end of the lane that outlived its stop; the CLI drops it (closed)
+            self.assertIn(["hc", "rm", "t2"], f.calls)
+            self.assertNotIn("t2", [t["address"] for t in f.ls["terminals"]])
+            self.assertEqual(json.loads(path.read_text())["unremoved"], [])
+
     def test_a_closed_lane_whose_terminal_is_removed_is_no_event(self):
         for removed in (True, False):  # gone from `hc ls --all`, or only finished
             with self.subTest(removed=removed), tempfile.TemporaryDirectory() as d, \

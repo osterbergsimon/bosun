@@ -31,7 +31,8 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
   while stop waits. The caller's seen file records it as exited before the kill, so its end and its removal
   are no lane.exited. A kill that fails on a terminal that has finished meanwhile is not an error. A kill
   that works but whose program outlives the 10 s leaves the terminal in `hc ls --all` and stop raises;
-  `bosun lane close` again removes it once it has finished.
+  the address is kept in the seen file and the next
+  `next_event` (`bosun lane wait`) runs `hc rm` on it once it has finished; `hc rm <address>` does it by hand.
 - `list` -> `hc ls --json` + `hc get --json` per terminal (ls omits labels), kept when any `bosun.*` label
   is set; a terminal once found to carry none is not asked again.
 - A lost link leaves a machine's terminals out of `hc ls`. A lane in the caller's seen file that is on
