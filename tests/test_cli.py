@@ -142,7 +142,8 @@ def check_status_contract(t, data):
             t.assertIn(p["coordinator"]["status"], STATUSES)
         for lane in p["lanes"] + p["parked"]:
             t.assertEqual(set(lane), {"lane_id", "issue", "issue_title", "role", "tier", "branch", "pr",
-                                      "phase", "address", "parent", "status", "report", "report_path"})
+                                      "phase", "address", "parent", "status", "report", "report_path", "doc"})
+            t.assertTrue(lane["doc"] is None or (set(lane["doc"]) == {"name", "path"} and lane["doc"]["name"] in ("report", "brief")))
             t.assertTrue(lane["report_path"] is None or Path(lane["report_path"]).is_absolute())
             if lane["report"] is not None:
                 t.assertEqual(set(lane["report"]), {"status", "verdict", "counts", "summary"})
@@ -618,6 +619,32 @@ class LaneFlowTest(CliCase):
         os.utime(report, (later, later))  # a new report after the message
         self.assertEqual(shown(), {"status": "done", "verdict": "block", "counts": "blocker 0 · major 1",
                                    "summary": None})
+
+    def test_status_doc_is_the_current_report_else_the_brief_and_never_a_link(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        folder = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1"
+        report, brief = folder / "report.md", folder / "brief.md"
+        doc = lambda: self.status()["projects"][0]["lanes"][0]["doc"]  # noqa: E731
+        self.assertEqual(doc(), {"name": "brief", "path": str(brief)})
+        report.write_text("## Result\nstatus: done\n")
+        self.assertEqual(doc(), {"name": "report", "path": str(report)})
+        self.ok("lane", "send", "abc-1", "fix round")  # the report is now from before the last message
+        self.assertEqual(doc(), {"name": "brief", "path": str(brief)})
+        later = report.stat().st_mtime + 5
+        os.utime(report, (later, later))
+        self.assertEqual(doc()["name"], "report")
+        secret = self.tmp / "secret.txt"
+        secret.write_text("private")
+        report.unlink()
+        report.symlink_to(secret)  # a link out of the lane folder is not shown
+        self.assertEqual(doc(), {"name": "brief", "path": str(brief)})
+        brief.unlink()
+        brief.symlink_to(secret)
+        self.assertIsNone(doc())
+        brief.unlink()
+        os.mkfifo(brief)  # nor is a pipe
+        self.assertIsNone(doc())
 
     def test_status_report_goes_when_the_lane_resumes_after_waiting(self):
         self.init_project()

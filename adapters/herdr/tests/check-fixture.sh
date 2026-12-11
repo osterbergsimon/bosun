@@ -37,14 +37,14 @@ export default class Harness extends View {
       .child(div().h(600).child(renderSidebar(t, tree, ui(false, { "bs-others": false, "bs-w-bosun": false }))))
       .child(div().h(600).child(renderSidebar(t, tree, ui(false, { "bs-p-orchard": true, "bs-l-bosun/hka-3": true, "bs-r-bosun": false }))))
       .child(div().h(300).child(renderIssue(t, { id: "orc-20", title: "Faster import", text: "orc-20: Faster import\nStatus: open", error: null }, { close: () => {} })))
-      .child(div().h(200).child(renderLane(t, { id: "hka-3", title: "Lane detail popup", name: "report", loaded: true, text: "## Result\nstatus: done\nsummary: <b>not markup</b>", url: "https://github.com/example/bosun/pull/9" }, { close: () => {}, openUrl: () => {} })))
+      .child(div().h(200).child(renderLane(t, { id: "hka-3", title: "Lane detail popup", role: "builder", name: "report", loaded: true, text: "## Result\nstatus: done\nsummary: <b>not markup</b>", url: "https://github.com/example/bosun/pull/9" }, { close: () => {}, openUrl: () => {} })))
       .child(div().w(44).h(400).child(renderSidebar(t, tree, ui(true, {}))));
   }
 }
 EOF
 out=$(herdr-app check "$tmp" --print-spec 2>&1) || { printf '%s\n' "$out"; exit 1; }
 # The fixture's rows must be in the spec, not just a passing empty frame.
-for want in 'bosun-hka.3' 'ratchet · build' 'builders and reviews full' 'Builder lanes 3 of 3, reviewer lanes 2 of 2' '#9 …' 'reviewer' 'Other agents' 'coordinator' '#41 ✓' 'Ready' 'Crash when the state directory is missing' 'P0' 'bosun-aaa.4' 'Status: open' 'Open PRs · 2' 'PR #7 open, checks passing' 'Open PRs · 2: #7 passing, #142 failing' 'lane closed' 'bosun\nOpen PRs · 2: #7 passing, #142 failing' 'Show the PR of a closed lane' '#7 ✓' '#142 ✗' 'Open PR ↗' 'status: done' 'Read the lane' 'report'; do
+for want in 'bosun-hka.3' 'ratchet · build' 'builders and reviews full' 'Builder lanes 3 of 3, reviewer lanes 2 of 2' '#9 …' 'reviewer' 'Other agents' 'coordinator' '#41 ✓' 'Ready' 'Crash when the state directory is missing' 'P0' 'bosun-aaa.4' 'Status: open' 'Open PRs · 2' 'PR #7 open, checks passing' 'Open PRs · 2: #7 passing, #142 failing' 'lane closed' 'bosun\nOpen PRs · 2: #7 passing, #142 failing' 'Show the PR of a closed lane' '#7 ✓' '#142 ✗' 'Open PR' 'status: done' 'builder hka-3' 'click for details' 'bs-pr-bosun/hka-10-2' 'bs-pr-bosun/a8k-3-2'; do
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
 done
 # A lane row's second line starts with the issue id and has no branch; the tooltip keeps the branch.

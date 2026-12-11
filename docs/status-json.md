@@ -78,6 +78,10 @@ Lane {                            // also the shape of a `parked` entry
   report_path: string or null,     // absolute path of the lane's report.md in its workspace (the file may not
                                    // exist yet; its brief.md is next to it). null: no workspace, or one on
                                    // another machine. Also set on `parked` entries
+  doc: { name: "report" | "brief", path: string } or null,
+                                   // what a UI shows for the lane: its report.md when that is a plain file
+                                   // (not a symlink or pipe) written after the last `bosun lane send`, else
+                                   // its brief.md when that is a plain file, else null
   report: Report or null           // what the lane's report says. null: no report with a `## Result`, a
                                    // lane on another machine, `bosun lane send` since it was written, or the
                                    // agent was seen waiting after it and works again (answered by hand;
@@ -136,6 +140,7 @@ lanes it cannot see.
           "phase": "reported",
           "address": "t7",
           "report_path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3/.bosun/lanes/hka-3/report.md",
+          "doc": { "name": "report", "path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3/.bosun/lanes/hka-3/report.md" },
           "parent": "bosun-coord",
           "status": "done",
           "report": { "status": "done", "verdict": null, "counts": null, "summary": "PR open, checks pass" }
@@ -151,6 +156,7 @@ lanes it cannot see.
           "phase": "started",
           "address": "t9",
           "report_path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3-r1/.bosun/lanes/hka-3-r1/report.md",
+          "doc": { "name": "brief", "path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3-r1/.bosun/lanes/hka-3-r1/brief.md" },
           "parent": "hka-3",
           "status": "working",
           "report": null

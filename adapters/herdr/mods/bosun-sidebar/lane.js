@@ -1,30 +1,42 @@
 // What a lane's detail popup shows. No imports, so `node --test adapters/herdr/tests` can load it.
 // The report is text an agent wrote: it is only ever shown as text, and the PR link opens only when
-// the owner clicks it and only when it is an https URL.
+// the owner clicks it and only when it is a plain GitHub pull request URL.
 
 const MAX_CHARS = 200000;
+const BIDI = /[‪-‮⁦-⁩]/;
 
-// The URL when it is a plain https URL, else null. Whitespace or a control character anywhere refuses it.
+// The URL when it is https://github.com/<owner>/<repo>/pull/<n> with no userinfo, port, query or
+// fragment, else null.
 export function safeUrl(u) {
-  if (typeof u !== "string" || !/^https:\/\/[^\s\u0000-\u001f\u007f]+$/.test(u)) return null;
-  try { return new URL(u).protocol === "https:" ? u : null; } catch { return null; }
+  if (typeof u !== "string" || BIDI.test(u) || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(u)) return null;
+  try {
+    const url = new URL(u);
+    return url.protocol === "https:" && !url.username && !url.password && !url.port ? u : null;
+  } catch { return null; }
 }
 
-// brief.md next to a report.md path; null when the path is not a report.md.
-export function briefPath(reportPath) {
-  return typeof reportPath === "string" && reportPath.endsWith("/report.md") ? `${reportPath.slice(0, -"report.md".length)}brief.md` : null;
+// doc: { name: "report" | "brief", path } from status (the core has checked it is a plain file).
+// read(path) resolves to the file's text, or null when it is missing. -> { name, text } or nulls.
+export async function loadLaneDoc(doc, read) {
+  if (!doc || typeof doc.path !== "string") return { name: null, text: null };
+  let text = null;
+  try { text = await read(doc.path); } catch { text = null; }
+  if (typeof text !== "string" || !text.trim()) return { name: null, text: null };
+  return { name: doc.name === "brief" ? "brief" : "report",
+    text: text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS)}\n… (cut at ${MAX_CHARS} characters)` : text.trimEnd() };
 }
 
-// report.md, else brief.md: { name, text } or { name: null, text: null } when neither can be read.
-// read(path) resolves to the file's text, or null when it is missing.
-export async function loadLaneDoc(reportPath, read) {
-  for (const [name, path] of [["report", reportPath], ["brief", briefPath(reportPath)]]) {
-    if (!path) continue;
-    let text = null;
-    try { text = await read(path); } catch { text = null; }
-    if (typeof text === "string" && text.trim()) {
-      return { name, text: text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS)}\n… (cut at ${MAX_CHARS} characters)` : text.trimEnd() };
-    }
-  }
-  return { name: null, text: null };
+// The text as lines to draw one by one: headings, bullets (marker apart, so a wrapped line hangs) and
+// plain lines. Nothing is parsed as markup; every text is drawn as a string.
+export function docLines(text) {
+  return String(text).split("\n").map((raw) => {
+    const line = raw.replace(/\s+$/, "").replace(/\t/g, "    ");
+    if (!line) return { kind: "blank", indent: 0, marker: null, text: "" };
+    const indent = line.length - line.trimStart().length;
+    const body = line.trimStart();
+    if (/^#{1,6} /.test(body)) return { kind: "heading", indent: 0, marker: null, text: body };
+    const m = /^([-*]|\d+\.) (.*)$/.exec(body);
+    if (m) return { kind: "bullet", indent, marker: m[1] === "*" ? "-" : m[1], text: m[2] };
+    return { kind: "text", indent, marker: null, text: body };
+  });
 }

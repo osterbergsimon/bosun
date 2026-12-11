@@ -39,9 +39,9 @@ export default class BosunSidebar extends View {
       return;
     }
     if (typeof p.lane === "string" && p.lane) {
-      this.laneDoc = { id: p.lane, title: typeof p.title === "string" ? p.title : "", name: null, text: null, loaded: false, url: safeUrl(p.url) };
+      this.laneDoc = { id: p.lane, role: typeof p.role === "string" ? p.role : "", title: typeof p.title === "string" ? p.title : "", name: null, text: null, loaded: false, url: safeUrl(p.url) };
       cx.spawn(async (cx) => {
-        const doc = await loadLaneDoc(typeof p.path === "string" ? p.path : null, (path) => readTextFile(path));
+        const doc = await loadLaneDoc(p.doc, (path) => readTextFile(path));
         Object.assign(this.laneDoc, doc, { loaded: true });
         cx.notify();
       });
@@ -184,7 +184,7 @@ export default class BosunSidebar extends View {
       peek: (terminal) => run("terminal.peek", { terminal }),
       openLane: (project, l) => openOverlay({
         mod: "bosun-sidebar", kind: "dialog", width: 720, height: 520,
-        props: { lane: l.lane_id, title: l.issue_title ?? l.issue ?? "", path: l.report_path, url: l.pr?.url ?? null },
+        props: { lane: l.lane_id, role: l.role, title: l.issue_title ?? l.issue ?? "", doc: l.doc, url: l.pr?.url ?? null },
       }),
       openIssue: (project, r) => openOverlay({
         mod: "bosun-sidebar", kind: "dialog", width: 720, height: 520,

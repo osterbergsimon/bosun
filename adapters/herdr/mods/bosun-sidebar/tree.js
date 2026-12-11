@@ -139,7 +139,7 @@ function laneFromFile(project, l) {
     tier: str(l.tier),
     branch: str(l.branch),
     pr: l.pr && typeof l.pr.number === "number" ? l.pr : null,
-    report_path: str(l.report_path),
+    doc: l.doc && typeof l.doc.path === "string" ? { name: l.doc.name === "brief" ? "brief" : "report", path: l.doc.path } : null,
     phase: str(l.phase),
     address: str(l.address),
     parent: str(l.parent),
@@ -163,7 +163,7 @@ function laneFromLabels(project, t) {
     tier: str(lb["bosun.tier"]),
     branch: null,
     pr: null,
-    report_path: null,
+    doc: null,
     phase: null,
     address: t.address,
     parent: str(lb["bosun.parent"]),
@@ -326,7 +326,7 @@ export function prBadge(pr) {
   else if (pr.checks === "passing") tone = "done";
   else if (pr.checks === "pending") tone = "working";
   const words = [pr.state, pr.checks && pr.checks !== "none" ? `checks ${pr.checks}` : null].filter(Boolean).join(", ");
-  return { text: `#${pr.number}${mark ? " " + mark : ""}`, tone, tip: `PR #${pr.number}: ${words}` };
+  return { text: `#${pr.number}${mark ? " " + mark : ""}`, tone, tip: `PR #${pr.number}: ${words} · click for details` };
 }
 
 // The group of parked lanes: its header text, the status of its worst PR (a dot while folded, a

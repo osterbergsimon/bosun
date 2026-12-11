@@ -19,6 +19,7 @@
         {
           "lane_id": "hka-3",
           "report_path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3/.bosun/lanes/hka-3/report.md",
+          "doc": { "name": "report", "path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3/.bosun/lanes/hka-3/report.md" },
           "issue": "bosun-hka.3",
           "issue_title": "Herdr sidebar: nested projects > coordinators > lanes > reviewers",
           "role": "builder",
@@ -33,6 +34,7 @@
         {
           "lane_id": "hka-3-r1",
           "report_path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3-r1/.bosun/lanes/hka-3-r1/report.md",
+          "doc": { "name": "report", "path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3-r1/.bosun/lanes/hka-3-r1/report.md" },
           "issue": "bosun-hka.3",
           "issue_title": "Herdr sidebar: nested projects > coordinators > lanes > reviewers",
           "role": "reviewer",
@@ -48,6 +50,7 @@
         {
           "lane_id": "eny-6",
           "report_path": "/home/me/.local/share/bosun/worktrees/bosun/eny-6/.bosun/lanes/eny-6/report.md",
+          "doc": { "name": "report", "path": "/home/me/.local/share/bosun/worktrees/bosun/eny-6/.bosun/lanes/eny-6/report.md" },
           "issue": "bosun-eny.6",
           "issue_title": "CLI: bosun lane open|wait|send|list|close, bosun status --json",
           "role": "builder",
@@ -65,6 +68,7 @@
         {
           "lane_id": "hka-10-2",
           "report_path": "/home/me/.local/share/bosun/worktrees/bosun/hka-10-2/.bosun/lanes/hka-10-2/report.md",
+          "doc": { "name": "report", "path": "/home/me/.local/share/bosun/worktrees/bosun/hka-10-2/.bosun/lanes/hka-10-2/report.md" },
           "issue": "bosun-hka.10",
           "issue_title": "Show the PR of a closed lane",
           "role": "builder",
@@ -80,6 +84,7 @@
         {
           "lane_id": "a8k-3-2",
           "report_path": "/home/me/.local/share/bosun/worktrees/bosun/a8k-3-2/.bosun/lanes/a8k-3-2/report.md",
+          "doc": { "name": "report", "path": "/home/me/.local/share/bosun/worktrees/bosun/a8k-3-2/.bosun/lanes/a8k-3-2/report.md" },
           "issue": "bosun-a8k.3",
           "issue_title": "Ledger the lane outcomes",
           "role": "builder",
@@ -109,6 +114,7 @@
         {
           "lane_id": "away-12",
           "report_path": "/home/me/.local/share/bosun/worktrees/orchard/away-12/.bosun/lanes/away-12/report.md",
+          "doc": { "name": "report", "path": "/home/me/.local/share/bosun/worktrees/orchard/away-12/.bosun/lanes/away-12/report.md" },
           "issue": "orc-12",
           "issue_title": "Faster import of large CSV files",
           "role": "builder",

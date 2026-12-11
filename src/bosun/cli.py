@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -1028,6 +1029,7 @@ def lane_json(rec: LaneRecord, titles: Mapping[str, str], live: Mapping[str, Age
         "parent": q.parent.lane_id if q.parent else None,
         "status": live.get(h.address, AgentStatus.UNKNOWN) if h else AgentStatus.UNKNOWN,
         "report_path": str(path) if (path := report_path(rec)) else None,
+        "doc": doc_of(rec),
     }
 
 
@@ -1038,7 +1040,7 @@ def coordinator_json(coord: Mapping[str, Any], live: Mapping[str, AgentStatus]) 
         "lane_id": coord["lane_id"], "issue": None, "issue_title": None, "role": "coordinator",
         "tier": coord.get("tier"), "branch": None, "pr": None, "phase": "started", "address": address,
         "parent": None, "status": live.get(address, AgentStatus.UNKNOWN) if address else AgentStatus.UNKNOWN,
-        "report_path": None,
+        "report_path": None, "doc": None,
     }
 
 
@@ -1113,6 +1115,26 @@ def report_path(rec: LaneRecord) -> Path | None:
     if rec.workspace is None or rec.workspace.machine is not None:
         return None
     return rec.workspace.path / LANE_DIR / rec.request.lane_id / "report.md"
+
+
+def plain_file(path: Path) -> bool:
+    """A regular file that is not a symlink: the lane agent writes its folder, and a UI shows what we name."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def doc_of(rec: LaneRecord) -> dict[str, str] | None:
+    """What a UI shows for the lane: its report.md, else brief.md, as {name, path}. A report counts when it is
+    a plain file written after the last `lane send`; the brief when it is a plain file. None: neither."""
+    path = report_path(rec)
+    if path is None:
+        return None
+    if plain_file(path) and path.stat().st_mtime > rec.times.get("sent", 0):
+        return {"name": "report", "path": str(path)}
+    brief = path.with_name("brief.md")
+    return {"name": "brief", "path": str(brief)} if plain_file(brief) else None
 
 
 def read_result(path: Path) -> dict[str, str]:
