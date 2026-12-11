@@ -527,6 +527,94 @@ class PipelineTest(unittest.TestCase):
             open_lane(self.request(), self.ports(tracker=tracker), self.state, self.persona)
         self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").phase, "failed")
 
+    def test_a_reviewer_close_that_reads_the_issue_just_before_a_merge_does_not_release_it(self):
+        """bosun-o7o m1: the reviewer reads the issue (still open), then the builder's whole merged close runs,
+        then the reviewer looks for other holders."""
+        tracker = ClaimTracker(self.log)
+        p = self.builder_and_reviewer(tracker)
+        record_merged("demo", "DEMO-1-b", p, self.state)
+        get = tracker.get
+
+        def merge_lands_after_the_read(issue_id):
+            issue = get(issue_id)
+            tracker.get = get
+            self.close(p, "DEMO-1-b", "merged")
+            return issue
+
+        tracker.get = merge_lands_after_the_read
+        self.close(p, "DEMO-1-r")
+        self.assertTrue(tracker.closed)
+        self.assertNotIn("tracker.release", self.log)
+
+    def test_a_failed_claim_while_the_other_lane_closes_releases_the_issue(self):
+        """bosun-o7o m2: the builder closes (leaving the claim to the opening reviewer), then the reviewer's
+        claim fails. No lane is left, so the issue must not stay claimed."""
+        tracker = ClaimTracker(self.log)
+        p = self.ports(tracker=tracker)
+        self.assertTrue(open_lane(self.request(), p, self.state, self.persona).ok)
+        claim = tracker.claim
+
+        def builder_closes_then_claim_fails(issue_id, lane_id):
+            tracker.claim = claim
+            self.close(p, "DEMO-1-b")
+            raise PortError("bd down")
+
+        tracker.claim = builder_closes_then_claim_fails
+        review = replace(self.request(), role="reviewer", lane_id="DEMO-1-r", workspace="commit", commit="abc123")
+        res = open_lane(review, p, self.state, self.persona)
+        self.assertEqual(res.status, "failed")
+        self.assertFalse(tracker.claimed)
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-r").phase, "failed")
+
+    def test_a_failed_claim_with_no_other_lane_leaves_the_issue_alone(self):
+        """The claim may have failed because someone else holds the issue: that claim is not this lane's."""
+        tracker = ClaimTracker(self.log)
+        tracker.claimed = True
+
+        def taken(issue_id, lane_id): raise PortError("taken")
+
+        tracker.claim = taken
+        res = open_lane(self.request(), self.ports(tracker=tracker), self.state, self.persona)
+        self.assertEqual(res.status, "failed")
+        self.assertTrue(tracker.claimed)
+        self.assertNotIn("tracker.release", self.log)
+
+    def test_a_merged_close_whose_tracker_close_fails_keeps_holding_the_issue(self):
+        """bosun-o7o m3: the lane stays `merged`, so a reviewer close does not release the merged issue and the
+        builder's close can be rerun."""
+        tracker = ClaimTracker(self.log)
+        p = self.builder_and_reviewer(tracker)
+        record_merged("demo", "DEMO-1-b", p, self.state)
+        close = tracker.close
+
+        def bd_down(issue_id, reason): raise PortError("bd down")
+
+        tracker.close = bd_down
+        res = close_lane("demo", "DEMO-1-b", "merged", p, self.state)
+        self.assertEqual(res.errors, ("tracker close: bd down",))
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").phase, "merged")
+        self.assertNotIn("lane.closed", self.kinds())
+        self.close(p, "DEMO-1-r")
+        self.assertNotIn("tracker.release", self.log)
+        self.assertTrue(tracker.claimed)
+        tracker.close = close
+        close_lane("demo", "DEMO-1-b", "merged", p, self.state)
+        self.assertTrue(tracker.closed)
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").phase, "closed")
+
+    def test_a_failed_read_still_drops_the_closing_lanes_mark(self):
+        """bosun-ul9 m1: while another lane holds the issue, a failed `get` does not keep the label."""
+        tracker = ClaimTracker(self.log)
+        p = self.builder_and_reviewer(tracker)
+
+        def bd_down(issue_id): raise PortError("bd down")
+
+        tracker.get = bd_down
+        res = close_lane("demo", "DEMO-1-r", "abandoned", p, self.state)
+        self.assertEqual(res.errors, ("tracker unclaim: bd down",))
+        self.assertEqual(tracker.lanes, {"DEMO-1-b"})
+        self.assertTrue(tracker.claimed)
+
     def test_a_tracker_without_drop_claim_still_keeps_the_claim(self):
         p = self.builder_and_reviewer(Tracker(self.log))
         self.close(p, "DEMO-1-r")
