@@ -258,7 +258,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   and gives `lane.reported` with the parsed `## Result` lines in `data.result`. Between scans it takes
   `Orchestrator.next_event` for this project's lanes. Each event it returns is appended to `events.jsonl`.
 - **Status:** PRs come from `gh pr list --head <branch> --state all`, at most ~8 s per run, cached 60 s;
-  a `gh` failure gives the cached value or null, never an error. A broken tracker gives `ready_count` 0
+  a `gh` failure gives the cached value or null, never an error. A broken tracker gives `ready_count` 0 and an empty `ready`
   and a warning on stderr.
 
 ## Events
@@ -288,7 +288,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   the labels `herdr.space=bosun-<project>` and `herdr.tab=<lane>`, which Herdr adopts as a space and tab.
 - **mods/bosun-sidebar**: a sidebar showing projects → coordinator → lanes → each lane's reviewers, nested.
   Each row shows live status (working, blocked, done, idle), issue, tier, branch and PR state. Each project
-  shows its ready-queue count and a ratchet badge. Clicking focuses or peeks the terminal. Data: `agents()`
+  shows its count of workable ready issues (a fold-out list, each opening `bd show`) and a ratchet badge. Clicking focuses or peeks the terminal. Data: `agents()`
   and `terminals()` (labels, parent) for live state, plus `bosun status --json` (shape:
   `docs/status-json.md`) for PRs, the queue and the ratchet, refreshed with `watchFolder` on the state
   directory. Without the CLI it shows the live lanes from their labels.

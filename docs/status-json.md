@@ -11,7 +11,7 @@ the orchestrator. Agents never parse it; they use the other `bosun` verbs.
 - Stable: fields are only ever **added**. Removing or changing the meaning of a field bumps `version`.
   A reader ignores fields it does not know.
 - Every key listed below is always present; "or null" means the value can be `null`, never missing.
-- Fast: it reads local files and the tracker's ready count; it does not wait on GitHub for more than a few
+- Fast: it reads local files and the tracker's ready list; it does not wait on GitHub for more than a few
   seconds (stale PR data is better than a slow sidebar). `pr.checks` may lag.
 
 ## Shape
@@ -26,13 +26,22 @@ the orchestrator. Agents never parse it; they use the other `bosun` verbs.
 Project {
   name: string,                    // the project key, as in ~/.local/state/bosun/<name>/
   repo: string,                    // absolute path of the main checkout
-  ready_count: number,             // issues the tracker reports ready (unclaimed, unblocked)
+  ready_count: number,             // workable ready issues: unclaimed, unblocked, not an epic or decision
+                                   // (= the full length of `ready` before the cap)
+  ready: [Ready],                  // the first 25 of them, by priority (0 first) then id
   ratchet: { on: bool, phase: string or null, until: string or null } or null,
                                    // null: never set up for this project. until: ISO 8601, the cap.
                                    // phase: the cycle's phase ("scout", "build", "review", "merge", "idle", ...)
   coordinator: { lane_id: string, address: string or null, status: Status } or null,
                                    // null: no coordinator running or recorded
   lanes: [Lane]                    // every lane not yet closed, in the order they were opened
+}
+
+Ready {
+  id: string,                      // tracker id
+  title: string,
+  priority: number,                // 0 (highest) .. 4
+  type: string                     // "task", "bug", "feature", ...; "" when the tracker does not say
 }
 
 Lane {
@@ -74,6 +83,9 @@ lanes it cannot see.
       "name": "bosun",
       "repo": "/home/me/code/bosun",
       "ready_count": 4,
+      "ready": [
+        { "id": "bosun-hka.8", "title": "Show the ready issues in the sidebar", "priority": 1, "type": "feature" }
+      ],
       "ratchet": null,
       "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle" },
       "lanes": [

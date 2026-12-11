@@ -1,10 +1,11 @@
 // Drawing the tree. Everything here is a function of (theme, tree, ui): no host data reads, so the
 // same code renders the live sidebar and the fixture.
-//   ui: { narrow, focusedAddr, hint, isFolded(key, dflt), toggle(key), focus(addr), peek(addr) }
+//   ui: { narrow, focusedAddr, hint, isFolded(key, dflt), toggle(key), focus(addr), peek(addr),
+//         openIssue(project, issue) }
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { prBadge, ratchetBadge, urgent } from "./tree.js";
+import { prBadge, priorityChip, ratchetBadge, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -89,10 +90,44 @@ function laneRows(t, p, l, ui, depth) {
   return [row, ...(open ? kids.flatMap((k) => laneRows(t, p, k, ui, depth + 1)) : [])];
 }
 
+// The Ready group under a project: a dim subheader, then one row per workable issue.
+function readyRows(t, p, ui, depth) {
+  const more = (p.ready_count ?? 0) - p.ready.length;
+  const rows = [div().pl(6 + depth * INDENT + 16).h(22).flex().items_center().text_size(11).text_color(t.dim)
+    .child(more > 0 ? `Ready · ${more} more not shown` : "Ready")];
+  for (const r of p.ready) {
+    const chip = priorityChip(r.priority);
+    const color = t[chip.tone] ?? t.dim;
+    rows.push(h_flex().id(`bs-rd-${p.name}/${r.id}`).w_full().min_w(0).h(24).pl(6 + depth * INDENT + 16).pr(8).gap(6)
+      .items_center().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
+      .tooltip([r.id, r.title, r.type].filter(Boolean).join("\n"))
+      .on_click(() => ui.openIssue(p, r))
+      .child(div().flex_none().w(22).h(16).rounded(4).bg(color + "22").text_color(color).text_size(10.5).font_medium()
+        .flex().items_center().justify_center().child(chip.text))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(r.id))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r.title)));
+  }
+  return rows;
+}
+
+// "N ready": folds the Ready group open when there are issues to show.
+function readyBadge(t, p, ui, open) {
+  const text = `${p.ready_count} ready`;
+  if (!p.ready.length) return div().flex_none().text_size(11).text_color(t.dim).tooltip("Issues ready to start").child(text);
+  const key = `bs-r-${p.name}`;
+  return h_flex().id(key).flex_none().gap(2).items_center().px(3).h(18).rounded(4).text_size(11)
+    .text_color(open ? t.foreground : t.dim).cursor_pointer().hover((s) => s.bg(t.hover))
+    .tooltip(open ? "Hide the ready issues" : "Show the ready issues")
+    .on_click((_e, cx) => { cx.stop_propagation(); ui.toggle(key, true); cx.notify(); })
+    .child(svg(ICON(open ? "chevron-down" : "chevron-right")).size(10)).child(text);
+}
+
 function projectRows(t, p, ui) {
   const key = `bs-p-${p.name}`;
   const open = !ui.isFolded(key, false);
   const rb = ratchetBadge(p.ratchet);
+  const readyKey = `bs-r-${p.name}`;
+  const readyOpen = p.ready.length > 0 && !ui.isFolded(readyKey, true);
   const all = [...(p.coordinator ? [p.coordinator] : []), ...p.lanes];
   const top = open ? null : urgent(all);
   const header = h_flex().id(`bs-ph-${p.name}`).h(30).mt(4).px(6).gap(6).items_center().rounded(7)
@@ -105,11 +140,11 @@ function projectRows(t, p, ui) {
       .bg(t.accent + "22").text_color(t.accent).text_size(10.5).font_medium().tooltip(rb.tip)
       .child(svg(ICON("ratchet")).size(11)).child(rb.text)))
     .when(Boolean(top) && top !== "idle", (el) => el.child(dot(t, top, 6)))
-    .when(p.ready_count != null, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim)
-      .tooltip("Issues ready to start").child(`${p.ready_count} ready`)));
+    .when(p.ready_count != null, (el) => el.child(readyBadge(t, p, ui, readyOpen)));
   if (!open) return [header];
   const depth = p.coordinator ? 2 : 1;
   const rows = [header];
+  if (readyOpen) rows.push(...readyRows(t, p, ui, 1));
   if (p.coordinator) rows.push(coordinatorRow(t, p, ui, 1));
   for (const l of p.lanes) rows.push(...laneRows(t, p, l, ui, depth));
   if (!all.length) rows.push(div().pl(28).h(22).text_size(11.5).text_color(t.dim).child("No lanes"));

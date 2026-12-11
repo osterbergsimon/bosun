@@ -95,6 +95,17 @@ function mergeTerminal(lane, t) {
   lane.issue ??= str(lb["bosun.issue"]);
 }
 
+// projects[].ready, kept to rows with an id; priority 0..4 (2 when absent), already sorted by the CLI.
+function readyList(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter((r) => r && str(r.id)).map((r) => ({
+    id: String(r.id),
+    title: str(r.title) ?? "",
+    priority: Number.isInteger(r.priority) && r.priority >= 0 && r.priority <= 4 ? r.priority : 2,
+    type: str(r.type),
+  }));
+}
+
 export function buildTree(status, terms = [], agentList = []) {
   const agentMap = new Map(agentList.map((a) => [a.address, a.status]));
   const termMap = new Map(terms.map((t) => [t.address, t]));
@@ -102,7 +113,7 @@ export function buildTree(status, terms = [], agentList = []) {
 
   const project = (name) => {
     if (!projects.has(name)) {
-      projects.set(name, { name, repo: null, ready_count: null, ratchet: null, coordinator: null, lanes: [], all: [] });
+      projects.set(name, { name, repo: null, ready_count: null, ready: [], ratchet: null, coordinator: null, lanes: [], all: [] });
     }
     return projects.get(name);
   };
@@ -112,6 +123,7 @@ export function buildTree(status, terms = [], agentList = []) {
     const P = project(p.name);
     P.repo = str(p.repo);
     P.ready_count = typeof p.ready_count === "number" ? p.ready_count : null;
+    P.ready = readyList(p.ready);
     P.ratchet = p.ratchet && typeof p.ratchet === "object" ? p.ratchet : null;
     if (p.coordinator && p.coordinator.lane_id) {
       P.coordinator = { ...laneFromFile(p.name, { ...p.coordinator, role: "coordinator" }) };
@@ -220,4 +232,9 @@ export function ratchetBadge(r) {
   if (!r || !r.on) return null;
   const tip = ["Ratchet on", r.phase ? `phase ${r.phase}` : null, r.until ? `until ${r.until}` : null].filter(Boolean).join(", ");
   return { text: r.phase ? `ratchet · ${r.phase}` : "ratchet", tip };
+}
+
+// The priority chip of a ready row: "P1", tinted with a theme color name (P0 blocked, P1 working).
+export function priorityChip(priority) {
+  return { text: `P${priority}`, tone: priority === 0 ? "blocked" : priority === 1 ? "working" : "dim" };
 }

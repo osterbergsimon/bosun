@@ -16,6 +16,7 @@ import { v_flex } from "gpui-base";
 import { theme } from "herdr";
 import { buildTree } from "./tree.js";
 import { renderSidebar } from "./view.js";
+import { renderIssue } from "./issue.js";
 import status from "./fixture-data.js";
 
 const terms = [
@@ -30,18 +31,19 @@ export default class Harness extends View {
     const tree = buildTree(status, terms, agentList);
     const ui = (narrow, folds) => ({
       narrow, focusedAddr: "t7", hint: null, sample: "Fixture: made-up data",
-      isFolded: (k, d) => (k in folds ? folds[k] : d), toggle: () => {}, focus: () => {}, peek: () => {},
+      isFolded: (k, d) => (k in folds ? folds[k] : d), toggle: () => {}, focus: () => {}, peek: () => {}, openIssue: () => {},
     });
     return v_flex().size_full()
       .child(div().h(600).child(renderSidebar(t, tree, ui(false, { "bs-others": false }))))
-      .child(div().h(600).child(renderSidebar(t, tree, ui(false, { "bs-p-orchard": true, "bs-l-bosun/hka-3": true }))))
+      .child(div().h(600).child(renderSidebar(t, tree, ui(false, { "bs-p-orchard": true, "bs-l-bosun/hka-3": true, "bs-r-bosun": false }))))
+      .child(div().h(300).child(renderIssue(t, { id: "orc-20", title: "Faster import", text: "orc-20: Faster import\nStatus: open", error: null }, { close: () => {} })))
       .child(div().w(44).h(400).child(renderSidebar(t, tree, ui(true, {}))));
   }
 }
 EOF
 out=$(herdr-app check "$tmp" --print-spec 2>&1) || { printf '%s\n' "$out"; exit 1; }
 # The fixture's rows must be in the spec, not just a passing empty frame.
-for want in 'bosun-hka.3' 'ratchet · build' '#9 …' 'reviewer' 'Other agents' 'coordinator' '#41 ✓'; do
+for want in 'bosun-hka.3' 'ratchet · build' '#9 …' 'reviewer' 'Other agents' 'coordinator' '#41 ✓' 'Ready' 'Crash when the state directory is missing' 'P0' 'bosun-aaa.4' 'Status: open'; do
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
 done
 [ "${PRINT:-}" ] && printf "%s\n" "$out"; printf "%s\n" "$out" | tail -n 1
