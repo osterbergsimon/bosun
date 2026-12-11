@@ -1,4 +1,4 @@
-// The sidebar's model: projects > coordinator > lanes > the lanes they opened (reviewers).
+// The sidebar's model: projects > coordinator > lanes > their reviewers (and any lane they opened).
 // Pure: no imports, no host calls, so `node --test adapters/herdr/tests` can load it.
 //
 // Inputs
@@ -11,6 +11,9 @@
 
 export const LIVE = ["working", "blocked", "done", "idle"];
 export const RANK = { blocked: 4, done: 3, working: 2, idle: 1, exited: 0, unknown: 0 };
+
+const REVIEWERS = ["reviewer", "design-reviewer"];
+const REVIEWED = ["builder", "debugger"];
 
 const str = (v) => (typeof v === "string" && v ? v : null);
 
@@ -166,6 +169,10 @@ export function buildTree(status, terms = [], agentList = []) {
       let up = null;
       if (l.parent && !coordIds.has(l.parent)) up = byId.get(l.parent) ?? byAddr.get(l.parent) ?? null;
       if (!up && !l.parent && l.termParent && !coordIds.has(l.termParent)) up = byAddr.get(l.termParent) ?? null;
+      // The coordinator opens every reviewer: show it under the lane it reviews, the latest on its issue.
+      if (coordIds.has(l.parent) && l.issue && REVIEWERS.includes(l.role)) {
+        up = P.all.findLast((b) => b.issue === l.issue && REVIEWED.includes(b.role)) ?? null;
+      }
       if (up && up !== l && !isAncestor(l, up)) up.children.push(l);
       else P.lanes.push(l);
       l.up = up && up !== l ? up : null;

@@ -38,7 +38,7 @@
           "pr": { "number": 9, "state": "open", "checks": "pending" },
           "phase": "started",
           "address": "t9",
-          "parent": "hka-3",
+          "parent": "bosun-coord",
           "status": "working"
         },
         {

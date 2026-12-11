@@ -66,7 +66,9 @@ Checks  = "pending" | "passing" | "failing" | "none"
 
 The coordinator is not repeated in `lanes`. Nesting is by `parent`: a lane whose `parent` is the
 coordinator's `lane_id` (or null) sits under the coordinator; a lane whose `parent` is another lane's
-`lane_id` (a reviewer of a builder) sits under that lane.
+`lane_id` (a reviewer of a builder) sits under that lane. One exception, in what is shown only: a `reviewer`
+or `design-reviewer` whose `parent` is the coordinator sits under the listed `builder` or `debugger` lane with
+the same `issue` (the last one, if there are several), when there is one. `parent` itself does not change.
 
 Live status beats `status` here: a UI that can see the orchestrator directly (Herdr's `agents()` and
 `terminals()`, matched by `address` or by the `bosun.lane` label) uses that, and reads `status` only for

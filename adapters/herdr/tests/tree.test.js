@@ -128,3 +128,46 @@ test("priorityChip: P0 blocked, P1 working, the rest dim", () => {
   assert.deepEqual(priorityChip(1), { text: "P1", tone: "working" });
   assert.deepEqual(priorityChip(3), { text: "P3", tone: "dim" });
 });
+
+const lane = (lane_id, role, extra = {}) => ({ lane_id, role, issue: "orc-1", parent: "coord", ...extra });
+const orchard = (lanes) => buildTree({ projects: [{ name: "orchard", coordinator: { lane_id: "coord", address: "t1" }, lanes }] }).projects[0];
+const shape = (ns) => ns.map((n) => (n.children.length ? [n.lane_id, shape(n.children)] : n.lane_id));
+
+test("a reviewer the coordinator opened nests under the builder or debugger of its issue", () => {
+  const p = orchard([
+    lane("rev", "reviewer"), // listed before its builder: order must not matter
+    lane("b", "builder"),
+    lane("design", "design-reviewer"),
+    lane("d", "debugger", { issue: "orc-2" }),
+    lane("rev2", "reviewer", { issue: "orc-2" }),
+  ]);
+  assert.deepEqual(shape(p.lanes), [["b", ["rev", "design"]], ["d", ["rev2"]]]);
+  assert.equal(p.lanes[0].children[0].parent, "coord"); // the recorded parent is untouched
+});
+
+test("other lanes stay where they are", () => {
+  const p = orchard([
+    lane("b", "builder"),
+    lane("scout", "scout"), // not a reviewer
+    lane("other", "reviewer", { issue: "orc-9" }), // no builder on its issue
+    lane("owner", "reviewer", { parent: null }), // not opened by the coordinator
+    lane("none", "reviewer", { issue: null }),
+    lane("bn", "builder", { issue: null }),
+  ]);
+  assert.deepEqual(shape(p.lanes), ["b", "scout", "other", "owner", "none", "bn"]);
+});
+
+test("two builders on one issue: the reviewer goes under the one opened last", () => {
+  const p = orchard([lane("old", "builder"), lane("new", "builder"), lane("rev", "reviewer")]);
+  assert.deepEqual(shape(p.lanes), ["old", ["new", ["rev"]]]);
+});
+
+test("no CLI: a reviewer whose bosun.parent is the coordinator's address nests by issue", () => {
+  const lb = (role, id, extra = {}) => ({ "bosun.project": "d", "bosun.role": role, "bosun.lane": id, ...extra });
+  const terms = [
+    term("t3", lb("coordinator", "c")),
+    term("t4", lb("builder", "b", { "bosun.issue": "d-1", "bosun.parent": "t3" })),
+    term("t5", lb("reviewer", "r", { "bosun.issue": "d-1", "bosun.parent": "t3" })),
+  ];
+  assert.deepEqual(shape(buildTree(null, terms, []).projects[0].lanes), [["b", ["r"]]]);
+});
