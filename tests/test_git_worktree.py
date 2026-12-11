@@ -57,6 +57,23 @@ class WorktreeTest(unittest.TestCase):
         self.assertFalse(ws.path.exists())
         self.assertEqual(git(self.clone, "branch", "--list", ws.branch).strip(), "")
 
+    def test_remove_when_branch_already_deleted(self):
+        # `gh pr merge --delete-branch` removes the local branch before bosun closes the lane.
+        for force in (False, True):
+            with self.subTest(force=force):
+                req = replace(self.req, lane_id=f"gone-{force}")
+                ws = self.p.create(req)
+                git(ws.path, "checkout", "-q", "--detach")
+                git(self.clone, "branch", "-D", ws.branch)
+                self.p.remove(ws, force=force)
+                self.assertFalse(ws.path.exists())
+
+    def test_remove_still_reports_other_branch_failures(self):
+        ws = self.p.create(self.req)
+        (ws.path / "dirty").write_text("x")
+        with self.assertRaises(PortError):
+            self.p.remove(ws)
+
     def test_remove_refuses_unpushed_commits(self):
         ws = self.p.create(self.req)
         (ws.path / "g").write_text("x")
