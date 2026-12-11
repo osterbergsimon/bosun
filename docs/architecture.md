@@ -316,7 +316,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   `doctor` fails on it, and `lane open` and `coordinator start` warn before they spawn.
 - **Brief and report:** the brief (`--brief`, or a minimal one) is copied to
   `<workspace>/.bosun/lanes/<lane>/brief.md` with `<report path>`, `<lane>`, `<branch>`, `<commit>` and
-  `<base>` filled in (`none` when there is no branch or commit) in plain text only: lines starting with `>`,
+  `<base>` filled in (`none` when there is no branch or commit; the header phrase `branch <branch> from <base>` reads `commit <sha> from <base>` for a review lane and `no branch, base <base>` for a lane without a worktree) in plain text only: lines starting with `>` (and unprefixed lines right after one),
   fenced code blocks and inline code spans are left as written, so a brief can quote findings; for a lane without a worktree the
   workspace is the main checkout, whose `.bosun/lanes/` is ignored too; the report path is `<workspace>/.bosun/lanes/<lane>/report.md`. The lane's request carries the brief
   as that relative path, which the agent reads from its working directory.

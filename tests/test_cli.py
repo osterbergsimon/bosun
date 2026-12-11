@@ -353,6 +353,25 @@ class FillBriefTest(unittest.TestCase):
         out = self.fill("Report to: `<report path>`\nLane <lane>\n")
         self.assertEqual(out, "Report to: `<report path>`\nLane r9\n\nReport to: /w/report.md\n")
 
+    def test_a_headerless_branch_reads_naturally(self):
+        hdr = "Lane <lane> · branch <branch> from <base>\n"
+        self.assertEqual(self.fill(hdr), "Lane r9 · commit abc123 from main\n\nReport to: /w/report.md\n")
+        scout = cli.Workspace(path=Path("/w"), mode="none", branch="", base="main")
+        out = cli.fill_brief(hdr, Path("/w/r.md"), "r9", scout)
+        self.assertTrue(out.startswith("Lane r9 · no branch, base main\n"), out)
+        built = cli.Workspace(path=Path("/w"), mode="branch", branch="b-1", base="main")
+        self.assertTrue(cli.fill_brief(hdr, Path("/w/r.md"), "r9", built).startswith(
+            "Lane r9 · branch b-1 from main\n"))
+        self.assertNotIn("none", self.fill(hdr))
+
+    def test_a_code_span_may_wrap_across_a_line_break(self):
+        out = self.fill("a `multi\nline <lane>` span <lane>\n\nnext <lane>\n")
+        self.assertEqual(out, "a `multi\nline <lane>` span r9\n\nnext r9\n\nReport to: /w/report.md\n")
+
+    def test_a_lazy_quote_continuation_stays_quoted_until_a_blank_line(self):
+        out = self.fill("> quote <lane>\ncontinued <lane>\n\nafter <lane>\n")
+        self.assertEqual(out, "> quote <lane>\ncontinued <lane>\n\nafter r9\n\nReport to: /w/report.md\n")
+
     def test_a_report_path_only_quoted_is_still_added(self):
         out = self.fill("> Report to: <report path>\n")
         self.assertEqual(out, "> Report to: <report path>\n\nReport to: /w/report.md\n")
