@@ -138,22 +138,36 @@ folder), for working on the sidebar; `{"stateDir": "<dir>"}` watches another sta
 ## Install
 
 Herdr's own layouts are read-only, so the sidebar comes with its own layout, `layouts/bosun.json`: Herdr's
-`main` with the Agents list replaced by the bosun tree (Spaces stays above it). Link both into Herdr's
-folder from your checkout, so a `git pull` updates them:
+`main` with the Agents list replaced by the bosun tree (Spaces stays above it). **Copy** both into Herdr's
+folder; never link them into your checkout, because then a write to the checkout (a lane, a reviewer, a
+`git pull`) changes your live app, and the other way round:
 
 ```sh
-ln -sfn ~/code/bosun/adapters/herdr/mods/bosun-sidebar ~/.config/herdr-app/mods/bosun-sidebar
-ln -sf  ~/code/bosun/adapters/herdr/layouts/bosun.json ~/.config/herdr-app/layouts/bosun.json
+cp -rf ~/code/bosun/adapters/herdr/mods/bosun-sidebar ~/.config/herdr-app/mods/
+cp -f  ~/code/bosun/adapters/herdr/layouts/bosun.json ~/.config/herdr-app/layouts/bosun.json
 herdr-app check ~/.config/herdr-app/mods/bosun-sidebar
 herdr-app do layout.switch '{"name":"bosun"}'     # or Settings > Look, or ctrl-shift-l
 ```
 
-(Copy with `cp -rf` / `cp -f` instead of `ln` if you prefer a snapshot.) To try it on sample data
-without the CLI, edit the block in `~/.config/herdr-app/layouts/bosun.json` to
-`"content": {"mod": "bosun-sidebar", "props": {"fixture": "~/code/bosun/adapters/herdr/mods/bosun-sidebar/fixture.json"}}`
-(that edits the checkout's file when it is a link, so copy the layout first).
+To update after a `git pull`, run the two `cp` lines again. (If you linked them earlier, `rm` the links
+first, then copy.) To try it on sample data without the CLI, edit the block in your copy of the layout to
+`"content": {"mod": "bosun-sidebar", "props": {"fixture": "~/code/bosun/adapters/herdr/mods/bosun-sidebar/fixture.json"}}`.
 
-To remove: delete the two links and switch back to `main`.
+### Rendering it as a reviewer or lane
+
+Never write to `adapters/herdr/layouts/` in the main checkout or anywhere under `~/.config/herdr-app`.
+Render in a private HOME with its own copy of the layout and mod:
+
+```sh
+export HOME=$(mktemp -d)                  # private; delete it when done
+mkdir -p $HOME/.config/herdr-app/mods $HOME/.config/herdr-app/layouts
+cp -rf adapters/herdr/mods/bosun-sidebar $HOME/.config/herdr-app/mods/    # from your own worktree
+cp -f  adapters/herdr/layouts/bosun.json $HOME/.config/herdr-app/layouts/
+```
+
+Put any fixture prop in that copy.
+
+To remove: delete the two copies and switch back to `main`.
 
 ## Tests
 

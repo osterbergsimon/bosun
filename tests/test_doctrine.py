@@ -182,3 +182,18 @@ class OrchestratorAgnosticCoreTest(unittest.TestCase):
             for n, line in enumerate(path.read_text().splitlines(), 1):
                 match = ORCHESTRATOR_NAMES.search(line)
                 self.assertIsNone(match, f"{path.relative_to(ROOT)}:{n} names {match and match.group(0)!r}")
+
+
+class LiveLayoutIsolationTest(unittest.TestCase):
+    """bosun-hka.39: a reviewer never writes into the owner's live app through the checkout."""
+
+    def test_design_reviewer_renders_in_a_private_environment(self):
+        text = (PERSONAS / "design-reviewer.md").read_text()
+        self.assertIn("private environment", text)
+        self.assertRegex(text, r"Never write to the owner's live app")
+
+    def test_install_copies_the_layout_not_links_it(self):
+        readme = (ROOT / "adapters" / "herdr" / "README.md").read_text()
+        self.assertNotRegex(readme, r"(?m)^ln -s\S*\s.*layouts/bosun\.json")
+        self.assertRegex(readme, r"(?m)^cp -f\s+\S*layouts/bosun\.json")
+        self.assertIn("private HOME", readme)
