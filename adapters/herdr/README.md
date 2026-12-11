@@ -62,7 +62,7 @@ A tree of every bosun project on this machine:
 bosun                         4 ready
   ● coordinator
     ● Herdr sidebar: nested projects > …
-      bosun-hka.3 · standard · reported         #9 …
+      bosun-hka.3 · reported · stand…           #9 …
       ● reviewer
         bosun-hka.3 · deep                      #9 …
     ● CLI: bosun lane open|wait|send|list…
@@ -78,8 +78,8 @@ Other agents                                  3
   issue id and the title. Click an issue to read `bd show` for it in a dialog (Esc or ✕ closes it).
 - Each project shows while the ratchet is on, a badge with its phase.
 - Each lane shows a status dot (working breathes, needs-you, done, idle ring, grey ring when exited or
-  not seen) and its title; on the second line its issue id, tier, phase when not plain "started", and its PR
-  number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch is in the
+  not seen) and its title; on the second line its issue id, phase when not plain "started", tier, and its PR
+  number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch and phase are in the
   row's tooltip. A lane's reviewers nest under it.
 - Click a row to focus that agent; right-click to peek at it. Chevrons fold projects and lanes; folds are
   kept across restarts. Agent navigation (`agent.next`, `agent.select`) follows the tree's order.

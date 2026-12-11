@@ -69,11 +69,12 @@ function laneRows(t, p, l, ui, depth) {
   const main = l.role === "builder" || l.role === "debugger" || l.role === "scout";
   const title = main ? (l.issue_title ?? l.issue ?? l.lane_id) : l.role;
   // The issue id leads line 2, unless it already is the title. The branch is only in the tooltip.
-  const meta = [title === l.issue ? null : l.issue, l.tier, l.phase && l.phase !== "started" ? l.phase : null]
+  // Phase before tier: when line 2 truncates, the tier goes first.
+  const meta = [title === l.issue ? null : l.issue, l.phase && l.phase !== "started" ? l.phase : null, l.tier]
     .filter(Boolean).join(" · ");
   const shownStatus = open ? null : urgent(kids);
   const row = rowBase(t, `bs-row-${p.name}/${l.lane_id}`, l, ui, v_flex).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
-    .tooltip([l.issue, l.issue_title, `${l.role} · ${WORD[l.status] ?? l.status}`, l.branch && `branch ${l.branch}`, l.address]
+    .tooltip([l.issue, l.issue_title, `${l.role} · ${WORD[l.status] ?? l.status}`, l.phase && `phase ${l.phase}`, l.branch && `branch ${l.branch}`, l.address]
       .filter(Boolean).join("\n"))
     // Line 1: fold gutter, dot, title. The gutter is the same width with or without children.
     .child(h_flex().w_full().min_w(0).gap(6).items_center()
