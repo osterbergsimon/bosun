@@ -581,12 +581,54 @@ class LostLink(unittest.TestCase):
                 self.hc.ls = remote_ls("needs_login")
                 self.assertIsNone(self.wait())
                 self.hc.ls = remote_ls("connected", *back)
+                if not back:
+                    del self.hc.get["vps/t1"]  # `hc get` then says not_found
                 ev = self.wait()
                 self.assertEqual((ev.kind, ev.lane_id), ("lane.exited", "a"))
 
     def test_another_machines_lost_link_does_not_hide_an_exit(self):
         self.hc.ls = {"machines": [{"name": "vps", "state": "connected"}, {"name": "nas", "state": "needs_login"}],
                       "terminals": []}
+        del self.hc.get["vps/t1"]
+        self.assertEqual(self.wait().kind, "lane.exited")
+
+    def silent(self, kind="unavailable"):
+        """The link stops answering before hc notices: still `connected`, terminals left out."""
+        self.hc.ls = remote_ls("connected")
+        asked = []
+
+        def hc(argv, timeout=None):
+            if argv[1] == "get" and argv[-1].startswith("vps/"):
+                asked.append(argv[-1])
+                return HcResult(5, "", json.dumps({"error": {"kind": kind, "message": "vps didn't answer"}}))
+            return self.fake(argv, timeout)
+        self.fake, self.hc = self.hc, hc
+        return asked
+
+    def test_a_silent_link_loss_is_not_an_exit(self):
+        for kind in ("unavailable", "internal"):
+            with self.subTest(kind):
+                self.setUp()
+                self.silent(kind)
+                self.assertIsNone(self.wait())
+                self.assertEqual(self.listed(), [("vps/t1", "vps", "a", AgentStatus.UNKNOWN)])
+                self.hc = self.fake
+                self.hc.ls = remote_ls("connected", self.TERMINAL)
+                self.assertIsNone(self.wait())
+                self.assertEqual(self.listed(), [("vps/t1", "vps", "a", AgentStatus.WORKING)])
+
+    def test_a_silent_machine_is_asked_once_per_listing(self):
+        self.hc.ls = remote_ls("connected", self.TERMINAL, dict(self.TERMINAL, address="vps/t2"))
+        self.hc.get["vps/t2"] = {"address": "vps/t2", "state": "live", "labels": {"bosun.lane": "b"}}
+        self.assertIsNone(self.wait())
+        asked = self.silent()
+        self.assertEqual([s[3] for s in self.listed()], [AgentStatus.UNKNOWN] * 2)
+        self.assertEqual(len(asked), 1)
+
+    def test_a_terminal_hc_calls_finished_is_exited_though_not_listed(self):
+        self.hc.ls = remote_ls("connected")
+        self.hc.get["vps/t1"]["state"] = "finished"
+        self.assertEqual(self.listed(), [])
         self.assertEqual(self.wait().kind, "lane.exited")
 
     def test_a_lane_stopped_before_the_link_was_lost_is_not_listed(self):

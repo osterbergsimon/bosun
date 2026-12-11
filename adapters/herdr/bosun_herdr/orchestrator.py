@@ -121,9 +121,11 @@ class HerdrOrchestrator:
       status done, or idle after the turn counter advanced -> lane.reported
     A timeout (nothing changed) returns None.
 
-    While a machine is not connected, `hc ls` leaves its terminals out and says why in machines[].state.
-    Its lanes already seen are then not gone: list() gives them as unknown, what was last seen is kept, and
-    no event is made until the link is back and they are compared with that (bosun-t7h.7).
+    A lane on another machine missing from `hc ls` is not proof that it is gone: a lost link leaves the
+    machine's terminals out, at first still calling it connected. It counts as gone only when `hc get` says
+    finished or not_found; a machine whose state is not connected is not even asked. Otherwise list() gives
+    the lane as unknown, what was last seen is kept, and no event is made until it can be compared with
+    that again (bosun-t7h.7).
 
     Every `bosun lane wait` is a new process, so what was last seen (and events found but not yet
     returned) is kept in a file, one per caller terminal, since `hc wait --children` is the caller's:
@@ -452,8 +454,10 @@ class HerdrOrchestrator:
         the LaneStatus then has no labels). So `hc ls --all` growing with unrelated or finished
         terminals adds no `hc get` per call.
 
-        A seen lane on a machine that is not connected is added with its seen state unchanged, so _diff
-        finds no change in it, and status unknown (exited if already so, and then only with all_)."""
+        A seen lane on another machine that is not listed, and not known to be gone (see the class
+        docstring), is added with its seen state unchanged, so _diff finds no change in it, and status
+        unknown. One already exited is added, as exited, only with all_ and while not connected. A machine
+        that answers `hc get` with unavailable is not asked again in this snapshot: each try can take 30 s."""
         cmd = ["hc", "ls", "--json"] + (["--all"] if all_ else [])
         listing = self._json(cmd)
         terminals = [t for t in listing.get("terminals", []) if t.get("address")]
@@ -488,11 +492,25 @@ class HerdrOrchestrator:
                 _Seen(status, raw, int(t.get("turn", got.get("turn", 0)) or 0), lane_id),
             )
         lost = {str(m.get("name")) for m in listing.get("machines") or [] if m.get("state") != "connected"}
+        silent: set[str] = set()
         for address, old in self._seen.items():
             machine = _machine(address)
-            exited = old.status == AgentStatus.EXITED
-            if address in out or machine not in lost or (exited and not all_):
+            if address in out or machine is None:
                 continue
+            exited = old.status == AgentStatus.EXITED
+            if exited and not (all_ and machine in lost):
+                continue
+            if not exited and machine not in lost | silent:
+                res = self._run(["hc", "get", "--json", address], None)
+                if res.returncode == 0:
+                    if _loads(res.stdout).get("state") == "finished":
+                        continue
+                else:
+                    kind = _error_kind(res.stderr)
+                    if kind == "not_found":
+                        continue
+                    if kind == "unavailable":
+                        silent.add(machine)
             handle = LaneHandle(old.lane_id, address, machine=machine)
             status = old.status if exited else AgentStatus.UNKNOWN
             out[address] = (LaneStatus(handle, status, {LANE_LABEL: old.lane_id}), old)
