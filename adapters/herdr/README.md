@@ -34,7 +34,8 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
   that works but whose program outlives the 10 s leaves the terminal in `hc ls --all` and stop raises;
   the address is kept in the seen file and the next
   `next_event` (`bosun lane wait`) from the same caller terminal runs `hc rm` on it once it has finished
-  (each hc call there times out after 5 s). A caller with no seen file (no `$HC_TERMINAL_ID`, or no store)
+  (every hc call made under the seen-file lock times out after 35 s, and the reap pass stops after 35 s in all;
+  an entry it cannot finish is retried by each later wait until it is removed or hc says not_found). A caller with no seen file (no `$HC_TERMINAL_ID`, or no store)
   or a different terminal keeps nothing: run `hc rm <address>` by hand.
 - `list` -> `hc ls --json` + `hc get --json` per terminal (ls omits labels), kept when any `bosun.*` label
   is set; a terminal once found to carry none is not asked again.

@@ -440,6 +440,37 @@ class HerdrTest(unittest.TestCase):
         self.assertIn("hc rm t2", str(cm.exception))
         self.assertNotIn("later", str(cm.exception))
 
+    def test_next_event_gives_every_hc_call_under_the_lock_a_timeout(self):  # bosun-hka.30 review m1
+        with tempfile.TemporaryDirectory() as d:
+            f = Fake()
+            o = HerdrOrchestrator(f, seen_path=Path(d) / "seen.json")
+            o.next_event(1)  # learn the lanes
+            o._seen["m/t7"] = o._seen[next(iter(o._seen))]  # a seen lane on another machine, not listed
+            o._unremoved.add("t2")
+            under_lock = []
+
+            def spy(argv, timeout=None, input=None):
+                if argv[1] != "wait":
+                    under_lock.append((argv[1], timeout))
+                return f(argv, timeout)
+            o._run = spy
+            o._others.clear()
+            o.next_event(1)
+            self.assertTrue(under_lock)
+            self.assertEqual([c for c, t in under_lock if t is None], [])
+
+    def test_reap_stops_at_its_budget(self):  # bosun-hka.30 review m2
+        with tempfile.TemporaryDirectory() as d:
+            f = Fake()
+            o = HerdrOrchestrator(f, seen_path=Path(d) / "seen.json")
+            o._unremoved.update({"t2", "t3"})
+            calls = []
+            o._run = lambda argv, timeout=None, input=None: (calls.append(argv), HcResult(1, "", "timeout"))[1]
+            with mock.patch("bosun_herdr.orchestrator.REAP_BUDGET", 0.0):
+                o._reap()
+            self.assertEqual(calls, [])
+            self.assertEqual(o._unremoved, {"t2", "t3"})
+
     def test_reap_gives_every_hc_call_a_timeout_and_survives_a_hang(self):  # bosun-hka.30 m2
         with tempfile.TemporaryDirectory() as d:
             f = Fake()
