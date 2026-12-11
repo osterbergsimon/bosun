@@ -38,7 +38,11 @@ class Fake:
         self.fail = {}  # hc subcommand -> error message
         self.during_wait = None  # a listing that takes effect while `hc wait --children` runs
 
-    def __call__(self, argv, timeout=None):
+        self.inputs = {}  # call index -> what was piped in
+
+    def __call__(self, argv, timeout=None, input=None):
+        if input is not None:
+            self.inputs[len(self.calls)] = input
         self.calls.append(list(argv))
         cmd = argv[1]
         if cmd == "ls":
@@ -82,18 +86,74 @@ class HerdrTest(unittest.TestCase):
     def test_spawn_plain_sends_task_after_wait(self):
         f = Fake()
         spec = LaunchSpec(("claude", "--model", "x"), Path("/w/a"), "lane-a", env={"A": "1"},
-                          labels={"bosun.lane": "a", "bosun.role": "builder"}, machine="vps",
+                          labels={"bosun.lane": "a", "bosun.role": "builder"},
                           task="do it", parent=LaneHandle("coord", "t1"))
         h = HerdrOrchestrator(f).spawn(spec)
-        self.assertEqual(h, LaneHandle("a", "t9", "vps"))
+        self.assertEqual(h, LaneHandle("a", "t9"))
         self.assertEqual(f.calls[0], [
             "hc", "run", "--bg", "--json", "--name", "lane-a", "--cwd", "/w/a",
-            "--label", "bosun.lane=a", "--label", "bosun.role=builder", "--on", "vps", "--parent", "t1", "--outlive-parent", "--no-notify", "--keep",
+            "--label", "bosun.lane=a", "--label", "bosun.role=builder", "--parent", "t1", "--outlive-parent", "--no-notify", "--keep",
             "--", "env", "A=1", "claude", "--model", "x"])
         self.assertEqual(f.calls[1], ["hc", "wait", "t9", "--timeout", "60"])
         self.assertEqual(f.calls[2][:3], ["hc", "send", "t9"])
         self.assertTrue(f.calls[2][3].startswith("do it\n\n"))
         self.assertIn("Never run `hc send t1`", f.calls[2][3])
+
+    def test_remote_spawn_from_the_parents_terminal_leaves_the_parent_to_hc(self):
+        # hc resolves --parent on the --on machine: a bare "t1" there is a stranger's terminal (bosun-t7h.4).
+        f = Fake()
+        spec = LaunchSpec(("claude",), Path("/w/a"), "lane-a", labels={"bosun.lane": "a"}, machine="vps",
+                          task="do it", parent=LaneHandle("coord", "t1"))
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"}):
+            h = HerdrOrchestrator(f).spawn(spec)
+        self.assertEqual(h, LaneHandle("a", "t9", "vps"))
+        self.assertEqual(f.calls[0], [
+            "hc", "run", "--bg", "--json", "--name", "lane-a", "--cwd", "/w/a", "--label", "bosun.lane=a",
+            "--on", "vps", "--outlive-parent", "--no-notify", "--keep", "--", "claude"])
+        self.assertIn("Never run `hc send t1`", f.calls[2][3])
+
+    def test_remote_spawn_with_any_other_parent_is_refused(self):
+        spec = LaunchSpec(("claude",), Path("/w/a"), "lane-a", machine="vps", task="do it",
+                          parent=LaneHandle("coord", "t1"))
+        for caller in ({}, {"HC_TERMINAL_ID": "t2"}):
+            f = Fake()
+            env = {k: v for k, v in os.environ.items() if k != "HC_TERMINAL_ID"} | caller
+            with mock.patch.dict(os.environ, env, clear=True):
+                with self.assertRaisesRegex(PortError, "parent t1.*looks? the parent up on vps"):
+                    HerdrOrchestrator(f).spawn(spec)
+            self.assertEqual(f.calls, [])  # nothing started
+
+    def test_remote_spawn_without_a_parent_has_none(self):
+        f = Fake()
+        HerdrOrchestrator(f, keep=False).spawn(LaunchSpec(("sh",), Path("/w"), "n", machine="vps"))
+        self.assertEqual(f.calls[0][-5:], ["--on", "vps", "--no-parent", "--", "sh"])
+
+    def test_remote_template_launch_copies_the_template_there_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Fake()
+            o = HerdrOrchestrator(f, templates_dir=d, keep=False)
+            name = o.install_persona("builder", "deep", "You build.", ["claude", "--model", "opus"])
+            f.calls.clear()
+            o.spawn(LaunchSpec(("x",), Path("/w"), "n", machine="vps", template=name, task="go"))
+            self.assertEqual(f.calls[0], ["hc", "file", "write", "--on", "vps",
+                                          f".config/herdr-core/templates/{name}.md"])
+            self.assertEqual(f.inputs[0], (Path(d) / f"{name}.md").read_text())
+            self.assertEqual(f.calls[1][:2], ["hc", "run"])
+            self.assertEqual(f.calls[1][-2:], [name, "go"])
+
+    def test_remote_template_launch_is_refused_when_the_template_cannot_get_there(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Fake()
+            with self.assertRaisesRegex(PortError, "template bosun-x is not in .*cannot be copied to vps"):
+                HerdrOrchestrator(f, templates_dir=d).spawn(
+                    LaunchSpec(("x",), Path("/w"), "n", machine="vps", template="bosun-x", task="go"))
+            self.assertEqual(f.calls, [])
+            (Path(d) / "bosun-x.md").write_text("---\nname: bosun-x\n---\n")
+            f.fail = {"file": "unknown machine"}
+            with self.assertRaisesRegex(PortError, "could not copy template bosun-x to vps: .*unknown machine"):
+                HerdrOrchestrator(f, templates_dir=d).spawn(
+                    LaunchSpec(("x",), Path("/w"), "n", machine="vps", template="bosun-x", task="go"))
+            self.assertEqual([c[1] for c in f.calls], ["file"])  # never started
 
     def test_spawn_returns_the_handle_when_the_first_message_fails(self):
         for cmd in ("send", "wait"):

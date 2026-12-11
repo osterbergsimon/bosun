@@ -24,6 +24,8 @@ from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, REMOTE, UI
 LANE_LABEL = "bosun.lane"
 LABEL_PREFIX = "bosun."
 DEFAULT_TEMPLATES_DIR = Path("~/.config/herdr-core/templates")
+# Where hc on another machine looks for templates: from that machine's home, where `hc file --on` starts.
+REMOTE_TEMPLATES_DIR = ".config/herdr-core/templates"
 # The names this adapter writes or once wrote (unhashed), and the only files it ever prunes.
 TEMPLATE_FILE = re.compile(rf"bosun-(?:.+-[0-9a-f]{{10}}|(?:{'|'.join(ROLES)})-(?:{'|'.join(TIERS)}))\.md")
 # The optional quote: templates written before bosun-hka.13 quoted the description.
@@ -48,12 +50,13 @@ class HcResult:
     stderr: str = ""
 
 
-Runner = Callable[[list[str], float | None], HcResult]  # (argv, timeout seconds or None)
+# (argv, timeout seconds or None[, input=text for stdin]); input is passed only by `hc file write`.
+Runner = Callable[..., HcResult]
 
 
-def subprocess_runner(argv: list[str], timeout: float | None = None) -> HcResult:
+def subprocess_runner(argv: list[str], timeout: float | None = None, input: str | None = None) -> HcResult:
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=input)
     except FileNotFoundError:
         raise PortError("herdr: `hc` not found on PATH") from None
     except subprocess.TimeoutExpired:
@@ -167,6 +170,12 @@ class HerdrOrchestrator:
         kept for `undelivered(handle)` instead of raised. N is made from spec.name and the bosun.project
         label (`_terminal_name`); the lane id itself stays in the bosun.lane label. With spec.parent: `--parent P --outlive-parent --no-notify`; without: `--no-parent`
         and, for a bosun project, labels herdr.space=bosun-<project> and herdr.tab=<project>.<lane> so Herdr gives it a pane.
+
+        With spec.machine (`--on M`) hc resolves --parent on M: a bare `tN` names a stranger's terminal
+        there and a qualified one is refused, so --parent is never passed. A parent is accepted only when it
+        is the caller's own terminal ($HC_TERMINAL_ID), whom hc makes the parent by default; any other parent
+        is refused with a PortError. A template launch first copies the template to M
+        (`hc file write --on M`), since hc there reads only its own templates folder.
         """
         lane_id = spec.labels.get(LANE_LABEL) or spec.name
         labels = dict(spec.labels)
@@ -177,6 +186,10 @@ class HerdrOrchestrator:
             # space and tab: Herdr adopts a terminal labelled with an id it doesn't know as a new one.
             labels.setdefault("herdr.space", f"bosun-{project}")
             labels.setdefault("herdr.tab", f"{project}.{lane_id}")
+        if spec.machine and spec.parent is not None and spec.parent.address != self.caller_address():
+            raise PortError(
+                f"herdr: cannot start a lane on {spec.machine} with parent {spec.parent.address}: hc would look "
+                f"the parent up on {spec.machine}, not here. Open it from the parent's own terminal.")
         task = spec.task
         if spec.parent is not None and (task or spec.template):  # a plain program with no task reads nothing
             task = "\n\n".join(filter(None, (task, NO_SEND.format(parent=spec.parent.address))))
@@ -185,7 +198,10 @@ class HerdrOrchestrator:
             cmd += ["--label", f"{k}={v}"]
         if spec.machine:
             cmd += ["--on", spec.machine]
-        if spec.parent is not None:
+        if spec.parent is not None and spec.machine:
+            # The caller (checked above) is the default parent; hc would resolve an explicit one on the target.
+            cmd += ["--outlive-parent", "--no-notify"]
+        elif spec.parent is not None:
             # Lanes belong to the coordinator that opened them but survive its restarts. --no-notify stops
             # hc's own notes about them; NO_SEND asks the lane not to send to it either.
             cmd += ["--parent", spec.parent.address, "--outlive-parent", "--no-notify"]
@@ -197,6 +213,8 @@ class HerdrOrchestrator:
         if spec.template:
             if spec.env:
                 raise PortError("herdr: hc cannot set env for a template launch (hc has no env flag for a template)")
+            if spec.machine:
+                self._copy_template(spec.template, spec.machine)
             cmd.append(spec.template)
             if task:
                 cmd.append(task)
@@ -221,6 +239,20 @@ class HerdrOrchestrator:
             except PortError as e:
                 self._undelivered[handle.address] = e.reason
         return handle
+
+    def _copy_template(self, name: str, machine: str) -> None:
+        """Write the local template <name> into the templates folder on machine, or raise PortError."""
+        path = self._templates / f"{name}.md"
+        try:
+            content = path.read_text()
+        except OSError:
+            raise PortError(f"herdr: template {name} is not in {self._templates}, so it cannot be copied to "
+                            f"{machine}, where hc looks for it") from None
+        cmd = ["hc", "file", "write", "--on", machine, f"{REMOTE_TEMPLATES_DIR}/{name}.md"]
+        res = self._run(cmd, None, input=content)
+        if res.returncode != 0:
+            msg = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
+            raise PortError(f"herdr: could not copy template {name} to {machine}: {msg}")
 
     def undelivered(self, handle: LaneHandle) -> str | None:
         """Why spawn's first message did not reach this terminal, or None (delivered, or there was
