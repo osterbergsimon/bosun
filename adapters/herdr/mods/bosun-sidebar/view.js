@@ -5,7 +5,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { WORD, dotStatus, markColor, prBadge, priorityChip, capacityBadge, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, priorityChip, capacityBadge, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -118,6 +118,22 @@ function readyBadge(t, p, ui, open) {
     .child(svg(ICON(open ? "chevron-down" : "chevron-right")).size(10)).child(text);
 }
 
+// The Open PRs group: lanes closed while their PR is open, folded until opened. A dim subheader
+// like Ready, with a chevron since it can be long; folded, a dot says if the worst PR needs someone.
+function waitingRows(t, p, ui, depth) {
+  const key = `bs-w-${p.name}`;
+  const open = !ui.isFolded(key, true);
+  const sum = parkedSummary(p.parked);
+  const header = h_flex().id(key).w_full().h(22).pl(6 + depth * INDENT).pr(8).gap(6).items_center().rounded(7)
+    .cursor_pointer().hover((s) => s.bg(t.hover))
+    .tooltip(`Lanes closed with their pull request still open\n${sum.tip}`)
+    .on_click((_e, cx) => { ui.toggle(key, true); cx.notify(); })
+    .child(svg(ICON(open ? "chevron-down" : "chevron-right")).size(12).text_color(t.dim))
+    .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(sum.text))
+    .when(!open && Boolean(sum.status), (el) => el.child(dot(t, sum.status, 6)));
+  return [header, ...(open ? p.parked.flatMap((l) => laneRows(t, p, l, ui, depth + 1)) : [])];
+}
+
 function projectRows(t, p, ui) {
   const key = `bs-p-${p.name}`;
   const open = !ui.isFolded(key, false);
@@ -147,6 +163,7 @@ function projectRows(t, p, ui) {
   if (readyOpen) rows.push(...readyRows(t, p, ui, 1));
   if (p.coordinator) rows.push(coordinatorRow(t, p, ui, 1));
   for (const l of p.lanes) rows.push(...laneRows(t, p, l, ui, depth));
+  if (p.parked.length) rows.push(...waitingRows(t, p, ui, depth - 1));
   if (!all.length) rows.push(div().pl(28).h(22).text_size(11.5).text_color(t.dim).child("No lanes"));
   return rows;
 }
@@ -190,6 +207,12 @@ function railRows(t, tree, ui) {
       l.children.forEach(walk);
     };
     p.lanes.forEach(walk);
+    const sum = parkedSummary(p.parked);
+    if (sum) {
+      out.push(h_flex().id(`bs-rw-${p.name}`).h(22).w_full().items_center().justify_center().rounded(6)
+        .tooltip(`${p.name}\n${sum.tip}`)
+        .child(sum.status ? dot(t, sum.status) : svg(ICON("pr")).size(11).text_color(t.dim)));
+    }
   }
   return out;
 }

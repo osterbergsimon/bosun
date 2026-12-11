@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[2]  # the bosun checkout: personas/, tem
 LANE_DIR = Path(".bosun") / "lanes"  # inside a lane's workspace: brief.md and report.md, gitignored
 LANE_ROLES = tuple(r for r in ROLES if r != "coordinator")
 PR_CACHE_SECONDS = 60
+SETTLED_NO_PR_SECONDS = 3600
 GH_BUDGET_SECONDS = 8.0  # total time `bosun status` spends asking GitHub; stale beats slow
 WAIT_SLICE = 2.0  # seconds between report-file scans in `bosun lane wait`
 
@@ -1288,12 +1289,17 @@ class PrLookup:
         self.gh_missing = shutil.which("gh") is None
         self.dirty = False
 
-    def get(self, repo: Path, branch: str | None) -> dict[str, Any] | None:
+    def get(self, repo: Path, branch: str | None, settled: bool = False) -> dict[str, Any] | None:
+        """`settled` (a parked lane's check): a merged or closed PR in the cache stays good however old,
+        and "no PR" for an hour, or every lane that ever was kept would ask gh again every minute."""
         if not branch:
             return None
         key = f"{repo}|{branch}"
         hit = self.cache.get(key)
-        if hit and time.time() - hit.get("at", 0) <= PR_CACHE_SECONDS:
+        age = time.time() - hit.get("at", 0) if hit else None
+        if hit and (age <= PR_CACHE_SECONDS
+                    or (settled and ((hit.get("pr") or {}).get("state") in ("merged", "closed")
+                                     or (hit.get("pr") is None and age <= SETTLED_NO_PR_SECONDS)))):
             return hit.get("pr")
         if self.gh_missing or self.spent >= GH_BUDGET_SECONDS:
             return hit.get("pr") if hit else None
@@ -1353,6 +1359,37 @@ def capacity_of(store: StateStore, project: str, gate: Any) -> dict[str, Any]:
             "reviewers": {"used": counts(project, True), "cap": caps[1]}}
 
 
+PARKED_ROLES = ("builder", "debugger", "scout")  # a reviewer's branch is the builder's: its PR shows there
+
+
+def branch_exists(repo: Path, branch: str | None) -> bool:
+    """Is the branch still in the checkout, here or on origin? A lane whose branch is gone has no PR to wait on."""
+    if not branch:
+        return False
+    try:
+        p = subprocess.run(["git", "for-each-ref", "--count=1", "--format=x", f"refs/heads/{branch}",
+                            f"refs/remotes/origin/{branch}"], cwd=repo, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return True  # cannot tell: ask gh
+    return p.returncode != 0 or bool(p.stdout.strip())
+
+
+def parked_lanes(store: StateStore, project: str, repo: Path, titles: Mapping[str, str],
+                 live: Mapping[str, AgentStatus], prs: PrLookup) -> list[dict[str, Any]]:
+    """Lanes closed as kept whose PR is still open: nobody's row shows the PR otherwise."""
+    recs = [r for r in store.list_lanes(project)
+            if r.phase == "closed" and r.outcome == "kept" and r.request.role in PARKED_ROLES and r.workspace]
+    recs.sort(key=lambda r: (r.times.get("requested", r.times.get("started", 0)), r.request.lane_id))
+    rows = []
+    for rec in recs:
+        if not branch_exists(repo, rec.workspace.branch):
+            continue
+        pr = prs.get(repo, rec.workspace.branch, settled=True)
+        if pr is not None and pr["state"] in ("open", "draft"):
+            rows.append({**lane_json(rec, titles, live, pr), "status": AgentStatus.EXITED, "report": None})
+    return rows
+
+
 def build_status(store: StateStore) -> dict[str, Any]:
     projects = read_projects()
     live: dict[str, AgentStatus] = {}
@@ -1362,6 +1399,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
         warn(f"no live status: {e}")
     prs = PrLookup(store)
     out = []
+    later: list[tuple[dict[str, Any], str, Path, Mapping[str, str]]] = []
     for name, repo in sorted(projects.items()):
         ready: list[dict[str, Any]] = []
         cap_gate = None
@@ -1399,7 +1437,12 @@ def build_status(store: StateStore) -> dict[str, Any]:
                 "lane_id": coord["lane_id"], "address": coord.get("address"),
                 "status": live.get(coord.get("address"), AgentStatus.UNKNOWN)},
             "lanes": lanes,
+            "parked": [],
         })
+        later.append((out[-1], name, repo, titles))
+    # Parked lanes ask gh last, so they never use up the budget the open lanes of any project need.
+    for entry, name, repo, titles in later:
+        entry["parked"] = parked_lanes(store, name, repo, titles, live, prs)
     prs.save()
     return to_json({"version": 1, "generated_at": time.time(), "projects": out})
 
@@ -1420,6 +1463,11 @@ def cmd_status(args: argparse.Namespace) -> int:
             pr = f"  #{l['pr']['number']} {l['pr']['state']}/{l['pr']['checks']}" if l["pr"] else ""
             print(f"  {l['lane_id']}  {l['phase']}/{l['status']}  {l['role']}·{l['tier']}  {l['issue']}"
                   f"  {l['branch'] or '-'}{pr}")
+        if p["parked"]:
+            print("  parked (closed, PR open):")
+        for l in p["parked"]:
+            print(f"    {l['lane_id']}  {l['role']}·{l['tier']}  {l['issue']}  {l['branch'] or '-'}"
+                  f"  #{l['pr']['number']} {l['pr']['state']}/{l['pr']['checks']}")
     return EXIT_OK
 
 

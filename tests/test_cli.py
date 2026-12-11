@@ -123,7 +123,7 @@ def check_status_contract(t, data):
     names = [p["name"] for p in data["projects"]]
     t.assertEqual(names, sorted(names))
     for p in data["projects"]:
-        t.assertEqual(set(p), {"name", "repo", "ready_count", "ready", "ratchet", "capacity", "coordinator", "lanes"})
+        t.assertEqual(set(p), {"name", "repo", "ready_count", "ready", "ratchet", "capacity", "coordinator", "lanes", "parked"})
         t.assertTrue(Path(p["repo"]).is_absolute())
         t.assertIsInstance(p["ready_count"], int)
         t.assertLessEqual(len(p["ready"]), p["ready_count"])
@@ -139,7 +139,7 @@ def check_status_contract(t, data):
         if p["coordinator"] is not None:
             t.assertEqual(set(p["coordinator"]), {"lane_id", "address", "status"})
             t.assertIn(p["coordinator"]["status"], STATUSES)
-        for lane in p["lanes"]:
+        for lane in p["lanes"] + p["parked"]:
             t.assertEqual(set(lane), {"lane_id", "issue", "issue_title", "role", "tier", "branch", "pr",
                                       "phase", "address", "parent", "status", "report"})
             if lane["report"] is not None:
@@ -475,6 +475,102 @@ class LaneFlowTest(CliCase):
         os.utime(report, (later, later))
         out = self.ok("lane", "wait", "--timeout", "0")
         self.assertTrue(out.startswith("lane.reported abc-1 orchard report="), out)
+
+    def set_gh(self, state):
+        (self.fakebin / "gh").write_text(
+            "#!/bin/sh\necho '[{\"number\": 41, \"state\": \"%s\", \"statusCheckRollup\": []}]'\n" % state)
+        (self.tmp / "state" / "bosun" / "pr-cache.json").unlink(missing_ok=True)
+
+    def parked(self):
+        return self.status()["projects"][0]["parked"]
+
+    def test_status_parks_a_kept_lane_while_its_pr_is_open(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.assertEqual(self.parked(), [])
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        proj = self.status()["projects"][0]
+        self.assertEqual(proj["lanes"], [])
+        (lane,) = proj["parked"]
+        self.assertEqual((lane["lane_id"], lane["phase"], lane["status"], lane["report"]),
+                         ("abc-1", "closed", "exited", None))
+        self.assertEqual(lane["pr"], {"number": 41, "state": "open", "checks": "pending"})
+        for state in ("MERGED", "CLOSED"):
+            self.set_gh(state)
+            self.assertEqual(self.parked(), [], state)
+        self.set_gh("OPEN")
+        self.assertEqual(len(self.parked()), 1)
+
+    def test_status_does_not_park_an_abandoned_lane(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "abandoned")
+        self.assertEqual(self.parked(), [])
+
+    def test_status_does_not_park_a_kept_lane_recorded_before_outcomes(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        path = self.tmp / "state" / "bosun" / "orchard" / "lanes" / "abc-1.json"
+        rec = json.loads(path.read_text())
+        del rec["outcome"]
+        path.write_text(json.dumps(rec))
+        self.assertEqual(self.parked(), [])
+
+    def gh_calls(self):
+        log = self.fakebin / "gh.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_status_does_not_ask_gh_again_for_a_kept_lane_with_no_pr(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        (self.fakebin / "gh").write_text(f"#!/bin/sh\necho \"$@\" >> '{self.fakebin}/gh.log'\necho '[]'\n")
+        self.assertEqual(self.parked(), [])
+        asked = len(self.gh_calls())
+        self.assertGreater(asked, 0)
+        cache = self.tmp / "state" / "bosun" / "pr-cache.json"
+        data = json.loads(cache.read_text())
+        for hit in data.values():
+            hit["at"] -= 120  # past the 60 s cache
+        cache.write_text(json.dumps(data))
+        self.assertEqual(self.parked(), [])
+        self.assertEqual(len(self.gh_calls()), asked)
+
+    def test_status_does_not_park_a_lane_whose_branch_is_gone(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        self.assertEqual(len(self.parked()), 1)
+        git("worktree", "remove", "--force", str(self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"),
+            cwd=self.repo)
+        branch = self.status()["projects"][0]["parked"][0]["branch"]
+        git("branch", "-D", branch, cwd=self.repo)
+        self.assertEqual(self.parked(), [])
+
+    def test_status_asks_gh_for_parked_lanes_after_every_projects_open_lanes(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        parked_branch = self.status()["projects"][0]["parked"][0]["branch"]
+        from bosun.model import LaneRequest, Workspace
+        from bosun.state import LaneRecord, StateStore
+        StateStore().write_lane(LaneRecord(LaneRequest("zed", "zed-1", "builder", "standard", "z-1"),
+                                           Workspace(self.repo, "zed-branch", "main"), None, "started"))
+        (self.tmp / "state" / "bosun" / "pr-cache.json").unlink()
+        (self.fakebin / "gh.log").unlink()
+        with mock.patch.object(cli, "read_projects", return_value={"orchard": self.repo, "zed": self.repo}):
+            cli.build_status(StateStore())
+        asked = [c.split("--head ")[1].split()[0] for c in self.gh_calls() if "--head" in c]
+        self.assertLess(asked.index("zed-branch"), asked.index(parked_branch))
+
+    def test_status_text_lists_parked_lanes(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        out = self.ok("status")
+        self.assertIn("parked", out)
+        self.assertRegex(out, r"abc-1 .*orchard-abc\.1 .*#41 open/")
 
     def test_status_shows_a_report_until_the_lane_gets_a_message(self):
         self.init_project()
