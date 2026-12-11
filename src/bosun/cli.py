@@ -887,7 +887,9 @@ def cmd_lane_send(args: argparse.Namespace) -> int:
     build_orchestrator(load(repo), store).send(handle, args.text)
     if rec is not None:
         now = store.read_lane(project, args.lane)
-        store.write_lane(dataclasses.replace(now, times={**now.times, "sent": at}))
+        # A lane that reported is at work again: its phase says so until its next report.
+        phase = "started" if now.phase == "reported" else now.phase
+        store.write_lane(dataclasses.replace(now, phase=phase, times={**now.times, "sent": at}))
     print(f"sent to {args.lane}")
     return EXIT_OK
 
@@ -1133,6 +1135,24 @@ def report_of(rec: LaneRecord) -> dict[str, str | None] | None:
     return {k: result.get(k) for k in ("status", "verdict", "counts", "summary")}
 
 
+def resumed(store: StateStore, project: str, rec: LaneRecord, status: AgentStatus) -> bool:
+    """Is the lane's agent at work again after a report it was seen waiting on? A fresh report of a lane
+    that never stopped (it waits on a reviewer, polls CI) stays. Notes, on the lane, the first time its
+    agent is seen not working after the report."""
+    path = report_path(rec)
+    try:
+        mtime = path.stat().st_mtime if path else 0.0
+    except OSError:
+        return False
+    idle = rec.times.get("idle", 0)
+    if status is AgentStatus.WORKING:
+        return idle >= mtime > 0
+    if status in (AgentStatus.BLOCKED, AgentStatus.DONE, AgentStatus.IDLE) and idle < mtime:
+        now = store.read_lane(project, rec.request.lane_id)
+        store.write_lane(dataclasses.replace(now, times={**now.times, "idle": time.time()}))
+    return False
+
+
 def scan_reports(store: StateStore, projects: Sequence[str]) -> Event | None:
     """lane.reported for the first open lane whose report.md is newer than the last one seen."""
     for project in projects:
@@ -1144,8 +1164,8 @@ def scan_reports(store: StateStore, projects: Sequence[str]) -> Event | None:
                 mtime = path.stat().st_mtime
             except OSError:
                 continue
-            if mtime <= rec.times.get("reported", 0):
-                continue
+            if mtime <= max(rec.times.get("reported", 0), rec.times.get("sent", 0)):
+                continue  # taken already, or it answers an earlier message
             result = read_result(path)  # before it counts as taken: a wait that dies here repeats it
             store.update_phase(project, rec.request.lane_id, "reported", at=mtime)
             return Event("lane.reported", rec.request.lane_id, time.time(),
@@ -1346,7 +1366,14 @@ def build_status(store: StateStore) -> dict[str, Any]:
         lanes = []
         for rec in open_lanes(store, name):
             branch = rec.workspace.branch if rec.workspace else None
-            lanes.append({**lane_json(rec, titles, live, prs.get(repo, branch)), "report": report_of(rec)})
+            row = lane_json(rec, titles, live, prs.get(repo, branch))
+            report = report_of(rec)
+            if report is not None and resumed(store, name, rec, row["status"]):
+                # Answered by hand: the agent was seen waiting after it wrote this report, and works again.
+                report = None
+                if row["phase"] == "reported":
+                    row["phase"] = "started"
+            lanes.append({**row, "report": report})
         out.append({
             "name": name, "repo": str(repo), "ready_count": len(ready), "ready": ready[:READY_CAP],
             "ratchet": ratchet_of(store.get_ratchet(name)),
