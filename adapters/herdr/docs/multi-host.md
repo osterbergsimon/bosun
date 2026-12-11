@@ -8,8 +8,8 @@ loopback machine; anything marked **untested** was not. `<hub>` and `<remote>` s
 `spawn` is not ready for it:
 
 - A coordinator's remote spawn is not reliably refused. It can **silently succeed with the lane parented
-  under an unrelated terminal on the remote machine**, which then receives its reports. See
-  [Parenting](#parenting).
+  under an unrelated terminal on the remote machine**, and anything it sends to its parent is typed there.
+  See [Parenting](#parenting).
 - The persona template is only installed on the hub, so a templated launch does not start. See
   [Persona templates](#persona-templates).
 
@@ -47,16 +47,17 @@ terminals on connected machines, including ones that other remote terminals star
 
 **What the adapter's `spawn` does today.**
 
-- With a parent in the spec, it passes `--parent <coordinator> --outlive-parent`, where `<coordinator>`
-  is the bare local id from `$HC_TERMINAL_ID` (`t1`). hc resolves a bare id on the **target** machine.
+- With a parent in the spec, it passes `--parent <coordinator> --outlive-parent --no-notify`, where
+  `<coordinator>` is the bare local id from `$HC_TERMINAL_ID` (`t1`). hc resolves a bare id on the **target** machine.
   - If a terminal with that id exists there (likely, as ids start at `t1`), the spawn succeeds. The lane
-    is that stranger's child, outlives it, and its reports are typed into the stranger's input. Nothing
-    reports an error.
+    is that stranger's child and outlives it, and anything it `hc send`s to its parent is typed into the
+    stranger's input. Nothing reports an error. `spawn` ends the task with an instruction never to
+    `hc send` the parent, but that is not a block: hc still accepts the send.
   - If none exists, hc answers `not_found`.
   - Only a qualified `<hub>/tN` is refused with `unknown machine`, and the adapter does not pass that.
-- Without a parent in the spec, it passes `--no-parent`, so the remote lane has nobody to report to.
+- Without a parent in the spec, it passes `--no-parent`, so the remote lane has no parent to report to.
 
-Do not try a remote spawn until `spawn` changes. For a hub terminal to receive the reports, `hc run --on`
+Do not try a remote spawn until `spawn` changes. For a hub terminal to be the parent, `hc run --on`
 has to run in that terminal with no `--parent` and no `--no-parent` (or through a helper there). The
 adapter does neither.
 
@@ -113,10 +114,13 @@ terminal that is on another machine.
 | start it | `spec.machine` becomes `--on` | not usable: parenting and templates |
 | see, list, wait on and stop it from the hub | `ls`, `wait`, `kill`, `rm` | yes |
 | send it messages | `send` | yes |
-| have it report to its parent on the hub | `hc send` | no: needs the parenting change |
+| have it send to its parent on the hub | `hc send` | no: needs the parenting change |
 | keep it running through logout | linger on | yes, with linger |
 | keep it running through link loss | the terminal lives in the remote machine's core | yes |
 | show a lost login as a clear error, not a hang | `unavailable` | yes |
+
+bosun does not ask lanes to `hc send` their parent: a lane with a parent is told to write its report and end
+its turn.
 
 **hc allows it, bosun does not do it yet:** writing files and running commands on the machine
 (`file --on`, `exec --on`). The adapter has no method for either, and the core cannot prepare a remote
