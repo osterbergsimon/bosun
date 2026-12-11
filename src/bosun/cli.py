@@ -1444,7 +1444,8 @@ class PrLookup:
 
     def lookup(self, repo: Path, branch: str | None, settled: bool = False) -> dict[str, Any] | None:
         """`settled` (a parked lane's check): a merged or closed PR in the cache stays good however old,
-        and "no PR" for ten minutes (a PR opened after the lane closed shows by then), or every lane that ever was kept would ask gh again every minute."""
+        and "no PR" for ten minutes (a PR opened after the lane closed shows by then), or every lane
+        that ever was kept would ask gh again every minute."""
         if not branch:
             return None
         key = f"{repo}|{branch}"

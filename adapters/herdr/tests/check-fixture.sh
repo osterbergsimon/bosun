@@ -68,5 +68,9 @@ done
 rail=$(printf '%s' "$out" | grep -A2 'id\[Str("bs-rw-bosun")\]')
 printf '%s' "$rail" | grep -qF 'svg "mods/bosun-sidebar/pr.svg" .size[Number(12.0)] .text_color[Str("#f0705f")]' || { printf 'the rail group cell is not a red PR icon\n%s\n' "$rail"; exit 1; }
 if printf '%s' "$rail" | grep -qF 'rounded[Number(8.0)]'; then echo 'the rail group cell draws a lane dot'; exit 1; fi
+# The folded header ends with the same icon, not a dot.
+head=$(printf '%s' "$out" | grep -A6 'id\[Str("bs-w-bosun")\]')
+printf '%s' "$head" | grep -qF 'svg "mods/bosun-sidebar/pr.svg" .size[Number(11.0)] .text_color[Str("#f0705f")]' || { printf 'the folded Open PRs header has no red PR icon\n%s\n' "$head"; exit 1; }
+if printf '%s' "$head" | grep -qF 'rounded[Number(8.0)]'; then echo 'the folded header draws a lane dot'; exit 1; fi
 if printf '%s' "$out" | grep -E '^ *text ".*(hka-3-sidebar|eny-6-cli|away/)'; then echo 'a branch name is drawn in a row'; exit 1; fi
 [ "${PRINT:-}" ] && printf "%s\n" "$out"; printf "%s\n" "$out" | tail -n 1

@@ -26,8 +26,8 @@ export function dot(t, status, size = 8) {
   }
 }
 
-// The Open PRs group's mark: the PR icon, in the color of its worst PR (red failing, green passing,
-// amber pending, dim when none shows a status). A PR is not a lane, so it never takes a lane's dot
+// The Open PRs group's mark: the PR icon, in the color of its worst PR (red failing, amber pending,
+// blue passing, dim when none shows a status). A PR is not a lane, so it never takes a lane's dot
 // shape, and a closed lane's pending PR does not breathe like a live agent.
 export function prMark(t, status, size = 12) {
   const color = status === "blocked" ? t.blocked : status === "done" ? t.done : status === "working" ? t.working : t.dim;

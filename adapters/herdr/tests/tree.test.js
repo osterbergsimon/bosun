@@ -354,6 +354,6 @@ test("parked: the row says what it waits on, the group says its worst PR", () =>
   assert.equal(parkedSummary([]), null);
   assert.deepEqual(parkedSummary([mk(7, "passing"), mk(9, "failing"), mk(8, "pending")]),
     { text: "Open PRs · 3", status: "blocked", tip: "Open PRs · 3: #7 passing, #9 failing, #8 pending" });
-  assert.equal(parkedSummary([mk(1, "pending"), mk(2, "passing")]).status, "done");
+  assert.equal(parkedSummary([mk(1, "pending"), mk(2, "passing")]).status, "working");
   assert.equal(parkedSummary([mk(1, "none"), mk(2, "passing", "draft")]).status, null);
 });
