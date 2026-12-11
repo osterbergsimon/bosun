@@ -199,8 +199,10 @@ took a little longer.
 - `personas/<role>.md`: frontmatter (`role`, `default_tier`, `readonly`, `workspace`, `reviews`) and a
   short body. The
   roles are `coordinator`, `builder`, `reviewer`, `design-reviewer`, `debugger` and `scout`.
-  `Orchestrator.install_persona` turns each (role, tier) into whatever the orchestrator uses. On Herdr that
-  is `~/.config/herdr-core/templates/bosun-<role>-<tier>.md`, with `command` set from the tier table.
+  `Orchestrator.install_persona` turns each (role, tier) into whatever the orchestrator uses, with the
+  command set from the tier table. A persona template is named by its content, shared only by identical
+  launches (same command and persona), and unused ones are pruned. Where an adapter keeps them and how it
+  names them is in its README (for Herdr, `adapters/herdr/README.md`).
   The keys: `default_tier` is the tier used when `--tier` is not given; `readonly: true` means the role
   never changes the project's tracked files (it still runs checks, and the coordinator still merges
   through `bosun lane merge`); `workspace` is `branch`, `commit` or `none` (see "Workspace by role"; every
@@ -290,12 +292,12 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 
 `adapters/herdr/`:
 
-- **orchestrator.py**: `spawn` runs `hc run --bg --name <lane> --cwd <ws> --label …` with
-  `bosun-<role>-<tier>` as the template when installed. The pipeline installs the persona after the wrappers
-  ran (so `command` is the final argv, launched without the persona) and sets `spec.template`; the task
-  goes to `hc run` as the first message, never wait-then-send. Env is refused on a template launch (the
-  template is shared per role and tier), so a wrapper that sets env needs an orchestrator without
-  `persona_templates`. When the coordinator itself runs in an hc terminal
+- **orchestrator.py**: `spawn` runs `hc run --bg --name <lane> --cwd <ws> --label …` with the persona
+  template when one is installed (naming and pruning: `adapters/herdr/README.md`). The pipeline installs the
+  persona after the wrappers ran (so `command` is the final argv, launched without the persona) and sets
+  `spec.template`; the task goes to `hc run` as the first message, never wait-then-send. Env is refused on a
+  template launch (a template is shared by identical launches and carries no env), so a wrapper that sets env
+  needs an orchestrator without `persona_templates`. When the coordinator itself runs in an hc terminal
   (`$HC_TERMINAL_ID`), its lanes become its children, so Herdr nests them and reports to it.
   `next_event` is `hc wait --children any`; `send` is `hc send`; `list` is `hc ls --json` filtered on
   `bosun.*` labels. A plain launch (no template) waits and then sends the task. If either step fails, for

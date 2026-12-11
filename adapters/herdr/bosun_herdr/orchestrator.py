@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import time
@@ -13,12 +16,19 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from bosun.errors import PortError
-from bosun.model import AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
+from bosun.model import ROLES, TIERS, AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
 from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, REMOTE, UI
 
 LANE_LABEL = "bosun.lane"
 LABEL_PREFIX = "bosun."
 DEFAULT_TEMPLATES_DIR = Path("~/.config/herdr-core/templates")
+# The names this adapter writes or once wrote (unhashed), and the only files it ever prunes.
+TEMPLATE_FILE = re.compile(rf"bosun-(?:.+-[0-9a-f]{{10}}|(?:{'|'.join(ROLES)})-(?:{'|'.join(TIERS)}))\.md")
+# The optional quote: templates written before bosun-hka.13 quoted the description.
+DESCRIPTION = re.compile(r'^description: "?bosun ', re.MULTILINE)
+LOCK_FILE = ".bosun.lock"  # held across install and prune
+PRUNE_TIMEOUT = 5.0  # seconds per hc call: the cleanup must not hang a lane open
+PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
 
 
 @dataclass(frozen=True)
@@ -94,8 +104,8 @@ class HerdrOrchestrator:
         (TEMPLATE [TASK] | -- ARGV...)`; --keep unless keep=False.
 
         Limits of hc: no env flag (a plain launch gets `env K=V` before argv; a template launch with env
-        is refused, because the template is shared by every lane of that role and tier and so cannot
-        carry per-lane values); a plain launch cannot carry a first message, so the task is sent after
+        is refused: a template is reused by every lane with the same command and persona and cannot
+        carry env); a plain launch cannot carry a first message, so the task is sent after
         `hc wait <t>` for readiness (a send to a booting agent can be dropped). A template launch passes
         the task to `hc run` as the first message and never waits-then-sends. `spec.files` is placed by
         the pipeline before spawn, not here. Once `hc run` has returned an address, spawn returns the
@@ -128,7 +138,7 @@ class HerdrOrchestrator:
             cmd.append("--keep")
         if spec.template:
             if spec.env:
-                raise PortError("herdr: hc cannot set env for a template launch (a template is shared by every lane of its role and tier)")
+                raise PortError("herdr: hc cannot set env for a template launch (hc has no env flag for a template)")
             cmd.append(spec.template)
             if spec.task:
                 cmd.append(spec.task)
@@ -181,21 +191,65 @@ class HerdrOrchestrator:
         return self._queue.popleft() if self._queue else None
 
     def install_persona(self, role: str, tier: str, text: str, argv: Iterable[str]) -> str:
-        """Write <templates_dir>/bosun-<role>-<tier>.md: frontmatter name, description, command (hc's
+        """Write <templates_dir>/bosun-<role>-<tier>-<hash>.md: frontmatter name, description, command (hc's
         manual: a single string including the model, so argv is shell-quoted onto one line). hc reads a
         frontmatter value literally, to the end of the line: never quote it (a JSON-quoted command made the
         shell look for a program named `"claude --model sonnet"`, bosun-hka.13). The body is the persona, which hc combines with
-        the launch task into the first message. The file is shared by every lane of that role and tier,
-        so the argv must not vary per lane."""
-        name = f"bosun-{role}-{tier}"
+        the launch task into the first message. The hash is of command and persona, so lanes that differ in
+        either never share a file and an identical one is reused. Unused ones are pruned (`_prune`)."""
         command = shlex.join(list(argv))
         if "\n" in command or "\r" in command:
             raise PortError("herdr: a template command must fit on one line")
-        front = (f"---\nname: {name}\ndescription: bosun {role} ({tier} tier)\n"
-                 f"command: {command}\n---\n\n")
+        body = text.rstrip("\n") + "\n"
+        digest = hashlib.sha256(f"{command}\n{body}".encode()).hexdigest()[:10]
+        name = f"bosun-{role}-{tier}-{digest}"
+        content = (f"---\nname: {name}\ndescription: bosun {role} ({tier} tier)\n"
+                   f"command: {command}\n---\n\n{body}")
+        path = self._templates / f"{name}.md"
         self._templates.mkdir(parents=True, exist_ok=True)
-        (self._templates / f"{name}.md").write_text(front + text.rstrip("\n") + "\n")
+        # One lane open at a time, so another's prune cannot remove the file between check and reuse.
+        with open(self._templates / LOCK_FILE, "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # released on close
+            if path.is_file() and path.read_text() == content:
+                os.utime(path)  # in use again: restart the prune grace period
+            else:
+                tmp = path.with_name(f".{name}.{os.getpid()}.tmp")
+                try:
+                    tmp.write_text(content)
+                    os.replace(tmp, path)  # a concurrent `hc run` never reads half a file
+                finally:
+                    tmp.unlink(missing_ok=True)
+            self._prune(keep=name)
         return name
+
+    def _ours(self, path: Path) -> bool:
+        """Whether this adapter wrote the file (its frontmatter says so), not just a matching name."""
+        if not path.is_file():
+            return False
+        front = path.read_text(errors="replace").split("\n---\n", 1)[0]
+        return front.startswith(f"---\nname: {path.stem}\n") and bool(DESCRIPTION.search(front))
+
+    def _prune(self, keep: str) -> None:
+        """Remove templates nothing uses: not installed within PRUNE_AFTER and named by no terminal in
+        `hc ls --all` (`hc get` records the template that started each one). Best effort: if hc cannot
+        answer for every terminal nothing is removed, and a launch never fails over it."""
+        try:
+            cutoff = time.time() - PRUNE_AFTER
+            for tmp in self._templates.glob(".bosun-*.tmp"):  # left by a process that died mid-write
+                if tmp.stat().st_mtime < cutoff:
+                    tmp.unlink(missing_ok=True)
+            stale = [p for p in self._templates.iterdir() if TEMPLATE_FILE.fullmatch(p.name)
+                     and p.stem != keep and p.stat().st_mtime < cutoff and self._ours(p)]
+            if not stale:
+                return
+            listing = self._json(["hc", "ls", "--json", "--all"], timeout=PRUNE_TIMEOUT)
+            used = {self._json(["hc", "get", "--json", t["address"]], timeout=PRUNE_TIMEOUT).get("template")
+                    for t in listing.get("terminals", [])}
+            for p in stale:
+                if p.stem not in used and p.stat().st_mtime < cutoff:  # not reinstalled meanwhile
+                    p.unlink(missing_ok=True)
+        except (PortError, OSError, KeyError):
+            pass
 
     def caller_address(self) -> str | None:
         """The address of the terminal this process runs in ($HC_TERMINAL_ID), so the CLI can tell
@@ -266,8 +320,8 @@ class HerdrOrchestrator:
     def _call(self, cmd: list[str]) -> HcResult:
         return self._run_checked(cmd)
 
-    def _json(self, cmd: list[str]) -> dict:
-        return _loads(self._run_checked(cmd).stdout)
+    def _json(self, cmd: list[str], timeout: float | None = None) -> dict:
+        return _loads(self._run_checked(cmd, timeout).stdout)
 
 
 def _loads(text: str) -> dict:
