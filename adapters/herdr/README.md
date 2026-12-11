@@ -47,7 +47,9 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
   calls may be no news to `hc wait`. A lane with a parent is started with `--no-notify`, so hc types no
   notes of its own about it into the parent's input. That does not stop the lane itself: hc tags its first
   message with `reach="hc send <parent> ..."`, so `spawn` ends the task of such a lane with an instruction
-  not to `hc send` the parent but to write its report and end its turn. This is an instruction to the agent,
+  not to `hc send` the parent but to write its report and end its turn. A lane with no parent
+  (`--no-parent`), spawned from an hc terminal (`$HC_TERMINAL_ID`) and not a coordinator, is told the same
+  about that terminal, since hc may tag it with the caller's reach too. This is an instruction to the agent,
   not a block: hc still accepts the send.
 
   The guarantee: a caller in a terminal (`$HC_TERMINAL_ID` set, as a coordinator is) gets each lane.asked,

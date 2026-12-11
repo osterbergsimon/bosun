@@ -50,7 +50,7 @@ bosun lane open <issue> --role builder --tier standard
   5. Harness.launch(request, persona, task, workspace) → LaunchSpec(argv, env, cwd, files, labels)
   6. Wrappers, in order: w.wrap(spec, request, workspace) → LaunchSpec
   7. Orchestrator.spawn(spec)                → LaneHandle(address, machine)
-  8. Tracker.claim(issue, lane) · state written · Hooks.on_event(lane.started)
+  8. state written (phase `started`) · Tracker.claim(issue, lane) · Hooks.on_event(lane.started). The record comes first so a close of another lane on the issue sees this lane as open; a failed claim marks it `failed`.
 ```
 
 **Workspace by role.** The persona's `workspace:` frontmatter sets `request.workspace`, and the provider
@@ -77,8 +77,13 @@ separate step returns the handle even when that send fails, and reports the fail
 `bosun coordinator start` records the coordinator before it asks.
 
 Closing a lane runs the reverse: `Orchestrator.stop` → `Wrapper.teardown` (reverse order) →
-`Workspace.remove` (only when merged or abandoned, never for mode `none`) → `Tracker.close` or `Tracker.release` →
-`Hooks.on_event(lane.closed)`.
+`Workspace.remove` (only when merged or abandoned, never for mode `none`) → the tracker step and the lane's
+phase `closed` → `Hooks.on_event(lane.closed)`. A merged close closes the issue, then writes the phase: until
+the issue is closed the lane's `merged` phase keeps another lane's close from releasing it. Any other close
+writes the phase first, so of two lanes closing together the later sees the earlier as closed and releases the
+issue; if that close is interrupted (Ctrl-C) before the unclaim ends, the phase is put back and the close can
+be rerun. A close killed outright between the two writes leaves the lane `closed` and the claim in place; fix
+it in the tracker by hand.
 
 A merged close closes the issue. Any other close leaves an already closed issue alone, and releases an
 open one only when no other open lane of the project holds it, so closing a reviewer leaves its builder's claim. While another lane holds the issue, the core
