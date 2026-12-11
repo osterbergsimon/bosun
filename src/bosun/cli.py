@@ -1139,12 +1139,21 @@ def report_path(rec: LaneRecord) -> Path | None:
     return rec.workspace.path / LANE_DIR / rec.request.lane_id / "report.md"
 
 
-def plain_file(path: Path) -> bool:
-    """A regular file that is not a symlink: the lane agent writes its folder, and a UI shows what we name."""
+def plain_file(path: Path, root: Path | None = None) -> os.stat_result | None:
+    """The lstat of a regular file with one link that is not a symlink, else None: the lane agent writes its
+    folder, and a UI shows what we name. With `root` (the workspace), no folder from root down to the file may
+    be a symlink either. The check holds when it runs, not when the file is read later."""
     try:
-        return stat.S_ISREG(os.lstat(path).st_mode)
-    except OSError:
-        return False
+        if root is not None:
+            cur = root
+            for part in path.relative_to(root).parts[:-1]:
+                cur = cur / part
+                if not stat.S_ISDIR(os.lstat(cur).st_mode):
+                    return None
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return None
+    return st if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 else None
 
 
 def doc_of(rec: LaneRecord) -> dict[str, str] | None:
@@ -1153,10 +1162,12 @@ def doc_of(rec: LaneRecord) -> dict[str, str] | None:
     path = report_path(rec)
     if path is None:
         return None
-    if plain_file(path) and path.stat().st_mtime > rec.times.get("sent", 0):
+    root = rec.workspace.path
+    st = plain_file(path, root)
+    if st is not None and st.st_mtime > rec.times.get("sent", 0):
         return {"name": "report", "path": str(path)}
     brief = path.with_name("brief.md")
-    return {"name": "brief", "path": str(brief)} if plain_file(brief) else None
+    return {"name": "brief", "path": str(brief)} if plain_file(brief, root) is not None else None
 
 
 def read_result(path: Path) -> dict[str, str]:

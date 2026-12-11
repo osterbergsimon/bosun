@@ -34,12 +34,15 @@ export function docLines(text) {
     if (!line) return { kind: "blank", indent: 0, marker: null, text: "" };
     const indent = line.length - line.trimStart().length;
     const body = line.trimStart();
-    if (/^#{1,6} /.test(body)) return { kind: "heading", indent: 0, marker: null, text: body };
+    if (/^#{1,6} /.test(body)) return { kind: "heading", indent: 0, marker: null, text: body.replace(/^#{1,6} +/, "") };
     const m = /^([-*]|\d+\.) (.*)$/.exec(body);
     if (m) return { kind: "bullet", indent, marker: m[1] === "*" ? "-" : m[1], text: m[2] };
     return { kind: "text", indent, marker: null, text: body };
   });
 }
+
+// A report longer than this many lines is taller than the dialog: the header says it scrolls.
+export const SCROLLS_AFTER = 30;
 
 // The entries of a lane row's right-click menu, in order. Only what the lane can do: a terminal to peek at
 // or open, a report or brief to show, a GitHub pull URL to open, the branch and the lane id to copy. Nothing

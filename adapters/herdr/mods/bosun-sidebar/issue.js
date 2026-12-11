@@ -7,7 +7,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { docLines } from "./lane.js";
+import { docLines, SCROLLS_AFTER } from "./lane.js";
 
 // A fence longer than any backtick run in the text, so the output can never end the block early.
 export function fenced(text) {
@@ -36,20 +36,22 @@ export function renderLane(t, st, ui) {
   const line = (l, i) => {
     if (l.kind === "blank") return div().h(8);
     const text = div().flex_1().min_w(0).child(l.text);
-    if (l.kind === "heading") return div().mt(6).font_semibold().child(l.text);
+    if (l.kind === "heading") return div().mt(i === 0 ? 0 : 12).text_size(13.5).font_semibold().child(l.text);
     if (l.kind === "bullet") return h_flex().pl(l.indent * 4).gap(6).items_start()
       .child(div().flex_none().text_color(t.dim).child(l.marker)).child(text);
     return div().pl(l.indent * 4).child(l.text);
   };
+  const lines = st.loaded && st.text != null ? docLines(st.text) : [];
   const body = !st.loaded
     ? div().p(12).text_color(t.dim).child("Loading…")
     : st.text == null
       ? div().py(12).text_color(t.dim).child("No report or brief written yet.")
-      : v_flex().py(8).children(docLines(st.text).map(line));
+      : v_flex().py(8).children(lines.map(line));
   return v_flex().size_full().min_h(0).bg(t.popover ?? t.chrome).text_color(t.foreground).text_size(12.5)
     .child(h_flex().h(34).flex_none().px(12).gap(8).items_center()
       .child(div().flex_none().text_size(11.5).text_color(t.dim).child([st.role, st.id].filter(Boolean).join(" ")))
       .child(div().flex_1().min_w(0).truncate().font_semibold().child(st.title ?? ""))
+      .when(lines.length > SCROLLS_AFTER, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("scrolls ↓")))
       .when(Boolean(st.name), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(st.name)))
       .when(Boolean(st.url), (el) => el.child(h_flex().id("bs-lane-pr").flex_none().h(22).px(6).items_center().rounded(5)
         .text_size(11).text_color(t.accent).cursor_pointer().hover((s) => s.bg(t.hover))

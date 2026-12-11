@@ -693,6 +693,33 @@ class LaneFlowTest(CliCase):
         os.mkfifo(brief)  # nor is a pipe
         self.assertIsNone(doc())
 
+    def test_status_doc_refuses_a_hard_link_and_a_symlinked_lane_folder(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        ws = self.tmp / "data/bosun/worktrees/orchard/abc-1"
+        folder = ws / ".bosun/lanes/abc-1"
+        report, brief = folder / "report.md", folder / "brief.md"
+        doc = lambda: self.status()["projects"][0]["lanes"][0]["doc"]  # noqa: E731
+        secret = self.tmp / "secret.txt"
+        secret.write_text("private")
+        report.unlink(missing_ok=True)
+        os.link(secret, report)  # a hard link is a regular file to lstat, but not one the lane wrote
+        self.assertEqual(doc(), {"name": "brief", "path": str(brief)})
+        report.unlink()
+        report.write_text("## Result\nstatus: done\n")
+        self.assertEqual(doc()["name"], "report")
+        other = self.tmp / "elsewhere"
+        other.mkdir()
+        (other / "report.md").write_text("## Result\nstatus: done\n")
+        (other / "brief.md").write_text("brief")
+        moved = ws / ".bosun/lanes/moved"
+        folder.rename(moved)
+        folder.symlink_to(other, target_is_directory=True)  # the lane folder itself is a link
+        self.assertIsNone(doc())
+        folder.unlink()
+        moved.rename(folder)
+        self.assertEqual(doc()["name"], "report")
+
     def test_status_report_goes_when_the_lane_resumes_after_waiting(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
