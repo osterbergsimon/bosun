@@ -129,7 +129,7 @@ This table is what the adapter's calls and hc allow for a terminal that is on an
 
 | For a remote lane | How | Today |
 |---|---|---|
-| start it | `spec.machine` becomes `--on`; template copied there | yes, from the parent's own terminal (or with no parent); any other parent is refused |
+| start it | `spec.machine` becomes `--on`; template copied there | yes, from the parent's own terminal ; no parent, or any other parent, is refused |
 | see, list, wait on and stop it from the hub | `ls`, `wait`, `kill`, `rm` | while the link is up; listed as `unknown` while it does not answer |
 | send it messages | `send` | yes |
 | have it send to its parent on the hub | `hc send` | yes for a lane started from its parent's terminal |

@@ -125,7 +125,7 @@ class HerdrTest(unittest.TestCase):
 
     def test_remote_spawn_without_a_parent_is_refused(self):
         f = Fake()
-        with self.assertRaisesRegex(PortError, "no parent on vps|on vps with no parent"):
+        with self.assertRaisesRegex(PortError, "cannot start a lane on vps with no parent"):
             HerdrOrchestrator(f, keep=False).spawn(LaunchSpec(("sh",), Path("/w"), "n", machine="vps"))
         self.assertEqual(f.calls, [])  # nothing started
 

@@ -19,7 +19,7 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
   caller, is right; it keeps `--outlive-parent --no-notify`. Any other parent is refused with a PortError
   before anything starts. A remote spawn with no parent is refused with a PortError: nobody would hear the lane (a local
   lane with no parent is the owner's hand-opened one and keeps `--no-parent`).
-- A remote template launch of a template this adapter wrote (a `bosun-...` name) first copies it from the
+- A remote template launch of a template this adapter wrote (a name `install_persona` writes, `bosun-<role>-<tier>-<hash>`) first copies it from the
   local templates folder to `~/.config/herdr-core/templates/` on M (`hc file write --on M`), overwriting a
   file of that name, since hc there reads only its own folder. Any other template name goes to hc unchanged. A template that is not in the local folder, or a copy that fails, refuses the spawn. Copies on
   M are not pruned.
