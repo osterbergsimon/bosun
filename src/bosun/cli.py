@@ -960,6 +960,9 @@ def cmd_lane_merge(args: argparse.Namespace) -> int:
     if rec.workspace is None:
         raise CliError(f"lane {args.lane} has no branch")
     branch = rec.workspace.branch
+    if rec.workspace.mode != "branch" or not branch:
+        raise CliError(f"lane {args.lane} is a {rec.request.role} lane with no branch; "
+                       "merge the builder's lane")
     if shutil.which("gh") is None:
         raise CliError("gh is not installed; cannot merge")
     fields = "number,state,headRefOid,isDraft,mergeable,mergeStateStatus,statusCheckRollup,baseRefName"

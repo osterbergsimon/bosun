@@ -628,6 +628,17 @@ class MergeTest(CliCase):
         self.assertIn("not mergeable yet", self.refused())
         self.assertEqual(self.status()["projects"][0]["lanes"][0]["phase"], "started")
 
+    def test_merge_refuses_a_lane_with_no_branch(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "reviewer", "--commit", self.head())
+        self.set_pr()
+        rc, out, err = self.run_cli("lane", "merge", "abc-1", "--head", SHA)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertEqual(err, "bosun: lane abc-1 is a reviewer lane with no branch; merge the builder's lane\n")
+        log = self.fakebin / "gh.log"
+        self.assertNotIn("pr ", log.read_text() if log.exists() else "")
+        self.assertEqual(self.status()["projects"][0]["lanes"][0]["phase"], "started")
+
     def test_merge_closes_the_lane(self):
         self.open_lane()
         self.set_pr()
