@@ -212,4 +212,10 @@ class LiveLayoutIsolationTest(unittest.TestCase):
         self.assertIn("XDG_RUNTIME_DIR=", recipe)
         self.assertIn("HERDR_APP_HOME=", recipe)
         self.assertIn("hc server stop", recipe)
+        self.assertNotIn("until [", recipe)  # every wait is bounded
+        self.assertIn("$priv/xvfb.log", recipe)  # Xvfb's errors are kept, not discarded
+        self.assertIn("Xvfb did not start", recipe)
+        self.assertIn("herdr-app did not start", recipe)
+        self.assertRegex(recipe, r"shot \"\$shots/")  # the shot goes under the gitignored lane dir
+        self.assertIn(".bosun/lanes/", recipe)
         self.assertIn("check-fixture.sh", recipe)

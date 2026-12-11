@@ -177,9 +177,11 @@ both be private, or it talks to the owner's core and its live terminals. From yo
 
 ```sh
 (
-  here=$PWD priv=$(mktemp -d)
-  Xvfb -displayfd 3 -screen 0 1400x900x24 -nolisten tcp 3>$priv/disp 2>/dev/null & xvfb=$!
-  until [ -s $priv/disp ]; do sleep 1; done
+  shots=$PWD/.bosun/lanes/YOUR-LANE-ID   # set your lane id: the dir is gitignored; a shot elsewhere leaves the worktree dirty
+  priv=$(mktemp -d)
+  Xvfb -displayfd 3 -screen 0 1400x900x24 -nolisten tcp 3>$priv/disp 2>$priv/xvfb.log & xvfb=$!
+  for _ in $(seq 20); do [ -s $priv/disp ] && break; sleep 1; done
+  [ -s $priv/disp ] || { cat $priv/xvfb.log >&2; echo "Xvfb did not start" >&2; kill $xvfb 2>/dev/null; rm -rf "$priv"; exit 1; }
   export DISPLAY=:$(cat $priv/disp); unset WAYLAND_DISPLAY HC_SOCKET     # only the virtual display
   export HOME=$priv/home XDG_RUNTIME_DIR=$priv/run
   export XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state XDG_DATA_HOME=$HOME/.local/share
@@ -190,9 +192,10 @@ both be private, or it talks to the owner's core and its live terminals. From yo
   cp -f  adapters/herdr/layouts/bosun.json $HERDR_APP_HOME/layouts/
   # a fixture prop goes in $HERDR_APP_HOME/layouts/bosun.json, as an absolute path under $HERDR_APP_HOME
   herdr-app > $priv/app.log 2>&1 & app=$!
-  sleep 10
+  for _ in $(seq 20); do herdr-app status >/dev/null 2>&1 && break; sleep 1; done
+  herdr-app status >/dev/null 2>&1 || { cat $priv/app.log >&2; echo "herdr-app did not start" >&2; kill $app $xvfb 2>/dev/null; rm -rf "$priv"; exit 1; }
   herdr-app do layout.switch '{"name":"bosun"}'
-  herdr-app shot "$here/sidebar.png"    # a path outside $priv, for the report
+  herdr-app shot "$shots/sidebar.png"
   kill $app; sleep 1; hc server stop; sleep 1; kill $xvfb; rm -rf "$priv"
 )
 ```
