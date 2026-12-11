@@ -60,7 +60,7 @@ for want in 'builder · needs you\ntier deep\nreport: ' '\ntier standard\n' '\nr
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
 done
 # The rail has no line 2, so a marked lane's tooltip says why its dot asks for attention.
-for want in 'bosun status --json\nneeds you\nreport: waiting on an answer about the flag name' 'lanes > reviewers\n1 major\nreport: folded rows lose the mark'; do
+for want in 'bosun status --json\nneeds you\nreport: waiting on an answer about the flag name' 'lanes > reviewers\nhka-3-r1\n1 major\nreport: folded rows lose the mark'; do
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
 done
 # The Open PRs group is a PR icon in its worst PR's color, on the rail and in the folded header: never a

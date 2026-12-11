@@ -8,7 +8,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { menuItems } from "./lane.js";
-import { WORD, dotStatus, markColor, prBadge, sharesPr, priorityChip, capacityBadge, CAPACITY_SHARE, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, sharesPr, railLanes, priorityChip, capacityBadge, CAPACITY_SHARE, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -246,7 +246,7 @@ function othersRows(t, others, ui) {
 // The rail: one dot per lane, a letter per project.
 function railRows(t, tree, ui) {
   const out = [];
-  // A nested lane (a reviewer under its builder) gets a smaller dot, so the rail shows what belongs together.
+  // A reviewer nested under the lane it reviews gets a smaller dot (6 px, as the urgent-child dot), so the rail shows what belongs together.
   const cell = (id, node, tip, size = 8) => h_flex().id(id).h(22).w_full().items_center().justify_center().rounded(6)
     .when(node.address === ui.focusedAddr, (el) => el.bg(t.selected))
     .tooltip(tip)
@@ -260,11 +260,10 @@ function railRows(t, tree, ui) {
       .tooltip([p.name, capacityBadge(p.capacity)?.tip].filter(Boolean).join("\n"))
       .child(p.name.slice(0, 2)));
     if (p.coordinator) out.push(cell(`bs-rc-${p.name}`, p.coordinator, `${p.name} coordinator`));
-    const walk = (l, up = null) => {
-      out.push(cell(`bs-rl-${p.name}/${l.lane_id}`, l, railTip(l, up), up ? 5 : 8));
-      l.children.forEach((k) => walk(k, l));
-    };
-    p.lanes.forEach(walk);
+    for (const { lane, up } of railLanes(p.lanes)) {
+      const nested = Boolean(up) && ["reviewer", "design-reviewer"].includes(lane.role);
+      out.push(cell(`bs-rl-${p.name}/${lane.lane_id}`, lane, railTip(lane, up), nested ? 6 : 8));
+    }
     const sum = parkedSummary(p.parked);
     if (sum) {
       out.push(h_flex().id(`bs-rw-${p.name}`).h(22).w_full().items_center().justify_center().rounded(6)

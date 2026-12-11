@@ -69,10 +69,11 @@ export const dotStatus = (n) => (n.mark && n.status !== "working" ? "blocked" : 
 export const WORD = { working: "Working", blocked: "Needs you", done: "Done", idle: "Idle", exited: "Exited", unknown: "Not seen" };
 
 const MAIN = ["builder", "debugger", "scout"];
-// A reviewer nested under the lane it reviews says its lane id (hka-3-r1, hka-3-r2) after its role, so two
-// reviewers of one builder read apart, and the later round is the higher number.
+// A reviewer nested under the lane it reviews leads with its lane id (hka-3-r1, hka-3-r2), so two reviewers
+// of one builder read apart even when the row truncates: the suffix is the order the reviewers were opened,
+// not a fix round. The role follows.
 export const rowTitle = (l, parent = null) => (MAIN.includes(l.role) ? (l.issue_title ?? l.issue ?? l.lane_id)
-  : parent && REVIEWERS.includes(l.role) ? `${l.role} · ${l.lane_id}` : l.role);
+  : parent && REVIEWERS.includes(l.role) ? `${l.lane_id} · ${l.role}` : l.role);
 
 // Line 2 of a row. The issue id leads, unless it already is the title or the parent row above shows
 // it for this reviewer. Phase before tier: when the line truncates, the tier goes first. A report
@@ -82,7 +83,7 @@ export function rowMeta(l, parent) {
   const parentHasId = parent && REVIEWERS.includes(l.role) && parent.issue === l.issue;
   const id = parentHasId || rowTitle(l, parent) === l.issue ? null : l.issue;
   const phase = l.phase === "started" || (l.mark && l.phase === "reported") ? null : l.phase;
-  const tier = l.mark && l.pr && id ? null : l.tier;
+  const tier = l.mark && !sharesPr(l, parent) && l.pr && id ? null : l.tier;
   return [id, phase, tier].filter(Boolean).join(" · ");
 }
 
@@ -127,8 +128,15 @@ export function rowTip(l, folded = false) {
     .filter(Boolean).join("\n");
 }
 
-// A reviewer shows the same PR as the lane it reviews: its row leaves the badge to the parent.
-export const sharesPr = (l, parent) => Boolean(parent && REVIEWERS.includes(l.role) && l.pr && parent.pr && l.pr.number === parent.pr.number);
+// A reviewer under the builder or debugger it reviews, on that lane's very PR (number, state and checks),
+// leaves the badge to the parent: its row then has no PR link of its own.
+export const sharesPr = (l, parent) => Boolean(parent && REVIEWERS.includes(l.role) && REVIEWED.includes(parent.role)
+  && l.pr && parent.pr && ["number", "state", "checks"].every((k) => l.pr[k] === parent.pr[k]));
+
+// Every lane of a rail column in tree order, with the lane it nests under (null at the top).
+export function railLanes(lanes, up = null) {
+  return lanes.flatMap((l) => [{ lane: l, up }, ...railLanes(l.children ?? [], l)]);
+}
 
 export function railTip(l, parent = null) {
   return [[l.issue, l.issue_title ?? l.role].filter(Boolean).join(" "), parent && REVIEWERS.includes(l.role) && l.lane_id, l.mark, reportLine(l)].filter(Boolean).join("\n");
