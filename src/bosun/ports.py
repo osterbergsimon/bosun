@@ -19,7 +19,7 @@ API: dict[str, int] = {
     "Workspace": 1,
     "Harness": 1,
     "Wrapper": 1,
-    "Orchestrator": 1,
+    "Orchestrator": 2,
     "Hook": 1,
     "Lessons": 1,
 }

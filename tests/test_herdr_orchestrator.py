@@ -647,6 +647,54 @@ class HerdrTest(unittest.TestCase):
             self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1, projects=["B"]))
             self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1, projects=["A"]))
 
+    def test_lane_spawned_then_finished_before_the_next_project_wait_is_exited(self):  # review M1
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            f = Fake()
+            self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1, projects=["A"]))
+            HerdrOrchestrator(f, seen_path=path).spawn(LaunchSpec(("sh",), Path("/w"), "n", labels={"bosun.lane": "n"}))
+            f.ls = {"terminals": LS["terminals"] + [{"address": "t9", "state": "finished", "turn": 0}]}
+            f.get["t9"] = {"address": "t9", "labels": {"bosun.lane": "n"}, "state": "finished"}
+            ev = HerdrOrchestrator(f, seen_path=path).next_event(1, projects=["A"])
+            self.assertEqual((ev.kind, ev.lane_id), ("lane.exited", "n"))
+
+    def test_stop_keeps_the_end_out_of_every_project_wait(self):  # review m1
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            f = Fake()
+            self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1, projects=["A"]))
+            with contextlib.suppress(PortError):
+                HerdrOrchestrator(f, seen_path=path).stop(LaneHandle("a", "t2"))
+            self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1, projects=["A"]))
+
+    def test_a_new_project_set_starts_empty_not_from_the_base_queue(self):  # review m2
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            queued = {"seen": {}, "others": [], "unremoved": [],
+                      "queue": [{"kind": "lane.asked", "lane_id": "a", "at": 1.0, "data": {}}]}
+            path.write_text(json.dumps(queued))
+            f = Fake()
+            for projects in (["A"], ["A", "B"], ["C"]):
+                self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1, projects=projects))
+
+    def test_the_orchestrator_api_version_was_bumped_with_the_port(self):  # review m3
+        import bosun_herdr
+        from bosun.ports import API
+        self.assertEqual(API["Orchestrator"], 2)
+        self.assertEqual(bosun_herdr.API["Orchestrator"], API["Orchestrator"])
+
+    def test_old_unused_project_set_files_are_pruned(self):  # review m4
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            old, other = Path(d) / "seen--0000000000.json", Path(d) / "seen--1111111111.json"
+            for f_ in (old, other, Path(str(old) + ".lock")):
+                f_.write_text("{}")
+            long_ago = time.time() - 40 * 86400
+            os.utime(old, (long_ago, long_ago))
+            self.assertIsNone(HerdrOrchestrator(Fake(), seen_path=path).next_event(1, projects=["A"]))
+            self.assertFalse(old.exists() or Path(str(old) + ".lock").exists())
+            self.assertTrue(other.exists())
+
     def test_queued_events_survive_the_process(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "seen.json"

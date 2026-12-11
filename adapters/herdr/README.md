@@ -60,9 +60,12 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
   and once in practice. Its gaps:
   - No caller terminal (a shell, a script, cron): memory only, as before this file existed, so only changes
     during one call are seen. A shared file would let `lane wait --project A` consume project B's events.
-  - A different project set from the same terminal starts a fresh file (`seen-<caller>--<hash>.json`): the
-    CLI passes its project set through `next_event`, so a wait on project A never takes what a later wait
-    on project B is owed. A lane new to a set's file follows the first-sight rule below.
+  - A different project set from the same terminal starts a fresh, empty file (`seen-<caller>--<hash>.json`;
+    nothing is copied from the caller's own file): the CLI passes its project set through `next_event`, so a
+    wait on project A never takes what a later wait on project B is owed. What `lane open` and `lane close`
+    did is kept in `seen-<caller>.journal.json` (30 days) and applied to each set's file at its next wait, so
+    a lane opened later is known to every set and one being closed is not reported as exited. Otherwise a
+    set's file follows the first-sight rule below. Set files unused for 30 days are removed at a wait.
   - At most once: an event is written as taken when `next_event` returns it, before the CLI prints it. A
     process killed in between (milliseconds; timeouts land in `hc wait`, which takes nothing) loses it.
   - A lane the caller's file does not know yet (opened from a shell, or before the coordinator moved to a

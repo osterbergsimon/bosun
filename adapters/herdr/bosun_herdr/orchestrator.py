@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -33,6 +34,8 @@ DESCRIPTION = re.compile(r'^description: "?bosun ', re.MULTILINE)
 LOCK_FILE = ".bosun.lock"  # held across install and the prune's removals, never across an hc call
 PRUNE_TIMEOUT = 5.0  # seconds per hc call: the cleanup must not hang a lane open
 PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
+JOURNAL_KEEP = 30 * 86400.0  # seconds a spawn or stop stays in the journal
+SET_KEEP = 30 * 86400.0  # seconds an unused project-set seen file is kept
 LOCK_TIMEOUT = 35.0  # seconds per hc call made under the seen-file lock: above the 30 s a lost remote takes to answer
 REAP_BUDGET = 35.0  # seconds _reap works in all per call; the entries left over wait for the next one
 STOP_TIMEOUT = 10.0  # seconds stop waits for a killed terminal to finish before it can be removed
@@ -167,6 +170,7 @@ class HerdrOrchestrator:
             self._seen_path = None
         self._base_seen_path = self._seen_path  # the caller's own file: stop() and reaping use it
         self._seen: dict[str, _Seen] = {}
+        self._merged: dict[str, str] = {}  # a project-set file: journal entries already applied ("spawned"/"stopped")
         self._unremoved: set[str] = set()  # stopped lane terminals not yet finished: removed once they are
         self._unreachable: set[str] = set()  # addresses whose machine hc no longer knows, found this call
         self._others: set[str] = set()  # live terminals already read that carry no bosun.* label
@@ -271,6 +275,7 @@ class HerdrOrchestrator:
         with self._persisted():
             self._seen[handle.address] = _Seen(AgentStatus.WORKING, None, 0, lane_id)
             self._others.discard(handle.address)  # an address a non-lane held before is this lane's now
+        self._journal_write(handle.address, handle.lane_id, stopped=False)
         if send_after is not None:
             try:
                 self._call(["hc", "wait", handle.address, "--timeout", "60"])
@@ -381,6 +386,7 @@ class HerdrOrchestrator:
             old = self._seen.get(address)
             if old is not None:
                 self._seen[address] = _Seen(AgentStatus.EXITED, old.raw, old.turn, old.lane_id)
+        self._journal_write(address, old.lane_id if old is not None else "", stopped=True)
 
     def list(self) -> list[LaneStatus]:
         if self._seen_path is not None:
@@ -399,11 +405,16 @@ class HerdrOrchestrator:
             digest = hashlib.sha256("\n".join(sorted(set(projects))).encode()).hexdigest()[:10]
             self._seen_path = base.with_name(f"{base.stem}--{digest}{base.suffix}")
             self._unremoved = set()
+            if not self._seen_path.exists():  # a new set starts empty: first sight and the journal fill it
+                self._seen, self._queue, self._others, self._merged = {}, deque(), set(), {}
+            self._prune_sets(base)
         else:
             self._seen_path = base
         with self._persisted():  # what changed since the last call, in this process or an earlier one
             if self._seen_path == base:
                 self._reap()
+            else:
+                self._merge_journal(base)
             if not self._queue:
                 self._diff(self._snapshot(all_=True, labels=False))
             if self._queue:
@@ -416,6 +427,8 @@ class HerdrOrchestrator:
         if reason == "timeout":
             return None
         with self._persisted():
+            if self._seen_path != base:
+                self._merge_journal(base)
             if not self._queue:
                 self._diff(self._snapshot(all_=True, labels=False))
             return self._queue.popleft() if self._queue else None
@@ -532,11 +545,12 @@ class HerdrOrchestrator:
                           for e in d.get("queue", []))
             others = {str(a) for a in d.get("others", [])}
             unremoved = {str(a) for a in d.get("unremoved", [])}
+            merged = {str(a): str(v) for a, v in (d.get("merged") or {}).items()}
         except FileNotFoundError:
             return  # nothing persisted yet: keep what this process knows
         except (ValueError, KeyError, TypeError, AttributeError, OSError):
             return  # unreadable: start from what this process knows; the next write replaces it
-        self._seen, self._queue, self._others, self._unremoved = seen, queue, others, unremoved
+        self._seen, self._queue, self._others, self._unremoved, self._merged = seen, queue, others, unremoved, merged
 
     def _dump(self) -> dict:
         return {
@@ -545,7 +559,69 @@ class HerdrOrchestrator:
             "queue": [{"kind": e.kind, "lane_id": e.lane_id, "at": e.at, "data": dict(e.data)} for e in self._queue],
             "others": sorted(self._others),
             "unremoved": sorted(self._unremoved),
+            "merged": dict(sorted(self._merged.items())),
         }
+
+    # -- the journal: what spawn and stop did, shared by every project-set file of this caller ----------
+
+    def _journal_path(self) -> Path | None:
+        base = self._base_seen_path
+        return None if base is None else base.with_name(f"{base.stem}.journal{base.suffix}")
+
+    def _journal_read(self) -> dict[str, dict]:
+        path = self._journal_path()
+        try:
+            d = json.loads(path.read_text()) if path is not None else {}
+            return {str(a): dict(v) for a, v in d.items()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {}
+
+    def _journal_write(self, address: str, lane_id: str, stopped: bool) -> None:
+        """Record a spawn or a stop where every project-set file finds it (`lane open` and `lane close`
+        know no project set). Entries older than JOURNAL_KEEP are dropped."""
+        path = self._journal_path()
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path.with_name(path.name + ".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            now = time.time()
+            j = {a: v for a, v in self._journal_read().items() if now - float(v.get("at", 0)) < JOURNAL_KEEP}
+            old = j.get(address, {})
+            j[address] = {"lane_id": lane_id or old.get("lane_id", ""), "stopped": stopped, "at": now}
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            try:
+                tmp.write_text(json.dumps(j, sort_keys=True) + "\n")
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+
+    def _merge_journal(self, base: Path) -> None:
+        """Apply the spawns and stops not yet applied to this project-set file (under its lock): a spawned
+        lane is known as working, so its end is news; a stopped one is marked exited, so its end is not."""
+        for address, j in self._journal_read().items():
+            want = "stopped" if j.get("stopped") else "spawned"
+            if self._merged.get(address) == want:
+                continue
+            old = self._seen.get(address)
+            if want == "stopped":
+                self._seen[address] = (_Seen(AgentStatus.EXITED, old.raw, old.turn, old.lane_id) if old is not None
+                                       else _Seen(AgentStatus.EXITED, None, 0, str(j.get("lane_id", ""))))
+            elif old is None and address not in self._merged:
+                self._seen[address] = _Seen(AgentStatus.WORKING, None, 0, str(j.get("lane_id", "")))
+                self._others.discard(address)
+            self._merged[address] = want
+
+    def _prune_sets(self, base: Path) -> None:
+        """Remove project-set files (and their locks) of this caller untouched for SET_KEEP."""
+        cutoff = time.time() - SET_KEEP
+        for f in base.parent.glob(f"{glob.escape(base.stem)}--*{glob.escape(base.suffix)}*"):
+            try:
+                if f != self._seen_path and f.stat().st_mtime < cutoff and not f.name.endswith(".lock"):
+                    f.unlink()
+                    f.with_name(f.name + ".lock").unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _snapshot(self, all_: bool, labels: bool = True) -> dict[str, tuple[LaneStatus, _Seen]]:
         """The bosun terminals in `hc ls`. `hc ls` carries no labels and `hc get` does, so `hc get` runs

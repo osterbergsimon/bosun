@@ -8,7 +8,7 @@ from bosun.builtin.headless import HeadlessOrchestrator
 from bosun.errors import PortError
 from bosun.model import Issue, LaunchSpec
 
-API = {"Tracker": 1, "Orchestrator": 1, "Harness": 1}
+API = {"Tracker": 1, "Orchestrator": 2, "Harness": 1}
 
 
 class FakeTracker:
