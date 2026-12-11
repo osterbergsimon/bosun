@@ -97,18 +97,29 @@ class HerdrOrchestrator:
         carry per-lane values); a plain launch cannot carry a first message, so the task is sent after
         `hc wait <t>` for readiness (a send to a booting agent can be dropped). A template launch passes
         the task to `hc run` as the first message and never waits-then-sends. `spec.files` is placed by
-        the pipeline before spawn, not here. Without spec.parent the starter is $HC_TERMINAL_ID, hc's default.
+        the pipeline before spawn, not here. With spec.parent: `--parent P --outlive-parent`; without: `--no-parent`
+        and, for a bosun project, labels herdr.space=bosun-<project> and herdr.tab=<lane> so Herdr gives it a pane.
         """
         lane_id = spec.labels.get(LANE_LABEL) or spec.name
         labels = dict(spec.labels)
         labels.setdefault(LANE_LABEL, lane_id)
+        project = labels.get("bosun.project")
+        if spec.parent is None and project:
+            # A top-level terminal (a coordinator, or a lane the owner opened by hand) gets its own Herdr
+            # space and tab: Herdr adopts a terminal labelled with an id it doesn't know as a new one.
+            labels.setdefault("herdr.space", f"bosun-{project}")
+            labels.setdefault("herdr.tab", lane_id)
         cmd = ["hc", "run", "--bg", "--json", "--name", spec.name, "--cwd", str(spec.cwd)]
         for k, v in labels.items():
             cmd += ["--label", f"{k}={v}"]
         if spec.machine:
             cmd += ["--on", spec.machine]
         if spec.parent is not None:
-            cmd += ["--parent", spec.parent.address]
+            # Lanes belong to the coordinator that opened them but survive its restarts.
+            cmd += ["--parent", spec.parent.address, "--outlive-parent"]
+        else:
+            # Never become a child of whatever shell or agent ran `bosun` (it would end with it).
+            cmd.append("--no-parent")
         if self._keep:
             cmd.append("--keep")
         if spec.template:
