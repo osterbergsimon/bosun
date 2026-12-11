@@ -300,14 +300,16 @@ test("a marked row with a PR gives the tier's room to the id", () => {
   assert.equal(rowMeta(lane1({ ...needs, role: "reviewer", pr }), lane1()), "standard");
 });
 
-test("capacity badge: counts, full when a cap is reached, nothing without a cap", () => {
+test("capacity badge: a word only when a cap is reached, counts in the tip, nothing without a cap", () => {
   const b = (u, c) => ({ used: u, cap: c });
   assert.equal(capacityBadge(null), null);
   assert.equal(capacityBadge({ builders: b(2, null), reviewers: b(0, null) }), null);
   const ok = capacityBadge({ builders: b(3, 4), reviewers: b(1, 2) });
-  assert.deepEqual([ok.text, ok.full], ["3/4 · 1/2 rev", false]);
-  assert.equal(capacityBadge({ builders: b(4, 4), reviewers: b(0, 2) }).full, true);
-  assert.equal(capacityBadge({ builders: b(1, 4), reviewers: b(2, 2) }).full, true);
-  assert.equal(capacityBadge({ builders: b(1, 4), reviewers: b(0, null) }).text, "1/4");
+  assert.equal(ok.text, null);
+  assert.equal(ok.tip, "Builder lanes 3 of 4, reviewer lanes 1 of 2");
+  assert.equal(capacityBadge({ builders: b(4, 4), reviewers: b(0, 2) }).text, "lanes full");
+  assert.equal(capacityBadge({ builders: b(1, 4), reviewers: b(2, 2) }).text, "reviews full");
+  assert.equal(capacityBadge({ builders: b(4, 4), reviewers: b(2, 2) }).text, "lanes · reviews full");
+  assert.equal(capacityBadge({ builders: b(1, 4), reviewers: b(0, null) }).tip, "Builder lanes 1 of 4");
   assert.equal(buildTree(fixture(), [], []).projects[0].capacity.builders.cap, 3);
 });

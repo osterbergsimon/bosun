@@ -130,14 +130,14 @@ function projectRows(t, p, ui) {
   const header = h_flex().id(`bs-ph-${p.name}`).h(30).mt(4).px(6).gap(6).items_center().rounded(7)
     .cursor_pointer().hover((s) => s.bg(t.hover))
     .on_click((_e, cx) => { ui.toggle(key, false); cx.notify(); })
-    .when(Boolean(p.repo), (el) => el.tooltip(p.repo))
+    .when(Boolean(p.repo), (el) => el.tooltip([p.repo, cb?.tip].filter(Boolean).join("\n")))
     .child(chevron(t, key, open, ui, false))
     .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(p.name))
     .when(Boolean(rb), (el) => el.child(h_flex().flex_none().gap(3).items_center().px(5).h(16).rounded(4)
       .bg(t.accent + "22").text_color(t.accent).text_size(10.5).font_medium().tooltip(rb.tip)
       .child(svg(ICON("ratchet")).size(11)).child(rb.text)))
-    .when(Boolean(cb), (el) => el.child(div().flex_none().text_size(10.5).font_medium().tooltip(cb.tip)
-      .text_color(cb.full ? t.blocked : t.dim).child(cb.text)))
+    .when(Boolean(cb?.text), (el) => el.child(div().flex_none().text_size(10.5).font_medium().tooltip(cb.tip)
+      .text_color(t.working).child(cb.text)))
     .when(Boolean(top) && top !== "idle", (el) => el.child(dot(t, top, 6)))
     .when(p.ready_count != null, (el) => el.child(readyBadge(t, p, ui, readyOpen)));
   if (!open) return [header];
@@ -180,7 +180,8 @@ function railRows(t, tree, ui) {
     .child(dot(t, dotStatus(node)));
   for (const p of tree.projects) {
     out.push(h_flex().id(`bs-rp-${p.name}`).h(22).mt(6).w_full().items_center().justify_center()
-      .text_size(11).font_semibold().text_color(p.ratchet?.on ? t.accent : t.dim).tooltip(p.name)
+      .text_size(11).font_semibold().text_color(p.ratchet?.on ? t.accent : t.dim)
+      .tooltip([p.name, capacityBadge(p.capacity)?.tip].filter(Boolean).join("\n"))
       .child(p.name.slice(0, 2)));
     if (p.coordinator) out.push(cell(`bs-rc-${p.name}`, p.coordinator, `${p.name} coordinator`));
     const walk = (l) => {

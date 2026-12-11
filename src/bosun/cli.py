@@ -1370,7 +1370,10 @@ def build_status(store: StateStore) -> dict[str, Any]:
             reg = make_registry(cfg)
             ctx = context(name, repo, cfg, store, reg)
             if "lane-cap" in cfg.gates:
-                cap_gate = create(reg, "Gate", "lane-cap", ctx, cfg.gate_options.get("lane-cap"))
+                try:
+                    cap_gate = create(reg, "Gate", "lane-cap", ctx, cfg.gate_options.get("lane-cap"))
+                except (ConfigError, ApiMismatch, PortError, ValueError) as e:
+                    warn(f"{name}: lane capacity: {e}")  # caps stay null; the ready list survives
             tracker = create(reg, "Tracker", cfg.tracker, ctx)
             ready = workable(tracker.ready())
         except (ConfigError, ApiMismatch, PortError) as e:

@@ -13,7 +13,7 @@
         { "id": "bosun-aaa.4", "title": "Tidy the brief templates", "priority": 3, "type": "task" }
       ],
       "ratchet": null,
-      "capacity": { "builders": { "used": 3, "cap": 3 }, "reviewers": { "used": 1, "cap": 2 } },
+      "capacity": { "builders": { "used": 3, "cap": 3 }, "reviewers": { "used": 2, "cap": 2 } },
       "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle" },
       "lanes": [
         {

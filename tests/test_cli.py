@@ -846,6 +846,16 @@ class HarnessPerTierTest(CliCase):
         self.assertEqual(self.status()["projects"][0]["capacity"],
                          {"builders": {"used": 1, "cap": None}, "reviewers": {"used": 0, "cap": None}})
 
+    def test_a_bad_lane_cap_option_does_not_break_status(self):
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        for opts in ('max = "x"', "bogus = 1"):
+            path.write_text(path.read_text().split("\n[gate.lane-cap]")[0] + f"\n[gate.lane-cap]\n{opts}\n")
+            proj = self.status()["projects"][0]
+            self.assertEqual(proj["ready_count"], 2)
+            self.assertEqual(proj["capacity"]["builders"]["cap"], None)
+
     def use_default_harness(self, name):
         path = self.tmp / "config" / "bosun" / "config.toml"
         path.write_text(path.read_text().replace('harness = "claude"', f'harness = "{name}"'))

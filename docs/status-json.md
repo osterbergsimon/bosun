@@ -33,9 +33,9 @@ Project {
                                    // null: never set up for this project. until: ISO 8601, the cap.
                                    // phase: the cycle's phase ("scout", "build", "review", "merge", "idle", ...)
   capacity: { builders: Usage, reviewers: Usage },
-                                   // lanes working or awaiting review against the lane-cap gate: builders
-                                   // (builder, debugger, scout) and reviewers (reviewer, design-reviewer)
-                                   // count apart; the coordinator counts toward neither
+                                   // lanes working or awaiting review, counted always: builders (builder,
+                                   // debugger, scout) and reviewers (reviewer, design-reviewer) apart; the
+                                   // coordinator counts toward neither. cap comes from the lane-cap gate
   coordinator: { lane_id: string, address: string or null, status: Status } or null,
                                    // null: no coordinator running or recorded
   lanes: [Lane]                    // every lane not yet closed, in the order they were opened

@@ -320,18 +320,17 @@ export function ratchetBadge(r) {
   return { text: r.phase ? `ratchet · ${r.phase}` : "ratchet", tip };
 }
 
-// The lane capacity: "3/4" builders, plus " · 1/2 rev" when reviewers are capped too. Nothing when no
-// lane-cap gate applies. `full` is a builder or reviewer cap reached: the next open of that kind is deferred.
+// The lane capacity. `text` is set only when a cap is reached ("lanes full", "reviews full", both):
+// the next open of that kind waits. `tip` has the full counts; null when no cap applies.
 export function capacityBadge(c) {
   const count = (u) => (u && Number.isInteger(u.cap) && Number.isInteger(u.used) ? u : null);
   const b = count(c?.builders);
   const r = count(c?.reviewers);
   if (!b && !r) return null;
-  const parts = [b ? `${b.used}/${b.cap}` : null, r ? `${r.used}/${r.cap} rev` : null].filter(Boolean);
-  const full = Boolean((b && b.used >= b.cap) || (r && r.used >= r.cap));
+  const full = [b && b.used >= b.cap ? "lanes" : null, r && r.used >= r.cap ? "reviews" : null].filter(Boolean);
   const tip = [b ? `Builder lanes ${b.used} of ${b.cap}` : null, r ? `reviewer lanes ${r.used} of ${r.cap}` : null]
-    .filter(Boolean).join(", ") + (full ? ": full, the next open waits" : "");
-  return { text: parts.join(" · "), full, tip };
+    .filter(Boolean).join(", ") + (full.length ? ": full, the next open of that kind waits" : "");
+  return { text: full.length ? `${full.join(" · ")} full` : null, tip };
 }
 
 // The priority chip of a ready row: "P1", tinted with a theme color name (P0 blocked, P1 working).
