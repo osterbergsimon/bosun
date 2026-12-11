@@ -21,8 +21,8 @@ from bosun.state import LaneRecord, StateStore  # noqa: E402
 TIERS = {"swift": "none", "standard": "claude:sonnet", "deep": "claude:opus", "top": "opencode:x"}
 
 
-def req(tier="standard", brief=None, lane="D-1"):
-    return LaneRequest("demo", "D-1", "builder", tier, lane, brief)
+def req(tier="standard", brief=None, lane="D-1", role="builder"):
+    return LaneRequest("demo", "D-1", role, tier, lane, brief)
 
 
 WS = Workspace(Path("/w/D-1"), "b", "main")
@@ -135,6 +135,37 @@ class GateTest(unittest.TestCase):
             self.assertEqual((v.decision, v.retry_after), (Decision.DEFER, 300))
             self.assertEqual(LaneCap(store).check(LaneRequest("other", "x", "builder", "swift", "o")).decision,
                              Decision.ALLOW)
+
+    def test_reviewer_opens_while_builder_cap_is_full(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = StateStore(d)
+            for i in range(3):
+                store.write_lane(LaneRecord(req(lane=f"B{i}"), phase="reported"))
+            for role in ("reviewer", "design-reviewer"):
+                self.assertEqual(LaneCap(store, 3).check(req(role=role)).decision, Decision.ALLOW)
+
+    def test_reviewer_cap(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = StateStore(d)
+            store.write_lane(LaneRecord(req(lane="R0", role="reviewer"), phase="started"))
+            self.assertEqual(LaneCap(store).check(req(role="reviewer")).decision, Decision.ALLOW)
+            store.write_lane(LaneRecord(req(lane="R1", role="design-reviewer"), phase="reported"))
+            for role in ("reviewer", "design-reviewer"):
+                v = LaneCap(store).check(req(role=role))
+                self.assertEqual((v.decision, v.retry_after), (Decision.DEFER, 300))
+                self.assertEqual(v.reason, "2 review lanes active in demo (reviewers cap 2)")
+            self.assertEqual(LaneCap(store, reviewers=3).check(req(role="reviewer")).decision, Decision.ALLOW)
+
+    def test_review_and_coordinator_lanes_do_not_count_toward_max(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = StateStore(d)
+            for lane, role in [("R", "reviewer"), ("DR", "design-reviewer"), ("C", "coordinator"),
+                               ("De", "debugger"), ("S", "scout")]:
+                store.write_lane(LaneRecord(req(lane=lane, role=role), phase="started"))
+            self.assertEqual(LaneCap(store, 3).check(req()).decision, Decision.ALLOW)
+            v = LaneCap(store, 2).check(req())
+            self.assertEqual(v.decision, Decision.DEFER)
+            self.assertEqual(v.reason, "2 lanes active in demo (cap 2)")
 
 
 class LedgerTest(unittest.TestCase):

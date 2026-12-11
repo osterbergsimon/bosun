@@ -282,28 +282,61 @@ def print_json(obj: Any) -> None:
 
 # -- install, doctor, project ----------------------------------------------------------------------
 
+def _in_the_way(folder: Path) -> Path | None:
+    """The first of folder and its parents that is neither a folder nor missing (a file, a dangling
+    link), so mkdir could not make folder; None when it is a folder or can be made."""
+    while not folder.is_dir():
+        if folder.exists() or folder.is_symlink():
+            return folder
+        folder = folder.parent
+    return None
+
+
+def _link_target(link: Path) -> Path:
+    """Where a symlink points, as written (made absolute), without following it further."""
+    return Path(os.path.normpath(link.parent / os.readlink(link)))
+
+
+def _made_by_bosun(old: Path, name: str) -> bool:
+    """A skill link bosun made points at <a bosun checkout>/skills/<name>: one with bin/bosun, or one that
+    is gone (a checkout that moved)."""
+    if old.name != name or old.parent.name != "skills":
+        return False
+    return not old.exists() or (old.parent.parent / "bin" / "bosun").is_file()
+
+
 def cmd_install(args: argparse.Namespace) -> int:
+    """Links bin/bosun into --bin-dir and each skills/<name> into both agent skill folders."""
     bin_dir = Path(args.bin_dir).expanduser()
-    src = ROOT / "bin" / "bosun"
-    target = bin_dir / "bosun"
-    if target.exists() or target.is_symlink():
-        if not target.is_symlink():
+    links = [(bin_dir / "bosun", ROOT / "bin" / "bosun")]
+    links += [(Path.home() / home / "skills" / skill.name, skill)
+              for home in (".claude", ".agents") for skill in sorted((ROOT / "skills").iterdir())]
+    for target, src in links:  # check every target first, so a refusal changes nothing
+        folder = _in_the_way(target.parent)
+        if folder is not None:
+            raise CliError(f"{folder} is not a folder, so {target} cannot be made; remove it first")
+        if target.exists() and not target.is_symlink():
             raise CliError(f"{target} exists and is not a symlink; remove it first")
-        if target.resolve() == src.resolve():
-            print(f"bosun: already installed: {target} -> {src}")
-        else:
-            tmp = bin_dir / ".bosun.tmp"
-            tmp.unlink(missing_ok=True)
+        if target.is_symlink() and src.parent == ROOT / "skills" and target.resolve() != src.resolve():
+            old = _link_target(target)
+            if not _made_by_bosun(old, src.name):
+                raise CliError(f"{target} links to {old}, which bosun did not make; remove it first")
+    for target, src in links:
+        if target.is_symlink() or target.exists():
+            if target.resolve() == src.resolve():
+                print(f"bosun: already installed: {target} -> {src}")
+                continue
+            # A fresh name each time: symlink_to never replaces, so nothing of the user's is touched.
+            tmp = target.with_name(f".{target.name}.{os.getpid()}.{time.time_ns()}.bosun-tmp")
             tmp.symlink_to(src)
             os.replace(tmp, target)
             print(f"bosun: relinked {target} -> {src}")
-    else:
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        target.symlink_to(src)
-        print(f"bosun: installed {target} -> {src}")
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(src)
+            print(f"bosun: installed {target} -> {src}")
     if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
         warn(f"{bin_dir} is not on PATH")
-    # TODO(bosun-a8k.3): also link the skills into ~/.claude/skills and ~/.agents/skills.
     return EXIT_OK
 
 
@@ -1197,8 +1230,10 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="bosun", description="Run software projects with coding agents.")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
-    p = sub.add_parser("install", help="put bosun on PATH (a symlink in --bin-dir)")
-    p.add_argument("--bin-dir", default="~/.local/bin")
+    text = ("link bin/bosun into --bin-dir and each skill into ~/.claude/skills and ~/.agents/skills; "
+            "replaces only links bosun made, and changes nothing when it refuses one")
+    p = sub.add_parser("install", help=text, description=text)
+    p.add_argument("--bin-dir", default="~/.local/bin", help="where bin/bosun is linked (default: %(default)s)")
     p.set_defaults(fn=cmd_install)
 
     p = sub.add_parser("doctor", help="show the configuration and what is missing")
