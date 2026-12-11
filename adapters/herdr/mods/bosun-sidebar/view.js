@@ -8,7 +8,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { menuItems } from "./lane.js";
-import { WORD, dotStatus, markColor, prBadge, priorityChip, capacityBadge, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, priorityChip, capacityBadge, CAPACITY_SHARE, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -178,6 +178,8 @@ function waitingRows(t, p, ui, depth) {
   return [header, ...(open ? p.parked.flatMap((l) => laneRows(t, p, l, ui, depth + 1, null, "pk")) : [])];
 }
 
+const NAME_ROW = 21; // the project name row: one text line and the header padding
+
 function projectRows(t, p, ui) {
   const key = `bs-p-${p.name}`;
   const open = !ui.isFolded(key, false);
@@ -187,20 +189,23 @@ function projectRows(t, p, ui) {
   const readyOpen = p.ready.length > 0 && !ui.isFolded(readyKey, true);
   const all = [...(p.coordinator ? [p.coordinator] : []), ...p.lanes];
   const top = open ? null : urgent(all);
-  const header = h_flex().id(`bs-ph-${p.name}`).min_h(30).py(2).mt(4).px(6).gap(6).items_center().rounded(7)
+  // The chevron, name, badges and count sit on the name row; the word line (kept empty when no cap is hit)
+  // hangs below the name, so the header does not jump and nothing floats off the name.
+  const onName = (el) => div().flex_none().h(NAME_ROW).flex().items_center().child(el);
+  const header = h_flex().id(`bs-ph-${p.name}`).min_h(30).py(2).mt(4).px(6).gap(6).items_start().rounded(7)
     .cursor_pointer().hover((s) => s.bg(t.hover))
     .on_click((_e, cx) => { ui.toggle(key, false); cx.notify(); })
     .when(Boolean(p.repo || cb), (el) => el.tooltip([p.repo, cb?.tip].filter(Boolean).join("\n")))
-    .child(chevron(t, key, open, ui, false))
+    .child(onName(chevron(t, key, open, ui, false)))
     .child(v_flex().flex_1().min_w(0)
-      .child(div().truncate().font_semibold().text_color(t.foreground).child(p.name))
-      .when(Boolean(cb?.text), (el) => el.child(div().truncate().text_size(10.5).font_medium()
-        .text_color(markColor(t.working, t.foreground, 0.3)).child(cb.text))))
-    .when(Boolean(rb), (el) => el.child(h_flex().flex_none().gap(3).items_center().px(5).h(16).rounded(4)
+      .child(div().h(NAME_ROW).flex().items_center().min_w(0).child(div().truncate().font_semibold().text_color(t.foreground).child(p.name)))
+      .when(Boolean(cb), (el) => el.child(div().h(14).truncate().text_size(10.5).font_medium()
+        .text_color(markColor(t.working, t.foreground, CAPACITY_SHARE)).child(cb.text ?? ""))))
+    .when(Boolean(rb), (el) => el.child(onName(h_flex().gap(3).items_center().px(5).h(16).rounded(4)
       .bg(t.accent + "22").text_color(t.accent).text_size(10.5).font_medium().tooltip(rb.tip)
-      .child(svg(ICON("ratchet")).size(11)).child(rb.text)))
-    .when(Boolean(top) && top !== "idle", (el) => el.child(dot(t, top, 6)))
-    .when(p.ready_count != null, (el) => el.child(readyBadge(t, p, ui, readyOpen)));
+      .child(svg(ICON("ratchet")).size(11)).child(rb.text))))
+    .when(Boolean(top) && top !== "idle", (el) => el.child(onName(dot(t, top, 6))))
+    .when(p.ready_count != null, (el) => el.child(onName(readyBadge(t, p, ui, readyOpen))));
   if (!open) return [header];
   const depth = p.coordinator ? 2 : 1;
   const rows = [header];

@@ -44,7 +44,7 @@ export default class Harness extends View {
 EOF
 out=$(herdr-app check "$tmp" --print-spec 2>&1) || { printf '%s\n' "$out"; exit 1; }
 # The fixture's rows must be in the spec, not just a passing empty frame.
-for want in 'bosun-hka.3' 'ratchet · build' 'builders and reviews full' 'Builder lanes 3 of 3, reviewer lanes 2 of 2' '#9 …' 'reviewer' 'Other agents' 'coordinator' '#41 ✓' 'Ready' 'Crash when the state directory is missing' 'P0' 'bosun-aaa.4' 'Status: open' 'Open PRs · 2' 'PR #7 open, checks passing' 'Open PRs · 2: #7 passing, #142 failing' 'lane closed' 'bosun\nOpen PRs · 2: #7 passing, #142 failing' 'Show the PR of a closed lane' '#7 ✓' '#142 ✗' 'Open PR' 'status: done' 'builder hka-3' 'click for details' 'bs-pr-bosun/hka-10-2' 'bs-pr-bosun/a8k-3-2'; do
+for want in 'bosun-hka.3' 'ratchet · build' 'both full' 'Builder lanes 3 of 3, reviewer lanes 2 of 2: full' 'Builder lanes 4 of 4, reviewer lanes 2 of 2: full' '#9 …' 'reviewer' 'Other agents' 'coordinator' '#41 ✓' 'Ready' 'Crash when the state directory is missing' 'P0' 'bosun-aaa.4' 'Status: open' 'Open PRs · 2' 'PR #7 open, checks passing' 'Open PRs · 2: #7 passing, #142 failing' 'lane closed' 'bosun\nOpen PRs · 2: #7 passing, #142 failing' 'Show the PR of a closed lane' '#7 ✓' '#142 ✗' 'Open PR' 'status: done' 'builder hka-3' 'click for details' 'bs-pr-bosun/hka-10-2' 'bs-pr-bosun/a8k-3-2'; do
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
 done
 # A lane row's second line starts with the issue id and has no branch; the tooltip keeps the branch.
