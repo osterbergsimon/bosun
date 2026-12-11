@@ -695,22 +695,34 @@ def caller_handle(project: str, store: StateStore, orch: Any) -> LaneHandle | No
     return None
 
 
-CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
-PLACEHOLDER = re.compile(r"<(report path|lane|branch|base|commit)>")
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.S)  # may span lines of one paragraph
+PLACEHOLDER = re.compile(r"(branch <branch>(?: from <base>)?)|<(report path|lane|branch|base|commit)>")
+BLOCK_START = re.compile(r" {0,3}(?:[-*+]|\d+[.)])(?:\s|$)| {0,3}#{1,6}(?:\s|$)"
+                         r"| {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")  # list item, heading, thematic break
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def fill_brief(text: str, report: Path, lane: str, ws: Workspace) -> str:
     """Fill <report path>, <lane>, <branch>, <base> and <commit>, except in text that is quoted: lines
-    starting with `>`, fenced code blocks and inline code spans stay word for word."""
+    starting with `>` (and the unprefixed text lines right after one, a lazy continuation; a blank line,
+    list item, heading, thematic break or fence ends it), fenced code blocks and inline code spans (which
+    may wrap across lines of a paragraph, not across list items) stay word for word. A header phrase
+    `branch <branch> from <base>` of a lane with no branch reads `commit <sha> from <base>` (a review
+    lane) or `no branch, base <base>` (a lane in the main checkout), never "branch none"."""
     values = {"report path": str(report), "lane": lane, "branch": ws.branch or "none", "base": ws.base,
               "commit": ws.commit or "none"}
     hit = False
 
     def sub(m: re.Match) -> str:
         nonlocal hit
-        hit = hit or m.group(1) == "report path"
-        return values[m.group(1)]
+        if m.group(1):  # the header phrase
+            if ws.branch:
+                return m.group(1).replace("<branch>", ws.branch).replace("<base>", ws.base)
+            if ws.commit:
+                return f"commit {ws.commit}" + (f" from {ws.base}" if "from" in m.group(1) else "")
+            return "no branch" + (f", base {ws.base}" if "from" in m.group(1) else "")
+        hit = hit or m.group(2) == "report path"
+        return values[m.group(2)]
 
     def fill_line(line: str) -> str:
         parts, at = [], 0
@@ -724,21 +736,40 @@ def fill_brief(text: str, report: Path, lane: str, ws: Workspace) -> str:
         return bool(f) and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) and not f.group(2).strip()
 
     lines = text.splitlines(keepends=True)
-    out, fence = [], ""
+    out, fence, plain, quoted = [], "", [], False
+
+    def flush() -> None:  # a paragraph's plain lines, filled as one so a code span may wrap
+        if plain:
+            out.append(fill_line("".join(plain)))
+            plain.clear()
+
     for i, line in enumerate(lines):
         f = FENCE.match(line.rstrip("\n"))
-        if line.lstrip().startswith(">"):
-            out.append(line)
-        elif fence:
+        opens = (f and not (f.group(1)[0] == "`" and "`" in f.group(2))
+                 and any(closes(l, f.group(1)) for l in lines[i + 1:]))  # an opener needs a closer
+        if fence:
             out.append(line)
             if closes(line, fence):
                 fence = ""
-        elif (f and not (f.group(1)[0] == "`" and "`" in f.group(2))
-              and any(closes(l, f.group(1)) for l in lines[i + 1:])):  # an opener needs a closer
-            fence = f.group(1)
+        elif line.lstrip().startswith(">") or (
+                quoted and line.strip() and not opens and not BLOCK_START.match(line)):
+            flush()
+            quoted = True
+            out.append(line)
+        elif opens:
+            flush()
+            fence, quoted = f.group(1), False
             out.append(line)
         else:
-            out.append(fill_line(line))
+            quoted = False
+            if line.strip():
+                if BLOCK_START.match(line):  # a list item or heading starts a new block: no span across it
+                    flush()
+                plain.append(line)
+            else:
+                flush()
+                out.append(line)
+    flush()
     result = "".join(out)
     if not hit:
         result = result.rstrip("\n") + f"\n\nReport to: {report}\n"
