@@ -2,16 +2,64 @@
 
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
 from typing import Mapping, Sequence
 
 from ..errors import PortError
 from ..model import LaneHandle, LaneRequest, LaunchSpec, Workspace
 
 
+def claude_config_path() -> Path:
+    """Where Claude Code keeps its own state, including folder trust: `$CLAUDE_CONFIG_DIR/.claude.json`
+    when that is set, else `~/.claude.json`."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(base).expanduser() / ".claude.json" if base else Path.home() / ".claude.json"
+
+
+def folder_trusted(repo: Path, config: Path | None = None) -> bool | None:
+    """Has the owner accepted Claude Code's folder-trust dialog for this main checkout? Read-only.
+
+    Claude Code keys trust on the git repository root and uses the main checkout's root for a worktree,
+    so trusting the main checkout once covers every lane worktree; trusting a parent folder does not
+    cover a repository inside it (docs/research/folder-trust.md). Trust accepted in the home directory
+    is never saved. None: unknown (no or unreadable config)."""
+    path = config or claude_config_path()
+    try:
+        projects = json.loads(path.read_text()).get("projects")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(projects, dict):
+        return None
+    repo = Path(repo).expanduser()
+    if repo.resolve() == Path.home().resolve():
+        return False
+    for key in dict.fromkeys((str(repo), str(repo.resolve()))):
+        entry = projects.get(key)
+        if isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True:
+            return True
+    return False
+
+
 class ClaudeHarness:
-    def __init__(self, tiers: Mapping[str, str] | None = None, extra_args: Sequence[str] = ()) -> None:
+    def __init__(self, tiers: Mapping[str, str] | None = None, extra_args: Sequence[str] = (),
+                 config: str | Path | None = None) -> None:
         self._table = dict(tiers or {})
         self._extra = tuple(extra_args)
+        self._config = Path(config).expanduser() if config else None
+
+    def trust_problem(self, repo: Path) -> str | None:
+        """Optional (not part of the port): a one-line owner action when an interactive session in this
+        main checkout (or any worktree of it) would stop at Claude Code's folder-trust prompt. bosun
+        never accepts trust itself."""
+        if folder_trusted(repo, self._config) is not False:
+            return None
+        if Path(repo).expanduser().resolve() == Path.home().resolve():
+            return (f"Claude Code never saves trust for the home directory ({repo}); "
+                    f"move the project into a subfolder")
+        return (f"Claude Code has not trusted {repo}: every agent there and in its lane worktrees would stop "
+                f"at the trust prompt. Once, run `claude` in {repo} and accept the dialog")
 
     def tiers(self) -> dict[str, str]:
         out = {}

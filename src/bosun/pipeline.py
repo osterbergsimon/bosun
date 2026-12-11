@@ -76,6 +76,16 @@ def file_persona_loader(repo_root: Path | str) -> PersonaLoader:
     return load
 
 
+def undelivered(orchestrator: object, handle: LaneHandle) -> str | None:
+    """The orchestrator's optional `undelivered(handle)`: why spawn's first message did not arrive.
+    Spawn returns the handle in that case (the terminal exists), so the caller records it first."""
+    get = getattr(orchestrator, "undelivered", None)
+    try:
+        return get(handle) if callable(get) else None
+    except Exception:  # noqa: BLE001 - an optional diagnostic must not break the open
+        return None
+
+
 def lane_labels(request: LaneRequest) -> dict[str, str]:
     labels = {
         "bosun.project": request.project, "bosun.role": request.role, "bosun.lane": request.lane_id,
@@ -212,6 +222,10 @@ def open_lane(
         undo.append(("claim", lambda: ports.tracker.release(request.issue)))
         now = time.time()
         state.write_lane(LaneRecord(request, ws, handle, "started", {"requested": now, "started": now}))
+        problem = undelivered(ports.orchestrator, handle)
+        if problem:
+            run.errors.append(f"first message not delivered to {request.lane_id} ({problem}); the agent may "
+                              f"be waiting at a prompt: answer it, then resend with `bosun lane send`")
     except PortError as exc:
         return failed(exc.reason)
     except Exception:

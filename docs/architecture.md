@@ -57,6 +57,11 @@ A failure at step N unwinds steps N-1 to 4 in reverse: `Wrapper.teardown`, then 
 for a workspace this run created and only when it has no commits). The tracker is never claimed for a lane
 that did not start.
 
+Once a terminal exists, nothing may lose it. An orchestrator whose spawn sends the first message as a
+separate step returns the handle even when that send fails, and reports the failure through its optional
+`undelivered(handle) → str?`. The pipeline records the lane and puts the failure in the result's `errors`.
+`bosun coordinator start` records the coordinator before it asks.
+
 Closing a lane runs the reverse: `Orchestrator.stop` → `Wrapper.teardown` (reverse order) →
 `Workspace.remove` (only when merged or abandoned) → `Tracker.close` or `Tracker.release` →
 `Hooks.on_event(lane.closed)`.
@@ -220,15 +225,16 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | Command | Does |
 |---|---|
 | `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there (idempotent; refuses to replace a file that is not a symlink) |
-| `bosun doctor` | prints the configuration and which of git, bd, hc, gh, claude are missing; exit 1 if something needed is |
+| `bosun doctor` | prints the configuration and which of git, bd, hc, gh, claude are missing; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); exit 1 if something needed is missing or a project is untrusted |
 | `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--force]` | writes `.bosun/project.toml` (tiers default `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`), adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |
-| `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live |
+| `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |
+| `bosun coordinator send <project> <text>` | a message to the project's coordinator |
 | `bosun coordinator stop <project>` | stops it and forgets it |
 | `bosun lane open <issue> --role R [--tier T] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. Prints `<lane> <address> <branch>`; exit 3 when a gate defers, 1 when denied or failed. |
 | `bosun lane wait [--timeout S] [--project P] [--json]` | the next lane event, one line (`<kind> <lane> <project> key=value...`); exit 2 on timeout |
-| `bosun lane send <lane> <text>` | a message to a lane (or the coordinator) |
-| `bosun lane list [--project P] [--json]` | open lanes |
+| `bosun lane send <lane> <text>` | a message to a lane, or to the coordinator by its lane id (`<project>-coord`) |
+| `bosun lane list [--project P] [--json]` | open lanes, each project's coordinator first (`role` `coordinator`, `issue` and `branch` null) |
 | `bosun lane close <lane> --outcome merged\|abandoned\|kept [--force] [--reason R]` | the close pipeline; exit 1 if a step failed (each is printed) |
 | `bosun status [--json]` | every project; `--json` is `docs/status-json.md` |
 
@@ -240,6 +246,10 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 - **Parent:** the lane calling the CLI: `$BOSUN_LANE` (a lane id) when set, else the orchestrator's
   optional `caller_address()` (Herdr: `$HC_TERMINAL_ID`) matched against the project's coordinator and
   open lanes. Neither matches: the owner opened it, parent null.
+- **Folder trust:** the harness's optional `trust_problem(repo) → str?` says whether an agent started in
+  the main checkout (and so in any worktree of it) would stop at a folder-trust prompt. The `claude`
+  harness reads Claude Code's own config for that, read-only. bosun never accepts trust itself:
+  `doctor` fails on it, and `lane open` and `coordinator start` warn before they spawn.
 - **Brief and report:** the brief (`--brief`, or a minimal one) is copied to
   `<workspace>/.bosun/lanes/<lane>/brief.md` with `<report path>`, `<lane>`, `<branch>` and `<base>` filled
   in; the report path is `<workspace>/.bosun/lanes/<lane>/report.md`. The lane's request carries the brief
@@ -269,7 +279,9 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   `persona_templates`. When the coordinator itself runs in an hc terminal
   (`$HC_TERMINAL_ID`), its lanes become its children, so Herdr nests them and reports to it.
   `next_event` is `hc wait --children any`; `send` is `hc send`; `list` is `hc ls --json` filtered on
-  `bosun.*` labels.
+  `bosun.*` labels. A plain launch (no template) waits and then sends the task. If either step fails, for
+  example as `blocked` because the agent is at a prompt, `spawn` still returns the handle and
+  `undelivered(handle)` gives the reason.
 - **Parents on Herdr:** a lane opened by a coordinator runs with `--parent <coordinator> --outlive-parent`
   (it nests under the coordinator but survives its restarts). A terminal without a parent (the coordinator, or
   a lane opened by hand) runs with `--no-parent`, so it never ends with the shell that ran `bosun`, and gets

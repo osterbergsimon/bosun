@@ -30,6 +30,7 @@ class Fake:
     def __init__(self, ls=LS, get=GET, wait=None):
         self.calls, self.ls, self.get, self.wait = [], ls, get, wait or {"reason": "timeout"}
         self.out = {}
+        self.fail = {}  # hc subcommand -> error message
 
     def __call__(self, argv, timeout=None):
         self.calls.append(list(argv))
@@ -42,6 +43,8 @@ class Fake:
             return HcResult(0, json.dumps(self.wait))
         if cmd == "run":
             return HcResult(0, json.dumps({"address": "t9", "agent": "sh", "name": "x", "state": "live", "turn": 0}))
+        if cmd in self.fail:
+            return HcResult(1, "", json.dumps({"error": {"message": self.fail[cmd]}}))
         if cmd == "fail":
             return HcResult(3, "", json.dumps({"error": {"message": "no terminal"}}))
         return HcResult(0, "{}")
@@ -71,6 +74,22 @@ class HerdrTest(unittest.TestCase):
             "--", "env", "A=1", "claude", "--model", "x"])
         self.assertEqual(f.calls[1], ["hc", "wait", "t9", "--timeout", "60"])
         self.assertEqual(f.calls[2], ["hc", "send", "t9", "do it"])
+
+    def test_spawn_returns_the_handle_when_the_first_message_fails(self):
+        for cmd in ("send", "wait"):
+            f = Fake()
+            f.fail = {cmd: "blocked (permission)"}
+            o = HerdrOrchestrator(f)
+            spec = LaunchSpec(("claude",), Path("/w/a"), "coord", labels={"bosun.lane": "c"}, task="hello")
+            h = o.spawn(spec)  # the terminal exists, so the caller must get its handle to record it
+            self.assertEqual(h, LaneHandle("c", "t9"))
+            self.assertIn("blocked (permission)", o.undelivered(h))
+            self.assertIsNone(o.undelivered(LaneHandle("x", "t1")))
+
+    def test_delivered_first_message_has_no_warning(self):
+        o = HerdrOrchestrator(Fake())
+        h = o.spawn(LaunchSpec(("claude",), Path("/w/a"), "a", task="hello"))
+        self.assertIsNone(o.undelivered(h))
 
     def test_spawn_template_takes_task_last(self):
         f = Fake()
