@@ -189,5 +189,42 @@ class OrchestratorAgnosticCoreTest(unittest.TestCase):
                 self.assertIsNone(match, f"{path.relative_to(ROOT)}:{n} names {match and match.group(0)!r}")
 
 
+class LiveLayoutIsolationTest(unittest.TestCase):
+    """bosun-hka.39: a reviewer never writes into the owner's live app through the checkout."""
+
+    def test_design_reviewer_renders_in_a_private_environment(self):
+        text = " ".join((PERSONAS / "design-reviewer.md").read_text().split())
+        self.assertIn("private environment", text)
+        self.assertRegex(text, r"Never write to or drive the owner's live app")
+        self.assertIn("never exported in your own shell", text)
+
+    def test_install_copies_and_never_links_into_herdr_app(self):
+        readme = (ROOT / "adapters" / "herdr" / "README.md").read_text()
+        for n, line in enumerate(readme.splitlines(), 1):
+            if re.search(r"\bln\s+-\w*s", line) and "herdr-app" in line:
+                self.fail(f"README.md:{n} links into herdr-app: {line.strip()}")
+        self.assertRegex(readme, r"(?m)^cp -f\s+\S*layouts/bosun\.json")
+        self.assertRegex(readme, r"(?m)^cp -rf\s+\S*mods/bosun-sidebar")
+
+    def test_render_recipe_is_scoped_and_isolates_the_core(self):
+        readme = (ROOT / "adapters" / "herdr" / "README.md").read_text()
+        recipe = readme[readme.index("### Rendering it"):]
+        # HOME is only ever exported inside a ( ... ) subshell, never in the reader's own shell.
+        for m in re.finditer(r"(?m)^\s*export HOME\b", readme):
+            self.assertIn("\n(\n", readme[:m.start()][-600:] + "\n", "export HOME outside a subshell")
+        self.assertIn("Xvfb", recipe)
+        self.assertIn("unset WAYLAND_DISPLAY", recipe)
+        self.assertIn("XDG_RUNTIME_DIR=", recipe)
+        self.assertIn("HERDR_APP_HOME=", recipe)
+        self.assertIn("hc server stop", recipe)
+        self.assertNotIn("until [", recipe)  # every wait is bounded
+        self.assertIn("$priv/xvfb.log", recipe)  # Xvfb's errors are kept, not discarded
+        self.assertIn("Xvfb did not start", recipe)
+        self.assertIn("herdr-app did not start", recipe)
+        self.assertRegex(recipe, r"shot \"\$shots/")  # the shot goes under the gitignored lane dir
+        self.assertIn(".bosun/lanes/", recipe)
+        self.assertIn("check-fixture.sh", recipe)
+
+
 if __name__ == "__main__":
     unittest.main()
