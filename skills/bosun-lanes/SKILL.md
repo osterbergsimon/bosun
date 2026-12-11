@@ -47,9 +47,9 @@ and what to ask the owner, is your coordinator persona.
 ## Review and merge
 
 1. Open a `reviewer` lane on the same issue with `--commit <the builder's head>`.
-2. Its report says `verdict: approve` or `block`. Copy it next to the brief file, outside the repo: closing
-   removes the worktree, report and all. Then close the reviewer at once, always before `lane merge`:
-   `bosun lane close <reviewer> --outcome abandoned`. Never close it `merged` or after its issue closed.
+2. Once its report says `verdict: approve` or `block` (a `blocked` one stays open), copy it next to the brief
+   file, outside the repo: closing removes it with the worktree. Then close the reviewer at once, always before
+   `lane merge`: `bosun lane close <reviewer> --outcome abandoned`. Never `merged`, nor after its issue closed.
 3. On the owner's yes, or a Standing yes: `bosun lane merge <builder lane> --head <sha>`, the commit the
    review passed. It refuses with one line when the PR is not ready; success closes the lane and the issue.
 
