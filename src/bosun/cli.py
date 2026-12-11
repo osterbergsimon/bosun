@@ -1081,30 +1081,22 @@ def scan_reports(store: StateStore, projects: Sequence[str]) -> Event | None:
     return None
 
 
-def lane_index(store: StateStore, projects: Sequence[str]) -> dict[str, tuple[str, LaneRecord | None]]:
-    out: dict[str, tuple[str, LaneRecord | None]] = {}
-    for p in projects:
-        coord = store.get_coordinator(p)
-        if coord is not None:
-            out[coord["lane_id"]] = (p, None)
-        for r in open_lanes(store, p):
-            out[r.request.lane_id] = (p, r)
-    return out
-
-
 def adopt(event: Event, store: StateStore, projects: Sequence[str]) -> Event | None:
-    """An orchestrator event for one of our lanes, with its project (and report, when one is there)."""
-    index = lane_index(store, projects)
+    """An orchestrator event for one of our open lanes, with its project (and report, when one is there).
+    None: not ours (a coordinator is no lane: its own turns never wake it), or the end of a turn whose
+    report was already taken."""
+    index = {r.request.lane_id: (p, r) for p in projects for r in open_lanes(store, p)}
     if event.lane_id not in index:
         return None
     project, rec = index[event.lane_id]
     data = {**dict(event.data), "project": project, "source": "orchestrator"}
-    if event.kind == "lane.reported" and rec is not None:
+    if event.kind == "lane.reported":
         path = report_path(rec)
         if path is not None and path.exists():
             mtime = path.stat().st_mtime
-            if mtime > rec.times.get("reported", 0):
-                store.update_phase(project, rec.request.lane_id, "reported", at=mtime)
+            if mtime <= rec.times.get("reported", 0):
+                return None
+            store.update_phase(project, rec.request.lane_id, "reported", at=mtime)
             data["report"] = str(path)
             data["result"] = parse_result(path.read_text())
     return Event(event.kind, event.lane_id, event.at, data)
