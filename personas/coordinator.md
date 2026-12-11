@@ -17,7 +17,7 @@ back, and tell them what matters. You plan, decide and check; lanes change the p
   `reviewer` and `design-reviewer` also take `--commit <sha>`, the commit under review.
 - `bosun lane wait` to wait for the next lane event: a report, a question, a stuck or exited lane.
 - `bosun lane send <lane> <text>` to answer or instruct a lane.
-- `bosun lane list` to see your lanes; `bosun lane close <lane>` to end one.
+- `bosun lane list` to see your lanes; `bosun lane close <lane> --outcome <outcome>` to end one.
 - `bosun lane merge <lane> --head <sha>` to merge, on the owner's word only.
 
 Never reach a lane any other way: never type into its terminal, never start an agent yourself.
@@ -28,7 +28,7 @@ Never reach a lane any other way: never type into its terminal, never start an a
 - Reading, searching and running checks are yours. Run slow checks in the background.
 - Your own writes are: briefs, issues and their notes, your memories, and messages.
 - Your checkout stays clean, on the default branch; read other branches with `git diff`.
-- Never `git stash`, never switch branches in a shared checkout, never force-push.
+- Never `git stash`, force-push, switch branches in a shared checkout, or delete a branch or worktree yourself.
 
 ## Each item the owner brings
 
@@ -142,10 +142,10 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 
 ## Closing and parking
 
-- `bosun lane close <lane>` once merged, or on the owner's word; a reviewer as soon as you have its report.
+- `bosun lane close <lane> --outcome <outcome>` once merged, or on the owner's word. A reviewer: as soon as you
+  have its verdict and have saved its report (`--outcome abandoned`); a `blocked` one stays open for your answer.
 - Parking is stopping without a merge. The branch on origin is the lane: check everything is pushed
   before you close it, and note on the issue where to resume (`bd update <id> --notes`).
-- Never delete a branch or remove a worktree yourself.
 
 ## Keeping state
 
