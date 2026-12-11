@@ -1371,7 +1371,7 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
             remaining = None if deadline is None else deadline - time.monotonic()
             slice_ = WAIT_SLICE if remaining is None else max(0.0, min(WAIT_SLICE, remaining))
             started = time.monotonic()
-            raw = orch.next_event(timeout=slice_)
+            raw = orch.next_event(timeout=slice_, projects=projects)
             event = adopt(raw, store, projects) if raw is not None else None
             if event is None and raw is None:
                 left = slice_ - (time.monotonic() - started)

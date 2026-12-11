@@ -633,6 +633,20 @@ class HerdrTest(unittest.TestCase):
             ev = HerdrOrchestrator(f, seen_path=path).next_event(1)  # exited before any wait saw it
             self.assertEqual((ev.kind, ev.lane_id), ("lane.exited", "n"))
 
+    def test_one_terminal_waiting_on_two_project_sets_loses_nothing(self):  # bosun-qsx
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            f = Fake()
+            self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1, projects=["A"]))
+            self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1, projects=["B"]))
+            f.ls = {"terminals": [LS["terminals"][0]]}  # lane a exits
+            a = HerdrOrchestrator(f, seen_path=path).next_event(1, projects=["A"])
+            self.assertEqual((a.kind, a.lane_id), ("lane.exited", "a"))  # the CLI drops it for B's lane
+            b = HerdrOrchestrator(f, seen_path=path).next_event(1, projects=["B"])
+            self.assertEqual((b.kind, b.lane_id), ("lane.exited", "a"))  # still there for B's wait
+            self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1, projects=["B"]))
+            self.assertIsNone(HerdrOrchestrator(f, seen_path=path).next_event(1, projects=["A"]))
+
     def test_queued_events_survive_the_process(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "seen.json"

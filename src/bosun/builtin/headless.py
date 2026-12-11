@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from typing import Iterable
+from typing import Collection, Iterable
 
 from ..errors import PortError
 from ..model import AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
@@ -60,7 +60,7 @@ class HeadlessOrchestrator:
         self._known(handle)
         self._sent[handle.address].append(text)
 
-    def next_event(self, timeout: float | None = None) -> Event | None:
+    def next_event(self, timeout: float | None = None, projects: Collection[str] | None = None) -> Event | None:
         # Single-threaded and in-memory: nothing can arrive while waiting, so never sleep.
         return self._events.popleft() if self._events else None
 

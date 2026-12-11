@@ -14,7 +14,7 @@ from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Iterator
+from typing import Callable, Collection, Iterable, Iterator
 from urllib.parse import quote
 
 from bosun.errors import PortError
@@ -132,7 +132,9 @@ class HerdrOrchestrator:
 
     Every `bosun lane wait` is a new process, so what was last seen (and events found but not yet
     returned) is kept in a file, one per caller terminal, since `hc wait --children` is the caller's:
-    <seen_path>, else <store.root>/herdr/seen-<caller>.json; with no store or no caller terminal
+    <seen_path>, else <store.root>/herdr/seen-<caller>.json (next_event given a project set adds
+    `--<hash of the set>` to the name, so waits on different projects from one terminal never take each
+    other's events); with no store or no caller terminal
     ($HC_TERMINAL_ID unset: a shell, a script), memory only, as before.
     next_event diffs before it waits: a change made between two calls may not be news to `hc wait`, so
     only the diff against that file is sure to find it.
@@ -163,6 +165,7 @@ class HerdrOrchestrator:
             # No caller terminal (a shell, a script, cron): callers waiting on different projects would
             # consume each other's events from a shared file, so such a caller keeps memory only.
             self._seen_path = None
+        self._base_seen_path = self._seen_path  # the caller's own file: stop() and reaping use it
         self._seen: dict[str, _Seen] = {}
         self._unremoved: set[str] = set()  # stopped lane terminals not yet finished: removed once they are
         self._unreachable: set[str] = set()  # addresses whose machine hc no longer knows, found this call
@@ -384,9 +387,23 @@ class HerdrOrchestrator:
             self._load(self._seen_path)  # read only: the terminals already known not to be lanes
         return [s for s, _ in self._snapshot(all_=False).values()]
 
-    def next_event(self, timeout: float | None = None) -> Event | None:
+    def next_event(self, timeout: float | None = None, projects: Collection[str] | None = None) -> Event | None:
+        base = self._base_seen_path
+        if base is not None and projects:
+            # One file per caller and project set: a call for project A must not take the events a later
+            # call for project B is waiting for (bosun-qsx). Terminals stopped by `lane close` are
+            # recorded in the caller's own file, so they are reaped there first.
+            self._seen_path = base
+            with self._persisted():
+                self._reap()
+            digest = hashlib.sha256("\n".join(sorted(set(projects))).encode()).hexdigest()[:10]
+            self._seen_path = base.with_name(f"{base.stem}--{digest}{base.suffix}")
+            self._unremoved = set()
+        else:
+            self._seen_path = base
         with self._persisted():  # what changed since the last call, in this process or an earlier one
-            self._reap()
+            if self._seen_path == base:
+                self._reap()
             if not self._queue:
                 self._diff(self._snapshot(all_=True, labels=False))
             if self._queue:

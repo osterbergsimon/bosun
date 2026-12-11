@@ -55,6 +55,7 @@ class HeadlessTest(unittest.TestCase):
         o = HeadlessOrchestrator()
         self.assertIsNone(o.next_event(0))
         self.assertIsNone(o.next_event(5))  # must not block
+        self.assertIsNone(o.next_event(0, projects=["A"]))  # the project set is accepted
         o.emit("lane.reported", "A", pr="url")
         o.emit("lane.asked", "A")
         e = o.next_event()
