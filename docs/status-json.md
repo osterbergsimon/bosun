@@ -32,9 +32,18 @@ Project {
   ratchet: { on: bool, phase: string or null, until: string or null } or null,
                                    // null: never set up for this project. until: ISO 8601, the cap.
                                    // phase: the cycle's phase ("scout", "build", "review", "merge", "idle", ...)
+  capacity: { builders: Usage, reviewers: Usage },
+                                   // lanes working or awaiting review, counted always: builders (builder,
+                                   // debugger, scout) and reviewers (reviewer, design-reviewer) apart; the
+                                   // coordinator counts toward neither. cap comes from the lane-cap gate
   coordinator: { lane_id: string, address: string or null, status: Status } or null,
                                    // null: no coordinator running or recorded
   lanes: [Lane]                    // every lane not yet closed, in the order they were opened
+}
+
+Usage {
+  used: number,
+  cap: number or null              // null: no lane-cap gate applies to this project
 }
 
 Ready {
@@ -101,6 +110,7 @@ lanes it cannot see.
         { "id": "bosun-hka.8", "title": "Show the ready issues in the sidebar", "priority": 1, "type": "feature" }
       ],
       "ratchet": null,
+      "capacity": { "builders": { "used": 1, "cap": 3 }, "reviewers": { "used": 1, "cap": 2 } },
       "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle" },
       "lanes": [
         {

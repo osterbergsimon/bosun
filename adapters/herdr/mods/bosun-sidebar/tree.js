@@ -85,12 +85,12 @@ export function rowMeta(l, parent) {
 
 // The theme's red is just under 4.5:1 as small text on a light sidebar. A little of the text color
 // darkens it there and lightens it on a dark theme. Anything but #rrggbb(aa) is left alone.
-export function markColor(red, text) {
+export function markColor(red, text, share = 0.15) {
   const rgb = (c) => /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(c ?? "") && [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
   const a = rgb(red);
   const b = rgb(text);
   if (!a || !b) return red;
-  return "#" + a.map((v, i) => Math.round(v * 0.85 + b[i] * 0.15).toString(16).padStart(2, "0")).join("");
+  return "#" + a.map((v, i) => Math.round(v * (1 - share) + b[i] * share).toString(16).padStart(2, "0")).join("");
 }
 
 // A tooltip does not wrap: a long summary would run off the window.
@@ -193,7 +193,7 @@ export function buildTree(status, terms = [], agentList = []) {
 
   const project = (name) => {
     if (!projects.has(name)) {
-      projects.set(name, { name, repo: null, ready_count: null, ready: [], ratchet: null, coordinator: null, lanes: [], all: [] });
+      projects.set(name, { name, repo: null, ready_count: null, ready: [], ratchet: null, capacity: null, coordinator: null, lanes: [], all: [] });
     }
     return projects.get(name);
   };
@@ -205,6 +205,7 @@ export function buildTree(status, terms = [], agentList = []) {
     P.ready_count = typeof p.ready_count === "number" ? p.ready_count : null;
     P.ready = readyList(p.ready);
     P.ratchet = p.ratchet && typeof p.ratchet === "object" ? p.ratchet : null;
+    P.capacity = p.capacity && typeof p.capacity === "object" ? p.capacity : null;
     if (p.coordinator && p.coordinator.lane_id) {
       P.coordinator = { ...laneFromFile(p.name, { ...p.coordinator, role: "coordinator" }) };
     }
@@ -317,6 +318,19 @@ export function ratchetBadge(r) {
   if (!r || !r.on) return null;
   const tip = ["Ratchet on", r.phase ? `phase ${r.phase}` : null, r.until ? `until ${r.until}` : null].filter(Boolean).join(", ");
   return { text: r.phase ? `ratchet · ${r.phase}` : "ratchet", tip };
+}
+
+// The lane capacity. `text` is set only when a cap is reached ("builders full", "reviews full", both):
+// the next open of that kind waits. `tip` has the full counts; null when no cap applies.
+export function capacityBadge(c) {
+  const count = (u) => (u && Number.isInteger(u.cap) && Number.isInteger(u.used) ? u : null);
+  const b = count(c?.builders);
+  const r = count(c?.reviewers);
+  if (!b && !r) return null;
+  const full = [b && b.used >= b.cap ? "builders" : null, r && r.used >= r.cap ? "reviews" : null].filter(Boolean);
+  const tip = [b ? `Builder lanes ${b.used} of ${b.cap}` : null, r ? `reviewer lanes ${r.used} of ${r.cap}` : null]
+    .filter(Boolean).join(", ") + (full.length ? ": full, the next open of that kind waits" : "");
+  return { text: full.length ? `${full.join(" and ")} full` : null, tip };
 }
 
 // The priority chip of a ready row: "P1", tinted with a theme color name (P0 blocked, P1 working).

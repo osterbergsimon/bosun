@@ -5,7 +5,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { WORD, dotStatus, markColor, prBadge, priorityChip, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, priorityChip, capacityBadge, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -122,16 +122,20 @@ function projectRows(t, p, ui) {
   const key = `bs-p-${p.name}`;
   const open = !ui.isFolded(key, false);
   const rb = ratchetBadge(p.ratchet);
+  const cb = capacityBadge(p.capacity);
   const readyKey = `bs-r-${p.name}`;
   const readyOpen = p.ready.length > 0 && !ui.isFolded(readyKey, true);
   const all = [...(p.coordinator ? [p.coordinator] : []), ...p.lanes];
   const top = open ? null : urgent(all);
-  const header = h_flex().id(`bs-ph-${p.name}`).h(30).mt(4).px(6).gap(6).items_center().rounded(7)
+  const header = h_flex().id(`bs-ph-${p.name}`).min_h(30).py(2).mt(4).px(6).gap(6).items_center().rounded(7)
     .cursor_pointer().hover((s) => s.bg(t.hover))
     .on_click((_e, cx) => { ui.toggle(key, false); cx.notify(); })
-    .when(Boolean(p.repo), (el) => el.tooltip(p.repo))
+    .when(Boolean(p.repo || cb), (el) => el.tooltip([p.repo, cb?.tip].filter(Boolean).join("\n")))
     .child(chevron(t, key, open, ui, false))
-    .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(p.name))
+    .child(v_flex().flex_1().min_w(0)
+      .child(div().truncate().font_semibold().text_color(t.foreground).child(p.name))
+      .when(Boolean(cb?.text), (el) => el.child(div().truncate().text_size(10.5).font_medium()
+        .text_color(markColor(t.working, t.foreground, 0.3)).child(cb.text))))
     .when(Boolean(rb), (el) => el.child(h_flex().flex_none().gap(3).items_center().px(5).h(16).rounded(4)
       .bg(t.accent + "22").text_color(t.accent).text_size(10.5).font_medium().tooltip(rb.tip)
       .child(svg(ICON("ratchet")).size(11)).child(rb.text)))
@@ -177,7 +181,8 @@ function railRows(t, tree, ui) {
     .child(dot(t, dotStatus(node)));
   for (const p of tree.projects) {
     out.push(h_flex().id(`bs-rp-${p.name}`).h(22).mt(6).w_full().items_center().justify_center()
-      .text_size(11).font_semibold().text_color(p.ratchet?.on ? t.accent : t.dim).tooltip(p.name)
+      .text_size(11).font_semibold().text_color(p.ratchet?.on ? t.accent : t.dim)
+      .tooltip([p.name, capacityBadge(p.capacity)?.tip].filter(Boolean).join("\n"))
       .child(p.name.slice(0, 2)));
     if (p.coordinator) out.push(cell(`bs-rc-${p.name}`, p.coordinator, `${p.name} coordinator`));
     const walk = (l) => {

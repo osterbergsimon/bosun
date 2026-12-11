@@ -13,6 +13,7 @@
         { "id": "bosun-aaa.4", "title": "Tidy the brief templates", "priority": 3, "type": "task" }
       ],
       "ratchet": null,
+      "capacity": { "builders": { "used": 3, "cap": 3 }, "reviewers": { "used": 2, "cap": 2 } },
       "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle" },
       "lanes": [
         {
@@ -67,6 +68,7 @@
         { "id": "orc-21", "title": "Rename the export flag", "priority": 4, "type": "task" }
       ],
       "ratchet": { "on": true, "phase": "build", "until": "2026-12-12T07:00:00Z" },
+      "capacity": { "builders": { "used": 1, "cap": 4 }, "reviewers": { "used": 0, "cap": null } },
       "coordinator": null,
       "lanes": [
         {

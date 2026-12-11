@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTip, railTip, markColor } from "../mods/bosun-sidebar/tree.js";
+import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTip, railTip, markColor } from "../mods/bosun-sidebar/tree.js";
 
 const fixturePath = fileURLToPath(new URL("../mods/bosun-sidebar/fixture.json", import.meta.url));
 const fixture = () => parseStatus(readFileSync(fixturePath, "utf8"));
@@ -298,4 +298,23 @@ test("a marked row with a PR gives the tier's room to the id", () => {
   assert.equal(rowMeta(lane1({ pr }), null), "demo-1 · reported · standard");
   assert.equal(rowMeta(lane1(needs), null), "demo-1 · standard");
   assert.equal(rowMeta(lane1({ ...needs, role: "reviewer", pr }), lane1()), "standard");
+});
+
+test("capacity badge: a word only when a cap is reached, counts in the tip, nothing without a cap", () => {
+  const b = (u, c) => ({ used: u, cap: c });
+  assert.equal(capacityBadge(null), null);
+  assert.equal(capacityBadge({ builders: b(2, null), reviewers: b(0, null) }), null);
+  const ok = capacityBadge({ builders: b(3, 4), reviewers: b(1, 2) });
+  assert.equal(ok.text, null);
+  assert.equal(ok.tip, "Builder lanes 3 of 4, reviewer lanes 1 of 2");
+  assert.equal(capacityBadge({ builders: b(4, 4), reviewers: b(0, 2) }).text, "builders full");
+  assert.equal(capacityBadge({ builders: b(1, 4), reviewers: b(2, 2) }).text, "reviews full");
+  assert.equal(capacityBadge({ builders: b(4, 4), reviewers: b(2, 2) }).text, "builders and reviews full");
+  assert.equal(capacityBadge({ builders: b(1, 4), reviewers: b(0, null) }).tip, "Builder lanes 1 of 4");
+  assert.equal(buildTree(fixture(), [], []).projects[0].capacity.builders.cap, 3);
+});
+
+test("markColor takes the share of text color to mix in", () => {
+  assert.equal(markColor("#ff0000", "#000000", 0.5), "#800000");
+  assert.equal(markColor("#ff0000", "#000000"), markColor("#ff0000", "#000000", 0.15));
 });
