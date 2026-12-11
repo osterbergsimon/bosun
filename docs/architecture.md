@@ -270,6 +270,10 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   (`$HC_TERMINAL_ID`), its lanes become its children, so Herdr nests them and reports to it.
   `next_event` is `hc wait --children any`; `send` is `hc send`; `list` is `hc ls --json` filtered on
   `bosun.*` labels.
+- **Parents on Herdr:** a lane opened by a coordinator runs with `--parent <coordinator> --outlive-parent`
+  (it nests under the coordinator but survives its restarts). A terminal without a parent (the coordinator, or
+  a lane opened by hand) runs with `--no-parent`, so it never ends with the shell that ran `bosun`, and gets
+  the labels `herdr.space=bosun-<project>` and `herdr.tab=<lane>`, which Herdr adopts as a space and tab.
 - **mods/bosun-sidebar**: a sidebar showing projects → coordinator → lanes → each lane's reviewers, nested.
   Each row shows live status (working, blocked, done, idle), issue, tier, branch and PR state. Each project
   shows its ready-queue count and a ratchet badge. Clicking focuses or peeks the terminal. Data: `agents()`

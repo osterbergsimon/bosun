@@ -6,3 +6,5 @@ __pycache__/
 # written by herdr-app check / types into mod folders
 adapters/herdr/mods/*/gpui-kit.d.ts
 adapters/herdr/mods/*/jsconfig.json
+# bosun: lane briefs and reports
+.bosun/lanes/

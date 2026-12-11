@@ -67,7 +67,7 @@ class HerdrTest(unittest.TestCase):
         self.assertEqual(h, LaneHandle("a", "t9", "vps"))
         self.assertEqual(f.calls[0], [
             "hc", "run", "--bg", "--json", "--name", "lane-a", "--cwd", "/w/a",
-            "--label", "bosun.lane=a", "--label", "bosun.role=builder", "--on", "vps", "--parent", "t1", "--keep",
+            "--label", "bosun.lane=a", "--label", "bosun.role=builder", "--on", "vps", "--parent", "t1", "--outlive-parent", "--keep",
             "--", "env", "A=1", "claude", "--model", "x"])
         self.assertEqual(f.calls[1], ["hc", "wait", "t9", "--timeout", "60"])
         self.assertEqual(f.calls[2], ["hc", "send", "t9", "do it"])
@@ -78,10 +78,21 @@ class HerdrTest(unittest.TestCase):
         h = HerdrOrchestrator(f, keep=False).spawn(spec)
         self.assertEqual(h.lane_id, "n")
         self.assertEqual(f.calls, [["hc", "run", "--bg", "--json", "--name", "n", "--cwd", "/w",
-                                    "--label", "bosun.lane=n", "bosun-builder-deep", "go"]])
+                                    "--label", "bosun.lane=n", "--no-parent", "bosun-builder-deep", "go"]])
         self.assertEqual(len(f.calls), 1)  # a template launch never takes the wait-then-send path
         with self.assertRaisesRegex(PortError, "env"):
             HerdrOrchestrator(f).spawn(LaunchSpec(("x",), Path("/w"), "n", env={"A": "1"}, template="t"))
+
+    def test_top_level_spawn_gets_its_own_space_and_no_parent(self):
+        f = Fake()
+        spec = LaunchSpec(("claude",), Path("/r"), "orchard-coord",
+                          labels={"bosun.project": "orchard", "bosun.role": "coordinator", "bosun.lane": "orchard-coord"})
+        HerdrOrchestrator(f, keep=False).spawn(spec)
+        cmd = f.calls[0]
+        self.assertIn("--no-parent", cmd)
+        self.assertNotIn("--parent", cmd)
+        self.assertIn("herdr.space=bosun-orchard", cmd)
+        self.assertIn("herdr.tab=orchard-coord", cmd)
 
     def test_send_stop(self):
         f = Fake()
