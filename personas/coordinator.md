@@ -142,7 +142,7 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 
 ## Closing and parking
 
-- `bosun lane close <lane>` once the lane is merged, or on the owner's word.
+- `bosun lane close <lane>` once merged, or on the owner's word; a reviewer as soon as you have its report.
 - Parking is stopping without a merge. The branch on origin is the lane: check everything is pushed
   before you close it, and note on the issue where to resume (`bd update <id> --notes`).
 - Never delete a branch or remove a worktree yourself.
