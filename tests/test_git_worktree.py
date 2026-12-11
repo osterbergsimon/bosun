@@ -68,6 +68,22 @@ class WorktreeTest(unittest.TestCase):
                 self.p.remove(ws, force=force)
                 self.assertFalse(ws.path.exists())
 
+    def test_remove_when_branch_ref_deleted_under_the_worktree(self):
+        # The ref is gone while the worktree still sits on it (unborn HEAD): every file reads as added.
+        for force in (False, True):
+            with self.subTest(force=force):
+                ws = self.p.create(replace(self.req, lane_id=f"unborn-{force}"))
+                git(self.clone, "update-ref", "-d", f"refs/heads/{ws.branch}")
+                self.p.remove(ws, force=force)
+                self.assertFalse(ws.path.exists())
+
+    def test_remove_unborn_head_still_refuses_real_uncommitted_work(self):
+        ws = self.p.create(self.req)
+        git(self.clone, "update-ref", "-d", f"refs/heads/{ws.branch}")
+        (ws.path / "new").write_text("x")
+        with self.assertRaises(PortError):
+            self.p.remove(ws)
+
     def test_remove_still_reports_other_branch_failures(self):
         ws = self.p.create(self.req)
         (ws.path / "dirty").write_text("x")

@@ -106,7 +106,11 @@ class GitWorktreeProvider:
         branch_exists = self._branch_exists(workspace.branch)
         if not force:
             if path.exists():
-                if self._git("status", "--porcelain", cwd=path).strip():
+                lines = self._git("status", "--porcelain", cwd=path).splitlines()
+                if not branch_exists:
+                    # Unborn HEAD lists every tracked file as added ("A "); that is not uncommitted work.
+                    lines = [x for x in lines if not x.startswith("A  ")]
+                if lines:
                     raise PortError(f"workspace {path} has uncommitted changes; use force to discard")
             ahead = "0"
             if branch_exists:
@@ -117,7 +121,7 @@ class GitWorktreeProvider:
                 )
         if path.exists():
             args = ["worktree", "remove", str(path)]
-            if force:
+            if force or not branch_exists:  # without a branch only the checks above guard the work
                 args.insert(2, "--force")
             self._git(*args)
         else:
