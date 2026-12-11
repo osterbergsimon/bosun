@@ -729,6 +729,11 @@ class LaneFlowTest(CliCase):
         self.assertIsNone(lanes["abc-1-r1"]["branch"])
         self.assertIsNone(lanes["abc-2"]["branch"])
 
+    def test_lane_open_json_gives_workspace_branch_null_without_a_branch(self):
+        self.init_project()
+        opened = json.loads(self.ok("lane", "open", "orchard-abc.1", "--role", "reviewer", "--commit", self.head(), "--json"))
+        self.assertIsNone(opened["workspace"]["branch"])
+
     def test_second_lane_on_an_issue_gets_a_new_id(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
