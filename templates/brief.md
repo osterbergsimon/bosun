@@ -6,11 +6,12 @@ The coordinator fills this in for every lane, saves it outside the repo and open
 coordinator checks the lane's work against.
 
 - Fill every `<...>`. Delete a line that does not apply; never leave a heading empty.
-- In a review lane's header line, write `commit <commit> from <base>` in place of
-  `branch <branch> from <base>`; `bosun` fills `<commit>` from `--commit`.
+- Keep the header line's `branch <branch> from <base>` as written: for a review lane `bosun` fills it as
+  `commit <sha> from <base>`, and for a scout as `no branch, base <base>`.
 - `bosun` fills the `<...>` it knows (`<report path>`, `<lane>`, `<branch>`, `<base>`, `<commit>`) only
   in plain text. It leaves lines that start with `>`, fenced code blocks and `inline code` as written, so
-  put each line of anything you quote (earlier findings, a path, a command) behind `> ` or in code.
+  put each line of anything you quote (earlier findings, a path, a command) behind `> ` or in code. A
+  line right after a `>` line stays quoted too, and an inline code span may wrap across lines.
   Write a placeholder you want filled bare: one inside backticks stays literal.
 - Quote the owner wherever they decided something, with the date, so the lane neither asks again nor
   widens it.
