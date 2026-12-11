@@ -34,9 +34,7 @@ AGENT_NAMES = re.compile(
     re.IGNORECASE,
 )
 # ... and no orchestrator (bosun-7ok): adapters/<name>/ name theirs, the core learns it from registration.
-# The one allowed mention is the generic list in the Orchestrator port's docstring (ports.py).
 ORCHESTRATOR_NAMES = re.compile(r"\b(herdr|orca|orca-ide|hc|tmux)\b", re.IGNORECASE)
-ORCHESTRATOR_EXCEPTIONS = {"ports.py": "Starts, messages, watches and stops terminals (Herdr, Orca, tmux, headless)."}
 CORE = ROOT / "src" / "bosun"
 
 REPORT_HEADINGS = (
@@ -182,7 +180,5 @@ class OrchestratorAgnosticCoreTest(unittest.TestCase):
         self.assertIn(CORE / "cli.py", files)
         for path in files:
             for n, line in enumerate(path.read_text().splitlines(), 1):
-                if ORCHESTRATOR_EXCEPTIONS.get(path.name, "\0") in line:
-                    continue
                 match = ORCHESTRATOR_NAMES.search(line)
                 self.assertIsNone(match, f"{path.relative_to(ROOT)}:{n} names {match and match.group(0)!r}")

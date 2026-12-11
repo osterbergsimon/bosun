@@ -168,7 +168,7 @@ can add to it or turn things off, but a project can never remove a gate that the
 
 ```toml
 # ~/.config/bosun/config.toml
-orchestrator = "herdr"                # default when unset: the first adapter whose `requires()` programs are on PATH
+orchestrator = "herdr"                # default when unset: the first (alphabetical) adapter whose `requires()` programs are on PATH; set it when several are
 harness = "claude"                    # the default harness: its default_tiers() fill a project's unset tiers
 tracker = "beads"                     # default
 workspace = "git-worktree"            # default
