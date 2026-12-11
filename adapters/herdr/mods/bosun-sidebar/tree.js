@@ -193,7 +193,7 @@ export function buildTree(status, terms = [], agentList = []) {
 
   const project = (name) => {
     if (!projects.has(name)) {
-      projects.set(name, { name, repo: null, ready_count: null, ready: [], ratchet: null, coordinator: null, lanes: [], all: [] });
+      projects.set(name, { name, repo: null, ready_count: null, ready: [], ratchet: null, capacity: null, coordinator: null, lanes: [], all: [] });
     }
     return projects.get(name);
   };
@@ -205,6 +205,7 @@ export function buildTree(status, terms = [], agentList = []) {
     P.ready_count = typeof p.ready_count === "number" ? p.ready_count : null;
     P.ready = readyList(p.ready);
     P.ratchet = p.ratchet && typeof p.ratchet === "object" ? p.ratchet : null;
+    P.capacity = p.capacity && typeof p.capacity === "object" ? p.capacity : null;
     if (p.coordinator && p.coordinator.lane_id) {
       P.coordinator = { ...laneFromFile(p.name, { ...p.coordinator, role: "coordinator" }) };
     }
@@ -317,6 +318,20 @@ export function ratchetBadge(r) {
   if (!r || !r.on) return null;
   const tip = ["Ratchet on", r.phase ? `phase ${r.phase}` : null, r.until ? `until ${r.until}` : null].filter(Boolean).join(", ");
   return { text: r.phase ? `ratchet · ${r.phase}` : "ratchet", tip };
+}
+
+// The lane capacity: "3/4" builders, plus " · 1/2 rev" when reviewers are capped too. Nothing when no
+// lane-cap gate applies. `full` is a builder or reviewer cap reached: the next open of that kind is deferred.
+export function capacityBadge(c) {
+  const count = (u) => (u && Number.isInteger(u.cap) && Number.isInteger(u.used) ? u : null);
+  const b = count(c?.builders);
+  const r = count(c?.reviewers);
+  if (!b && !r) return null;
+  const parts = [b ? `${b.used}/${b.cap}` : null, r ? `${r.used}/${r.cap} rev` : null].filter(Boolean);
+  const full = Boolean((b && b.used >= b.cap) || (r && r.used >= r.cap));
+  const tip = [b ? `Builder lanes ${b.used} of ${b.cap}` : null, r ? `reviewer lanes ${r.used} of ${r.cap}` : null]
+    .filter(Boolean).join(", ") + (full ? ": full, the next open waits" : "");
+  return { text: parts.join(" · "), full, tip };
 }
 
 // The priority chip of a ready row: "P1", tinted with a theme color name (P0 blocked, P1 working).

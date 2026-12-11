@@ -52,11 +52,15 @@ class LaneCap:
         self.max = int(max)
         self.reviewers = int(reviewers)
 
+    def used(self, project: str, review: bool) -> int:
+        """Lanes of the project counting toward the review cap (`review`) or the builder cap."""
+        return sum(1 for r in self.store.list_lanes(project)
+                   if r.phase in ("started", "reported") and r.request.role != "coordinator"
+                   and (r.request.role in self.REVIEW_ROLES) == review)
+
     def check(self, request: LaneRequest) -> Verdict:
         review = request.role in self.REVIEW_ROLES
-        n = sum(1 for r in self.store.list_lanes(request.project)
-                if r.phase in ("started", "reported") and r.request.role != "coordinator"
-                and (r.request.role in self.REVIEW_ROLES) == review)
+        n = self.used(request.project, review)
         cap = self.reviewers if review else self.max
         if n >= cap:
             kind, name = ("review lanes", "reviewers cap") if review else ("lanes", "cap")

@@ -5,7 +5,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { WORD, dotStatus, markColor, prBadge, priorityChip, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, priorityChip, capacityBadge, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -122,6 +122,7 @@ function projectRows(t, p, ui) {
   const key = `bs-p-${p.name}`;
   const open = !ui.isFolded(key, false);
   const rb = ratchetBadge(p.ratchet);
+  const cb = capacityBadge(p.capacity);
   const readyKey = `bs-r-${p.name}`;
   const readyOpen = p.ready.length > 0 && !ui.isFolded(readyKey, true);
   const all = [...(p.coordinator ? [p.coordinator] : []), ...p.lanes];
@@ -135,6 +136,8 @@ function projectRows(t, p, ui) {
     .when(Boolean(rb), (el) => el.child(h_flex().flex_none().gap(3).items_center().px(5).h(16).rounded(4)
       .bg(t.accent + "22").text_color(t.accent).text_size(10.5).font_medium().tooltip(rb.tip)
       .child(svg(ICON("ratchet")).size(11)).child(rb.text)))
+    .when(Boolean(cb), (el) => el.child(div().flex_none().text_size(10.5).font_medium().tooltip(cb.tip)
+      .text_color(cb.full ? t.blocked : t.dim).child(cb.text)))
     .when(Boolean(top) && top !== "idle", (el) => el.child(dot(t, top, 6)))
     .when(p.ready_count != null, (el) => el.child(readyBadge(t, p, ui, readyOpen)));
   if (!open) return [header];

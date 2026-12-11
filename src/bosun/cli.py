@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .builtin import DEFAULT_HARNESS, register_builtins
+from .builtin.gates import LaneCap
 from .config import Config, ConfigError, build_registry, check_tiers, load_config, tier_harness
 from .errors import ApiMismatch, PortError
 from .model import ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Workspace
@@ -1343,6 +1344,15 @@ def workable(issues: Any) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda r: (r["priority"], r["id"]))
 
 
+def capacity_of(store: StateStore, project: str, gate: Any) -> dict[str, Any]:
+    """Lanes in use against the lane-cap gate's caps; a cap is null when no lane-cap gate applies."""
+    used = getattr(gate, "used", None)
+    caps = (getattr(gate, "max", None), getattr(gate, "reviewers", None)) if used else (None, None)
+    counts = used if used else LaneCap(store).used
+    return {"builders": {"used": counts(project, False), "cap": caps[0]},
+            "reviewers": {"used": counts(project, True), "cap": caps[1]}}
+
+
 def build_status(store: StateStore) -> dict[str, Any]:
     projects = read_projects()
     live: dict[str, AgentStatus] = {}
@@ -1354,10 +1364,14 @@ def build_status(store: StateStore) -> dict[str, Any]:
     out = []
     for name, repo in sorted(projects.items()):
         ready: list[dict[str, Any]] = []
+        cap_gate = None
         try:
             cfg = load(repo)
             reg = make_registry(cfg)
-            tracker = create(reg, "Tracker", cfg.tracker, context(name, repo, cfg, store, reg))
+            ctx = context(name, repo, cfg, store, reg)
+            if "lane-cap" in cfg.gates:
+                cap_gate = create(reg, "Gate", "lane-cap", ctx, cfg.gate_options.get("lane-cap"))
+            tracker = create(reg, "Tracker", cfg.tracker, ctx)
             ready = workable(tracker.ready())
         except (ConfigError, ApiMismatch, PortError) as e:
             warn(f"{name}: ready count: {e}")
@@ -1377,6 +1391,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
         out.append({
             "name": name, "repo": str(repo), "ready_count": len(ready), "ready": ready[:READY_CAP],
             "ratchet": ratchet_of(store.get_ratchet(name)),
+            "capacity": capacity_of(store, name, cap_gate),
             "coordinator": None if coord is None else {
                 "lane_id": coord["lane_id"], "address": coord.get("address"),
                 "status": live.get(coord.get("address"), AgentStatus.UNKNOWN)},

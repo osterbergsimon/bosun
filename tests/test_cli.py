@@ -123,12 +123,17 @@ def check_status_contract(t, data):
     names = [p["name"] for p in data["projects"]]
     t.assertEqual(names, sorted(names))
     for p in data["projects"]:
-        t.assertEqual(set(p), {"name", "repo", "ready_count", "ready", "ratchet", "coordinator", "lanes"})
+        t.assertEqual(set(p), {"name", "repo", "ready_count", "ready", "ratchet", "capacity", "coordinator", "lanes"})
         t.assertTrue(Path(p["repo"]).is_absolute())
         t.assertIsInstance(p["ready_count"], int)
         t.assertLessEqual(len(p["ready"]), p["ready_count"])
         for r in p["ready"]:
             t.assertEqual(set(r), {"id", "title", "priority", "type"})
+        t.assertEqual(set(p["capacity"]), {"builders", "reviewers"})
+        for kind in p["capacity"].values():
+            t.assertEqual(set(kind), {"used", "cap"})
+            t.assertIsInstance(kind["used"], int)
+            t.assertTrue(kind["cap"] is None or isinstance(kind["cap"], int))
         if p["ratchet"] is not None:
             t.assertEqual(set(p["ratchet"]), {"on", "phase", "until"})
         if p["coordinator"] is not None:
@@ -380,6 +385,7 @@ class LaneFlowTest(CliCase):
             {"id": "orchard-abc.3", "title": "Crash on empty file", "priority": 0, "type": "bug"},
             {"id": "orchard-abc.2", "title": "Second thing", "priority": 2, "type": "task"}])
         self.assertIsNone(proj["ratchet"])
+        self.assertEqual(proj["capacity"], {"builders": {"used": 1, "cap": 3}, "reviewers": {"used": 0, "cap": 2}})
         self.assertIsNone(proj["coordinator"])
         (lane,) = proj["lanes"]
         self.assertEqual(lane["issue_title"], "Faster import of large CSV files")
@@ -828,6 +834,17 @@ class HarnessPerTierTest(CliCase):
         self.assertEqual(rc, 1)
         self.assertIn("no agent runs on it", err)
         self.assertEqual(bosun_clifake.ORCH.list(), [])
+
+    def test_status_capacity_follows_the_lane_cap_config(self):
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        path.write_text(path.read_text() + "\n[gate.lane-cap]\nmax = 1\nreviewers = 5\n")
+        self.assertEqual(self.status()["projects"][0]["capacity"],
+                         {"builders": {"used": 1, "cap": 1}, "reviewers": {"used": 0, "cap": 5}})
+        path.write_text(path.read_text().replace('"clean-checkout", "lane-cap"', '"clean-checkout"'))
+        self.assertEqual(self.status()["projects"][0]["capacity"],
+                         {"builders": {"used": 1, "cap": None}, "reviewers": {"used": 0, "cap": None}})
 
     def use_default_harness(self, name):
         path = self.tmp / "config" / "bosun" / "config.toml"
