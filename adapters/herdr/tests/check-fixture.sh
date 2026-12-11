@@ -46,4 +46,9 @@ out=$(herdr-app check "$tmp" --print-spec 2>&1) || { printf '%s\n' "$out"; exit 
 for want in 'bosun-hka.3' 'ratchet · build' '#9 …' 'reviewer' 'Other agents' 'coordinator' '#41 ✓' 'Ready' 'Crash when the state directory is missing' 'P0' 'bosun-aaa.4' 'Status: open'; do
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
 done
+# A lane row's second line starts with the issue id and has no branch; the tooltip keeps the branch.
+for want in 'text "bosun-hka.3 · reported · standard"' '\nphase reported\n' 'text "bosun-eny.6 · deep"' 'text "orc-12 · standard"' 'text "bosun-hka.3 · deep"' '\nbranch hka-3-sidebar\n'; do
+  printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
+done
+if printf '%s' "$out" | grep -E '^ *text ".*(hka-3-sidebar|eny-6-cli|away/)'; then echo 'a branch name is drawn in a row'; exit 1; fi
 [ "${PRINT:-}" ] && printf "%s\n" "$out"; printf "%s\n" "$out" | tail -n 1
