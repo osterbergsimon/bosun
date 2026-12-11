@@ -60,6 +60,7 @@ class LaunchSpec:
     machine: str | None = None
     template: str | None = None  # persona template name, when the orchestrator has persona_templates
     task: str = ""  # the first message
+    parent: "LaneHandle | None" = None  # the lane (usually the coordinator) that opened this one
 
 
 @dataclass(frozen=True)

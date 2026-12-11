@@ -1,4 +1,5 @@
 import sys
+from dataclasses import replace
 import unittest
 from pathlib import Path
 
@@ -83,7 +84,7 @@ class HeadlessTest(unittest.TestCase):
         for caps, expected in ((CAPABILITIES, "h1"), (CAPABILITIES - {"parent_child"}, None)):
             o = HeadlessOrchestrator(caps)
             p = o.spawn(spec("P"))
-            o.spawn(spec("C"), parent=p)
+            o.spawn(replace(spec("C"), parent=p))
             st = o.list()
             self.assertIsNone(st[0].parent)
             self.assertEqual(st[1].parent, expected)

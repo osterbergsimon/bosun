@@ -70,7 +70,7 @@ These are frozen dataclasses in `src/bosun/model.py`. Ports take and return them
 | `Issue` | `id`, `title`, `body`, `labels`, `status` |
 | `LaneRequest` | `project`, `issue`, `role`, `tier`, `parent` (the coordinator's lane handle), `brief` (path), `lane_id` |
 | `Workspace` | `path`, `branch`, `base`, `machine` (None means this computer), `created` (by this run?) |
-| `LaunchSpec` | `argv`, `env`, `cwd`, `files` (to place before start), `labels`, `name`, `machine`, `notes` |
+| `LaunchSpec` | `argv`, `env`, `cwd`, `files` (to place before start), `labels`, `name`, `machine`, `template`, `task`, `parent` (copied from the request, so every orchestrator gets the starter the same way) |
 | `LaneHandle` | `lane_id`, `address` (orchestrator-specific, opaque to the core), `machine` |
 | `Event` | `kind`, `lane_id`, `at`, `data`; kinds listed below |
 | `Verdict` | `allow` · `defer(reason, retry_after)` · `deny(reason)` |

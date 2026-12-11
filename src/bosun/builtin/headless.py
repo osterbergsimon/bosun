@@ -32,7 +32,7 @@ class HeadlessOrchestrator:
     def capabilities(self) -> frozenset[str]:
         return self._caps
 
-    def spawn(self, spec: LaunchSpec, parent: LaneHandle | None = None) -> LaneHandle:
+    def spawn(self, spec: LaunchSpec) -> LaneHandle:
         if spec.machine is not None and REMOTE not in self._caps:
             raise PortError(f"headless: machine {spec.machine!r} refused; the remote capability is off")
         self._count += 1
@@ -43,8 +43,8 @@ class HeadlessOrchestrator:
         self._specs[address] = spec
         self._status[address] = AgentStatus.WORKING
         self._sent[address] = []
-        if parent is not None:
-            self.set_parent(handle, parent)
+        if spec.parent is not None:
+            self.set_parent(handle, spec.parent)
         return handle
 
     def send(self, handle: LaneHandle, text: str) -> None:
