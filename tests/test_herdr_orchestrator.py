@@ -88,7 +88,7 @@ class HerdrTest(unittest.TestCase):
         self.assertEqual(h, LaneHandle("a", "t9", "vps"))
         self.assertEqual(f.calls[0], [
             "hc", "run", "--bg", "--json", "--name", "lane-a", "--cwd", "/w/a",
-            "--label", "bosun.lane=a", "--label", "bosun.role=builder", "--on", "vps", "--parent", "t1", "--outlive-parent", "--keep",
+            "--label", "bosun.lane=a", "--label", "bosun.role=builder", "--on", "vps", "--parent", "t1", "--outlive-parent", "--no-notify", "--keep",
             "--", "env", "A=1", "claude", "--model", "x"])
         self.assertEqual(f.calls[1], ["hc", "wait", "t9", "--timeout", "60"])
         self.assertEqual(f.calls[2], ["hc", "send", "t9", "do it"])
@@ -128,6 +128,7 @@ class HerdrTest(unittest.TestCase):
         cmd = f.calls[0]
         self.assertIn("--no-parent", cmd)
         self.assertNotIn("--parent", cmd)
+        self.assertNotIn("--no-notify", cmd)
         self.assertIn("herdr.space=bosun-orchard", cmd)
         self.assertIn("herdr.tab=orchard-coord", cmd)
 

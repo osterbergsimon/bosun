@@ -6,7 +6,7 @@ The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
     registry.load_extension("bosun_herdr", path="adapters/herdr")
     registry.create("Orchestrator", "herdr")
 
-- `spawn` -> `hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P] --keep (TEMPLATE [TASK] | -- ARGV...)`
+- `spawn` -> `hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P --outlive-parent --no-notify] --keep (TEMPLATE [TASK] | -- ARGV...)`
 - `send` -> `hc send`.
 - `stop` -> `hc get`, `hc kill` unless it already finished, then `hc rm` once it has finished (up to 10 s),
   so closed lanes do not pile up in `hc ls --all`. A closed lane's scrollback is gone with it; its report
@@ -20,7 +20,8 @@ The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
   `hc wait --children any --json`, then the diff again (see the class docstring). What was last seen, and
   events found but not yet returned, are kept in `<state dir>/herdr/seen-<caller terminal>.json` (written
   atomically and fsynced, under a lock). The diff runs before the wait because a change made between two
-  calls is no news to `hc wait`: hc may already have shown it to the caller as a note.
+  calls may be no news to `hc wait`. A lane with a parent is started with `--no-notify`, so hc types no
+  notes about it into the parent's input: the parent learns of it only through `bosun lane wait`.
 
   The guarantee: a caller in a terminal (`$HC_TERMINAL_ID` set, as a coordinator is) gets each lane.asked,
   lane.stuck and lane.exited of a lane its file knows at most once across separate `bosun lane wait` calls,

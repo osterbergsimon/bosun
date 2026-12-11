@@ -90,8 +90,8 @@ class HerdrOrchestrator:
     returned) is kept in a file, one per caller terminal, since `hc wait --children` is the caller's:
     <seen_path>, else <store.root>/herdr/seen-<caller>.json; with no store or no caller terminal
     ($HC_TERMINAL_ID unset: a shell, a script), memory only, as before.
-    next_event diffs before it waits: a change made between two calls is not news to `hc wait` (hc may
-    already have shown it to the caller as a note), so only the diff against that file finds it.
+    next_event diffs before it waits: a change made between two calls may not be news to `hc wait`, so
+    only the diff against that file is sure to find it.
     A lane missing from the file that is blocked or in error when first seen is reported once (it still
     needs someone); any other first sight is only recorded.
     """
@@ -136,7 +136,7 @@ class HerdrOrchestrator:
         the pipeline before spawn, not here. Once `hc run` has returned an address, spawn returns the
         handle even if the wait or the send fails (an agent stopped at a prompt, such as a folder-trust
         dialog, fails the send as blocked): the terminal exists and must be recorded, so the failure is
-        kept for `undelivered(handle)` instead of raised. With spec.parent: `--parent P --outlive-parent`; without: `--no-parent`
+        kept for `undelivered(handle)` instead of raised. With spec.parent: `--parent P --outlive-parent --no-notify`; without: `--no-parent`
         and, for a bosun project, labels herdr.space=bosun-<project> and herdr.tab=<lane> so Herdr gives it a pane.
         """
         lane_id = spec.labels.get(LANE_LABEL) or spec.name
@@ -154,8 +154,9 @@ class HerdrOrchestrator:
         if spec.machine:
             cmd += ["--on", spec.machine]
         if spec.parent is not None:
-            # Lanes belong to the coordinator that opened them but survive its restarts.
-            cmd += ["--parent", spec.parent.address, "--outlive-parent"]
+            # Lanes belong to the coordinator that opened them but survive its restarts. It learns of
+            # them from `bosun lane wait`, so hc types no notes into its input.
+            cmd += ["--parent", spec.parent.address, "--outlive-parent", "--no-notify"]
         else:
             # Never become a child of whatever shell or agent ran `bosun` (it would end with it).
             cmd.append("--no-parent")
