@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -401,10 +402,18 @@ class LaneFlowTest(CliCase):
         os.utime(report, (report.stat().st_atime, report.stat().st_mtime + 5))
         event = json.loads(self.ok("lane", "wait", "--timeout", "0", "--json"))
         self.assertEqual(event["data"]["result"]["status"], "done")
-        self.assertEqual(self.status()["projects"][0]["lanes"][0]["phase"], "reported")
+        row = lambda: self.status()["projects"][0]["lanes"][0]  # noqa: E731
+        self.assertEqual(row()["phase"], "reported")
+        handle = bosun_clifake.ORCH.list()[0].handle
+        self.assertIsNone(row()["report"])  # the agent is working: not waiting on its report
+        bosun_clifake.ORCH.set_status(handle, AgentStatus.DONE)
+        self.assertEqual(row()["report"]["status"], "done")
 
         self.ok("lane", "send", "abc-1", "carry on")
-        handle = bosun_clifake.ORCH.list()[0].handle
+        self.assertEqual(row()["phase"], "started")  # at work until its next report
+        os.utime(report, (report.stat().st_atime, time.time() + 5))
+        self.assertEqual(self.ok("lane", "wait", "--timeout", "0").split()[0], "lane.reported")
+        self.assertEqual(row()["phase"], "reported")
         self.assertEqual(bosun_clifake.ORCH.sent(handle)[-1], "carry on")
 
         out = self.ok("lane", "close", "abc-1", "--outcome", "abandoned")
@@ -471,6 +480,7 @@ class LaneFlowTest(CliCase):
         def shown():
             return self.status()["projects"][0]["lanes"][0]["report"]
 
+        bosun_clifake.ORCH.set_status(bosun_clifake.ORCH.list()[0].handle, AgentStatus.BLOCKED)
         self.assertIsNone(shown())
         report.write_text("## Result\nstatus: blocked\nsummary: which parser?\n\n## Verification\nnone\n")
         self.assertEqual(shown(), {"status": "blocked", "verdict": None, "counts": None, "summary": "which parser?"})
@@ -483,6 +493,17 @@ class LaneFlowTest(CliCase):
         os.utime(report, (later, later))  # a new report after the message
         self.assertEqual(shown(), {"status": "done", "verdict": "block", "counts": "blocker 0 · major 1",
                                    "summary": None})
+
+    def test_status_report_is_null_while_the_lane_works(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        report.write_text("## Result\nstatus: blocked\nsummary: which parser?\n")
+        handle = bosun_clifake.ORCH.list()[0].handle
+        lane = lambda: self.status()["projects"][0]["lanes"][0]["report"]  # noqa: E731
+        self.assertIsNone(lane())  # working: an answer typed in its terminal cleared the ask
+        bosun_clifake.ORCH.set_status(handle, AgentStatus.BLOCKED)
+        self.assertEqual(lane()["status"], "blocked")
 
     def test_status_report_is_null_when_the_file_says_nothing_readable(self):
         self.init_project()
@@ -497,6 +518,7 @@ class LaneFlowTest(CliCase):
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
         report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
         report.write_text("## Result\nstatus: failed\n")
+        bosun_clifake.ORCH.set_status(bosun_clifake.ORCH.list()[0].handle, AgentStatus.DONE)
         with mock.patch.object(type(bosun_clifake.ORCH), "send", side_effect=cli.PortError("gone")):
             rc, _, _ = self.run_cli("lane", "send", "abc-1", "retry")
         self.assertEqual(rc, 1)

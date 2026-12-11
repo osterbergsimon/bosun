@@ -887,7 +887,9 @@ def cmd_lane_send(args: argparse.Namespace) -> int:
     build_orchestrator(load(repo), store).send(handle, args.text)
     if rec is not None:
         now = store.read_lane(project, args.lane)
-        store.write_lane(dataclasses.replace(now, times={**now.times, "sent": at}))
+        # A lane that reported is at work again: its phase says so until its next report.
+        phase = "started" if now.phase == "reported" else now.phase
+        store.write_lane(dataclasses.replace(now, phase=phase, times={**now.times, "sent": at}))
     print(f"sent to {args.lane}")
     return EXIT_OK
 
@@ -1346,7 +1348,10 @@ def build_status(store: StateStore) -> dict[str, Any]:
         lanes = []
         for rec in open_lanes(store, name):
             branch = rec.workspace.branch if rec.workspace else None
-            lanes.append({**lane_json(rec, titles, live, prs.get(repo, branch)), "report": report_of(rec)})
+            row = lane_json(rec, titles, live, prs.get(repo, branch))
+            # A lane at work again (answered in its terminal, say) is not waiting on its old report.
+            report = None if row["status"] is AgentStatus.WORKING else report_of(rec)
+            lanes.append({**row, "report": report})
         out.append({
             "name": name, "repo": str(repo), "ready_count": len(ready), "ready": ready[:READY_CAP],
             "ratchet": ratchet_of(store.get_ratchet(name)),

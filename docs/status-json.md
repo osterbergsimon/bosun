@@ -53,12 +53,14 @@ Lane {
   branch: string or null,          // null until the workspace exists
   pr: { number: number, state: PrState, checks: Checks } or null,
   phase: "requested" | "started" | "reported" | "merged" | "closed" | "failed",
+                                   // `bosun lane send` puts "reported" back to "started"
   address: string or null,         // the orchestrator's handle (opaque; on Herdr a terminal like "t7")
   parent: string or null,          // lane_id of the lane that opened it: the coordinator's lane_id, or
                                    // a builder's lane_id for its reviewers. null: opened by the owner.
   status: Status,                  // the orchestrator's view of the lane's agent
   report: Report or null           // what the lane's report says. null: no report with a `## Result`, a
-                                   // lane on another machine, or `bosun lane send` since it was written
+                                   // lane on another machine, `bosun lane send` since it was written, or the
+                                   // lane's agent is working (it is not waiting on the report)
 }
 
 Report {                           // the `## Result` values of the report, as written (templates/report.md)
