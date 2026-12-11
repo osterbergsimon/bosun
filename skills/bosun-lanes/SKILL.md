@@ -56,7 +56,7 @@ and what to ask the owner, is your coordinator persona.
 **Fix rounds.** A builder lane stays open through review and merge: send each `blocker` and `major` block,
 word for word, to it with `bosun lane send`; a fresh reviewer then reads the new commit. Only when it is
 already closed, a fresh builder lane re-homes its PR: it merges the old branch (its brief names it) into its
-own and opens a replacement PR. Once that merges, close the old PR on the host, naming the new one.
+own and opens a replacement PR. Once that merges, you close the old PR on the host with a comment naming it.
 
 ## Close
 
