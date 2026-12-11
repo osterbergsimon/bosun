@@ -910,10 +910,11 @@ def cmd_lane_send(args: argparse.Namespace) -> int:
     at = time.time()  # before sending: a report written in answer is newer
     build_orchestrator(load(repo), store).send(handle, args.text)
     if rec is not None:
-        now = store.read_lane(project, args.lane)
-        # A lane that reported is at work again: its phase says so until its next report.
-        phase = "started" if now.phase == "reported" else now.phase
-        store.write_lane(dataclasses.replace(now, phase=phase, times={**now.times, "sent": at}))
+        def sent(now: LaneRecord) -> LaneRecord:
+            # A lane that reported is at work again: its phase says so until its next report.
+            phase = "started" if now.phase == "reported" else now.phase
+            return dataclasses.replace(now, phase=phase, times={**now.times, "sent": at})
+        store.update_lane(project, args.lane, sent)
     print(f"sent to {args.lane}")
     return EXIT_OK
 
@@ -1195,9 +1196,22 @@ def resumed(store: StateStore, project: str, rec: LaneRecord, status: AgentStatu
     if status is AgentStatus.WORKING:
         return idle >= mtime > 0
     if status in (AgentStatus.BLOCKED, AgentStatus.DONE, AgentStatus.IDLE) and idle < mtime:
-        now = store.read_lane(project, rec.request.lane_id)
-        store.write_lane(dataclasses.replace(now, times={**now.times, "idle": time.time()}))
+        store.update_lane(project, rec.request.lane_id,
+                          lambda now: dataclasses.replace(now, times={**now.times, "idle": time.time()}))
     return False
+
+
+def take_report(store: StateStore, project: str, lane_id: str, mtime: float) -> bool:
+    """Mark the report written at `mtime` as taken, unless the lane record says it already was, or that it
+    answers an earlier message. The check and the write are one locked step: of two waits, one gets True."""
+    def take(cur: LaneRecord) -> LaneRecord | None:
+        if cur.phase == "closed" or mtime <= max(cur.times.get("reported", 0), cur.times.get("sent", 0)):
+            return None
+        return dataclasses.replace(cur, phase="reported", times={**cur.times, "reported": mtime})
+    try:
+        return store.update_lane(project, lane_id, take)[1]
+    except FileNotFoundError:
+        return False
 
 
 def scan_reports(store: StateStore, projects: Sequence[str]) -> Event | None:
@@ -1214,7 +1228,8 @@ def scan_reports(store: StateStore, projects: Sequence[str]) -> Event | None:
             if mtime <= max(rec.times.get("reported", 0), rec.times.get("sent", 0)):
                 continue  # taken already, or it answers an earlier message
             result = read_result(path)  # before it counts as taken: a wait that dies here repeats it
-            store.update_phase(project, rec.request.lane_id, "reported", at=mtime)
+            if not take_report(store, project, rec.request.lane_id, mtime):
+                continue  # another wait took it between our look and now
             return Event("lane.reported", rec.request.lane_id, time.time(),
                          {"project": project, "report": str(path), "result": result, "source": "report"})
     return None
@@ -1238,7 +1253,8 @@ def adopt(event: Event, store: StateStore, projects: Sequence[str]) -> Event | N
                     return None
                 data["report"] = str(path)
                 data["result"] = read_result(path)
-                store.update_phase(project, rec.request.lane_id, "reported", at=mtime)
+                if not take_report(store, project, rec.request.lane_id, mtime):
+                    return None  # another wait delivered it first
     return Event(event.kind, event.lane_id, event.at, data)
 
 

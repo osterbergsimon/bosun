@@ -16,7 +16,12 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping
+
+try:
+    import fcntl
+except ImportError:  # not POSIX: no lock, the old last-writer-wins
+    fcntl = None  # type: ignore[assignment]
 
 from .model import Event, LaneHandle, LaneRequest, Workspace
 
@@ -146,15 +151,36 @@ class StateStore:
             return []
         return [record_from_dict(json.loads(p.read_text())) for p in sorted(d.glob("*.json"))]
 
+    def update_lane(self, project: str, lane_id: str,
+                    change: Callable[[LaneRecord], LaneRecord | None]) -> tuple[LaneRecord, bool]:
+        """Read, change and write the lane record under an exclusive lock, so two bosun processes never
+        lose each other's change. `change` gets the record as it is now and returns the new one, or None to
+        leave it alone. Gives (record as it stands, whether it was written). Raises FileNotFoundError when
+        there is no such lane. Only writers that go through here are ordered; `write_lane` is not."""
+        path = self._lane_path(project, lane_id)
+        lock = path.with_name("." + path.name + ".lock")  # not *.json: list_lanes never sees it
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock, os.O_WRONLY | os.O_CREAT, 0o644)
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            old = self.read_lane(project, lane_id)
+            new = change(old)
+            if new is None:
+                return old, False
+            self.write_lane(new)
+            return new, True
+        finally:
+            os.close(fd)  # drops the lock
+
     def update_phase(self, project: str, lane_id: str, phase: str, at: float | None = None,
                      outcome: str | None = None) -> LaneRecord:
-        old = self.read_lane(project, lane_id)
-        times = dict(old.times)
-        times[phase] = time.time() if at is None else at
-        new = LaneRecord(old.request, old.workspace, old.handle, phase, times,  # validates phase
-                         old.outcome if outcome is None else outcome)
-        self.write_lane(new)
-        return new
+        def change(old: LaneRecord) -> LaneRecord:
+            times = dict(old.times)
+            times[phase] = time.time() if at is None else at
+            return LaneRecord(old.request, old.workspace, old.handle, phase, times,  # validates phase
+                              old.outcome if outcome is None else outcome)
+        return self.update_lane(project, lane_id, change)[0]
 
     # -- coordinator (one per project; not a lane, so the lane cap never counts it)
     def _coordinator_path(self, project: str) -> Path:
