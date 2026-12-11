@@ -241,10 +241,13 @@ def open_lane(
         undo.append(("spawn", lambda: ports.orchestrator.stop(handle)))
 
         step = 8
-        ports.tracker.claim(request.issue, request.lane_id)
-        undo.append(("claim", lambda: _unclaim(ports, state, request.project, request.lane_id, request.issue)))
+        # The record first: a close of another lane on this issue sees this lane as open from the moment
+        # the claim exists, so it cannot release the claim out from under it.
         now = time.time()
         state.write_lane(LaneRecord(request, ws, handle, "started", {"requested": now, "started": now}))
+        undo.append(("lane record", lambda: state.update_phase(request.project, request.lane_id, "failed")))
+        ports.tracker.claim(request.issue, request.lane_id)
+        undo.append(("claim", lambda: _unclaim(ports, state, request.project, request.lane_id, request.issue)))
         problem = undelivered(ports.orchestrator, handle)
         if problem:
             run.errors.append(f"first message not delivered to {request.lane_id} ({problem}); the agent may "
@@ -309,9 +312,21 @@ def close_lane(
         removed = attempt("workspace remove",
                           lambda: ports.workspace.remove(ws, force=force or outcome == "merged"))
     if outcome == "merged":
+        # Close the issue first: until it is closed, the lane's own phase (`merged`) is what keeps another
+        # lane's close from releasing it.
         attempt("tracker close", lambda: ports.tracker.close(request.issue, reason or "merged"))
+        attempt("state", lambda: state.update_phase(project, lane_id, "closed", outcome=outcome))
     else:
-        attempt("tracker release", lambda: _unclaim(ports, state, project, lane_id, request.issue))
-    attempt("state", lambda: state.update_phase(project, lane_id, "closed", outcome=outcome))
+        # Here the phase goes first: `_unclaim` reads it to see who else holds the issue, so of two lanes
+        # closing together the later one sees the earlier as closed and releases the issue. A close
+        # interrupted before the unclaim finishes puts the lane back as it was, so it can be closed again.
+        if attempt("state", lambda: state.update_phase(project, lane_id, "closed", outcome=outcome)):
+            try:
+                attempt("tracker unclaim", lambda: _unclaim(ports, state, project, lane_id, request.issue))
+            except BaseException:
+                attempt("state", lambda: state.write_lane(record))
+                raise
+        else:
+            attempt("tracker unclaim", lambda: _unclaim(ports, state, project, lane_id, request.issue))
     run.emit("lane.closed", lane_id, issue=request.issue, outcome=outcome, workspace_removed=removed)
     return CloseResult(lane_id, outcome, removed, tuple(run.errors))
