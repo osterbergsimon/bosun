@@ -73,6 +73,57 @@ class LaneTest(Base):
         with self.assertRaises(FileNotFoundError):
             self.store.update_phase("demo", "NOPE", "closed")
 
+    def test_a_change_between_another_writers_read_and_write_is_not_lost(self):  # bosun-mpu m2
+        self.store.write_lane(record())
+        real_write = self.store.write_lane
+        done, threads = [], []
+
+        def send():
+            self.store.update_lane("demo", "DEMO-1", lambda r: LaneRecord(
+                r.request, r.workspace, r.handle, r.phase, {**r.times, "sent": 7.0}, r.outcome))
+            done.append(1)
+
+        def write_after_a_send_tried_to_get_in(rec):
+            if done or getattr(write_after_a_send_tried_to_get_in, "busy", False):
+                return real_write(rec)  # the send's own write
+            write_after_a_send_tried_to_get_in.busy = True
+            t = threading.Thread(target=send)
+            t.start()
+            t.join(0.3)
+            self.assertEqual(done, [], "the send got in between the read and the write")
+            threads.append(t)
+            real_write(rec)
+
+        with mock.patch.object(self.store, "write_lane", write_after_a_send_tried_to_get_in):
+            self.store.update_phase("demo", "DEMO-1", "reported", at=5.0)
+        threads[0].join(5)
+        self.assertEqual(done, [1])
+        self.assertEqual(self.store.read_lane("demo", "DEMO-1").times,
+                         {"requested": 1.0, "reported": 5.0, "sent": 7.0})
+
+    def test_an_unknown_lane_leaves_no_lock_file_or_folder(self):  # bosun-mpu review n1
+        with self.assertRaises(FileNotFoundError):
+            self.store.update_phase("ghost", "NOPE", "closed")
+        self.assertFalse((self.root / "ghost").exists())
+
+    def test_a_mount_without_flock_updates_unlocked(self):  # bosun-mpu review m3
+        import errno
+        self.store.write_lane(record())
+        with mock.patch.object(state.fcntl, "flock", side_effect=OSError(errno.ENOLCK, "no locks")):
+            self.store.update_phase("demo", "DEMO-1", "reported", at=5.0)
+        self.assertEqual(self.store.read_lane("demo", "DEMO-1").phase, "reported")
+        with mock.patch.object(state.fcntl, "flock", side_effect=OSError(errno.EIO, "io")):
+            with self.assertRaises(OSError):
+                self.store.update_phase("demo", "DEMO-1", "started")
+
+    def test_update_lane_none_leaves_the_record(self):
+        self.store.write_lane(record())
+        rec, written = self.store.update_lane("demo", "DEMO-1", lambda r: None)
+        self.assertFalse(written)
+        self.assertEqual(rec, record())
+        self.assertEqual([p.name for p in (self.root / "demo" / "lanes").glob("*.json")], ["DEMO-1.json"])
+        self.assertEqual(len(self.store.list_lanes("demo")), 1)
+
     def test_failed_write_leaves_old_file_and_no_temp(self):
         self.store.write_lane(record())
         with mock.patch("bosun.state.os.replace", side_effect=OSError("boom")):
