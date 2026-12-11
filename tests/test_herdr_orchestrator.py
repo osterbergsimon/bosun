@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "adapters" / "herdr")]
@@ -233,6 +234,12 @@ class HerdrTest(unittest.TestCase):
             self.assertTrue(locked)
             self.assertTrue(all(locked))
 
+    def test_failed_write_leaves_no_tmp_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch("os.replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                HerdrOrchestrator(Fake(), templates_dir=d).install_persona("scout", "swift", "x", ["claude"])
+            self.assertEqual([p.name for p in Path(d).iterdir()], [".bosun.lock"])
+
 
 def bosun_template(file):
     """A template as this adapter writes it."""
@@ -289,6 +296,11 @@ class Prune(unittest.TestCase):
         self.run_install([self.STALE], hc)
         self.assertTrue(timeouts)
         self.assertTrue(all(t is not None and t <= 10 for t in timeouts), timeouts)
+
+    def test_old_tmp_file_of_a_dead_process_is_removed(self):
+        mine = {".notes.tmp"}
+        left = ".bosun-builder-deep-0000000000.123.tmp"
+        self.assertEqual(self.run_install([*mine, left], self.fake()), mine)
 
     def test_nothing_is_removed_when_hc_cannot_say_what_is_in_use(self):
         def broken(argv, timeout=None):

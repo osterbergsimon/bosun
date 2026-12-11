@@ -214,8 +214,11 @@ class HerdrOrchestrator:
                 os.utime(path)  # in use again: restart the prune grace period
             else:
                 tmp = path.with_name(f".{name}.{os.getpid()}.tmp")
-                tmp.write_text(content)
-                os.replace(tmp, path)  # a concurrent `hc run` never reads half a file
+                try:
+                    tmp.write_text(content)
+                    os.replace(tmp, path)  # a concurrent `hc run` never reads half a file
+                finally:
+                    tmp.unlink(missing_ok=True)
             self._prune(keep=name)
         return name
 
@@ -232,6 +235,9 @@ class HerdrOrchestrator:
         answer for every terminal nothing is removed, and a launch never fails over it."""
         try:
             cutoff = time.time() - PRUNE_AFTER
+            for tmp in self._templates.glob(".bosun-*.tmp"):  # left by a process that died mid-write
+                if tmp.stat().st_mtime < cutoff:
+                    tmp.unlink(missing_ok=True)
             stale = [p for p in self._templates.iterdir() if TEMPLATE_FILE.fullmatch(p.name)
                      and p.stem != keep and p.stat().st_mtime < cutoff and self._ours(p)]
             if not stale:
