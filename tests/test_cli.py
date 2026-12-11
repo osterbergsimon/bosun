@@ -21,7 +21,8 @@ from bosun.model import AgentStatus, Issue  # noqa: E402
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_NOSYSTEM": "1"}
 
-GH_JSON = json.dumps([{"number": 41, "state": "OPEN", "isDraft": False,
+PR_URL = "https://github.com/example/orchard/pull/41"
+GH_JSON = json.dumps([{"number": 41, "state": "OPEN", "isDraft": False, "url": PR_URL,
                        "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"},
                                              {"status": "IN_PROGRESS", "conclusion": ""}]}])
 
@@ -141,7 +142,8 @@ def check_status_contract(t, data):
             t.assertIn(p["coordinator"]["status"], STATUSES)
         for lane in p["lanes"] + p["parked"]:
             t.assertEqual(set(lane), {"lane_id", "issue", "issue_title", "role", "tier", "branch", "pr",
-                                      "phase", "address", "parent", "status", "report"})
+                                      "phase", "address", "parent", "status", "report", "report_path"})
+            t.assertTrue(lane["report_path"] is None or Path(lane["report_path"]).is_absolute())
             if lane["report"] is not None:
                 t.assertEqual(set(lane["report"]), {"status", "verdict", "counts", "summary"})
             t.assertIn(lane["role"], ("builder", "reviewer", "design-reviewer", "debugger", "scout"))
@@ -149,7 +151,7 @@ def check_status_contract(t, data):
             t.assertIn(lane["phase"], ("requested", "started", "reported", "merged", "closed", "failed"))
             t.assertIn(lane["status"], STATUSES)
             if lane["pr"] is not None:
-                t.assertEqual(set(lane["pr"]), {"number", "state", "checks"})
+                t.assertEqual(set(lane["pr"]), {"number", "state", "checks", "url"})
                 t.assertIn(lane["pr"]["state"], ("open", "draft", "merged", "closed"))
                 t.assertIn(lane["pr"]["checks"], ("pending", "passing", "failing", "none"))
 
@@ -389,8 +391,10 @@ class LaneFlowTest(CliCase):
         self.assertIsNone(proj["coordinator"])
         (lane,) = proj["lanes"]
         self.assertEqual(lane["issue_title"], "Faster import of large CSV files")
-        self.assertEqual(lane["pr"], {"number": 41, "state": "open", "checks": "pending"})
+        self.assertEqual(lane["pr"], {"number": 41, "state": "open", "checks": "pending", "url": PR_URL})
         self.assertEqual((lane["status"], lane["phase"], lane["parent"]), ("working", "started", None))
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        self.assertEqual(lane["report_path"], str(ws / ".bosun" / "lanes" / "abc-1" / "report.md"))
 
         rc, out, _ = self.run_cli("lane", "wait", "--timeout", "0")
         self.assertEqual((rc, out), (2, ""))
@@ -494,7 +498,7 @@ class LaneFlowTest(CliCase):
         (lane,) = proj["parked"]
         self.assertEqual((lane["lane_id"], lane["phase"], lane["status"], lane["report"]),
                          ("abc-1", "closed", "exited", None))
-        self.assertEqual(lane["pr"], {"number": 41, "state": "open", "checks": "pending"})
+        self.assertEqual(lane["pr"], {"number": 41, "state": "open", "checks": "pending", "url": PR_URL})
         for state in ("MERGED", "CLOSED"):
             self.set_gh(state)
             self.assertEqual(self.parked(), [], state)
@@ -536,6 +540,27 @@ class LaneFlowTest(CliCase):
         cache.write_text(json.dumps(data))
         self.assertEqual(self.parked(), [])
         self.assertEqual(len(self.gh_calls()), asked)
+
+    def test_parked_lane_carries_its_report_path_and_pr_url(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        (lane,) = self.parked()
+        self.assertTrue(lane["report_path"].endswith("/.bosun/lanes/abc-1/report.md"), lane["report_path"])
+        self.assertEqual(lane["pr"]["url"], PR_URL)
+
+    def test_status_says_null_for_the_url_of_a_pr_cached_before_urls_were_kept(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.status()
+        cache = self.tmp / "state" / "bosun" / "pr-cache.json"
+        data = json.loads(cache.read_text())
+        for hit in data.values():
+            hit["pr"].pop("url", None)
+        cache.write_text(json.dumps(data))
+        (lane,) = self.status()["projects"][0]["lanes"]
+        self.assertEqual(lane["pr"]["number"], 41)
+        self.assertIsNone(lane["pr"]["url"])
 
     def test_status_does_not_park_a_lane_whose_branch_is_gone(self):
         self.init_project()
@@ -1140,7 +1165,10 @@ class HelpersTest(unittest.TestCase):
 
     def test_pr_mapping(self):
         self.assertEqual(cli.pr_of({"number": 3, "state": "OPEN", "isDraft": True, "statusCheckRollup": []}),
-                         {"number": 3, "state": "draft", "checks": "none"})
+                         {"number": 3, "state": "draft", "checks": "none", "url": None})
+        self.assertEqual(cli.pr_of({"number": 3, "state": "OPEN", "url": "https://x.test/pull/3"})["url"],
+                         "https://x.test/pull/3")
+        self.assertEqual(cli.with_url({"number": 3, "state": "open", "checks": "none"})["url"], None)
         self.assertEqual(cli.checks_of([{"status": "COMPLETED", "conclusion": "FAILURE"}]), "failing")
         self.assertEqual(cli.checks_of([{"state": "SUCCESS"}]), "passing")
         self.assertEqual(cli.pr_of({"number": 3, "state": "MERGED"})["state"], "merged")

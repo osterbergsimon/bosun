@@ -347,7 +347,8 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   Each row shows live status (working, blocked, done, idle), issue, tier, branch and PR state. Each project
   shows its count of workable ready issues (a fold-out list, each opening `bd show`) and a ratchet badge. Clicking focuses or peeks the terminal;
   a lane with a parent starts without a pane, so the first click labels it as above, which gives it a pane,
-  then focuses it. Data: `agents()`
+  then focuses it. A lane's PR badge (or the word "report", on a lane with no PR) opens a dialog with its
+  report.md, else brief.md, as text, with an "Open PR" link (https only, on click). Data: `agents()`
   and `terminals()` (labels, parent) for live state, plus `bosun status --json` (shape:
   `docs/status-json.md`) for PRs, the queue and the ratchet, refreshed with `watchFolder` on the state
   directory. Without the CLI it shows the live lanes from their labels.

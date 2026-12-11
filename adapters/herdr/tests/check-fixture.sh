@@ -16,7 +16,7 @@ import { v_flex } from "gpui-base";
 import { theme } from "herdr";
 import { buildTree } from "./tree.js";
 import { renderSidebar } from "./view.js";
-import { renderIssue } from "./issue.js";
+import { renderIssue, renderLane } from "./issue.js";
 import status from "./fixture-data.js";
 
 const terms = [
@@ -31,19 +31,20 @@ export default class Harness extends View {
     const tree = buildTree(status, terms, agentList);
     const ui = (narrow, folds) => ({
       narrow, focusedAddr: "t7", hint: null, sample: "Fixture: made-up data",
-      isFolded: (k, d) => (k in folds ? folds[k] : d), toggle: () => {}, focus: () => {}, peek: () => {}, openIssue: () => {},
+      isFolded: (k, d) => (k in folds ? folds[k] : d), toggle: () => {}, focus: () => {}, peek: () => {}, openIssue: () => {}, openLane: () => {},
     });
     return v_flex().size_full()
       .child(div().h(600).child(renderSidebar(t, tree, ui(false, { "bs-others": false, "bs-w-bosun": false }))))
       .child(div().h(600).child(renderSidebar(t, tree, ui(false, { "bs-p-orchard": true, "bs-l-bosun/hka-3": true, "bs-r-bosun": false }))))
       .child(div().h(300).child(renderIssue(t, { id: "orc-20", title: "Faster import", text: "orc-20: Faster import\nStatus: open", error: null }, { close: () => {} })))
+      .child(div().h(200).child(renderLane(t, { id: "hka-3", title: "Lane detail popup", name: "report", loaded: true, text: "## Result\nstatus: done\nsummary: <b>not markup</b>", url: "https://github.com/example/bosun/pull/9" }, { close: () => {}, openUrl: () => {} })))
       .child(div().w(44).h(400).child(renderSidebar(t, tree, ui(true, {}))));
   }
 }
 EOF
 out=$(herdr-app check "$tmp" --print-spec 2>&1) || { printf '%s\n' "$out"; exit 1; }
 # The fixture's rows must be in the spec, not just a passing empty frame.
-for want in 'bosun-hka.3' 'ratchet · build' 'builders and reviews full' 'Builder lanes 3 of 3, reviewer lanes 2 of 2' '#9 …' 'reviewer' 'Other agents' 'coordinator' '#41 ✓' 'Ready' 'Crash when the state directory is missing' 'P0' 'bosun-aaa.4' 'Status: open' 'Open PRs · 2' 'PR #7 open, checks passing' 'Open PRs · 2: #7 passing, #142 failing' 'lane closed' 'bosun\nOpen PRs · 2: #7 passing, #142 failing' 'Show the PR of a closed lane' '#7 ✓' '#142 ✗'; do
+for want in 'bosun-hka.3' 'ratchet · build' 'builders and reviews full' 'Builder lanes 3 of 3, reviewer lanes 2 of 2' '#9 …' 'reviewer' 'Other agents' 'coordinator' '#41 ✓' 'Ready' 'Crash when the state directory is missing' 'P0' 'bosun-aaa.4' 'Status: open' 'Open PRs · 2' 'PR #7 open, checks passing' 'Open PRs · 2: #7 passing, #142 failing' 'lane closed' 'bosun\nOpen PRs · 2: #7 passing, #142 failing' 'Show the PR of a closed lane' '#7 ✓' '#142 ✗' 'Open PR ↗' 'status: done' 'Read the lane' 'report'; do
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }
 done
 # A lane row's second line starts with the issue id and has no branch; the tooltip keeps the branch.

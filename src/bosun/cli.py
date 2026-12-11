@@ -1027,6 +1027,7 @@ def lane_json(rec: LaneRecord, titles: Mapping[str, str], live: Mapping[str, Age
         "phase": rec.phase, "address": h.address if h else None,
         "parent": q.parent.lane_id if q.parent else None,
         "status": live.get(h.address, AgentStatus.UNKNOWN) if h else AgentStatus.UNKNOWN,
+        "report_path": str(path) if (path := report_path(rec)) else None,
     }
 
 
@@ -1037,6 +1038,7 @@ def coordinator_json(coord: Mapping[str, Any], live: Mapping[str, AgentStatus]) 
         "lane_id": coord["lane_id"], "issue": None, "issue_title": None, "role": "coordinator",
         "tier": coord.get("tier"), "branch": None, "pr": None, "phase": "started", "address": address,
         "parent": None, "status": live.get(address, AgentStatus.UNKNOWN) if address else AgentStatus.UNKNOWN,
+        "report_path": None,
     }
 
 
@@ -1272,7 +1274,14 @@ def checks_of(rollup: Any) -> str:
 def pr_of(item: Mapping[str, Any]) -> dict[str, Any]:
     state = str(item.get("state", "")).upper()
     pr_state = {"MERGED": "merged", "CLOSED": "closed"}.get(state, "draft" if item.get("isDraft") else "open")
-    return {"number": int(item["number"]), "state": pr_state, "checks": checks_of(item.get("statusCheckRollup"))}
+    url = item.get("url")
+    return {"number": int(item["number"]), "state": pr_state, "checks": checks_of(item.get("statusCheckRollup")),
+            "url": url if isinstance(url, str) and url else None}
+
+
+def with_url(pr: Any) -> Any:
+    """A cached PR from before `url` was kept has none: say null, never leave the key out."""
+    return {**pr, "url": pr.get("url")} if isinstance(pr, dict) else pr
 
 
 class PrLookup:
@@ -1290,6 +1299,9 @@ class PrLookup:
         self.dirty = False
 
     def get(self, repo: Path, branch: str | None, settled: bool = False) -> dict[str, Any] | None:
+        return with_url(self.lookup(repo, branch, settled))
+
+    def lookup(self, repo: Path, branch: str | None, settled: bool = False) -> dict[str, Any] | None:
         """`settled` (a parked lane's check): a merged or closed PR in the cache stays good however old,
         and "no PR" for an hour, or every lane that ever was kept would ask gh again every minute."""
         if not branch:
@@ -1307,7 +1319,7 @@ class PrLookup:
         try:
             p = subprocess.run(
                 ["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "1",
-                 "--json", "number,state,statusCheckRollup,isDraft"],
+                 "--json", "number,state,statusCheckRollup,isDraft,url"],
                 cwd=repo, capture_output=True, text=True, timeout=max(1.0, GH_BUDGET_SECONDS - self.spent))
             items = json.loads(p.stdout) if p.returncode == 0 else None
             pr = pr_of(items[0]) if items else None

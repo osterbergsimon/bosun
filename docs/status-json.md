@@ -67,13 +67,17 @@ Lane {                            // also the shape of a `parked` entry
   role: "builder" | "reviewer" | "design-reviewer" | "debugger" | "scout",
   tier: "swift" | "standard" | "deep" | "top",
   branch: string or null,          // null until the workspace exists
-  pr: { number: number, state: PrState, checks: Checks } or null,
+  pr: { number: number, state: PrState, checks: Checks, url: string or null } or null,
+                                   // url: the PR's web address, as gh gives it (null: gh did not say)
   phase: "requested" | "started" | "reported" | "merged" | "closed" | "failed",
                                    // `bosun lane send` puts "reported" back to "started"
   address: string or null,         // the orchestrator's handle (opaque; on Herdr a terminal like "t7")
   parent: string or null,          // lane_id of the lane that opened it: the coordinator's lane_id, or
                                    // a builder's lane_id for its reviewers. null: opened by the owner.
   status: Status,                  // the orchestrator's view of the lane's agent
+  report_path: string or null,     // absolute path of the lane's report.md in its workspace (the file may not
+                                   // exist yet; its brief.md is next to it). null: no workspace, or one on
+                                   // another machine. Also set on `parked` entries
   report: Report or null           // what the lane's report says. null: no report with a `## Result`, a
                                    // lane on another machine, `bosun lane send` since it was written, or the
                                    // agent was seen waiting after it and works again (answered by hand;
@@ -128,9 +132,10 @@ lanes it cannot see.
           "role": "builder",
           "tier": "standard",
           "branch": "hka-3-sidebar",
-          "pr": { "number": 9, "state": "open", "checks": "pending" },
+          "pr": { "number": 9, "state": "open", "checks": "pending", "url": "https://github.com/example/bosun/pull/9" },
           "phase": "reported",
           "address": "t7",
+          "report_path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3/.bosun/lanes/hka-3/report.md",
           "parent": "bosun-coord",
           "status": "done",
           "report": { "status": "done", "verdict": null, "counts": null, "summary": "PR open, checks pass" }
@@ -142,9 +147,10 @@ lanes it cannot see.
           "role": "reviewer",
           "tier": "deep",
           "branch": "hka-3-sidebar",
-          "pr": { "number": 9, "state": "open", "checks": "pending" },
+          "pr": { "number": 9, "state": "open", "checks": "pending", "url": "https://github.com/example/bosun/pull/9" },
           "phase": "started",
           "address": "t9",
+          "report_path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3-r1/.bosun/lanes/hka-3-r1/report.md",
           "parent": "hka-3",
           "status": "working",
           "report": null
