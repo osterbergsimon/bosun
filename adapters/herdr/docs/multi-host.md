@@ -92,7 +92,12 @@ root), so terminals outlive logout. If it could not, `hc machine ls` shows
 
 **`needs_login`.** A link whose ssh login fails shows `needs_login`:
 
-- Every call to that machine fails with exit 5, `kind: unavailable`, but its terminals keep running.
+- Calls that name a terminal there (`get`, `send`, `kill`) fail with exit 5, `kind: unavailable`, but its
+  terminals keep running.
+- `hc ls` and `hc ls --all` still exit 0, with that machine's terminals left out. So during a lost link
+  bosun drops its lanes from the list and **reports them as exited** while they still run, and no later event
+  takes that back. Do not trust an exit for a remote lane until `hc machine ls` shows the machine connected.
+  The adapter needs a fix (bosun-t7h.7).
 - hc retries by itself (its manual says up to every 10 minutes; recovery took about 2 minutes in the
   test) and comes back with the terminals intact.
 - `hc machine login <remote>` needs a person.
@@ -112,12 +117,12 @@ terminal that is on another machine.
 | For a remote lane | How | Today |
 |---|---|---|
 | start it | `spec.machine` becomes `--on` | not usable: parenting and templates |
-| see, list, wait on and stop it from the hub | `ls`, `wait`, `kill`, `rm` | yes |
+| see, list, wait on and stop it from the hub | `ls`, `wait`, `kill`, `rm` | only while the link is up |
 | send it messages | `send` | yes |
 | have it send to its parent on the hub | `hc send` | no: needs the parenting change |
 | keep it running through logout | linger on | yes, with linger |
 | keep it running through link loss | the terminal lives in the remote machine's core | yes |
-| show a lost login as a clear error, not a hang | `unavailable` | yes |
+| show a lost login as a clear error, not a hang | `unavailable` | no: its lanes are reported exited (bosun-t7h.7) |
 
 bosun does not ask lanes to `hc send` their parent: a lane with a parent is told to write its report and end
 its turn.
