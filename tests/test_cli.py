@@ -377,6 +377,11 @@ class FillBriefTest(unittest.TestCase):
         self.assertEqual(out, "> q\n- item r9\n> q2\n# Head r9\n> q3\n1. n r9\n> q4\n```\nx\n```\n"
                          "\nReport to: /w/report.md\n")
 
+    def test_a_thematic_break_ends_a_lazy_quote(self):
+        for rule in ("---", "***", "___", "- - -", "  ----"):
+            out = self.fill(f"> q\n{rule}\nafter <lane>\n")
+            self.assertEqual(out, f"> q\n{rule}\nafter r9\n\nReport to: /w/report.md\n", rule)
+
     def test_a_code_span_does_not_cross_list_items(self):
         out = self.fill("- uses a ` char <lane>\n- lane <lane> here\n- another ` char\n")
         self.assertEqual(out, "- uses a ` char r9\n- lane r9 here\n- another ` char\n\nReport to: /w/report.md\n")
