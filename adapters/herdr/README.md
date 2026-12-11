@@ -60,6 +60,12 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
   and once in practice. Its gaps:
   - No caller terminal (a shell, a script, cron): memory only, as before this file existed, so only changes
     during one call are seen. A shared file would let `lane wait --project A` consume project B's events.
+  - One project set per caller terminal: the file is keyed on the terminal only, and `next_event` takes
+    every lane on the machine, while `bosun lane wait` drops the events of lanes outside its `--project`
+    filter after the adapter has marked them taken. A terminal that waits with `--project A` and later
+    with `--project B` (or from another project directory) loses B's events that the first call took. A
+    coordinator with one project per terminal, the normal case, is not affected. Fixing it means passing
+    the project set through the port into the file's key; left out of scope for now (bosun-hka.25).
   - At most once: an event is written as taken when `next_event` returns it, before the CLI prints it. A
     process killed in between (milliseconds; timeouts land in `hc wait`, which takes nothing) loses it.
   - A lane the caller's file does not know yet (opened from a shell, or before the coordinator moved to a
