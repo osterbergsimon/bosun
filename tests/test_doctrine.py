@@ -30,7 +30,7 @@ FORBIDDEN = re.compile(
 # The core is agent-agnostic (docs/tenets.md): no file in src/bosun outside builtin/ names an agent
 # program, its vendor or a model. Harnesses (builtin/ or extensions) name them.
 AGENT_NAMES = re.compile(
-    r"\b(claude|anthropic|opencode|codex|openai|gpt|o\d-|opus|sonnet|haiku|gemini|aider|cursor-agent)",
+    r"\b(claude|anthropic|opencode|codex|openai|gpt|o\d-|opus|sonnet|haiku|gemini|llama|qwen|deepseek|mistral|grok|kimi|glm|o\d\b|aider|cursor-agent)",
     re.IGNORECASE,
 )
 CORE = ROOT / "src" / "bosun"

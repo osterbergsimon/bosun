@@ -19,7 +19,7 @@ lists only with an issue that says why.
 - **Decide vs ask** and the "Standing yes" list ([tenets](tenets.md#the-owner-and-the-coordinator)).
 - **Ports:** Tracker, Gate, Workspace, Harness, Wrapper, Orchestrator, Hook and Lessons
   (`docs/architecture.md`).
-- **Built-ins:** beads tracker, `git-worktree` workspace, `claude` harness, `clean-checkout` and
+- **Built-ins:** beads tracker, `git-worktree` workspace, `claude` and `opencode` harnesses, `clean-checkout` and
   `lane-cap` gates, `ledger` hook, `headless` orchestrator (tests).
 - **Herdr adapter:** orchestrator over `hc`, persona templates, and the nested sidebar mod with a layout.
 - **Skills:** `/coordinator`, `/lanes` and `/ratchet` for the owner; `bosun-lanes` and `bosun-ratchet`
@@ -31,7 +31,7 @@ lists only with an issue that says why.
 - **budget:** a Gate plus a Hook (usage feed, weekly ceiling, steps).
 - **machine room:** a Gate (load, memory, CPU and disk before a launch).
 - **lessons:** the `basic-memory` implementation of the Lessons port.
-- **opencode, codex, pi:** Harnesses.
+- **codex, pi:** Harnesses.
 - **orca:** an Orchestrator adapter. It also tests that the core really is agnostic.
 - **boxes:** a remote Workspace plus `spec.machine`; Herdr's `hc run --on` covers the transport.
 - **exec bridge:** ports implemented by any executable speaking JSON.
