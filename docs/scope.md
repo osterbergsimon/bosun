@@ -16,8 +16,7 @@ lists only with an issue that says why.
 - **Merge gate:** pinned to the head SHA; checks green; the issue is closed in the same step.
 - **Ratchet:** `bosun ratchet on|off|status`, one `away/<date>` branch per project, a scout → build →
   review → merge cycle, caps (`--max-items`, `--until`), a draft summary PR, and a drain on off.
-- **Decide vs ask:** the coordinator decides small, reversible things and asks about taste, spend and
-  scope. A "Standing yes" list records the owner's reusable approvals in their own words.
+- **Decide vs ask** and the "Standing yes" list ([tenets](tenets.md#the-owner-and-the-coordinator)).
 - **Ports:** Tracker, Gate, Workspace, Harness, Wrapper, Orchestrator, Hook and Lessons
   (`docs/architecture.md`).
 - **Built-ins:** beads tracker, `git-worktree` workspace, `claude` harness, `clean-checkout` and
@@ -38,10 +37,10 @@ lists only with an issue that says why.
 - **exec bridge:** ports implemented by any executable speaking JSON.
 - **watchdog:** `bosun ratchet tick` from a systemd timer, which replaces the night manager.
 
-## Optional addons (never on by default)
+## Optional addons
 
-Things a person can add to their own setup. They are not part of bosun's default install, and the core
-never depends on them.
+Things a person can add to their own setup, outside bosun's default install
+([tenets](tenets.md#the-core)).
 
 - **better-alerts** (Herdr mod from munza/herdr-mods): desktop notifications when a lane is blocked or
   done. Needs `notify-send` and a notification daemon. Evaluated as safe (bosun-hka.5); tracked in

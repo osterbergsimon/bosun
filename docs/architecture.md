@@ -5,7 +5,8 @@ the tracker, writes a brief for each one and opens a **lane**: one issue, one br
 run by a worker agent on a **tier**. Reviewer lanes check the work and the coordinator merges it. While the
 owner is away, the **ratchet** keeps improving the product on an `away/<date>` branch.
 
-This file is the contract. If code and this file disagree, one of them is a bug.
+This file is the contract. If code and this file disagree, one of them is a bug. The principles behind it
+are in [tenets.md](tenets.md).
 
 ## The one rule
 
@@ -14,8 +15,7 @@ Orca), a harness's flags or an extension (sandbox, budget). A coordinator opens 
 `bosun lane open`, waits with `bosun lane wait` and messages a lane with `bosun lane send`. Which program
 starts the terminal, wraps it in a sandbox or counts the budget is decided by configuration, behind the CLI.
 
-That rule is what keeps the core orchestrator-agnostic. lane-control broke it, because its doctrine called
-`orca-ide` directly, and so its core never was agnostic.
+Why: [tenets.md](tenets.md#the-core).
 
 ## Layers
 
