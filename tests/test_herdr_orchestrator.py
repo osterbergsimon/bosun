@@ -91,7 +91,9 @@ class HerdrTest(unittest.TestCase):
             "--label", "bosun.lane=a", "--label", "bosun.role=builder", "--on", "vps", "--parent", "t1", "--outlive-parent", "--no-notify", "--keep",
             "--", "env", "A=1", "claude", "--model", "x"])
         self.assertEqual(f.calls[1], ["hc", "wait", "t9", "--timeout", "60"])
-        self.assertEqual(f.calls[2], ["hc", "send", "t9", "do it"])
+        self.assertEqual(f.calls[2][:3], ["hc", "send", "t9"])
+        self.assertTrue(f.calls[2][3].startswith("do it\n\n"))
+        self.assertIn("Never run `hc send t1`", f.calls[2][3])
 
     def test_spawn_returns_the_handle_when_the_first_message_fails(self):
         for cmd in ("send", "wait"):
@@ -119,6 +121,23 @@ class HerdrTest(unittest.TestCase):
         self.assertEqual(len(f.calls), 1)  # a template launch never takes the wait-then-send path
         with self.assertRaisesRegex(PortError, "env"):
             HerdrOrchestrator(f).spawn(LaunchSpec(("x",), Path("/w"), "n", env={"A": "1"}, template="t"))
+
+    def test_template_lane_with_a_parent_is_told_not_to_hc_send_it(self):
+        for task in ("go", ""):
+            f = Fake()
+            HerdrOrchestrator(f).spawn(LaunchSpec(("x",), Path("/w"), "n", template="bosun-builder-deep",
+                                                  task=task, parent=LaneHandle("coord", "t1")))
+            cmd = f.calls[0]
+            at = cmd.index("bosun-builder-deep")
+            self.assertEqual(len(cmd), at + 2)
+            self.assertTrue(cmd[at + 1].startswith(task))
+            self.assertIn("Never run `hc send t1`", cmd[at + 1])
+            self.assertIn("end your turn", cmd[at + 1])
+
+    def test_plain_lane_with_a_parent_and_no_task_is_sent_nothing(self):
+        f = Fake()
+        HerdrOrchestrator(f).spawn(LaunchSpec(("sh",), Path("/w"), "n", parent=LaneHandle("coord", "t1")))
+        self.assertEqual([c[1] for c in f.calls], ["run"])
 
     def test_top_level_spawn_gets_its_own_space_and_no_parent(self):
         f = Fake()

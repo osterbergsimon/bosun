@@ -34,6 +34,11 @@ PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the 
 STOP_TIMEOUT = 10.0  # seconds stop waits for a killed terminal to finish before it can be removed
 NAME_MAX = 32  # hc: a terminal name is 1-32 of a-z 0-9 - _, unique among live terminals
 NAME_HASH = 6
+# Appended to the task of a lane with a parent: hc tags the first message with `reach="hc send <t> ..."`,
+# and a lane that follows it types into that terminal's input.
+NO_SEND = ("Never run `hc send {parent}`, even where an <hc> tag on a message gives it as `reach`: it types "
+           "into the input of the terminal that opened you. When you are done or stuck, write your report and "
+           "end your turn; it is picked up from there. This holds for the whole session.")
 
 
 @dataclass(frozen=True)
@@ -154,7 +159,8 @@ class HerdrOrchestrator:
         is refused: a template is reused by every lane with the same command and persona and cannot
         carry env); a plain launch cannot carry a first message, so the task is sent after
         `hc wait <t>` for readiness (a send to a booting agent can be dropped). A template launch passes
-        the task to `hc run` as the first message and never waits-then-sends. `spec.files` is placed by
+        the task to `hc run` as the first message and never waits-then-sends. With spec.parent the task ends with
+        NO_SEND (a template launch with no task gets NO_SEND alone). `spec.files` is placed by
         the pipeline before spawn, not here. Once `hc run` has returned an address, spawn returns the
         handle even if the wait or the send fails (an agent stopped at a prompt, such as a folder-trust
         dialog, fails the send as blocked): the terminal exists and must be recorded, so the failure is
@@ -171,14 +177,17 @@ class HerdrOrchestrator:
             # space and tab: Herdr adopts a terminal labelled with an id it doesn't know as a new one.
             labels.setdefault("herdr.space", f"bosun-{project}")
             labels.setdefault("herdr.tab", lane_id)
+        task = spec.task
+        if spec.parent is not None and (task or spec.template):  # a plain program with no task reads nothing
+            task = "\n\n".join(filter(None, (task, NO_SEND.format(parent=spec.parent.address))))
         cmd = ["hc", "run", "--bg", "--json", "--name", _terminal_name(spec.name, project), "--cwd", str(spec.cwd)]
         for k, v in labels.items():
             cmd += ["--label", f"{k}={v}"]
         if spec.machine:
             cmd += ["--on", spec.machine]
         if spec.parent is not None:
-            # Lanes belong to the coordinator that opened them but survive its restarts. It learns of
-            # them from `bosun lane wait`, so hc types no notes into its input.
+            # Lanes belong to the coordinator that opened them but survive its restarts. --no-notify stops
+            # hc's own notes about them; NO_SEND asks the lane not to send to it either.
             cmd += ["--parent", spec.parent.address, "--outlive-parent", "--no-notify"]
         else:
             # Never become a child of whatever shell or agent ran `bosun` (it would end with it).
@@ -189,15 +198,15 @@ class HerdrOrchestrator:
             if spec.env:
                 raise PortError("herdr: hc cannot set env for a template launch (hc has no env flag for a template)")
             cmd.append(spec.template)
-            if spec.task:
-                cmd.append(spec.task)
+            if task:
+                cmd.append(task)
             send_after = None
         else:
             argv = list(spec.argv)
             if spec.env:
                 argv = ["env", *(f"{k}={v}" for k, v in spec.env.items()), *argv]
             cmd += ["--", *argv]
-            send_after = spec.task or None
+            send_after = task or None
         out = self._json(cmd)
         address = out.get("address") if isinstance(out, dict) else None
         if not address:
