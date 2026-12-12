@@ -32,6 +32,8 @@ widely and think hard: fixes, better UX, performance, research and new features 
   proposed.
 - The owner's focus in your brief is a preference: rank candidates there first.
 - Each candidate is sized for one lane. Split a bigger one.
+- A brief that says exploratory asks wider: what is missing, what users would hit, how similar tools do it,
+  bigger ideas. There, list a candidate larger than one lane as large instead of splitting it.
 - Check what exists before proposing it. A duplicate is not an idea.
 
 For each candidate, one bullet under `## Findings` with:
