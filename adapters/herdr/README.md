@@ -1,8 +1,10 @@
 # bosun-herdr
 
 The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
-`labels`, `persona_templates`, `remote`, `ui`.
-What works across machines, and what does not: [docs/multi-host.md](docs/multi-host.md).
+`labels`, `persona_templates`, `remote`, `remote_report`, `ui`; plus `read_file`.
+What works across machines, and what does not: [docs/multi-host.md](docs/multi-host.md). To let a
+coordinator on another machine open lanes on this one, see
+[Lanes from another machine's coordinator](docs/multi-host.md#lanes-from-another-machines-coordinator).
 
     registry.load_extension("bosun_herdr", path="adapters/herdr")
     registry.create("Orchestrator", "herdr")
@@ -23,6 +25,11 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
   local templates folder to `~/.config/herdr-core/templates/` on M (`hc file write --on M`), overwriting a
   file of that name, since hc there reads only its own folder. Any other template name goes to hc unchanged. A template that is not in the local folder, or a copy that fails, refuses the spawn. Copies on
   M are not pruned.
+- `read_file(machine, path)` -> `hc file read --json --on M PATH` (PATH from M's home; 35 s timeout).
+  None when hc says `not_found`; any other failure, a timeout or a file given only in part is a
+  PortError, saying what to run for `machine_unknown` (`hc machine add`), `unavailable`
+  (`hc machine login`) and `needs_update` (`hc machine update`). The core reads M's bosun config with it
+  before it places a lane there.
 - `send` -> `hc send`.
 - `stop` -> `hc get`, `hc kill` unless it already finished, then `hc rm` once it has finished (up to 10 s),
   so closed lanes do not pile up in `hc ls --all`. A closed lane's scrollback is gone with it; its report

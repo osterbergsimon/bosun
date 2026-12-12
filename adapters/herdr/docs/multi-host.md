@@ -11,6 +11,9 @@ a parent that hc would look up on the target machine, and copies the persona tem
   coordinator's own). Any other parent is refused before anything starts. See [Parenting](#parenting).
 - A templated launch copies the template to the target first, or the spawn is refused. See
   [Persona templates](#persona-templates).
+- Before a lane goes to another machine, the core reads that machine's bosun config with `read_file`
+  (`hc file read --on`) and refuses the lane unless it opts in. See
+  [Lanes from another machine's coordinator](#lanes-from-another-machines-coordinator).
 - Not done yet: preparing the remote workspace (no brief, `spec.files` refused) and checking the remote
   environment. See the table below.
 
@@ -125,6 +128,45 @@ while `hc ls` already left the terminals out. So the adapter does not take a mis
   test) and comes back with the terminals intact.
 - `hc machine login <remote>` needs a person.
 
+## Lanes from another machine's coordinator
+
+A project homed on another machine (here `desk`, where its coordinator, its hc core and its bosun state
+live) can open lanes on this one (`nuc`), for example for a GPU or a display. In hc terms `desk` is the hub
+and `nuc` one of its machines, so everything above holds with `desk` as `<hub>` and `nuc` as `<remote>`.
+Not tested end to end with bosun yet: the hc calls it makes were, one by one.
+
+**Set it up once:**
+
+1. **On `desk`: ssh trust `desk` -> `nuc`.** The user that runs hc on `desk` must reach `nuc` with
+   `ssh` and a key, with no prompt (`nuc`'s `~/.ssh/authorized_keys` holds `desk`'s key; a `Host nuc` in
+   `desk`'s `~/.ssh/config` if the target needs a user or port).
+2. **On `desk`: `hc machine add <ssh target> --name nuc`.** The name is how `desk` addresses `nuc`: bosun
+   on `desk` passes the machine it places a lane on to `hc run --on` and `hc file read --on` unchanged, so
+   it must be this hc name. `hc machine ls` should then show `nuc` as `connected`, with
+   `keeps_running_after_logout: true` (else see [Logout and link loss](#logout-and-link-loss)).
+3. **On `desk`: name the home** in its bosun machine config: `machine = "desk"`.
+4. **On `nuc`: opt in** in `~/.config/bosun/config.toml`: `accept_lanes_from = ["desk"]`. It is read
+   from that path under `nuc`'s home (hc's start for `--on`), whatever `XDG_CONFIG_HOME` is on `nuc`.
+5. **On `nuc`: what a lane needs**: bosun, `hc` and the agent CLI on the login `PATH`, and the folder the
+   lane is started in. See [The remote environment](#the-remote-environment).
+
+**What then happens** when the coordinator runs `bosun lane open` for a lane placed on `nuc`, from its own
+terminal on `desk`:
+
+- The core checks that the adapter has `remote` and `remote_report`, then reads `nuc`'s opt-in with
+  `read_file("nuc", ".config/bosun/config.toml")` (`hc file read --json --on nuc`, 35 s timeout). No file
+  is no opt-in. A `nuc` that hc on `desk` does not know (`machine_unknown`), that does not answer
+  (`unavailable`, or the timeout), or whose hc is too old (`needs_update`) refuses the lane, with the hc
+  command to run in the reason.
+- With the opt-in, `spawn` starts the lane with `hc run --on nuc`. hc makes the coordinator's terminal its
+  parent, so the lane's events reach that coordinator: `hc wait --children` and `hc ls --all` on `desk`
+  see it. While the link is down it is listed as `unknown` (see [Logout and link loss](#logout-and-link-loss)).
+
+**What the opt-in is not.** It says what `nuc`'s owner allows; it is not access control. `hc machine add`
+gives `desk`'s hc user what its ssh login on `nuc` can do (`run`, `exec`, `file`). To stop new lanes,
+remove `desk` from `accept_lanes_from`; to take the reach away, `hc machine rm nuc` on `desk` and remove
+its key on `nuc` (running terminals keep running there).
+
 ## Multi-hop (untested)
 
 None of this was tested end to end. An address `a/b/tN` used on the hub is passed on to `a`, which
@@ -144,9 +186,10 @@ This table is what the adapter's calls and hc allow for a terminal that is on an
 | keep it running through logout | linger on | yes, with linger |
 | keep it running through link loss | the terminal lives in the remote machine's core | yes |
 | show a lost login as a clear error, not a hang | `unavailable`, `machines[].state` | in part: calls naming the lane fail `unavailable`; lists say `unknown` without the reason |
+| read a file there (the target's opt-in) | `read_file`: `hc file read --json --on` | yes; refused with the reason when the machine is unknown, unreachable or needs an update |
 
 **hc allows it, bosun does not do it yet:** writing files and running commands on the machine
-(`file --on`, `exec --on`). The adapter has no method for either, and the core cannot prepare a remote
+(`file write --on`, `exec --on`). The adapter has no method for either (it reads files with `read_file`), and the core cannot prepare a remote
 workspace: a lane there gets no brief, and `spec.files` is refused. The adapter also passes `spec.cwd`
 straight to `--cwd`, so it has to be a path on the remote machine.
 
@@ -163,6 +206,7 @@ The adapter cannot:
 - promise a multi-hop relay (untested).
 
 In capability terms, hc allows starting on another machine and reach from a lane to the coordinator that
-started it, but not a lane on one machine starting lanes on another. The adapter reports `remote`. Starting a
-lane there, and the lane reaching its parent, work from the parent's own terminal. A lane starting lanes
-elsewhere does not.
+started it, but not a lane on one machine starting lanes on another. The adapter reports `remote` and
+`remote_report`, and has `read_file`. Starting a lane there, and the lane reaching its parent, work from the
+parent's own terminal; `spawn` refuses any other parent, which is why `remote_report` holds. A lane starting
+lanes elsewhere does not.
