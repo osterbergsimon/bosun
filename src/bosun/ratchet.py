@@ -1,0 +1,270 @@
+"""The ratchet's state machine: one `ratchet.json` per project, as plain data. Standard library only.
+
+No git, no GitHub, no files: the CLI reads the state under the project's lock, calls these functions and
+writes what they give back. Layout and rules: docs/architecture.md (The ratchet).
+
+    phase "on"        cycles may start (below every cap)
+    phase "draining"  `off` ran or the end time passed: no new cycle; the running one still lands
+    (no file)         off; history is in events.jsonl
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+from typing import Any, Mapping
+
+VERSION = 1
+CYCLE_PHASES = ("idle", "scout", "build", "review", "merge")
+# Where a cycle may go from each phase; any phase may go back to idle (the lane was dropped).
+NEXT = {"idle": ("scout", "build"), "scout": ("build",), "build": ("review",),
+        "review": ("build", "merge"), "merge": ()}
+MAX_ROUNDS = 2  # review rounds per item; not clean after the second: park it
+BUDGET_MIN = 240  # a lane's default budget, minutes from its start to its deadline
+FINDINGS_MAX = 4000
+
+
+class RatchetError(Exception):
+    """A refused change, as one line."""
+
+
+def now() -> datetime:
+    return datetime.now().astimezone()
+
+
+def stamp(t: datetime) -> str:
+    return t.isoformat(timespec="seconds")
+
+
+def parse_time(text: str) -> datetime:
+    return datetime.fromisoformat(text)
+
+
+def parse_until(text: str, at: datetime) -> datetime:
+    """`HH:MM` (the next such local time after `at`) or an ISO 8601 time (local when it has no offset)."""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", text.strip())
+    if m:
+        hour, minute = int(m.group(1)), int(m.group(2))
+        if hour > 23 or minute > 59:
+            raise RatchetError(f"--until {text!r}: not a time of day")
+        end = at.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        return end if end > at else end + timedelta(days=1)
+    try:
+        end = datetime.fromisoformat(text.strip())
+    except ValueError:
+        raise RatchetError(f"--until {text!r}: give HH:MM or an ISO 8601 time") from None
+    end = end if end.tzinfo else end.astimezone()
+    if end <= at:
+        raise RatchetError(f"--until {text!r} is not in the future")
+    return end
+
+
+def away_branch(at: datetime) -> str:
+    return f"away/{at.date().isoformat()}"
+
+
+def check(state: Any) -> dict[str, Any]:
+    """The state as read, or RatchetError when it is not one this version can trust. An unreadable state
+    starts nothing and is never overwritten by `on`: it holds the record of what was merged."""
+    if not isinstance(state, Mapping):
+        raise RatchetError("ratchet.json is not an object")
+    if state.get("v") != VERSION:
+        raise RatchetError(f"ratchet.json has version {state.get('v')!r}; this bosun reads {VERSION}")
+    if state.get("phase") not in ("on", "draining"):
+        raise RatchetError(f"ratchet.json has phase {state.get('phase')!r}")
+    for key in ("period", "caps", "owner", "git", "cycle"):
+        if not isinstance(state.get(key), Mapping):
+            raise RatchetError(f"ratchet.json has no {key}")
+    if not isinstance(state.get("merges"), list):
+        raise RatchetError("ratchet.json has no merges")
+    if state["cycle"].get("phase") not in CYCLE_PHASES:
+        raise RatchetError(f"ratchet.json has cycle phase {state['cycle'].get('phase')!r}")
+    return dict(state)
+
+
+def idle_cycle(at: datetime, last_outcome: str | None = None) -> dict[str, Any]:
+    return {"phase": "idle", "item": None, "lane": None, "reviewer": None, "pr": None, "round": 0,
+            "lane_started": None, "budget_min": None, "deadline": None, "updated": stamp(at), "last_outcome": last_outcome}
+
+
+def start(at: datetime, integration: str, start_sha: str, end: datetime | None, max_items: int | None,
+          focus: str = "", deny_paths: tuple[str, ...] = ()) -> dict[str, Any]:
+    """A new period. `end` None: until the owner says off."""
+    if max_items is not None and max_items < 1:
+        raise RatchetError("--max-items must be 1 or more")
+    return {
+        "v": VERSION, "phase": "on",
+        "period": {"started": stamp(at), "end": None if end is None else stamp(end), "ended": None},
+        "caps": {"max_items": max_items},
+        "owner": {"focus": focus, "deny_paths": list(deny_paths)},
+        "git": {"branch": away_branch(at), "integration": integration, "pr": None, "start_sha": start_sha},
+        "merges": [],
+        "cycle": idle_cycle(at),
+    }
+
+
+def change_caps(state: Mapping[str, Any], at: datetime, end: datetime | None | str, max_items: int | None,
+                focus: str | None, deny_paths: tuple[str, ...] | None) -> dict[str, Any]:
+    """`on --continue`: change what is given, keep the rest. `end` "keep" leaves it as it is."""
+    if state["phase"] != "on":
+        raise RatchetError("the ratchet is draining; wrap it up with `bosun ratchet drained` before a new period")
+    new = {**state, "period": dict(state["period"]), "caps": dict(state["caps"]), "owner": dict(state["owner"])}
+    if end != "keep":
+        new["period"]["end"] = None if end is None else stamp(end)  # type: ignore[arg-type]
+    if max_items is not None:
+        if max_items < 1:
+            raise RatchetError("--max-items must be 1 or more")
+        new["caps"]["max_items"] = max_items
+    if focus is not None:
+        new["owner"]["focus"] = focus
+    if deny_paths is not None:
+        new["owner"]["deny_paths"] = list(deny_paths)
+    return new
+
+
+def ended(state: Mapping[str, Any], at: datetime) -> bool:
+    end = state["period"].get("end")
+    return end is not None and parse_time(end) <= at
+
+
+def settle(state: Mapping[str, Any], at: datetime) -> tuple[dict[str, Any], bool]:
+    """The lazy end rule: a period whose end time has passed drains, written by whoever reads it first.
+    Gives (state, whether it changed)."""
+    if state["phase"] == "on" and ended(state, at):
+        return drain(state, at), True
+    return dict(state), False
+
+
+def drain(state: Mapping[str, Any], at: datetime) -> dict[str, Any]:
+    return {**state, "phase": "draining", "period": {**state["period"], "ended": stamp(at)}}
+
+
+def cap_reached(state: Mapping[str, Any]) -> str | None:
+    """Why no new cycle may start for a cap, or None."""
+    most = state["caps"].get("max_items")
+    if most is not None and len(state["merges"]) >= most:
+        return f"--max-items {most} reached ({len(state['merges'])} merged)"
+    return None
+
+
+def why_no_new_cycle(state: Mapping[str, Any]) -> str | None:
+    if state["phase"] != "on":
+        return "the ratchet is draining"
+    return cap_reached(state)
+
+
+def step(state: Mapping[str, Any], at: datetime, phase: str, item: str | None = None, lane: str | None = None,
+         pr: int | None = None, budget_min: int | None = None) -> dict[str, Any]:
+    """Record the cycle's next phase. A scout, or a build that does not follow its own review, is a new
+    lane: its start is now and its deadline now plus its budget. A build after a review keeps both."""
+    cycle = dict(state["cycle"])
+    old = cycle["phase"]
+    if phase not in CYCLE_PHASES:
+        raise RatchetError(f"unknown phase {phase!r}; one of {', '.join(CYCLE_PHASES)}")
+    if phase == "idle":
+        return {**state, "cycle": idle_cycle(at, cycle.get("last_outcome"))}
+    if phase == old:  # the same phase again: fill in what is now known (the lane id, the PR)
+        pass
+    elif phase not in NEXT[old]:
+        allowed = ", ".join((*NEXT[old], "idle"))
+        hint = " (close it: --close merged or parked)" if old == "merge" else ""
+        raise RatchetError(f"the cycle is at {old}; next is {allowed}, not {phase}{hint}")
+    new_lane = phase != old and (phase == "scout" or (phase == "build" and old != "review"))
+    if new_lane:
+        why = why_no_new_cycle(state)
+        if why:
+            raise RatchetError(f"no new cycle: {why}. Wrap up with `bosun ratchet drained`")
+    if phase == "review" and old == "build" and cycle["round"] >= MAX_ROUNDS:
+        raise RatchetError(f"{MAX_ROUNDS} review rounds done; park it: --close parked --findings ...")
+    if phase == "build" and old == "scout" and not item:
+        raise RatchetError("a build needs the --item it builds (the scout's pick)")
+    if new_lane:
+        budget = BUDGET_MIN if budget_min is None else budget_min
+        if budget < 1:
+            raise RatchetError("--budget-min must be 1 or more")
+        cycle.update(lane=None, reviewer=None, pr=None, round=0, lane_started=stamp(at), budget_min=budget,
+                     deadline=stamp(at + timedelta(minutes=budget)))
+        if phase == "scout":
+            cycle["item"] = None
+    elif budget_min is not None:
+        raise RatchetError("--budget-min is set when a lane starts (scout, or a build after a scout or idle)")
+    if phase == "review" and old == "build":
+        cycle["round"] += 1
+    if phase == "review" and old == "build":
+        cycle["reviewer"] = None  # a fresh reviewer each round
+    if lane:  # the builder (or scout) is `lane`; a reviewer is its own lane, beside it
+        cycle["reviewer" if phase == "review" else "lane"] = lane
+    if item:
+        cycle["item"] = item
+    if pr is not None:
+        cycle["pr"] = pr
+    if phase in ("build", "review", "merge") and not cycle.get("item"):
+        raise RatchetError(f"a {phase} needs the --item it is for")
+    cycle["phase"] = phase
+    cycle["updated"] = stamp(at)
+    return {**state, "cycle": cycle}
+
+
+def close(state: Mapping[str, Any], at: datetime, outcome: str, sha: str | None = None, pr: int | None = None,
+          findings: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Close the cycle as merged (at the merge phase, with the merge commit's sha) or parked (with the
+    findings that stopped it). Gives (new state, the `ratchet.cycle` event's data)."""
+    cycle = state["cycle"]
+    if cycle["phase"] == "idle":
+        raise RatchetError("no cycle to close: it is idle")
+    data: dict[str, Any] = {"outcome": outcome, "item": cycle.get("item"), "pr": pr or cycle.get("pr"),
+                            "rounds": cycle.get("round", 0), "lane": cycle.get("lane")}
+    started = cycle.get("lane_started")
+    if started:
+        data["lane_minutes"] = int((at - parse_time(started)).total_seconds() // 60)
+    merges = list(state["merges"])
+    if outcome == "merged":
+        if cycle["phase"] != "merge":
+            raise RatchetError(f"the cycle is at {cycle['phase']}; only a merge closes as merged")
+        if not sha or not re.fullmatch(r"[0-9a-f]{7,64}", sha):
+            raise RatchetError("--close merged needs --sha, the merge commit on the away branch")
+        if not data["pr"]:
+            raise RatchetError("--close merged needs --pr, the PR that was merged")
+        data["sha"] = sha
+        merges.append({"pr": data["pr"], "item": data["item"], "sha": sha, "at": stamp(at)})
+    elif outcome == "parked":
+        text = (findings or "").strip()
+        if not text:
+            raise RatchetError("--close parked needs --findings: why the item did not land")
+        if len(text) > FINDINGS_MAX:
+            raise RatchetError(f"--findings is {len(text)} characters; at most {FINDINGS_MAX}")
+        data["findings"] = text
+    else:
+        raise RatchetError(f"unknown outcome {outcome!r}; merged or parked")
+    return {**state, "merges": merges, "cycle": idle_cycle(at, outcome)}, data
+
+
+def may_drain(state: Mapping[str, Any]) -> None:
+    """`drained` closes the period once nothing more will land: draining (or on at a cap) and idle."""
+    if state["phase"] == "on" and cap_reached(state) is None:
+        raise RatchetError("the ratchet is on and below its caps; run `bosun ratchet off` first")
+    if state["cycle"]["phase"] != "idle":
+        c = state["cycle"]
+        raise RatchetError(f"a cycle is at {c['phase']} ({c.get('item') or 'no item yet'}); "
+                           "land it or close it (--close merged or parked) first")
+
+
+def describe(state: Mapping[str, Any]) -> str:
+    """One status line, without the project name."""
+    g, caps, c = state["git"], state["caps"], state["cycle"]
+    parts = [state["phase"], g["branch"], f"PR #{g['pr']}" if g.get("pr") else "no PR yet"]
+    most = caps.get("max_items")
+    parts.append(f"items {len(state['merges'])}/{most if most is not None else '-'}")
+    parts.append(f"until {state['period']['end']}" if state["period"].get("end") else "until off")
+    cyc = f"cycle {c['phase']}"
+    if c["phase"] != "idle":
+        cyc += f" {c['item']!r}" if c.get("item") else ""
+        cyc += f" lane {c['lane']}" if c.get("lane") else ""
+        cyc += f" reviewer {c['reviewer']}" if c.get("reviewer") else ""
+        cyc += f" round {c['round']}" if c.get("round") else ""
+        cyc += f" deadline {c['deadline']}" if c.get("deadline") else ""
+    parts.append(cyc)
+    why = cap_reached(state)
+    if why:
+        parts.append(f"cap: {why}")
+    return " · ".join(parts)

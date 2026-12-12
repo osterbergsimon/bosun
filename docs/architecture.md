@@ -456,6 +456,11 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun lessons search <words>... [--limit N] [--project P]` | the project's lessons that match (default 5), each as `<id>  <title>` and an indented first line; `no lessons in <project> match: …` when none. See "Lessons" |
 | `bosun lessons read <id> [--project P]` | one lesson in full, `# <title>`, a blank line and its body; exit 1 when there is no such lesson |
 | `bosun lessons add --title T [<body>]` | records a new lesson in the store of the project it runs in (no `--project`: other stores are read only) (body from stdin when left out) and prints its id; refused from a lane, for private data and for a taken title |
+| `bosun ratchet on [--until T] [--max-items N] [--focus TEXT] [--deny-paths GLOBS] [--continue] [--project P]` | starts a period (see "The ratchet"): pushes `away/<date>` to origin, cut from `origin/<integration>` plus one empty commit `away: start <date>`, without touching the main checkout, opens the draft summary PR into the integration branch (if gh fails: a warning, and `drained` opens it), writes `ratchet.json`. Refused from a lane, while a period runs (`--continue` changes what it is given and keeps the rest), when origin already has that branch, and over an unreadable `ratchet.json` |
+| `bosun ratchet off [--project P]` | drains: no new cycle; the running one still lands. Already draining or off: says so, exit 0 |
+| `bosun ratchet cycle [--phase P] [--item T] [--lane ID] [--pr N] [--budget-min M] [--close merged\|parked] [--sha S] [--findings F] [--project P]` | records the cycle's next step, or closes it (`merged` at the merge phase with the merge commit's `--sha`; `parked` with `--findings`, at most 4000 characters). No flags: prints the cycle as JSON |
+| `bosun ratchet drained [--summary-file F] [--project P]` | closes the period once draining (or on at a cap) and the cycle is idle: opens the draft summary PR if it is missing, posts the summary on it as a comment, removes `ratchet.json`. Any gh failure changes nothing |
+| `bosun ratchet status [--project P] [--json]` | one line per project (the one here, else every registered one): `off`, `unreadable: …` (exit 1) or the state; `--json` is a list of `{project, phase, …ratchet.json}` |
 
 - **Project:** `--project`, else the registered project whose main checkout holds the current directory
   (a lane's worktree counts as its project's).
@@ -501,6 +506,43 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   a `gh` failure gives the cached value or null, never an error. `lane send` records its time in the lane
   record (`times.sent`); status reads each open lane's `report.md` and drops one that is not newer than it. It also writes the lane record (`times.idle`, and `reported` back to `started` once the agent works again), only through the locked `update_lane`. A broken tracker gives `ready_count` 0 and an empty `ready`
   and a warning on stderr.
+
+## The ratchet
+
+Unattended improvement while the owner is away, per project, on its own `away/<YYYY-MM-DD>` branch that
+only the owner merges (through the draft summary PR). Review of lane-control's ratchet and the plan:
+`docs/research/ratchet-port.md`. The state machine is `src/bosun/ratchet.py` (no git, no GitHub); the
+commands are `bosun ratchet` (see The CLI).
+
+- **Period:** `on` (cycles may start) → `draining` (`off`, or the first read after `--until` passed: the
+  lazy end rule, written by whichever command reads it first; `bosun status` shows it without writing)
+  → off (`drained`, which removes the file). Only the owner, or the coordinator on the owner's word,
+  starts it; every write is refused from a lane. A period at a cap (`--max-items` merges recorded) stays
+  `on` but starts nothing new and may be `drained` without `off`; `on --continue --max-items` with a
+  higher cap resumes it.
+- **Cycle:** `idle → scout → build → review → merge → idle`, plus `idle → build` (an owner-picked item),
+  `review → build` (a fix round; at most two review rounds, then park) and any phase → `idle` (the lane
+  was dropped). A scout, or a build not after its own review, is a new lane: refused while draining or at
+  a cap, and it gets `lane_started` now and `deadline` now plus `--budget-min` (default 240). A fix round
+  keeps both. `lane` is the scout's or builder's lane id; `reviewer` the current reviewer's.
+- **`ratchet.json`** (`~/.local/state/bosun/<project>/ratchet.json`), written atomically under an
+  exclusive `flock` on `.ratchet.json.lock` beside it (`StateStore.update_ratchet`), so two bosun
+  processes never lose each other's change:
+  `{v: 1, phase: "on"|"draining", period: {started, end (null: until off), ended}, caps: {max_items},
+  owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha}, merges: [{pr, item, sha, at}],
+  cycle: {phase, item, lane, reviewer, pr, round, lane_started, budget_min, deadline, updated,
+  last_outcome}}`. Times are ISO 8601 with offset. A file that is not JSON, has another `v` or another
+  shape is unreadable: it starts nothing, `status` says so, and `on` never overwrites it (it holds the
+  record of what was merged).
+- **Events** (`lane_id` null; `data.project` always): `ratchet.on` {branch, pr, end, max_items,
+  continued}; `ratchet.off` {branch, reason: `off`|`end`}; `ratchet.cycle` for each step {phase, item,
+  lane, reviewer, pr, round, deadline} and for each close {outcome: `merged`|`parked`, item, pr, rounds,
+  lane, lane_minutes, sha or findings} (the ledger); `ratchet.drained` {branch, pr, merged, items,
+  started}.
+- **Not yet:** items reach the away branch through the coordinator, recorded with `cycle --close merged`;
+  the merge gate for ratchet lanes (merging into the away branch, counting `--max-items` under the lock,
+  deny paths) is bosun-7qc.5, the summary PR's generated body and refresh bosun-7qc.6, `ratchet tick`
+  bosun-7qc.4 and the skills bosun-7qc.3.
 
 ## Events
 

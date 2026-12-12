@@ -33,8 +33,9 @@ from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandl
                     Workspace)
 from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane, record_merged, undelivered
 from .ports import PORTS
+from . import ratchet
 from .registry import Registry
-from .state import LaneRecord, StateStore, check_name
+from .state import DELETE, LaneRecord, StateStore, check_name
 
 ROOT = Path(__file__).resolve().parents[2]  # the bosun checkout: personas/, templates/, adapters/, bin/
 LANE_DIR = Path(".bosun") / "lanes"  # inside a lane's workspace: brief.md and report.md, gitignored
@@ -1805,10 +1806,22 @@ class PrLookup:
             pass
 
 
-def ratchet_of(data: Mapping[str, Any]) -> dict[str, Any] | None:
-    if not data.get("on"):
+def ratchet_of(store: StateStore, project: str) -> dict[str, Any] | None:
+    """The status entry: null while off. `on` stays true until `drained`; `phase` is the cycle's, or
+    "draining" once the period drains and the cycle is idle. Read only: the lazy end rule is applied to
+    what is shown, not written. An unreadable ratchet.json is a warning and null."""
+    try:
+        data = store.get_ratchet(project)
+        if not data:
+            return None
+        st = ratchet.check(data)
+    except (ValueError, OSError, ratchet.RatchetError) as e:
+        warn(f"{project}: ratchet.json: {e}")
         return None
-    return {"on": True, "phase": data.get("phase"), "until": data.get("until")}
+    draining = st["phase"] == "draining" or ratchet.ended(st, ratchet.now())
+    phase = st["cycle"]["phase"]
+    return {"on": True, "phase": "draining" if draining and phase == "idle" else phase,
+            "until": st["period"]["end"]}
 
 
 READY_CAP = 25
@@ -1908,7 +1921,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
             lanes.append({**row, "report": report})
         out.append({
             "name": name, "repo": str(repo), "ready_count": len(ready), "ready": ready[:READY_CAP],
-            "ratchet": ratchet_of(store.get_ratchet(name)),
+            "ratchet": ratchet_of(store, name),
             "capacity": capacity_of(store, name, cap_gate),
             "coordinator": None if coord is None else {
                 "lane_id": coord["lane_id"], "address": coord.get("address"),
@@ -2052,6 +2065,276 @@ def cmd_lessons_add(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# -- ratchet -----------------------------------------------------------------------------------------
+
+def project_hooks(name: str, repo: Path, cfg: Config, store: StateStore) -> list[Any]:
+    reg = make_registry(cfg)
+    ctx = context(name, repo, cfg, store, reg, lenient=True)
+    return [create(reg, "Hook", h, ctx) for h in cfg.hooks]
+
+
+def run_tool(argv: Sequence[str], cwd: Path, timeout: float = 120) -> tuple[int, str]:
+    """(exit status, stdout or the first line of what went wrong) of git or gh."""
+    try:
+        p = subprocess.run(list(argv), cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, str(e)
+    if p.returncode == 0:
+        return 0, p.stdout.strip()
+    lines = (p.stderr or p.stdout).strip().splitlines()
+    return p.returncode, lines[0] if lines else f"exit {p.returncode}"
+
+
+def summary_body(project: str, st: Mapping[str, Any]) -> str:
+    g = st["git"]
+    lines = [f"The ratchet's work on {project} since {st['period']['started']}, on `{g['branch']}`.", "",
+             "A draft for the owner: no agent merges, readies or closes it. Revert one item with "
+             "`git revert -m 1 <sha>`.", ""]
+    lines += [f"- #{m['pr']} {m['item']} (`{m['sha'][:12]}`)" for m in st["merges"]] or ["- nothing merged yet"]
+    return "\n".join(lines) + "\n"
+
+
+def open_summary_pr(project: str, repo: Path, st: Mapping[str, Any]) -> tuple[int | None, str]:
+    """The draft summary PR from the away branch into the integration branch: (number, "") or (None, why)."""
+    if shutil.which("gh") is None:
+        return None, "gh is not installed"
+    g = st["git"]
+    title = f"away: {g['branch'].split('/', 1)[1]} ({project})"
+    rc, out = run_tool(["gh", "pr", "create", "--draft", "--base", g["integration"], "--head", g["branch"],
+                        "--title", title, "--body", summary_body(project, st)], repo)
+    m = re.search(r"/pull/(\d+)", out) if rc == 0 else None
+    return (int(m.group(1)), "") if m else (None, out or "gh pr create gave no PR url")
+
+
+def cut_away_branch(repo: Path, integration: str, branch: str, at: Any) -> str:
+    """Push `branch` to origin: the integration branch plus one empty commit `away: start <date>` (so the
+    draft PR can open). The main checkout is not touched. Gives the start commit's sha."""
+    rc, why = run_tool(["git", "fetch", "-q", "origin", integration], repo)
+    if rc:
+        raise CliError(f"git fetch origin {integration} failed: {why}")
+    rc, taken = run_tool(["git", "ls-remote", "--heads", "origin", branch], repo)
+    if rc:
+        raise CliError(f"git ls-remote origin failed: {taken}")
+    if taken:
+        raise CliError(f"origin already has {branch} (an earlier period today); the owner settles its "
+                       "summary PR and deletes the branch first")
+    rc, sha = run_tool(["git", "commit-tree", f"origin/{integration}^{{tree}}", "-p", f"origin/{integration}",
+                        "-m", f"away: start {at.date().isoformat()}"], repo)
+    if rc:
+        raise CliError(f"git commit-tree failed: {sha}")
+    rc, why = run_tool(["git", "push", "-q", "origin", f"{sha}:refs/heads/{branch}"], repo)
+    if rc:
+        raise CliError(f"git push origin {branch} failed: {why}")
+    return sha
+
+
+def ratchet_project(args: argparse.Namespace, guard: bool = True) -> tuple[str, Path, StateStore, list[Any]]:
+    name, repo = resolve_project(args.project)
+    cfg = load(repo)
+    store = StateStore()
+    if guard:
+        why = lane_caller(name, cfg, store)
+        if why:
+            raise CliError(f"refused: lanes never run the ratchet ({why}); the owner or the coordinator does")
+    return name, repo, store, project_hooks(name, repo, cfg, store)
+
+
+def settled(store: StateStore, hooks: Sequence[Any], name: str, change: Any) -> Any:
+    """Run `change(state, at)` on the project's ratchet under its lock, after the lazy end rule. `change`
+    gives (new state or None or DELETE, value, [(event kind, data)]). Off: CliError."""
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    def apply(raw: dict[str, Any]) -> Any:
+        if not raw:
+            raise CliError(f"the ratchet is off for {name}")
+        at = ratchet.now()
+        try:
+            st, moved = ratchet.settle(ratchet.check(raw), at)
+            new, value, evs = change(st, at)
+        except ratchet.RatchetError as e:
+            raise CliError(f"{name}: {e}") from None
+        if moved:
+            events.append(("ratchet.off", {"project": name, "reason": "end", "branch": st["git"]["branch"]}))
+            new = st if new is None else new
+        events.extend(evs)
+        return new, value
+
+    try:
+        value = store.update_ratchet(name, apply)
+    except ValueError as e:
+        raise CliError(f"{name}: ratchet.json is unreadable ({e}); nothing changed") from None
+    for kind, data in events:
+        emit(store, hooks, kind, None, **data)
+    return value
+
+
+def cmd_ratchet_on(args: argparse.Namespace) -> int:
+    name, repo, store, hooks = ratchet_project(args)
+    if args.max_items is not None and args.max_items < 1:
+        raise CliError("--max-items must be 1 or more")
+    deny = None if args.deny_paths is None else tuple(p.strip() for p in args.deny_paths.split(",") if p.strip())
+    events: list[dict[str, Any]] = []
+
+    def change(raw: dict[str, Any]) -> Any:
+        at = ratchet.now()
+        try:
+            end = ratchet.parse_until(args.until, at) if args.until else None
+            if raw:
+                st = ratchet.check(raw)
+                if not args.continue_:
+                    raise CliError(f"the ratchet is already {st['phase']} for {name} on {st['git']['branch']}; "
+                                   "change its caps with `on --continue`")
+                st, _ = ratchet.settle(st, at)
+                new = ratchet.change_caps(st, at, end if args.until else "keep", args.max_items,
+                                          args.focus, deny)
+                events.append({"continued": True})
+                return new, new
+            if args.continue_:
+                raise CliError(f"the ratchet is off for {name}; nothing to continue")
+            integration = default_base(repo)
+            st = ratchet.start(at, integration, "", end, args.max_items, args.focus or "", deny or ())
+            sha = cut_away_branch(repo, integration, st["git"]["branch"], at)
+            st["git"]["start_sha"] = sha
+            pr, why = open_summary_pr(name, repo, st)
+            if pr is None:
+                warn(f"no draft summary PR yet ({why}); `bosun ratchet drained` opens it")
+            st["git"]["pr"] = pr
+            events.append({"continued": False})
+            return st, st
+        except ratchet.RatchetError as e:
+            raise CliError(f"{name}: {e}") from None
+
+    try:
+        st = store.update_ratchet(name, change)
+    except ValueError as e:
+        raise CliError(f"{name}: ratchet.json is unreadable ({e}); nothing changed") from None
+    g = st["git"]
+    emit(store, hooks, "ratchet.on", None, project=name, branch=g["branch"], pr=g["pr"],
+         end=st["period"]["end"], max_items=st["caps"]["max_items"], **events[-1])
+    print(f"{name}: {ratchet.describe(st)}")
+    return EXIT_OK
+
+
+def cmd_ratchet_off(args: argparse.Namespace) -> int:
+    name, _, store, hooks = ratchet_project(args)
+    try:
+        if not store.get_ratchet(name):
+            print(f"{name}: the ratchet is already off")
+            return EXIT_OK
+    except ValueError as e:
+        raise CliError(f"{name}: ratchet.json is unreadable ({e}); nothing changed") from None
+
+    def change(st: dict[str, Any], at: Any) -> Any:
+        if st["phase"] == "draining":
+            return None, st, []
+        new = ratchet.drain(st, at)
+        return new, new, [("ratchet.off", {"project": name, "reason": "off", "branch": st["git"]["branch"]})]
+
+    st = settled(store, hooks, name, change)
+    print(f"{name}: draining; no new cycle, the running one still lands, then `bosun ratchet drained` "
+          f"({ratchet.describe(st)})")
+    return EXIT_OK
+
+
+def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
+    if args.phase and args.close:
+        raise CliError("give --phase or --close, not both")
+    name, _, store, hooks = ratchet_project(args, guard=bool(args.phase or args.close))
+    if not (args.phase or args.close):
+        st = settled(store, hooks, name, lambda st, at: (None, st, []))
+        print(json.dumps(st["cycle"], indent=2))
+        return EXIT_OK
+
+    def change(st: dict[str, Any], at: Any) -> Any:
+        if args.close:
+            new, data = ratchet.close(st, at, args.close, args.sha, args.pr, args.findings)
+            return new, new, [("ratchet.cycle", {"project": name, **data})]
+        new = ratchet.step(st, at, args.phase, args.item, args.lane, args.pr, args.budget_min)
+        c = new["cycle"]
+        return new, new, [("ratchet.cycle", {"project": name, "phase": c["phase"], "item": c["item"],
+                                             "lane": c["lane"], "reviewer": c["reviewer"], "pr": c["pr"],
+                                             "round": c["round"], "deadline": c["deadline"]})]
+
+    st = settled(store, hooks, name, change)
+    print(f"{name}: {ratchet.describe(st)}")
+    if args.close:
+        why = ratchet.why_no_new_cycle(st)
+        if why:
+            print(f"{name}: no new cycle ({why}); wrap up with `bosun ratchet drained`")
+    return EXIT_OK
+
+
+def cmd_ratchet_drained(args: argparse.Namespace) -> int:
+    name, repo, store, hooks = ratchet_project(args)
+    summary = None
+    if args.summary_file:
+        try:
+            summary = Path(args.summary_file).read_text()
+        except OSError as e:
+            raise CliError(f"--summary-file: {e}") from None
+        if not summary.strip():
+            raise CliError("--summary-file is empty")
+
+    def change(st: dict[str, Any], at: Any) -> Any:
+        ratchet.may_drain(st)
+        g = st["git"]
+        pr = g["pr"]
+        if pr is None:
+            pr, why = open_summary_pr(name, repo, st)
+            if pr is None:
+                raise CliError(f"{name}: could not open the draft summary PR ({why}); nothing changed")
+        if summary is not None:
+            if shutil.which("gh") is None:
+                raise CliError("gh is not installed; cannot post the summary")
+            rc, why = run_tool(["gh", "pr", "comment", str(pr), "--body", summary], repo)
+            if rc:
+                raise CliError(f"{name}: posting the summary on PR #{pr} failed ({why}); nothing changed")
+        data = {"project": name, "branch": g["branch"], "pr": pr, "merged": len(st["merges"]),
+                "items": [m["item"] for m in st["merges"]], "started": st["period"]["started"]}
+        return DELETE, data, [("ratchet.drained", data)]
+
+    data = settled(store, hooks, name, change)
+    print(f"{name}: drained; {data['branch']} with {data['merged']} item(s) waits in draft PR #{data['pr']} "
+          "for the owner")
+    return EXIT_OK
+
+
+def cmd_ratchet_status(args: argparse.Namespace) -> int:
+    store = StateStore()
+    try:
+        names = [resolve_project(args.project)[0]]
+    except CliError:
+        if args.project:
+            raise
+        names = sorted(read_projects())
+    rows, bad = [], False
+    for name in names:
+        try:
+            raw = store.get_ratchet(name)
+            if not raw:
+                rows.append({"project": name, "phase": "off"})
+                continue
+            repo = read_projects()[name]
+            st = settled(store, project_hooks(name, repo, load(repo), store), name,
+                         lambda st, at: (None, st, []))
+            rows.append({"project": name, **st})
+        except (CliError, ConfigError, ValueError, OSError) as e:
+            bad = True
+            rows.append({"project": name, "phase": "unreadable", "error": str(e)})
+    if args.json:
+        print(json.dumps(rows, indent=2))
+    elif not rows:
+        print("no bosun projects yet")
+    for r in rows if not args.json else []:
+        if r["phase"] == "off":
+            print(f"{r['project']}: off")
+        elif r["phase"] == "unreadable":
+            print(f"{r['project']}: unreadable: {r['error']}")
+        else:
+            print(f"{r['project']}: {ratchet.describe(r)}")
+    return EXIT_ERROR if bad else EXIT_OK
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="bosun", description="Run software projects with coding agents.")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
@@ -2159,6 +2442,40 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--title", required=True, help="one line")
     p.add_argument("body", nargs="?", help="the note (Markdown); read from stdin when left out")
     p.set_defaults(fn=cmd_lessons_add)
+
+    rat = sub.add_parser("ratchet", help="unattended improvement on an away/<date> branch").add_subparsers(
+        dest="sub", required=True, metavar="SUBCOMMAND")
+    p = rat.add_parser("on", help="start a period: cut away/<date> and open its draft summary PR (the owner)")
+    p.add_argument("--until", help="when no new cycle starts: HH:MM or ISO 8601 (default: until off)")
+    p.add_argument("--max-items", type=int, help="no new cycle after this many merges")
+    p.add_argument("--focus", help="what to prefer (text for the scout)")
+    p.add_argument("--deny-paths", help="comma-separated globs no item may touch")
+    p.add_argument("--continue", dest="continue_", action="store_true",
+                   help="change the caps of the running period; what is not given stays")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_ratchet_on)
+    p = rat.add_parser("off", help="drain: no new cycle; the running one still lands")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_ratchet_off)
+    p = rat.add_parser("cycle", help="record the cycle's next step (no flags: print the cycle)")
+    p.add_argument("--phase", choices=ratchet.CYCLE_PHASES)
+    p.add_argument("--item", help="the item the cycle works on (the scout's pick)")
+    p.add_argument("--lane", help="the lane id doing this step (a reviewer's at review)")
+    p.add_argument("--pr", type=int, help="the item's PR into the away branch")
+    p.add_argument("--budget-min", type=int, help=f"a new lane's budget in minutes (default {ratchet.BUDGET_MIN})")
+    p.add_argument("--close", choices=("merged", "parked"), help="close the cycle")
+    p.add_argument("--sha", help="--close merged: the merge commit on the away branch")
+    p.add_argument("--findings", help="--close parked: why it did not land")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_ratchet_cycle)
+    p = rat.add_parser("drained", help="close the period once nothing more lands; the draft PR waits for the owner")
+    p.add_argument("--summary-file", help="a summary for the owner, posted on the draft PR")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_ratchet_drained)
+    p = rat.add_parser("status", help="the ratchet of this project, or of every project")
+    p.add_argument("--project")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_ratchet_status)
     return ap
 
 
