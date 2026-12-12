@@ -2,6 +2,7 @@
 template defines every heading the CLI parses."""
 
 import re
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -9,6 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from bosun import ratchet  # noqa: E402
+from bosun.cli import parser  # noqa: E402
 from bosun.model import ROLES, TIERS, WORKSPACE_MODES  # noqa: E402
 
 PERSONAS = ROOT / "personas"
@@ -16,7 +19,7 @@ TEMPLATES = ROOT / "templates"
 SKILLS = ROOT / "skills"
 
 # skill name -> may the owner type it (otherwise it is for agents only)
-SKILL_NAMES = {"bosun-lanes": False, "coordinator": True, "lanes": True}
+SKILL_NAMES = {"bosun-lanes": False, "bosun-ratchet": False, "coordinator": True, "lanes": True, "ratchet": True}
 
 REQUIRED_KEYS = ("role", "default_tier", "readonly", "reviews")
 
@@ -117,6 +120,91 @@ class SkillTest(unittest.TestCase):
                 self.assertTrue(data.get("description"))
                 self.assertEqual(data.get("user-invocable", "true"), "true" if for_owner else "false")
                 self.assertLessEqual(len(text.splitlines()), MAX_LINES_DEFAULT)
+
+
+class RatchetSkillsTest(unittest.TestCase):
+    """bosun-7qc.3: only the owner starts the ratchet, and a coordinator runs it with the commands as built."""
+
+    @staticmethod
+    def flat(name):
+        return " ".join((SKILLS / name / "SKILL.md").read_text().split())
+
+    def test_only_the_owner_types_the_owner_commands(self):
+        for name, for_owner in SKILL_NAMES.items():
+            with self.subTest(skill=name):
+                data = frontmatter((SKILLS / name / "SKILL.md").read_text())
+                self.assertEqual(data.get("disable-model-invocation", "false"), "true" if for_owner else "false")
+
+    def test_it_starts_only_on_the_owners_own_command_and_confirmed_caps(self):
+        text = self.flat("ratchet")
+        self.assertIn("It starts only when the owner types `/ratchet on`", text)
+        self.assertRegex(text, r""""Goodnight", "I'm away".{0,80}never starts it""")
+        self.assertRegex(text, r"Show all four caps.{0,120}ask them to confirm\. Run nothing until they do")
+        for flag in ("--until", "--max-items", "--focus", "--deny-paths"):
+            self.assertIn(flag, text)
+        self.assertIn("You never run `ratchet on`", self.flat("bosun-ratchet"))
+        for path in doctrine_files():
+            if path.parent.name not in ("ratchet", "bosun-ratchet"):
+                self.assertNotIn("bosun ratchet on", path.read_text(), path.relative_to(ROOT).as_posix())
+
+    def test_the_checks_rule(self):
+        self.assertRegex(self.flat("ratchet"), r"must name `checks = \[\.\.\.\]`.{0,120}do not start")
+        cycle = self.flat("bosun-ratchet")
+        self.assertRegex(cycle, r"No `checks` in `\.bosun/project\.toml`.{0,40}start nothing")
+        self.assertIn("checks, by command, pass locally; CI is shown, not required", cycle)
+        self.assertRegex(cycle, r"away branch's own red.{0,120}fix item first: docs and tests only")
+        self.assertIn("never weakens a test", cycle)
+        self.assertRegex(cycle, r"changes a test file or a check script.{0,200}\[changes tests or checks\]")
+        self.assertIn("items that change tests or checks, by name", cycle.split("## Stop and wrap up")[1])
+
+    def test_the_persona_and_the_lanes_skill_point_to_it(self):
+        self.assertIn("follow the `bosun-ratchet` skill", (PERSONAS / "coordinator.md").read_text())
+        self.assertIn("`bosun-ratchet`", self.flat("bosun-lanes"))
+
+    def test_every_command_and_flag_it_names_exists(self):
+        for name in ("ratchet", "bosun-ratchet"):
+            text = (SKILLS / name / "SKILL.md").read_text().replace("\\\n", " ")
+            # Inline code spans (which may wrap) and the lines of fenced blocks.
+            blocks = re.findall(r"(?ms)^ *```sh\n(.*?)^ *```", text)
+            prose = re.sub(r"(?ms)^ *```sh\n.*?^ *```", "", text)
+            spans = [" ".join(s.split()) for s in re.findall(r"`([^`]+)`", prose)]
+            spans += [line.strip() for block in blocks for line in block.splitlines()]
+            commands = [s for s in spans if s.startswith("bosun ")]
+            self.assertTrue(commands, name)
+            for command in commands:
+                with self.subTest(skill=name, command=command):
+                    words = command.split()[1:]
+                    at = parser()
+                    while words and (sub := self.subcommands(at)) and words[0] in sub:
+                        at = sub[words.pop(0)]
+                    self.assertIsNot(at.get_default("fn"), None, "not a command")
+                    known = {o for a in at._actions for o in a.option_strings}
+                    for flag in re.findall(r"(?<!\S)--[a-z][a-z-]*", command):
+                        self.assertIn(flag, known)
+
+    @staticmethod
+    def subcommands(at):
+        return next((a.choices for a in at._actions if isinstance(a.choices, dict)), None)
+
+    def test_the_cycle_it_describes_is_one_the_state_machine_takes(self):
+        at = ratchet.now()
+        state = ratchet.start(at, "main", "0" * 40, None, 3)
+        step = lambda phase, **kw: ratchet.step(state, at, phase, **kw)
+        # A scout, then a blocked item: recorded before its lane, again with its id.
+        for phase, kw in (("scout", {}), ("scout", {"lane": "s-1"}), ("idle", {}),
+                          ("build", {"item": "a"}), ("build", {"lane": "a-1"}),
+                          ("review", {"pr": 1}), ("review", {"lane": "a-1-r"}),
+                          # the away branch's own red: drop the cycle, fix it, come back
+                          ("idle", {}), ("build", {"item": "fix"}), ("build", {"lane": "f-1"}),
+                          ("review", {"pr": 2})):
+            state = step(phase, **kw)
+        state, _ = ratchet.merged(state, at, "f-1", "a" * 40, 2)
+        state = step("build", item="a", lane="a-1")
+        state = step("review", pr=1)
+        state = step("review", item="a [changes tests or checks]")
+        self.assertEqual((state["cycle"]["lane"], state["cycle"]["round"]), ("a-1", 1))
+        state, data = ratchet.merged(state, at, "a-1", "b" * 40, 1)
+        self.assertEqual(data["item"], "a [changes tests or checks]")
 
 
 class OneRuleTest(unittest.TestCase):
