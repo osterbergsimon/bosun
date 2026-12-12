@@ -13,6 +13,7 @@ import errno
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -142,13 +143,19 @@ DELETE = object()  # from an update_ratchet change: remove the file
 
 
 @contextmanager
-def _locked(path: Path) -> Iterator[None]:
-    """An exclusive flock on a hidden lock file beside `path` (not *.json, so listings never see it)."""
+def _locked(path: Path, waiting: str | None = None) -> Iterator[None]:
+    """An exclusive flock on a hidden lock file beside `path` (not *.json, so listings never see it).
+    `waiting`: a line for stderr when another process holds it."""
     fd = os.open(path.with_name("." + path.name + ".lock"), os.O_WRONLY | os.O_CREAT, 0o644)
     try:
         if fcntl is not None:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if waiting:
+                        print(waiting, file=sys.stderr)
+                    fcntl.flock(fd, fcntl.LOCK_EX)
             except OSError as e:
                 if e.errno not in _NO_FLOCK:
                     raise
@@ -245,7 +252,7 @@ class StateStore:
         remove the file; a value given back to the caller). A file that is not JSON raises ValueError."""
         path = self._ratchet_path(project)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with _locked(path):
+        with _locked(path, f"bosun: waiting for {project}'s ratchet lock (another bosun ratchet command holds it)"):
             new, value = change(self.get_ratchet(project))
             if new is DELETE:
                 path.unlink(missing_ok=True)

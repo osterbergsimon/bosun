@@ -163,6 +163,29 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(store.get_ratchet("demo"), {})
         self.assertEqual([p.name for p in (store.root / "demo").iterdir()], [".ratchet.json.lock"])
 
+    def test_a_held_lock_says_it_waits(self):
+        import contextlib
+        import fcntl
+        import io
+        import os
+        import tempfile
+        import threading
+        store = StateStore(tempfile.mkdtemp(prefix="bosun-ratchet-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(store.root)])
+        (store.root / "demo").mkdir()
+        fd = os.open(store.root / "demo" / ".ratchet.json.lock", os.O_WRONLY | os.O_CREAT, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            t = threading.Thread(target=store.update_ratchet, args=("demo", lambda old: ({"v": 1}, None)))
+            t.start()
+            t.join(0.5)
+            self.assertTrue(t.is_alive())  # waits
+            os.close(fd)
+            t.join(5)
+        self.assertIn("waiting for demo's ratchet lock", err.getvalue())
+        self.assertEqual(store.get_ratchet("demo"), {"v": 1})
+
 
 class RatchetCliTest(CliCase):
     def setUp(self):
@@ -333,6 +356,67 @@ class RatchetCliTest(CliCase):
         self.assertIn("no cycle to close", self.refused("ratchet", "cycle", "--close", "parked", "--findings", "x"))
         self.assertIn("give --phase or --close", self.refused("ratchet", "cycle", "--phase", "idle", "--close", "parked"))
         self.assertEqual(self.store.get_ratchet("orchard"), before)
+
+    def stateful_gh(self):
+        """gh as GitHub is: `pr create` makes PR #50 once ("already exists" after, or with no url when
+        create-no-url is there); `pr list` finds it; `pr comment` fails while comment-fail is there."""
+        b = self.fakebin
+        (b / "gh").write_text(
+            f"#!/bin/sh\necho \"$@\" >> '{b}/gh.log'\n"
+            "case \"$1 $2\" in\n"
+            f"'pr create') if [ -f '{b}/made' ]; then echo 'a pull request for branch already exists' >&2; exit 1; fi\n"
+            f"  touch '{b}/made'; if [ -f '{b}/create-no-url' ]; then exit 1; fi\n"
+            "  echo https://github.com/example/orchard/pull/50;;\n"
+            f"'pr list') if [ -f '{b}/made' ]; then echo '[{{\"number\": 50}}]'; else echo '[]'; fi;;\n"
+            f"'pr comment') if [ -f '{b}/comment-fail' ]; then echo 'gh: comment failed' >&2; exit 1; fi;;\n"
+            "*) echo '[]';;\nesac\n")
+
+    def test_drained_keeps_the_pr_gh_made_when_the_comment_fails(self):
+        self.stateful_gh()
+        (self.fakebin / "create-no-url").write_text("")
+        self.ok("ratchet", "on")  # gh made PR #50 but said nothing useful: found by `pr list`
+        self.assertEqual(self.store.get_ratchet("orchard")["git"]["pr"], 50)
+        self.store.update_ratchet("orchard", lambda st: ({**st, "git": {**st["git"], "pr": None}}, None))
+        self.ok("ratchet", "off")
+        summary = self.tmp / "s.md"
+        summary.write_text("done\n")
+        (self.fakebin / "comment-fail").write_text("")
+        err = self.refused("ratchet", "drained", "--summary-file", str(summary))
+        self.assertIn("posting the summary on PR #50 failed (gh: comment failed); still draining", err)
+        self.assertEqual(self.store.get_ratchet("orchard")["git"]["pr"], 50)  # known now
+        (self.fakebin / "comment-fail").unlink()
+        self.assertIn("waits in draft PR #50", self.ok("ratchet", "drained", "--summary-file", str(summary)))
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+
+    def test_a_bad_time_in_the_state_is_unreadable_not_a_crash(self):
+        self.ok("ratchet", "on")
+        self.store.update_ratchet("orchard", lambda st: ({**st, "period": {**st["period"], "end": "tomorrow"}}, None))
+        rc, out, err = self.run_cli("status", "--json")
+        self.assertEqual(rc, 0, err)
+        self.assertIsNone(json.loads(out)["projects"][0]["ratchet"])
+        self.assertIn("period.end 'tomorrow'", err)
+        rc, out, _ = self.run_cli("ratchet", "status")
+        self.assertEqual(rc, 1)
+        self.assertIn("unreadable", out)
+
+    def test_a_lanes_read_shows_the_lazy_end_without_writing_it(self):
+        self.ok("ratchet", "on", "--until", "23:00")
+        self.clock = T0 + timedelta(hours=2)
+        with mock.patch.dict("os.environ", {"BOSUN_LANE": "abc-1"}):
+            self.assertIn("orchard: draining", self.ok("ratchet", "status"))
+            self.assertEqual(json.loads(self.ok("ratchet", "cycle"))["phase"], "idle")
+        self.assertEqual(self.store.get_ratchet("orchard")["phase"], "on")
+        self.assertEqual([k for k, _ in self.events()], ["ratchet.on"])
+        self.assertIn("orchard: draining", self.ok("ratchet", "status"))  # not a lane: written
+        self.assertEqual(self.store.get_ratchet("orchard")["phase"], "draining")
+
+    def test_on_names_a_start_commit_left_by_an_on_that_did_not_finish(self):
+        tree = subprocess.run(["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "away: start 2026-12-11"],
+                              cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
+        git("push", "-q", "origin", f"{tree}:refs/heads/away/2026-12-11", cwd=self.repo)
+        err = self.refused("ratchet", "on")
+        self.assertIn("holding only the start commit of an `on` that did not finish", err)
+        self.assertIn("git push origin --delete away/2026-12-11", err)
 
     def test_drained_waits_for_the_running_cycle(self):
         self.ok("ratchet", "on")

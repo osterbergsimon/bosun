@@ -459,7 +459,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun ratchet on [--until T] [--max-items N] [--focus TEXT] [--deny-paths GLOBS] [--continue] [--project P]` | starts a period (see "The ratchet"): pushes `away/<date>` to origin, cut from `origin/<integration>` plus one empty commit `away: start <date>`, without touching the main checkout, opens the draft summary PR into the integration branch (if gh fails: a warning, and `drained` opens it), writes `ratchet.json`. Refused from a lane, while a period runs (`--continue` changes what it is given and keeps the rest), when origin already has that branch, and over an unreadable `ratchet.json` |
 | `bosun ratchet off [--project P]` | drains: no new cycle; the running one still lands. Already draining or off: says so, exit 0 |
 | `bosun ratchet cycle [--phase P] [--item T] [--lane ID] [--pr N] [--budget-min M] [--close merged\|parked] [--sha S] [--findings F] [--project P]` | records the cycle's next step, or closes it (`merged` at the merge phase with the merge commit's `--sha`; `parked` with `--findings`, at most 4000 characters). No flags: prints the cycle as JSON |
-| `bosun ratchet drained [--summary-file F] [--project P]` | closes the period once draining (or on at a cap) and the cycle is idle: opens the draft summary PR if it is missing, posts the summary on it as a comment, removes `ratchet.json`. Any gh failure changes nothing |
+| `bosun ratchet drained [--summary-file F] [--project P]` | closes the period once draining (or on at a cap) and the cycle is idle: opens the draft summary PR if it is missing (a `pr create` that fails or gives no url looks the branch's open PR up first, in `on` too) and records it, then posts the summary on it as a comment and removes `ratchet.json`. A failed comment leaves the period draining with its PR known; run it again |
 | `bosun ratchet status [--project P] [--json]` | one line per project (the one here, else every registered one): `off`, `unreadable: …` (exit 1) or the state; `--json` is a list of `{project, phase, …ratchet.json}` |
 
 - **Project:** `--project`, else the registered project whose main checkout holds the current directory
@@ -517,7 +517,8 @@ commands are `bosun ratchet` (see The CLI).
 - **Period:** `on` (cycles may start) → `draining` (`off`, or the first read after `--until` passed: the
   lazy end rule, written by whichever command reads it first; `bosun status` shows it without writing)
   → off (`drained`, which removes the file). Only the owner, or the coordinator on the owner's word,
-  starts it; every write is refused from a lane. A period at a cap (`--max-items` merges recorded) stays
+  starts it; every write is refused from a lane, and a lane's `status` or `cycle` (no flags) shows the
+  lazy end without writing it. A period at a cap (`--max-items` merges recorded) stays
   `on` but starts nothing new and may be `drained` without `off`; `on --continue --max-items` with a
   higher cap resumes it.
 - **Cycle:** `idle → scout → build → review → merge → idle`, plus `idle → build` (an owner-picked item),

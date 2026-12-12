@@ -79,6 +79,17 @@ def check(state: Any) -> dict[str, Any]:
         raise RatchetError("ratchet.json has no merges")
     if state["cycle"].get("phase") not in CYCLE_PHASES:
         raise RatchetError(f"ratchet.json has cycle phase {state['cycle'].get('phase')!r}")
+    for where, key, required in (("period", "started", True), ("period", "end", False),
+                                 ("period", "ended", False), ("cycle", "lane_started", False),
+                                 ("cycle", "deadline", False)):
+        value = state[where].get(key)
+        if value is None and not required:
+            continue
+        try:
+            if parse_time(value).tzinfo is None:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise RatchetError(f"ratchet.json has {where}.{key} {value!r}, not an ISO 8601 time with offset") from None
     return dict(state)
 
 

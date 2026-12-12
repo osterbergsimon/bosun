@@ -2103,7 +2103,18 @@ def open_summary_pr(project: str, repo: Path, st: Mapping[str, Any]) -> tuple[in
     rc, out = run_tool(["gh", "pr", "create", "--draft", "--base", g["integration"], "--head", g["branch"],
                         "--title", title, "--body", summary_body(project, st)], repo)
     m = re.search(r"/pull/(\d+)", out) if rc == 0 else None
-    return (int(m.group(1)), "") if m else (None, out or "gh pr create gave no PR url")
+    if m:
+        return int(m.group(1)), ""
+    # gh may have made it and still failed (a timeout, no url), or an earlier run made it: look it up.
+    found_rc, found = run_tool(["gh", "pr", "list", "--head", g["branch"], "--base", g["integration"],
+                                "--state", "open", "--json", "number"], repo)
+    try:
+        numbers = [int(p["number"]) for p in json.loads(found)] if found_rc == 0 else []
+    except (ValueError, KeyError, TypeError):
+        numbers = []
+    if len(numbers) == 1:
+        return numbers[0], ""
+    return None, out or "gh pr create gave no PR url"
 
 
 def cut_away_branch(repo: Path, integration: str, branch: str, at: Any) -> str:
@@ -2116,6 +2127,15 @@ def cut_away_branch(repo: Path, integration: str, branch: str, at: Any) -> str:
     if rc:
         raise CliError(f"git ls-remote origin failed: {taken}")
     if taken:
+        tip = taken.split()[0]
+        fetched = run_tool(["git", "fetch", "-q", "origin", f"refs/heads/{branch}"], repo)[0] == 0
+        parent = run_tool(["git", "rev-parse", f"{tip}^"], repo)[1] if fetched else ""
+        subject = run_tool(["git", "log", "-1", "--format=%s", tip], repo)[1] if fetched else ""
+        if parent == run_tool(["git", "rev-parse", f"origin/{integration}"], repo)[1] and \
+                subject == f"away: start {at.date().isoformat()}" and \
+                run_tool(["git", "diff", "--quiet", parent, tip], repo)[0] == 0:
+            raise CliError(f"origin has {branch} holding only the start commit of an `on` that did not finish "
+                           f"(no ratchet state); delete it (git push origin --delete {branch}) and run `on` again")
         raise CliError(f"origin already has {branch} (an earlier period today); the owner settles its "
                        "summary PR and deletes the branch first")
     rc, sha = run_tool(["git", "commit-tree", f"origin/{integration}^{{tree}}", "-p", f"origin/{integration}",
@@ -2137,6 +2157,20 @@ def ratchet_project(args: argparse.Namespace, guard: bool = True) -> tuple[str, 
         if why:
             raise CliError(f"refused: lanes never run the ratchet ({why}); the owner or the coordinator does")
     return name, repo, store, project_hooks(name, repo, cfg, store)
+
+
+def shown(store: StateStore, name: str) -> dict[str, Any] | None:
+    """The project's ratchet with the lazy end rule applied to what is shown, never written: a lane's read.
+    None: off."""
+    try:
+        raw = store.get_ratchet(name)
+        if not raw:
+            return None
+        return ratchet.settle(ratchet.check(raw), ratchet.now())[0]
+    except ValueError as e:
+        raise CliError(f"{name}: ratchet.json is unreadable ({e})") from None
+    except ratchet.RatchetError as e:
+        raise CliError(f"{name}: {e}") from None
 
 
 def settled(store: StateStore, hooks: Sequence[Any], name: str, change: Any) -> Any:
@@ -2239,9 +2273,14 @@ def cmd_ratchet_off(args: argparse.Namespace) -> int:
 def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
     if args.phase and args.close:
         raise CliError("give --phase or --close, not both")
-    name, _, store, hooks = ratchet_project(args, guard=bool(args.phase or args.close))
+    name, repo, store, hooks = ratchet_project(args, guard=bool(args.phase or args.close))
     if not (args.phase or args.close):
-        st = settled(store, hooks, name, lambda st, at: (None, st, []))
+        if lane_caller(name, load(repo), store):  # a lane reads, never writes
+            st = shown(store, name)
+            if st is None:
+                raise CliError(f"the ratchet is off for {name}")
+        else:
+            st = settled(store, hooks, name, lambda st, at: (None, st, []))
         print(json.dumps(st["cycle"], indent=2))
         return EXIT_OK
 
@@ -2275,20 +2314,29 @@ def cmd_ratchet_drained(args: argparse.Namespace) -> int:
         if not summary.strip():
             raise CliError("--summary-file is empty")
 
+    def record_pr(st: dict[str, Any], at: Any) -> Any:
+        """First, on its own write: the PR, so a failed comment below never loses one gh made."""
+        ratchet.may_drain(st)
+        if st["git"]["pr"] is not None:
+            return None, None, []
+        pr, why = open_summary_pr(name, repo, st)
+        if pr is None:
+            raise CliError(f"{name}: could not open the draft summary PR ({why}); nothing changed")
+        return {**st, "git": {**st["git"], "pr": pr}}, None, []
+
+    settled(store, hooks, name, record_pr)
+
     def change(st: dict[str, Any], at: Any) -> Any:
         ratchet.may_drain(st)
         g = st["git"]
         pr = g["pr"]
-        if pr is None:
-            pr, why = open_summary_pr(name, repo, st)
-            if pr is None:
-                raise CliError(f"{name}: could not open the draft summary PR ({why}); nothing changed")
         if summary is not None:
             if shutil.which("gh") is None:
                 raise CliError("gh is not installed; cannot post the summary")
             rc, why = run_tool(["gh", "pr", "comment", str(pr), "--body", summary], repo)
             if rc:
-                raise CliError(f"{name}: posting the summary on PR #{pr} failed ({why}); nothing changed")
+                raise CliError(f"{name}: posting the summary on PR #{pr} failed ({why}); still draining, "
+                               "run `drained` again")
         data = {"project": name, "branch": g["branch"], "pr": pr, "merged": len(st["merges"]),
                 "items": [m["item"] for m in st["merges"]], "started": st["period"]["started"]}
         return DELETE, data, [("ratchet.drained", data)]
@@ -2315,8 +2363,11 @@ def cmd_ratchet_status(args: argparse.Namespace) -> int:
                 rows.append({"project": name, "phase": "off"})
                 continue
             repo = read_projects()[name]
-            st = settled(store, project_hooks(name, repo, load(repo), store), name,
-                         lambda st, at: (None, st, []))
+            cfg = load(repo)
+            if lane_caller(name, cfg, store):  # a lane reads, never writes
+                st = shown(store, name) or {}
+            else:
+                st = settled(store, project_hooks(name, repo, cfg, store), name, lambda st, at: (None, st, []))
             rows.append({"project": name, **st})
         except (CliError, ConfigError, ValueError, OSError) as e:
             bad = True
