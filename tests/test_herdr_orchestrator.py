@@ -14,7 +14,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "adapters" / "herdr")]
 
 from bosun.errors import PortError
 from bosun.model import AgentStatus, LaneHandle, LaunchSpec
-from bosun.ports import CAPABILITIES, REMOTE_REPORT, Orchestrator
+from bosun.ports import CAPABILITIES, Orchestrator
 from bosun.registry import Registry
 from bosun_herdr import HcResult, HerdrOrchestrator
 from bosun_herdr.orchestrator import LOCK_TIMEOUT
@@ -40,6 +40,8 @@ class Fake:
         self.during_wait = None  # a listing that takes effect while `hc wait --children` runs
 
         self.inputs = {}  # call index -> what was piped in
+        self.files = {}  # (machine, path) -> text for `hc file read --on`; a missing one is not_found
+        self.read_error = None  # (exit, kind) every `hc file read` fails with
 
     def __call__(self, argv, timeout=None, input=None):
         if input is not None:
@@ -70,6 +72,16 @@ class Fake:
             return HcResult(1, "", json.dumps({"error": {"message": self.fail[cmd]}}))
         if cmd == "fail":
             return HcResult(3, "", json.dumps({"error": {"message": "no terminal"}}))
+        if cmd == "file" and argv[2] == "read":
+            machine, path = argv[argv.index("--on") + 1], argv[-1]
+            if self.read_error is not None:
+                code, kind = self.read_error
+                return HcResult(code, "", json.dumps({"error": {"kind": kind, "message": f"{kind} on {machine}"}}))
+            if (machine, path) not in self.files:
+                return HcResult(3, "", json.dumps({"error": {"kind": "not_found", "message": f"no file {path}"}}))
+            text = self.files[(machine, path)]
+            n = len(text.splitlines())  # as hc counts: a last line needs no newline
+            return HcResult(0, json.dumps({"first": 1, "last": n, "lines": n, "text": text}))
         return HcResult(0, "{}")
 
 
@@ -77,8 +89,7 @@ class HerdrTest(unittest.TestCase):
     def test_port_and_caps(self):
         o = HerdrOrchestrator(Fake())
         self.assertIsInstance(o, Orchestrator)
-        # Every flag but remote_report: that one comes with the adapter's cross-machine opt-in (bosun-t7h.6).
-        self.assertEqual(o.capabilities(), CAPABILITIES - {REMOTE_REPORT})
+        self.assertEqual(o.capabilities(), CAPABILITIES)
 
     def test_register_via_extension(self):
         r = Registry()
@@ -769,6 +780,139 @@ class HerdrTest(unittest.TestCase):
 
 def remote_ls(link, *terminals):
     return {"machines": [{"name": "vps", "state": link}], "terminals": list(terminals)}
+
+
+class RemoteHome(unittest.TestCase):
+    """A coordinator homed on another machine (hub) opens a lane on this one (box1) (bosun-t7h.6)."""
+
+    CONFIG = 'machine = "box1"\naccept_lanes_from = ["hub"]\n'
+
+    def test_read_file_reads_it_on_that_machine_from_its_home(self):
+        f = Fake()
+        f.files[("box1", ".config/bosun/config.toml")] = self.CONFIG
+        self.assertEqual(HerdrOrchestrator(f).read_file("box1", ".config/bosun/config.toml"), self.CONFIG)
+        self.assertEqual(f.calls, [["hc", "file", "read", "--json", "--on", "box1", ".config/bosun/config.toml"]])
+
+    def test_read_file_of_a_missing_file_is_none(self):
+        self.assertIsNone(HerdrOrchestrator(Fake()).read_file("box1", ".config/bosun/config.toml"))
+
+    def test_read_file_times_out(self):
+        # A link that hangs must not hang `bosun lane open`: every read has a timeout.
+        timeouts = []
+
+        def runner(argv, timeout=None, input=None):
+            timeouts.append(timeout)
+            raise PortError("herdr: `hc file read` timed out")
+        with self.assertRaisesRegex(PortError, "timed out"):
+            HerdrOrchestrator(runner).read_file("box1", ".config/bosun/config.toml")
+        self.assertGreater(timeouts[0], 30)  # hc's own `unavailable` answer comes first
+
+    def test_read_file_failures_are_port_errors_that_say_what_to_do(self):
+        for (code, kind), says in {
+            (4, "machine_unknown"): "hc machine add",
+            (5, "unavailable"): "hc machine login box1",
+            (1, "needs_update"): "hc machine update box1",
+            (1, "not_text"): "not_text on box1",
+            (1, "io"): "io on box1",
+        }.items():
+            with self.subTest(kind):
+                f = Fake()
+                f.read_error = (code, kind)
+                with self.assertRaisesRegex(PortError, says):
+                    HerdrOrchestrator(f).read_file("box1", ".config/bosun/config.toml")
+
+    def test_read_file_refuses_a_cut_or_odd_answer(self):
+        cut = {"first": 1, "last": 2, "lines": 9, "text": "a\nb\n"}  # hc gives at most 8 MB
+        for out in (json.dumps(cut), json.dumps({"lines": 0}), "not json"):
+            with self.subTest(out):
+                with self.assertRaises(PortError):
+                    HerdrOrchestrator(lambda argv, timeout=None, input=None: HcResult(0, out)).read_file("box1", "x")
+
+    def test_the_home_places_a_lane_here_only_with_this_machines_opt_in(self):
+        from bosun.pipeline import placement_problem
+        spec = LaunchSpec(("claude",), Path("/w/a"), "lane-a", labels={"bosun.lane": "a"}, machine="box1",
+                          task="do it", parent=LaneHandle("coord", "t1"))
+        f = Fake()
+        o = HerdrOrchestrator(f)
+        self.assertRegex(placement_problem(spec, o, "hub"), "does not accept lanes from hub")  # no file
+        f.files[("box1", ".config/bosun/config.toml")] = 'accept_lanes_from = ["box2"]\n'
+        self.assertRegex(placement_problem(spec, o, "hub"), "does not accept lanes from hub")
+        f.read_error = (4, "machine_unknown")
+        self.assertRegex(placement_problem(spec, o, "hub"), "opt-in could not be read.*hc machine add")
+        f.read_error = None
+        f.files[("box1", ".config/bosun/config.toml")] = self.CONFIG
+        self.assertIsNone(placement_problem(spec, o, "hub"))
+        f.calls.clear()
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"}):  # the coordinator's own terminal on hub
+            h = o.spawn(spec)
+        self.assertEqual(h, LaneHandle("a", "t9", "box1"))
+        self.assertEqual(f.calls[0][f.calls[0].index("--on"):f.calls[0].index("--on") + 4],
+                         ["--on", "box1", "--outlive-parent", "--no-notify"])
+
+
+class RemoteWorkspace(unittest.TestCase):
+    """run_command and write_file: how the core prepares a lane's workspace on another machine (bosun-t7h.13)."""
+
+    @staticmethod
+    def answer(out=None, code=0, stderr=""):
+        def runner(argv, timeout=None, input=None):
+            runner.calls.append((list(argv), timeout, input))
+            return HcResult(code, json.dumps(out) if out is not None else "", stderr)
+        runner.calls = []
+        return runner
+
+    @staticmethod
+    def b64(text):
+        import base64
+        return base64.b64encode(text.encode()).decode()
+
+    def test_run_command_runs_argv_through_a_login_shell_on_that_machine(self):
+        r = self.answer({"code": 0, "signal": None, "stdout": self.b64("/home/u\n"), "stderr": "",
+                         "timed_out": False, "truncated": False})
+        res = HerdrOrchestrator(r).run_command("box1", ["printenv", "HOME"], 30)
+        self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "/home/u\n", ""))
+        (argv, timeout, _), = r.calls
+        self.assertEqual(argv, ["hc", "exec", "--json", "--on", "box1", "--timeout", "30", "--",
+                                "sh", "-lc", 'exec "$@"', "sh", "printenv", "HOME"])
+        self.assertGreater(timeout, 30)  # hc ends the command first
+
+    def test_run_command_caps_the_timeout_at_hcs_limit(self):
+        r = self.answer({"code": 0, "stdout": "", "stderr": ""})
+        HerdrOrchestrator(r).run_command("box1", ["git", "fetch"], 3600)
+        argv = r.calls[0][0]
+        self.assertEqual(argv[argv.index("--timeout") + 1], "600")
+
+    def test_run_command_gives_a_failing_exit_and_127_for_a_missing_program(self):
+        r = self.answer({"code": 127, "stdout": "", "stderr": self.b64("sh: exec: git: not found\n")})
+        res = HerdrOrchestrator(r).run_command("box1", ["git", "status"])
+        self.assertEqual(res.returncode, 127)
+        self.assertIn("not found", res.stderr)
+
+    def test_run_command_refuses_a_timeout_a_signal_or_cut_output(self):
+        for out, says in (({"code": None, "signal": 15, "timed_out": True}, "did not finish in 60 s"),
+                          ({"code": None, "signal": 9, "timed_out": False}, "without an exit code"),
+                          ({"code": 0, "stdout": "", "truncated": True}, "only part")):
+            with self.subTest(says):
+                with self.assertRaisesRegex(PortError, says):
+                    HerdrOrchestrator(self.answer(out)).run_command("box1", ["git", "clone"])
+
+    def test_run_command_on_an_unreachable_machine_says_what_to_do(self):
+        err = json.dumps({"error": {"kind": "unavailable", "message": "box1 needs a login"}})
+        with self.assertRaisesRegex(PortError, "hc machine login box1"):
+            HerdrOrchestrator(self.answer(code=5, stderr=err)).run_command("box1", ["true"])
+
+    def test_write_file_pipes_the_text_to_hc_file_write_there(self):
+        r = self.answer({"bytes": 3, "path": "/home/u/w/x"})
+        HerdrOrchestrator(r).write_file("box1", "/home/u/w/.bosun/lanes/a/brief.md", "hi\n")
+        (argv, timeout, text), = r.calls
+        self.assertEqual(argv, ["hc", "file", "write", "--json", "--on", "box1", "/home/u/w/.bosun/lanes/a/brief.md"])
+        self.assertEqual(text, "hi\n")
+        self.assertIsNotNone(timeout)
+
+    def test_write_file_failure_is_a_port_error(self):
+        err = json.dumps({"error": {"kind": "machine_unknown", "message": "unknown machine box1"}})
+        with self.assertRaisesRegex(PortError, "cannot write .* on box1.*hc machine add"):
+            HerdrOrchestrator(self.answer(code=4, stderr=err)).write_file("box1", "x", "y")
 
 
 class LostLink(unittest.TestCase):

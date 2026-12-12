@@ -1,0 +1,380 @@
+"""A lane on another machine, end to end: `bosun lane open --machine`, its workspace and brief there, and
+a close that settles that workspace by the local rules. The other machine is a folder here (its home),
+reached only through the orchestrator's optional run_command / write_file / read_file, as a real
+orchestrator would reach it; the git in it is real."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS.parent / "src"))
+sys.path.insert(0, str(TESTS))
+
+from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
+from bosun.builtin.remote_worktree import RemoteWorktreeProvider  # noqa: E402
+from bosun.config import REMOTE_CONFIG_PATH  # noqa: E402
+from bosun.errors import PortError  # noqa: E402
+from bosun.model import CommandResult, LaneHandle, LaneRequest, Workspace  # noqa: E402
+from bosun.ports import CAPABILITIES, PERSONA_TEMPLATES  # noqa: E402
+from bosun.pipeline import Ports, open_lane  # noqa: E402
+from bosun.state import StateStore  # noqa: E402
+from test_cli import GIT_ENV, CliCase, git  # noqa: E402  (first: it puts tests/clifake on sys.path)
+import bosun_clifake  # noqa: E402
+from test_pipeline import Harness, Log, LoggedOrchestrator, Tracker  # noqa: E402
+
+OPT_IN = 'accept_lanes_from = ["hub"]\n'
+TOOLS = ("sh", "git", "printenv", "test", "rm", "mv")  # what the remote's PATH gets besides the stubs
+
+
+class FakeMachine:
+    """Another machine: commands run with its home as cwd and HOME, and a PATH of only `tools` (real
+    programs linked in) and `stubs` (empty scripts standing in for programs a lane needs)."""
+
+    def __init__(self, home: Path, stubs=("bosun", "claude"), tools=TOOLS):
+        self.home = home
+        self.bin = home.parent / f"{home.name}-bin"
+        self.bin.mkdir(parents=True)
+        home.mkdir(parents=True, exist_ok=True)
+        for t in tools:
+            (self.bin / t).symlink_to(shutil.which(t))
+        for s in stubs:
+            (self.bin / s).write_text("#!/bin/sh\nexit 0\n")
+            (self.bin / s).chmod(0o755)
+        self.commands = []
+
+    def _path(self, path: str) -> Path:
+        p = Path(path)
+        return p if p.is_absolute() else self.home / p
+
+    def run_command(self, machine, argv, timeout=60.0):
+        self.commands.append(list(argv))
+        env = {"HOME": str(self.home), "PATH": str(self.bin), **GIT_ENV}
+        exe = shutil.which(argv[0], path=str(self.bin))
+        if exe is None:
+            return CommandResult(127, "", f"{argv[0]}: not found")
+        p = subprocess.run([exe, *argv[1:]], cwd=self.home, env=env, capture_output=True, text=True,
+                           timeout=timeout)
+        return CommandResult(p.returncode, p.stdout, p.stderr)
+
+    def write_file(self, machine, path, text):
+        target = self._path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    def read_file(self, machine, path):
+        target = self._path(path)
+        return target.read_text() if target.exists() else None
+
+
+class RemoteLaneCli(CliCase):
+    """`bosun lane open --machine box1` from a home named hub, with box1 a FakeMachine."""
+
+    def setUp(self):
+        super().setUp()
+        cfg = self.tmp / "config" / "bosun" / "config.toml"
+        cfg.write_text('machine = "hub"\n' + cfg.read_text())
+        self.box1 = FakeMachine(self.tmp / "box1" / "home")
+        (self.box1.home / REMOTE_CONFIG_PATH).parent.mkdir(parents=True)
+        (self.box1.home / REMOTE_CONFIG_PATH).write_text(OPT_IN)
+        orch = bosun_clifake.ORCH
+        orch.machine_runner = self.box1.run_command
+        for name in ("write_file", "read_file"):
+            patcher = mock.patch.object(orch, name, getattr(self.box1, name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.init_project()
+        self.wt = self.box1.home / ".local/share/bosun/worktrees/orchard/abc-1"
+        self.clone = self.box1.home / ".local/share/bosun/clones/orchard"
+
+    def open_on_box1(self, issue="orchard-abc.1"):
+        return self.run_cli("lane", "open", issue, "--role", "builder", "--machine", "box1")
+
+    def test_open_places_the_workspace_and_brief_on_the_machine_and_spawns_there(self):
+        rc, out, err = self.open_on_box1()
+        self.assertEqual(rc, 0, err)
+        lane_id, address, branch = out.split()
+        self.assertEqual(lane_id, "abc-1")
+        (status,) = bosun_clifake.ORCH.list()
+        spec = bosun_clifake.ORCH.spec(status.handle)
+        self.assertEqual(spec.machine, "box1")
+        self.assertEqual(status.handle.machine, "box1")
+        self.assertEqual(spec.cwd, self.wt)
+        # A worktree of a clone made from origin, on the lane's branch.
+        head = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=self.wt, capture_output=True,
+                              text=True, check=True).stdout.strip()
+        self.assertEqual(head, branch)
+        url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=self.clone, capture_output=True,
+                             text=True, check=True).stdout.strip()
+        self.assertEqual(url, str(self.tmp / "origin.git"))
+        self.assertTrue((self.wt / "README.md").exists())
+        # The brief, its report path on box1, and the lane folder ignored there.
+        brief = (self.wt / ".bosun/lanes/abc-1/brief.md").read_text()
+        self.assertIn(f"Report to: {self.wt / '.bosun/lanes/abc-1/report.md'}", brief)
+        self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=self.wt, capture_output=True,
+                                        text=True).stdout, "")
+        # Nothing of it on this machine.
+        self.assertFalse((self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1").exists())
+        # The lane shows its machine.
+        self.assertIn("on box1", self.ok("lane", "list"))
+        (lane,) = self.status()["projects"][0]["lanes"]
+        self.assertEqual((lane["machine"], lane["report_path"]), ("box1", None))
+        rows = json.loads(self.ok("lane", "list", "--json"))
+        self.assertEqual([r["machine"] for r in rows], ["box1"])
+
+    def test_a_second_lane_reuses_the_clone(self):
+        self.assertEqual(self.open_on_box1()[0], 0)
+        marker = self.clone / ".git" / "bosun-test-marker"
+        marker.write_text("x")
+        rc, _, err = self.open_on_box1("orchard-abc.2")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(marker.exists())
+        self.assertTrue((self.box1.home / ".local/share/bosun/worktrees/orchard/abc-2/README.md").exists())
+
+    def test_a_failed_brief_write_leaves_no_worktree_or_branch_there(self):
+        def boom(machine, path, text):
+            raise PortError("herdr: cannot write (simulated)")
+        with mock.patch.object(bosun_clifake.ORCH, "write_file", boom):
+            rc, _, err = self.open_on_box1()
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot write (simulated)", err)
+        self.assertFalse(self.wt.exists())
+        branches = subprocess.run(["git", "branch", "--list"], cwd=self.clone, capture_output=True,
+                                  text=True, check=True).stdout
+        self.assertNotIn("abc-1", branches)
+        rc, _, err = self.open_on_box1()  # the same lane id opens on a retry
+        self.assertEqual(rc, 0, err)
+
+    def test_a_program_missing_there_is_refused_by_name_before_anything_is_made(self):
+        (self.box1.bin / "claude").unlink()
+        rc, _, err = self.open_on_box1()
+        self.assertEqual(rc, 1)
+        self.assertIn("not on its PATH there: claude", err)
+        self.assertFalse(self.clone.exists())
+        self.assertEqual(bosun_clifake.ORCH.list(), [])
+        self.assertEqual(bosun_clifake.FakeTracker.log, [])
+
+    def test_no_opt_in_is_refused_before_anything_is_made_there(self):
+        (self.box1.home / REMOTE_CONFIG_PATH).unlink()
+        rc, _, err = self.open_on_box1()
+        self.assertEqual(rc, 1)
+        self.assertIn("does not accept lanes from hub", err)
+        self.assertEqual(self.box1.commands, [])  # not even asked what is on its PATH
+        self.assertFalse(self.clone.exists())
+
+    def test_close_refuses_to_discard_unpushed_work_there(self):
+        self.assertEqual(self.open_on_box1()[0], 0)
+        (self.wt / "new.txt").write_text("work\n")
+        git("add", "new.txt", cwd=self.wt)
+        git("commit", "-q", "-m", "work", cwd=self.wt)
+        rc, _, err = self.run_cli("lane", "close", "abc-1", "--outcome", "abandoned")
+        self.assertEqual(rc, 1)
+        self.assertIn("1 commit(s) not on origin/main", err)
+        self.assertTrue((self.wt / "new.txt").exists())
+
+    def test_close_removes_a_clean_workspace_there(self):
+        self.assertEqual(self.open_on_box1()[0], 0)
+        out = self.ok("lane", "close", "abc-1", "--outcome", "abandoned")
+        self.assertIn("workspace removed", out)
+        self.assertFalse(self.wt.exists())
+        branches = subprocess.run(["git", "branch", "--list"], cwd=self.clone, capture_output=True,
+                                  text=True, check=True).stdout
+        self.assertNotIn("abc-1", branches)
+
+
+class RemoteWorktreeRemove(unittest.TestCase):
+    """The remote provider's remove, by the git-worktree provider's rules."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bosun-remote-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        env = mock.patch.dict(os.environ, GIT_ENV)
+        env.start()
+        self.addCleanup(env.stop)
+        origin = self.tmp / "origin.git"
+        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.tmp)
+        self.repo = self.tmp / "repo"
+        git("clone", "-q", str(origin), str(self.repo), cwd=self.tmp)
+        git("checkout", "-q", "-b", "main", cwd=self.repo)
+        (self.repo / "a.txt").write_text("a\n")
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "a", cwd=self.repo)
+        git("push", "-q", "-u", "origin", "main", cwd=self.repo)
+        self.box1 = FakeMachine(self.tmp / "box1")
+        orch = HeadlessOrchestrator()
+        orch.machine_runner = self.box1.run_command
+        self.provider = RemoteWorktreeProvider(orch, self.repo, "demo")
+        self.ws = self.provider.create(LaneRequest("demo", "DEMO-1", "builder", "standard", "d-1", machine="box1"))
+
+    def commit(self, push=False):
+        (self.ws.path / "b.txt").write_text("b\n")
+        git("add", "b.txt", cwd=self.ws.path)
+        git("commit", "-q", "-m", "b", cwd=self.ws.path)
+        if push:
+            git("push", "-q", "origin", f"HEAD:refs/heads/{self.ws.branch}", cwd=self.ws.path)
+
+    def test_create_makes_a_branch_worktree_there(self):
+        self.assertEqual((self.ws.machine, self.ws.mode, self.ws.created), ("box1", "branch", True))
+        self.assertEqual(self.ws.path, self.box1.home / ".local/share/bosun/worktrees/demo/d-1")
+        self.assertTrue((self.ws.path / "a.txt").exists())
+
+    def test_refuses_uncommitted_changes(self):
+        (self.ws.path / "a.txt").write_text("changed\n")
+        with self.assertRaisesRegex(PortError, "uncommitted changes"):
+            self.provider.remove(self.ws)
+        self.assertTrue(self.ws.path.exists())
+
+    def test_refuses_commits_not_on_origin_base(self):
+        self.commit()
+        with self.assertRaisesRegex(PortError, r"1 commit\(s\) not on origin/main"):
+            self.provider.remove(self.ws)
+        self.assertTrue(self.ws.path.exists())
+
+    def test_force_discards(self):
+        self.commit()
+        self.provider.remove(self.ws, force=True)
+        self.assertFalse(self.ws.path.exists())
+
+    def test_a_deleted_branch_needs_its_commits_on_a_remote(self):
+        self.commit()
+        git("checkout", "-q", "--detach", cwd=self.ws.path)
+        clone = self.box1.home / ".local/share/bosun/clones/demo"
+        git("branch", "-D", self.ws.branch, cwd=clone)
+        with self.assertRaisesRegex(PortError, "not pushed anywhere"):
+            self.provider.remove(self.ws)
+        git("push", "-q", "origin", "HEAD:refs/heads/kept", cwd=self.ws.path)
+        self.provider.remove(self.ws)
+        self.assertFalse(self.ws.path.exists())
+
+    def test_a_failed_first_clone_leaves_nothing_there(self):
+        clones = self.box1.home / ".local/share/bosun/clones"
+        broken = RemoteWorktreeProvider(self.provider._orch, self.tmp / "broken", "other")
+        (self.tmp / "broken").mkdir()
+        git("init", "-q", cwd=self.tmp / "broken")
+        git("remote", "add", "origin", str(self.tmp / "missing.git"), cwd=self.tmp / "broken")
+        with self.assertRaisesRegex(PortError, "clone it there once by hand"):
+            broken.create(LaneRequest("other", "O-1", "builder", "standard", "o-1", machine="box1"))
+        self.assertEqual(sorted(p.name for p in clones.iterdir()), ["demo"])  # no other, no other.tmp-o-1
+
+    def test_two_opens_at_once_on_a_machine_with_no_clone_both_work(self):
+        # The second open runs whole between the first one's `git init` and its `remote add`.
+        shutil.rmtree(self.box1.home / ".local/share/bosun")
+        run, done, started = self.box1.run_command, [], []
+
+        def interleaved(machine, argv, timeout=60.0):
+            if argv[:1] == ["git"] and "remote" in argv and "add" in argv and not started:
+                started.append(True)
+                done.append(self.provider.create(
+                    LaneRequest("demo", "DEMO-2", "builder", "standard", "d-2", machine="box1")))
+            return run(machine, argv, timeout)
+        self.provider._orch.machine_runner = interleaved
+        first = self.provider.create(LaneRequest("demo", "DEMO-3", "builder", "standard", "d-3", machine="box1"))
+        (second,) = done
+        self.assertTrue((first.path / "a.txt").exists())
+        self.assertTrue((second.path / "a.txt").exists())
+        clones = self.box1.home / ".local/share/bosun/clones"
+        self.assertEqual([p.name for p in clones.iterdir()], ["demo"])  # no tmp folder left beside it
+        self.assertEqual([p.name for p in (clones / "demo").iterdir()], [".git"])  # nor inside it
+
+    def test_a_clone_of_something_else_is_not_reused(self):
+        other = RemoteWorktreeProvider(self.provider._orch, self.tmp / "elsewhere", "demo")
+        (self.tmp / "elsewhere").mkdir()
+        git("init", "-q", cwd=self.tmp / "elsewhere")
+        git("remote", "add", "origin", "https://example.com/other.git", cwd=self.tmp / "elsewhere")
+        with self.assertRaisesRegex(PortError, "is a clone of .*, not https://example.com/other.git"):
+            other.create(LaneRequest("demo", "DEMO-2", "builder", "standard", "d-2", machine="box1"))
+
+    def test_a_review_lane_is_not_placed_there(self):
+        with self.assertRaisesRegex(PortError, "cannot run on another machine yet"):
+            self.provider.create(LaneRequest("demo", "DEMO-3", "reviewer", "standard", "d-3",
+                                             workspace="commit", commit="abcd", machine="box1"))
+
+
+class RemotePipeline(unittest.TestCase):
+    """The pipeline's part: what is checked on a request that names a machine, and in what order."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = StateStore(self.tmp.name)
+        self.log = Log()
+        self.orch = LoggedOrchestrator(self.log, capabilities=CAPABILITIES - {PERSONA_TEMPLATES})
+        self.orch.machine_files[("box1", REMOTE_CONFIG_PATH)] = OPT_IN
+        self.missing = ""
+        self.orch.machine_runner = lambda machine, argv, timeout: CommandResult(0, self.missing)
+
+    def open(self, machine="box1"):
+        log = self.log
+
+        class Workspaces:
+            def create(self, request):
+                log.append(f"ws.create:{request.machine}")
+                return Workspace(Path("/home/u/w"), "b", "main", request.machine, True)
+
+            def remove(self, workspace, force=False): log.append("ws.remove")
+            def list(self): return []
+            def requires(self): return ["git"]
+
+        class AgentHarness(Harness):
+            def requires(self): return ["agent-cli"]
+
+        p = Ports(tracker=Tracker(self.log), workspace=Workspaces(), harness=AgentHarness(), orchestrator=self.orch)
+        request = LaneRequest("demo", "DEMO-1", "builder", "standard", "DEMO-1-b",
+                              parent=LaneHandle("demo-coord", "h0"), machine=machine)
+        return open_lane(request, p, self.state, lambda role: "persona", home="hub")
+
+    def test_reaches_spawn_with_the_machine_set(self):
+        res = self.open()
+        self.assertTrue(res.ok, res.reason)
+        self.assertEqual(self.orch.spec(res.handle).machine, "box1")
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").request.machine, "box1")
+        self.assertEqual(self.log[:3], ["tracker.get", "ws.create:box1", "spawn"])
+
+    def test_a_missing_program_is_refused_by_name_before_the_workspace(self):
+        self.missing = "agent-cli\n"
+        res = self.open()
+        self.assertEqual((res.status, res.step), ("denied", 4))
+        self.assertIn("not on its PATH there: agent-cli", res.reason)
+        self.assertNotIn("ws.create:box1", self.log)
+
+    def test_the_programs_asked_for(self):
+        asked = []
+        self.orch.machine_runner = lambda m, argv, t: asked.append((m, argv)) or CommandResult(0, "")
+        self.assertTrue(self.open().ok)
+        ((machine, argv),) = asked
+        self.assertEqual((machine, argv[-3:]), ("box1", ["bosun", "git", "agent-cli"]))
+
+    def test_no_opt_in_is_refused_before_the_workspace(self):
+        del self.orch.machine_files[("box1", REMOTE_CONFIG_PATH)]
+        res = self.open()
+        self.assertEqual((res.status, res.step), ("denied", 4))
+        self.assertIn("does not accept lanes from hub", res.reason)
+        self.assertEqual(self.log, ["tracker.get"])
+
+    def test_a_provider_that_ignores_the_machine_fails_the_open(self):
+        log = self.log
+
+        class LocalOnly:
+            def create(self, request):
+                return Workspace(Path("/tmp/w"), "b", "main", None, True)
+
+            def remove(self, workspace, force=False): log.append("ws.remove")
+            def list(self): return []
+
+        p = Ports(tracker=Tracker(self.log), workspace=LocalOnly(), harness=Harness(), orchestrator=self.orch)
+        request = LaneRequest("demo", "DEMO-1", "builder", "standard", "DEMO-1-b", machine="box1")
+        res = open_lane(request, p, self.state, lambda role: "persona", home="hub")
+        self.assertEqual(res.status, "failed")
+        self.assertIn("asked for on box1", res.reason)
+        self.assertIn("ws.remove", self.log)
+        self.assertNotIn("spawn", self.log)
+
+
+if __name__ == "__main__":
+    unittest.main()

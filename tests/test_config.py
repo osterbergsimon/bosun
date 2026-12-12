@@ -58,18 +58,18 @@ class LoadTest(ConfigCase):
     def test_cross_machine_opt_in_is_off_by_default(self):
         c = self.load()
         self.assertEqual((c.machine, c.accept_lanes_from), ("", ()))
-        c = self.load(machine='machine = "nuc"\naccept_lanes_from = ["desk", "box1"]')
-        self.assertEqual((c.machine, c.accept_lanes_from), ("nuc", ("desk", "box1")))
+        c = self.load(machine='machine = "box1"\naccept_lanes_from = ["hub", "box2"]')
+        self.assertEqual((c.machine, c.accept_lanes_from), ("box1", ("hub", "box2")))
         with self.assertRaisesRegex(ConfigError, "accept_lanes_from must be a list of names"):
-            self.load(machine='accept_lanes_from = "desk"')
+            self.load(machine='accept_lanes_from = "hub"')
 
     def test_accepted_homes_from_another_machines_config(self):
-        self.assertEqual(accepted_homes('machine = "nuc"\naccept_lanes_from = ["desk"]', "nuc:cfg"), ("desk",))
-        self.assertEqual(accepted_homes(MACHINE, "nuc:cfg"), ())
-        with self.assertRaisesRegex(ConfigError, "nuc:cfg: invalid TOML"):
-            accepted_homes("accept_lanes_from = [", "nuc:cfg")
-        with self.assertRaisesRegex(ConfigError, "nuc:cfg: unknown key 'accept'"):
-            accepted_homes('accept = ["desk"]', "nuc:cfg")
+        self.assertEqual(accepted_homes('machine = "box1"\naccept_lanes_from = ["hub"]', "box1:cfg"), ("hub",))
+        self.assertEqual(accepted_homes(MACHINE, "box1:cfg"), ())
+        with self.assertRaisesRegex(ConfigError, "box1:cfg: invalid TOML"):
+            accepted_homes("accept_lanes_from = [", "box1:cfg")
+        with self.assertRaisesRegex(ConfigError, "box1:cfg: unknown key 'accept'"):
+            accepted_homes('accept = ["hub"]', "box1:cfg")
 
     def test_unknown_machine_key(self):
         with self.assertRaisesRegex(ConfigError, "unknown key 'colour'"):

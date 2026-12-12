@@ -21,6 +21,8 @@ lists only with an issue that says why.
 - **Decide vs ask** and the "Standing yes" list ([tenets](tenets.md#the-owner-and-the-coordinator)).
 - **Ports:** Tracker, Gate, Workspace, Harness, Wrapper, Orchestrator, Hook and Lessons
   (`docs/architecture.md`).
+- **Lanes on another machine:** `bosun lane open --machine <name>` on a machine that opted in; the
+  built-in remote worktree (a clone of origin there) reaches it through the orchestrator (bosun-t7h.13).
 - **Built-ins:** beads tracker, `git-worktree` workspace, `claude` and `opencode` harnesses, `clean-checkout` and
   `lane-cap` gates, `ledger` hook, `headless` orchestrator (tests).
 - **Herdr adapter:** orchestrator over `hc`, persona templates, and the nested sidebar mod with a layout.

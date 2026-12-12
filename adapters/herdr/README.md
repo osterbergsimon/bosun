@@ -1,8 +1,10 @@
 # bosun-herdr
 
 The `Orchestrator` port over `hc` (herdr-core). Capabilities: `parent_child`,
-`labels`, `persona_templates`, `remote`, `ui`.
-What works across machines, and what does not: [docs/multi-host.md](docs/multi-host.md).
+`labels`, `persona_templates`, `remote`, `remote_report`, `ui`; plus `read_file`.
+What works across machines, and what does not: [docs/multi-host.md](docs/multi-host.md). To let a
+coordinator on another machine open lanes on this one, see
+[Lanes from another machine's coordinator](docs/multi-host.md#lanes-from-another-machines-coordinator).
 
     registry.load_extension("bosun_herdr", path="adapters/herdr")
     registry.create("Orchestrator", "herdr")
@@ -23,6 +25,11 @@ What works across machines, and what does not: [docs/multi-host.md](docs/multi-h
   local templates folder to `~/.config/herdr-core/templates/` on M (`hc file write --on M`), overwriting a
   file of that name, since hc there reads only its own folder. Any other template name goes to hc unchanged. A template that is not in the local folder, or a copy that fails, refuses the spawn. Copies on
   M are not pruned.
+- `read_file(machine, path)` -> `hc file read --json --on M PATH` (PATH from M's home; 35 s timeout).
+  None when hc says `not_found`; any other failure, a timeout or a file given only in part is a
+  PortError, saying what to run for `machine_unknown` (`hc machine add`), `unavailable`
+  (`hc machine login`) and `needs_update` (`hc machine update`). The core reads M's bosun config with it
+  before it places a lane there.
 - `send` -> `hc send`.
 - `stop` -> `hc get`, `hc kill` unless it already finished, then `hc rm` once it has finished (up to 10 s),
   so closed lanes do not pile up in `hc ls --all`. A closed lane's scrollback is gone with it; its report
@@ -131,7 +138,9 @@ Other agents                                  3
   the header ends with a PR icon in the color of its worst PR (red failing, amber pending, blue passing; none for
   a draft or unchecked one, where the rail shows a dim icon); the rail shows the same icon, never a lane dot, and nothing breathes. Open it for
   one row per PR, with the PR number and its checks. Right-click a row for its menu.
-- Click a row to focus that agent. Right-click a lane, coordinator or Open PRs row for a menu: Peek, Open in a tab, Show report (or brief), Open PR (GitHub pull URLs only), Copy branch, Copy lane id. It stays open on the row it belongs to (highlighted), hangs below the row and covers the rows under it until closed. Escape or a click outside closes it. Nothing in it changes the lane. It is mouse only for now: the rows are not keyboard reachable either (bosun-8wt). Other agents and the rail dots peek on right-click.
+- Click a row to focus that agent. A row with no terminal left (sample data, a merged lane, an ended terminal with no pane)
+  gets an info toast instead, naming the lane, the cause and whether the menu has a report or PR.
+  Right-click a lane, coordinator or Open PRs row for a menu: Peek, Open in a tab, Show report (or brief), Open PR (GitHub pull URLs only), Copy branch, Copy lane id. It stays open on the row it belongs to (highlighted), hangs below the row and covers the rows under it until closed. Escape or a click outside closes it. Nothing in it changes the lane. It is mouse only for now: the rows are not keyboard reachable either (bosun-8wt). Other agents and the rail dots peek on right-click.
 - A lane is started without a pane, so the
   first click gives it one: the sidebar labels its terminal `herdr.space=bosun-<project>` and
   `herdr.tab=<project>.<lane id>`, Herdr adopts it as a new tab of the project's space, and it is focused

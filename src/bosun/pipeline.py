@@ -12,7 +12,7 @@ import re
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Any, Callable, Mapping
 
 from .config import REMOTE_CONFIG_PATH, ConfigError, accepted_homes
 from .errors import PortError
@@ -157,14 +157,19 @@ def placement_problem(spec: LaunchSpec, orchestrator: Orchestrator, home: str) -
     None) always can. One on another machine needs the orchestrator's `remote`, `remote_report` when it
     has a starter to report to, and that machine's opt-in: its bosun config must list this machine's
     name (`home`, the machine config's `machine`) in `accept_lanes_from`. When in doubt it refuses."""
-    target = spec.machine
+    return machine_problem(spec.machine, spec.parent, orchestrator, home)
+
+
+def machine_problem(target: str | None, parent: LaneHandle | None, orchestrator: Orchestrator,
+                    home: str) -> str | None:
+    """`placement_problem` for a lane on `target` with starter `parent`."""
     if target is None:
         return None
     caps = orchestrator.capabilities()
     if REMOTE not in caps:
         return f"cannot place the lane on {target}: the orchestrator cannot start lanes on another machine " \
                f"(no {REMOTE} capability)"
-    if spec.parent is not None and REMOTE_REPORT not in caps:
+    if parent is not None and REMOTE_REPORT not in caps:
         return f"cannot place the lane on {target}: a lane there could not report to its starter on this " \
                f"machine (the orchestrator has no {REMOTE_REPORT} capability)"
     if not home:
@@ -184,6 +189,66 @@ def placement_problem(spec: LaunchSpec, orchestrator: Orchestrator, home: str) -
         return f"cannot place the lane on {target}: it does not accept lanes from {home}; on {target}, add " \
                f"\"{home}\" to accept_lanes_from in ~/{REMOTE_CONFIG_PATH}"
     return None
+
+
+# A shell script that prints each program in "$@" that is not on PATH, one per line.
+MISSING = 'for p; do command -v "$p" >/dev/null 2>&1 || printf "%s\\n" "$p"; done'
+
+
+def missing_programs(orchestrator: Any, machine: str, programs: list[str]) -> list[str]:
+    """The programs of `programs` not on PATH on `machine` (PortError when it cannot be asked)."""
+    run = getattr(orchestrator, "run_command", None)
+    if not callable(run):
+        raise PortError(f"the orchestrator cannot run commands on {machine}")
+    res = run(machine, ["sh", "-c", MISSING, "sh", *programs], 60.0)
+    if res.returncode != 0:
+        said = " ".join((res.stderr or res.stdout).split())[:300] or f"exit {res.returncode}"
+        raise PortError(f"could not check the programs on {machine}: {said}")
+    return [p for p in res.stdout.split() if p in programs]
+
+
+def _programs(ports: Ports) -> list[str]:
+    """What a lane needs on the PATH of the machine it runs on: bosun, what the workspace provider needs
+    there (its optional `requires()`) and the agent program (the harness's optional `requires()`)."""
+    found = ["bosun"]
+    for impl in (ports.workspace, ports.harness):
+        get = getattr(impl, "requires", None)
+        if callable(get):
+            got = get()
+            found += [got] if isinstance(got, str) else list(got)
+    return list(dict.fromkeys(str(p) for p in found))
+
+
+def remote_problem(request: LaneRequest, ports: Ports, home: str) -> str | None:
+    """Why the lane cannot be opened on the machine its request names, or None: `machine_problem`, then
+    the programs it needs there (`_programs`). Asked before anything is created."""
+    target = request.machine
+    problem = machine_problem(target, request.parent, ports.orchestrator, home)
+    if problem or target is None:
+        return problem
+    try:
+        missing = missing_programs(ports.orchestrator, target, _programs(ports))
+    except PortError as exc:
+        return f"cannot place the lane on {target}: {exc.reason}"
+    if missing:
+        return f"cannot place the lane on {target}: not on its PATH there: {', '.join(missing)}"
+    return None
+
+
+def _place_remote_files(orchestrator: Orchestrator, machine: str, files: Mapping[str, str], root: Path) -> list[str]:
+    """`_place_files` on another machine, through the orchestrator's optional `write_file`."""
+    write = getattr(orchestrator, "write_file", None)
+    if not callable(write):
+        raise PortError(f"the orchestrator cannot write files on {machine}")
+    targets = []
+    for rel in files:
+        p = Path(rel)
+        if p.is_absolute() or ".." in p.parts or not p.parts:
+            raise PortError(f"spec.files path {rel!r} must be relative to the workspace, without '..'")
+        targets.append(str(root / p))
+    for target, content in zip(targets, files.values()):
+        write(machine, target, content)
+    return targets
 
 
 class _Run:
@@ -254,6 +319,12 @@ def open_lane(
         if ports.harness is None:
             raise PortError(f'tier {request.tier!r} is "none": no lane runs on it')
         persona = persona_loader(request.role)
+        # A lane asked for on another machine: that machine's opt-in, the orchestrator's reach and the
+        # programs the lane needs there are checked before anything is created on it.
+        problem = remote_problem(request, ports, home)
+        if problem:
+            run.emit("lane.denied", request.lane_id, reason=problem, step=4)
+            return OpenResult("denied", request, reason=problem, step=4, errors=tuple(run.errors))
         workspace = ports.workspace.create(request)
         ws = workspace
         if ws.created:
@@ -261,11 +332,17 @@ def open_lane(
         if ws.mode != request.workspace:  # a provider that ignores the mode must not pass as one that has it
             raise PortError(f"workspace provider {type(ports.workspace).__name__} gave a {ws.mode} workspace; "
                             f"role {request.role} needs {request.workspace}")
+        if request.machine is not None and ws.machine != request.machine:  # nor one that ignores the machine
+            raise PortError(f"workspace provider {type(ports.workspace).__name__} gave a workspace on "
+                            f"{ws.machine or 'this machine'}; the lane was asked for on "
+                            f"{request.machine or 'this machine'}")
 
         step = 5
         # With persona templates the persona lives in the template, so the harness gets none.
         templated = PERSONA_TEMPLATES in ports.orchestrator.capabilities()
         spec = ports.harness.launch(request, "" if templated else persona, _task(issue, request), ws)
+        if ws.machine is not None and spec.machine is None:  # a harness that leaves it out: where its workspace is
+            spec = replace(spec, machine=ws.machine)
 
         step = 6
         spec = _stamp(spec, request)
@@ -278,7 +355,10 @@ def open_lane(
         step = 7
         # Before anything reaches the orchestrator: a placement it cannot do, or that the target machine
         # did not opt in to, is refused, and what steps 4-6 made is undone.
-        problem = placement_problem(spec, ports.orchestrator, home)
+        if ws.machine is not None and spec.machine != ws.machine:
+            raise PortError(f"the lane must run where its workspace is ({ws.machine}), not on "
+                            f"{spec.machine or 'this machine'}")
+        problem = None if spec.machine == request.machine else placement_problem(spec, ports.orchestrator, home)
         if problem:
             unwind()
             run.emit("lane.denied", request.lane_id, reason=problem, step=7)
@@ -289,12 +369,14 @@ def open_lane(
                 raise PortError("orchestrator has persona_templates but install_persona returned no name")
             spec = replace(spec, template=name)
         if spec.files:
-            if ws.machine is not None:
-                raise PortError("spec.files cannot be placed in a remote workspace")
             if ws.mode == "none":
                 raise PortError("spec.files cannot be placed in the main checkout (a lane without a worktree)")
-            placed = _place_files(spec.files, ws.path)
-            undo.append(("files", lambda: [f.unlink(missing_ok=True) for f in placed]))
+            if ws.machine is not None:
+                remote = _place_remote_files(ports.orchestrator, ws.machine, spec.files, ws.path)
+                undo.append(("files", lambda: ports.orchestrator.run_command(ws.machine, ["rm", "-f", *remote])))
+            else:
+                placed = _place_files(spec.files, ws.path)
+                undo.append(("files", lambda: [f.unlink(missing_ok=True) for f in placed]))
         handle = ports.orchestrator.spawn(spec)
         undo.append(("spawn", lambda: ports.orchestrator.stop(handle)))
 

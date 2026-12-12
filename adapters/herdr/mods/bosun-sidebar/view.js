@@ -1,6 +1,6 @@
 // Drawing the tree. Everything here is a function of (theme, tree, ui): no host data reads, so the
 // same code renders the live sidebar and the fixture.
-//   ui: { narrow, focusedAddr, hint, isFolded(key, dflt), toggle(key), focus(addr), peek(addr),
+//   ui: { narrow, focusedAddr, hint, isFolded(key, dflt), toggle(key), focus(node), peek(addr),
 //         openIssue(project, issue), openLane(project, lane),
 //         menuKey (the row whose menu is open, or null), menuSnap (its frozen entries), setMenu(key | null, items),
 //         menuAct(item, project, lane, cx) }
@@ -56,7 +56,7 @@ function rowBase(t, id, node, ui, flex = h_flex, peek = true) {
   return base
     .when(on, (el) => el.bg(t.selected))
     .when(Boolean(node.address), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click(() => ui.focus(node.address)))
+      .on_click(() => ui.focus(node)))
     .when(Boolean(node.address) && peek, (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ui.peek(node.address); }));
 }
 
@@ -255,7 +255,7 @@ function railRows(t, tree, ui) {
     .when(node.address === ui.focusedAddr, (el) => el.bg(t.selected))
     .tooltip(tip)
     .when(Boolean(node.address), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click(() => ui.focus(node.address))
+      .on_click(() => ui.focus(node))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ui.peek(node.address); }))
     .child(dot(t, dotStatus(node), size));
   for (const p of tree.projects) {
