@@ -33,7 +33,7 @@ what this lane is for.
 
 - AGENTS.md, all of it, and `bd show <issue>`.
 - <files, docs, specs or decision records, by path>
-- Lessons for this area: <short notes that apply, or none>
+- Lessons for this area: <short notes that apply; delete this line when none do>
 
 ## Goal
 
