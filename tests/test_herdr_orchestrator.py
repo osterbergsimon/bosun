@@ -14,7 +14,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "adapters" / "herdr")]
 
 from bosun.errors import PortError
 from bosun.model import AgentStatus, LaneHandle, LaunchSpec
-from bosun.ports import CAPABILITIES, Orchestrator
+from bosun.ports import CAPABILITIES, REMOTE_REPORT, Orchestrator
 from bosun.registry import Registry
 from bosun_herdr import HcResult, HerdrOrchestrator
 from bosun_herdr.orchestrator import LOCK_TIMEOUT
@@ -77,7 +77,8 @@ class HerdrTest(unittest.TestCase):
     def test_port_and_caps(self):
         o = HerdrOrchestrator(Fake())
         self.assertIsInstance(o, Orchestrator)
-        self.assertEqual(o.capabilities(), CAPABILITIES)
+        # Every flag but remote_report: that one comes with the adapter's cross-machine opt-in (bosun-t7h.6).
+        self.assertEqual(o.capabilities(), CAPABILITIES - {REMOTE_REPORT})
 
     def test_register_via_extension(self):
         r = Registry()

@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from bosun.config import ConfigError, build_registry, load_config  # noqa: E402
+from bosun.config import ConfigError, accepted_homes, build_registry, load_config  # noqa: E402
 from bosun.errors import ApiMismatch  # noqa: E402
 
 MACHINE = """
@@ -54,6 +54,22 @@ class LoadTest(ConfigCase):
     def test_missing_machine_file_gives_defaults(self):
         c = load_config(machine_path=self.dir / "nope.toml")
         self.assertEqual((c.gates, c.orchestrator), ((), ""))
+
+    def test_cross_machine_opt_in_is_off_by_default(self):
+        c = self.load()
+        self.assertEqual((c.machine, c.accept_lanes_from), ("", ()))
+        c = self.load(machine='machine = "nuc"\naccept_lanes_from = ["desk", "box1"]')
+        self.assertEqual((c.machine, c.accept_lanes_from), ("nuc", ("desk", "box1")))
+        with self.assertRaisesRegex(ConfigError, "accept_lanes_from must be a list of names"):
+            self.load(machine='accept_lanes_from = "desk"')
+
+    def test_accepted_homes_from_another_machines_config(self):
+        self.assertEqual(accepted_homes('machine = "nuc"\naccept_lanes_from = ["desk"]', "nuc:cfg"), ("desk",))
+        self.assertEqual(accepted_homes(MACHINE, "nuc:cfg"), ())
+        with self.assertRaisesRegex(ConfigError, "nuc:cfg: invalid TOML"):
+            accepted_homes("accept_lanes_from = [", "nuc:cfg")
+        with self.assertRaisesRegex(ConfigError, "nuc:cfg: unknown key 'accept'"):
+            accepted_homes('accept = ["desk"]', "nuc:cfg")
 
     def test_unknown_machine_key(self):
         with self.assertRaisesRegex(ConfigError, "unknown key 'colour'"):

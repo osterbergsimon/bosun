@@ -28,6 +28,7 @@ class HeadlessOrchestrator:
         self.templates: dict[str, str] = {}  # name -> text, filled by install_persona
         self.refuse_first_message: str | None = None  # set: every spawn's first message is undelivered
         self._undelivered: dict[str, str] = {}
+        self.machine_files: dict[tuple[str, str], str] = {}  # (machine, path under home) -> text, for read_file
 
     # -- Orchestrator port -------------------------------------------------
 
@@ -55,6 +56,13 @@ class HeadlessOrchestrator:
     def undelivered(self, handle: LaneHandle) -> str | None:
         """Optional (not part of the port): why spawn's first message did not arrive, or None."""
         return self._undelivered.get(handle.address)
+
+    def read_file(self, machine: str, path: str) -> str | None:
+        """Optional (not part of the port): a file on another machine, from `machine_files`.
+        Without the remote capability no other machine is reachable."""
+        if REMOTE not in self._caps:
+            raise PortError(f"headless: machine {machine!r} unreachable; the remote capability is off")
+        return self.machine_files.get((machine, path))
 
     def send(self, handle: LaneHandle, text: str) -> None:
         self._known(handle)

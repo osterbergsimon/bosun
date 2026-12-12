@@ -18,7 +18,9 @@ from .registry import Registry
 
 LIST_FIELDS = ("gates", "wrappers", "hooks")
 MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wrappers", "hooks", "lessons",
-                "extensions", "gate"}
+                "extensions", "gate", "machine", "accept_lanes_from"}
+# Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
+REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
 PROJECT_KEYS = {"key", "tiers", "gates", "wrappers", "hooks", "lessons", "gate"}
 
 
@@ -48,6 +50,8 @@ class Config:
     required_gates: frozenset[str] = frozenset()
     project_key: str = ""
     tiers: Mapping[str, str] = field(default_factory=dict)  # tier -> "harness:model" or "none"
+    machine: str = ""  # this machine's name, as the machines it places lanes on know it; "" = unnamed
+    accept_lanes_from: tuple[str, ...] = ()  # remote homes whose lanes may be placed here (opt-in)
 
 
 def default_machine_path() -> Path:
@@ -202,12 +206,24 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             gate_tables.setdefault(name, {}).update(opts)
 
     return Config(
+        machine=_str(mdata, "machine", mpath), accept_lanes_from=tuple(_names(mdata, "accept_lanes_from", mpath)),
         orchestrator=orchestrator, harness=harness, tracker=tracker, workspace=workspace,
         gates=tuple(lists["gates"]), wrappers=tuple(lists["wrappers"]), hooks=tuple(lists["hooks"]),
         lessons=lessons, extensions=_extensions(mdata, mpath),
         gate_options={k: dict(v) for k, v in gate_tables.items()},
         required_gates=frozenset(required), project_key=project_key, tiers=dict(tiers),
     )
+
+
+def accepted_homes(text: str, source: str) -> tuple[str, ...]:
+    """The remote homes a machine's config text (`accept_lanes_from`) lets place lanes on it.
+    ConfigError names `source` when the text is not a valid machine config."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{source}: invalid TOML: {e}") from None
+    _check_keys(data, MACHINE_KEYS, Path(source))
+    return tuple(_names(data, "accept_lanes_from", Path(source)))
 
 
 def _lessons_name(value: str) -> str:
