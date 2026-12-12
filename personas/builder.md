@@ -64,9 +64,9 @@ stop. You build it, prove it works, push it and report.
 
 ## Report
 
-- Write your report in the shape of `templates/report.md`, to the path your brief names, then end your
-  turn: `## Result`, `## Verification`, `## Findings`, `## Questions for the owner`, `## Issues filed`
-  and `## Notes`, all present.
+- Write your report in the shape of the report template (`report-template.md`, next to your brief), to the
+  path your brief names, then end your turn: `## Result`, `## Verification`, `## Findings`,
+  `## Questions for the owner`, `## Issues filed` and `## Notes`, all present.
 - Every check in Verification is a command you ran, with its exit status.
 
 When something is unsupported or unclear, say so and stop rather than guess.

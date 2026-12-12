@@ -385,6 +385,7 @@ class RoleKitTest(CliCase):
         self.assertIn("  builder: skills house-style, ui-kit; tools browser\n", out)
         self.assertIn("    skills not found in any skill folder: house-style\n", out)
         (home / ".claude" / "skills" / "house-style").mkdir(parents=True)
+        (home / ".claude" / "skills" / "ui-kit").mkdir()
         self.ok("install", "--bin-dir", str(self.tmp / "bin"))
         _, out, _ = self.run_cli("doctor")
         self.assertNotIn("not installed", out)
@@ -399,6 +400,41 @@ class RoleKitTest(CliCase):
         self.assertIn("  builder: skills house-style; tools none\n", out)
         self.assertIn("  [orchard] builder: skills orchard-style; tools none\n", out)
         self.assertIn("    skills not found in any skill folder: orchard-style\n", out)
+
+    def test_doctor_finds_a_skill_kept_in_the_projects_own_skill_folder(self):
+        self.ok("project", "init", "--key", "ORC")
+        with open(self.repo / ".bosun" / "project.toml", "a") as f:
+            f.write('\n[roles.builder]\nskills = ["orchard-style", "ghost"]\n')
+        (self.repo / ".claude" / "skills" / "orchard-style").mkdir(parents=True)
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("    skills not found in any skill folder: ghost\n", out)
+        self.assertNotIn("not found for", out)
+
+    def test_doctor_checks_a_harness_against_the_folders_it_reads(self):
+        self.machine_roles('[roles.builder]\nskills = ["only-agents"]\n')
+        (Path(os.environ["HOME"]) / ".agents" / "skills" / "only-agents").mkdir(parents=True)
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("    skills not found for claude: only-agents\n", out)
+        self.assertNotIn("not found in any skill folder", out)
+
+    def test_every_lane_gets_the_report_template_beside_its_brief(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        text, report = self.placed_brief("abc-1")
+        template = report.parent / "report-template.md"
+        self.assertEqual(template.read_text(), (cli.ROOT / "templates" / "report.md").read_text())
+        self.assertIn("`report-template.md`", text)
+        self.assertNotIn("templates/report.md", text)
+        self.assertFalse(report.exists())  # the template is never taken for the lane's report
+
+    def test_a_frontend_builder_persona_carries_every_builder_rule(self):
+        load = cli.persona_loader()
+        self.assertIn(load("builder"), load("frontend-builder"))
+        self.assertIn("## What a user sees", load("frontend-builder"))
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "frontend-builder")
+        spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
+        self.assertIn("Never `git stash`", bosun_clifake.ORCH.templates[spec.template])
 
     def test_doctor_with_no_roles_names_none(self):
         _, out, _ = self.run_cli("doctor")
@@ -1189,6 +1225,13 @@ class MergeTest(CliCase):
 
 
 class CoordinatorTest(CliCase):
+    def test_help_lists_every_coordinator_command(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            cli.main(["coordinator", "--help"])
+        for name in ("start", "stop", "send"):
+            self.assertRegex(out.getvalue(), rf"(?m)^\s+{name}\s+\S")
+
     def test_start_refuse_parent_stop(self):
         self.init_project()
         self.assertEqual(self.ok("coordinator", "start", "orchard").split(), ["orchard-coord", "h1"])

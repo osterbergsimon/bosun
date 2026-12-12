@@ -195,6 +195,13 @@ def register(registry):
 '''
 
 
+class MachineRoleEditTest(ConfigCase):
+    def test_a_plus_or_minus_entry_in_the_machine_file_is_refused(self):
+        for entry in ("-ui-kit", "+house-style"):
+            with self.subTest(entry=entry), self.assertRaisesRegex(ConfigError, "only a project"):
+                self.load(f'[roles.builder]\nskills = ["{entry}"]\n')
+
+
 class ExtensionLoadTest(ConfigCase):
     def machine(self, module, name="x"):
         return f'wrappers = []\n[extensions]\n{name} = {{ module = "{module}", path = "{self.dir}" }}'

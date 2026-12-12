@@ -214,9 +214,9 @@ there through `run_command` (origin is the only state the two machines share):
   at once never touch each other's half-made clone; if another open put one in place first, it is used). A fetch that runs past the orchestrator's limit (Herdr: 600 s)
   refuses the lane, saying to clone it there once by hand; later lanes reuse that clone.
 - **Worktree.** `~/.local/share/bosun/worktrees/<project>/<lane>` on a new branch from `origin/<base>`,
-  named as on the home. Only `branch` lanes (builder, debugger); a review or scout lane is refused there.
-- **Brief and files.** The brief and `.bosun/lanes/.gitignore` are written with `write_file` (if that
-  fails, the worktree just made is removed again before the open fails), as are
+  named as on the home. Only `branch` lanes (builder, frontend-builder, debugger); a review or scout lane is refused there.
+- **Brief and files.** The brief, the report template beside it and `.bosun/lanes/.gitignore` are written
+  with `write_file` (if that fails, the worktree just made is removed again before the open fails), as are
   `spec.files` (same path rules as on the home). The lane's report stays on the target: `bosun lane wait`
   and `status` do not read it (`report_path` null); its turn ending still comes from the orchestrator.
 - **Start.** The harness sets `spec.machine` from the workspace (the pipeline sets it when a harness
@@ -269,7 +269,7 @@ tools = ["playwright"]
 sandbox-srt = { module = "bosun_srt", path = "~/code/bosun/extensions/sandbox-srt" }
 
 [gate.lane-cap]
-max = 3                               # builder, debugger and scout lanes
+max = 3                               # builder, frontend-builder, debugger and scout lanes
 reviewers = 2                         # reviewer and design-reviewer lanes, counted apart from max
 required = true
 ```
@@ -289,7 +289,7 @@ tools = []                            # this project's UI is not a web page: no 
 them, never a persona, skill or template (the one rule). Any lane role may have one (`coordinator` may not:
 it gets no brief). A project's `[roles.<role>]` sets the machine's per key: a list of plain names replaces
 the machine's, a list whose every entry is `+name` or `-name` edits it (mixing is an error, as is `-name`
-for a name not there). Replacing is the common case (a project's UI stack differs from the machine's
+for a name not there). The machine file takes plain names only. Replacing is the common case (a project's UI stack differs from the machine's
 default); edits keep the machine's list and change one entry. A role left with neither is dropped.
 Skills are folder names in a skill folder (below); tools are free words (an MCP server, a program) the
 core passes on unread.
@@ -338,7 +338,8 @@ took a little longer.
   never changes the project's tracked files (it still runs checks, and the coordinator still merges
   through `bosun lane merge`); `workspace` is `branch`, `commit` or `none` (see "Workspace by role"; every
   lane role has it, the coordinator, which is not a lane, does not); `reviews` names what the role
-  reviews, or `none`.
+  reviews, or `none`; `extends` (optional) names a role whose body leads this one's, so shared rules are
+  written once (`frontend-builder` extends `builder`; one level, no chains).
 - `skills/`: agent skills, installed by `bosun install` into `~/.agents/skills` and each harness's
   `skill_dirs()` (the `claude` harness: `~/.claude/skills`).
   - User-invocable: `/coordinator <project>` (start or resume the project's coordinator), `/lanes`
@@ -349,7 +350,9 @@ took a little longer.
   (`key: value` lines, `status` first among them), `## Verification`, `## Findings` (reviewers'
   `### <ID> [blocker|major|minor|nit]` blocks), `## Questions for the owner`, `## Issues filed` and
   `## Notes`. A lane writes it to the path its brief names and ends its turn; a question is a report
-  with `status: blocked`. `tests/test_doctrine.py` holds the heading list and the one rule's word check.
+  with `status: blocked`. `lane open` copies the report template beside the lane's brief as
+  `report-template.md`, so a lane in any repo can read it. `tests/test_doctrine.py` holds the heading list
+  and the one rule's word check.
 
 ## State
 
@@ -358,7 +361,7 @@ took a little longer.
 | tracker (beads) | issues: the queue, what each lane is for |
 | `~/.config/bosun/projects.toml` | the machine's projects: `[projects]` `name = "/path/to/main/checkout"`. Written by `bosun project init`; `bosun status` lists exactly these. |
 | `<repo>/.bosun/project.toml` | the project's key (lane id prefix) and tier table; committed |
-| `<workspace>/.bosun/lanes/<lane>/` | the lane's `brief.md` (copied in by `bosun lane open`, report path filled in) and `report.md` (written by the lane). Gitignored: `.bosun/lanes/` in the repo's `.gitignore`, and the folder ignores itself. |
+| `<workspace>/.bosun/lanes/<lane>/` | the lane's `brief.md` (copied in by `bosun lane open`, report path filled in), `report-template.md` (a copy of `templates/report.md`) and `report.md` (written by the lane). Gitignored: `.bosun/lanes/` in the repo's `.gitignore`, and the folder ignores itself. |
 | `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase. Written atomically. |
 | `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier. Not a lane, so the lane cap does not count it. |
 | `~/.local/state/bosun/<project>/issues.json` | issue id → title, recorded at `lane open`, for `bosun status` |
@@ -376,7 +379,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | Command | Does |
 |---|---|
 | `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there, and each `skills/<name>` into the `skill_dirs()` of the harnesses in use (those the registered projects' tiers name; with no project, the default tiers') and `~/.agents/skills` (idempotent; a project that starts using another harness needs `bosun install` again). It checks every target first and changes nothing when one is refused: a file or folder that is not a symlink, a link that bosun did not make (a skill link not pointing at `<a bosun checkout>/skills/<name>`, or a `bin/bosun` link not pointing at `<a bosun checkout>/bin/bosun`, a dangling one from a moved checkout included), or a skills folder that cannot be made |
-| `bosun doctor` | prints the configuration, the harnesses in use (as for `install`) and which of git, bd, gh, the configured orchestrator's and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); the skill folders (as for `install`), the bosun skills not installed in one of them, and per role (`[roles]`, then each project whose roles differ, as `[<project>] <role>`) its skills and tools and the skills found in no skill folder by folder name (tools are listed, not checked). Missing skills never fail it: a harness may load skills from places bosun cannot see (a plugin). Exit 1 if something needed is missing or a project is untrusted |
+| `bosun doctor` | prints the configuration, the harnesses in use (as for `install`) and which of git, bd, gh, the configured orchestrator's and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); the skill folders (as for `install`), the bosun skills not installed in one of them, and per role (`[roles]`, then each project whose roles differ, as `[<project>] <role>`) its skills and tools, the skills found in no skill folder by folder name, and the skills a harness in use cannot see: each harness is checked against its own `skill_dirs()` (one without any: `~/.agents/skills`). A project's table also counts the same folders below its repo (e.g. `<repo>/.claude/skills`). Tools are listed, not checked. Missing skills never fail it: a harness may load skills from places bosun cannot see (a plugin). Exit 1 if something needed is missing or a project is untrusted |
 | `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--force]` | writes `.bosun/project.toml` (tiers the `--tiers` do not set come from the default harness's `default_tiers()`; for `claude`: `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`), adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |
 | `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |

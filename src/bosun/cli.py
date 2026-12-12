@@ -35,6 +35,7 @@ from .state import LaneRecord, StateStore, check_name
 
 ROOT = Path(__file__).resolve().parents[2]  # the bosun checkout: personas/, templates/, adapters/, bin/
 LANE_DIR = Path(".bosun") / "lanes"  # inside a lane's workspace: brief.md and report.md, gitignored
+REPORT_TEMPLATE = "report-template.md"  # beside them: a lane in another repo has no templates/
 LANE_ROLES = tuple(r for r in ROLES if r != "coordinator")
 PR_CACHE_SECONDS = 60
 SETTLED_NO_PR_SECONDS = 600
@@ -339,6 +340,18 @@ def persona_meta(role: str) -> dict[str, str]:
     return {k.strip(): v.strip() for k, _, v in (l.partition(":") for l in m.group(1).splitlines()) if k.strip()}
 
 
+def persona_loader():
+    """The persona loader, plus frontmatter `extends: <role>`: that role's body leads, so its rules
+    are written once."""
+    load = file_persona_loader(ROOT)
+
+    def full(role: str) -> str:
+        base = persona_meta(role).get("extends")
+        return f"{load(base)}\n\n{load(role)}" if base else load(role)
+
+    return full
+
+
 def emit(store: StateStore, hooks: Sequence[Any], kind: str, lane_id: str | None, **data: Any) -> Event:
     event = Event(kind, lane_id, time.time(), data)
     try:
@@ -413,30 +426,54 @@ def skill_homes(harnesses: Mapping[str, Any]) -> list[Path]:
     return list(dict.fromkeys([*homes, Path.home() / ".agents" / "skills"]))
 
 
+def read_homes(harness: Any) -> list[Path]:
+    """The skill folders one harness reads: its `skill_dirs()`, else the shared ~/.agents/skills."""
+    own = [Path(d).expanduser() for d in optional(harness, "skill_dirs")]
+    return own or [Path.home() / ".agents" / "skills"]
+
+
+def in_project(repo: Path, homes: Sequence[Path]) -> list[Path]:
+    """A project's own counterparts of the home skill folders: the same path below the repo."""
+    return [repo / h.relative_to(Path.home()) for h in homes if h.is_relative_to(Path.home())]
+
+
 def doctor_skills(cfg: Config | None, harnesses: Mapping[str, Any], projects: Mapping[str, Path]) -> None:
-    """Prints the bosun skills not installed in a skill home, and per role the configured skills found in
-    no skill home (by folder name) and its tools (listed, not checked). Never fails doctor: a harness may
-    also load skills from places bosun cannot see (a plugin)."""
+    """Prints the bosun skills not installed in a skill home, and per role its tools (listed, not
+    checked) and the configured skills (by folder name) found nowhere, or missing from the folders one
+    harness in use reads. A project's table also counts the project's own skill folders. Never fails
+    doctor: a harness may also load skills from places bosun cannot see (a plugin)."""
     homes = skill_homes(harnesses)
     print(f"skill folders: {', '.join(map(str, homes))}")
     ours = sorted(p.name for p in (ROOT / "skills").iterdir() if p.is_dir())
     missing = [f"{name} in {home}" for home in homes for name in ours if not (home / name).is_dir()]
     if missing:
         print(f"  bosun skills not installed (run bosun install): {'; '.join(missing)}")
-    tables = [("", cfg.roles if cfg else {})]
+    tables: list[tuple[str, Mapping[str, RoleKit], Path | None, set[str]]] = [
+        ("", cfg.roles if cfg else {}, None, set(harnesses))]
     for n, repo in sorted(projects.items()):
         try:
-            roles = load(repo).roles
+            project = load(repo)
         except ConfigError:
             continue  # "harness error" above already names it
-        if roles != tables[0][1]:
-            tables.append((f"[{n}] ", roles))
-    for prefix, roles in tables:
+        if project.roles != tables[0][1]:
+            used = set(harness_names(project.tiers)) or set(harnesses)
+            tables.append((f"[{n}] ", project.roles, repo, used))
+    for prefix, roles, repo, used in tables:
+        def folders(base: Sequence[Path]) -> list[Path]:
+            return [*base, *(in_project(repo, base) if repo else ())]
+
+        def found(skill: str, base: Sequence[Path]) -> bool:
+            return any((home / skill).is_dir() for home in folders(base))
+
         for role, kit in sorted(roles.items()):
             print(f"  {prefix}{role}: skills {', '.join(kit.skills) or 'none'}; tools {', '.join(kit.tools) or 'none'}")
-            lost = [s for s in kit.skills if not any((home / s).is_dir() for home in homes)]
+            lost = [s for s in kit.skills if not found(s, homes)]
             if lost:
                 print(f"    skills not found in any skill folder: {', '.join(lost)}")
+            for name, harness in harnesses.items():
+                unread = [s for s in kit.skills if s not in lost and not found(s, read_homes(harness))]
+                if name in used and unread:
+                    print(f"    skills not found for {name}: {', '.join(unread)}")
 
 
 def cmd_install(args: argparse.Namespace) -> int:
@@ -638,7 +675,7 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
     request = LaneRequest(project=name, issue="", role="coordinator", tier=tier, lane_id=lane_id)
     branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], repo) or ""
     ws = Workspace(path=repo, branch=branch, base=default_base(repo), created=False)
-    persona = file_persona_loader(ROOT)("coordinator")
+    persona = persona_loader()("coordinator")
     task = (f"You are the coordinator of the bosun project {name} (repo {repo}). Read the bd memories "
             f"standing-yes and handover, run `bosun status` and `bosun lane list`, then wait for the owner.")
     spec = ports.harness.launch(request, persona, task, ws)
@@ -835,7 +872,7 @@ def default_brief(request: LaneRequest) -> str:
             f"{where}\nReport to: <report path>\n\n"
             f"Read AGENTS.md and `bd show {request.issue}`, then do what the issue asks, {how}. "
             f"When you stop, for any reason, write your report to <report path> in the "
-            f"shape of the report template (`templates/report.md`), then end your turn.\n")
+            f"shape of the report template (`{REPORT_TEMPLATE}`, next to this brief), then end your turn.\n")
 
 
 def kit_line(kit: RoleKit | None) -> str:
@@ -862,7 +899,8 @@ def add_kit_line(brief: str, report: Path, line: str) -> str:
 
 class BriefPlacer:
     """A Workspace provider around another: after create, writes the lane's brief (report path filled
-    in, and the role's skills and tools line when config sets one) to <workspace>/.bosun/lanes/<lane>/brief.md.
+    in, and the role's skills and tools line when config sets one) to <workspace>/.bosun/lanes/<lane>/brief.md,
+    with the report template beside it.
     The folder ignores itself. A workspace on another
     machine gets both files through the orchestrator's optional `write_file`."""
 
@@ -885,6 +923,7 @@ class BriefPlacer:
                     raise PortError(f"the orchestrator cannot write the brief on {ws.machine}")
                 write(ws.machine, str(ws.path / LANE_DIR / ".gitignore"), "*\n")
                 write(ws.machine, str(folder / "brief.md"), brief)
+                write(ws.machine, str(folder / REPORT_TEMPLATE), (ROOT / "templates" / "report.md").read_text())
                 return ws
             try:
                 folder.mkdir(parents=True, exist_ok=True)
@@ -892,6 +931,7 @@ class BriefPlacer:
                 if not ignore.exists():
                     ignore.write_text("*\n")
                 (folder / "brief.md").write_text(brief)
+                (folder / REPORT_TEMPLATE).write_text((ROOT / "templates" / "report.md").read_text())
             except OSError as e:
                 raise PortError(f"could not write the brief into {ws.path}: {e}") from None
         except Exception:
@@ -970,7 +1010,7 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
                           commit=args.commit if mode == "commit" else None, machine=args.machine or None)
     ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text, ports.orchestrator,
                                                              kit_line(cfg.roles.get(args.role))))
-    result = open_lane(request, ports, store, file_persona_loader(ROOT), home=cfg.machine)
+    result = open_lane(request, ports, store, persona_loader(), home=cfg.machine)
     for err in result.errors:
         warn(err)
     if result.ok:
@@ -1760,12 +1800,12 @@ def parser() -> argparse.ArgumentParser:
 
     coord = sub.add_parser("coordinator", help="start, stop or message a project's coordinator").add_subparsers(
         dest="sub", required=True, metavar="SUBCOMMAND")
-    p = coord.add_parser("start")
+    p = coord.add_parser("start", help="start the project's coordinator")
     p.add_argument("project")
     p.add_argument("--tier", choices=TIERS)
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_coordinator_start)
-    p = coord.add_parser("stop")
+    p = coord.add_parser("stop", help="stop the project's coordinator and forget it")
     p.add_argument("project")
     p.set_defaults(fn=cmd_coordinator_stop)
     p = coord.add_parser("send", help="send a message to the project's coordinator")

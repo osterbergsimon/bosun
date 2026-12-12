@@ -6,28 +6,26 @@ user-invocable: false
 
 # Running lanes
 
-A lane is one issue, one worktree and one worker agent, reached only through `bosun`. When to run one,
-and what to ask the owner, is your coordinator persona.
+A lane is one issue and one worker agent, reached only through `bosun`: a builder or debugger on a new
+branch in a worktree, a reviewer in a detached checkout, a scout in the main checkout. When to run one, and
+what to ask the owner, is your coordinator persona.
 
 ## Open
 
 1. `bd search`, then one issue per lane. `bosun lane open` claims it.
-2. Write the brief from `templates/brief.md` to a file outside the repo; the templates are two folders
-   above this skill's real folder. `bosun` fills `<lane>`, `<branch>`, `<base>` and `<report path>` with
-   the new lane's own, in plain text only: `>` lines, fenced blocks and `inline code` stay as written, so
-   quote earlier findings behind `> `. Keep the header's `branch <branch> from <base>`: a review
-   brief's fills as `commit <sha> from <base>`; the reviewed branch, base and sha go in "For a review lane".
-3. `bosun lane open <issue> --role <role> --tier <tier> --brief <file>` prints `<lane> <address> <branch>`.
-   - Reviewers and design reviewers also take `--commit <full sha>` and work in a detached checkout of
-     it; builders and debuggers get a new branch from the base in a worktree; scouts the main checkout.
+2. Write the brief from `templates/brief.md` to a file outside the repo; `templates/` and `docs/` are two
+   folders above this skill's real folder. How to fill and quote it is at the top of that template.
+3. `bosun lane open <issue> --role <role> --tier <tier> --brief <file>` prints `<lane> <address> <branch>`
+   (a reviewer: the commit's sha in place of the branch; a scout: `-`).
    - Exit 3: a gate deferred it (it says when to retry). Exit 1: denied or failed. Tell the owner.
-   - A warning that the brief was not delivered: resend with `bosun lane send`; do not open a second lane.
+   - Brief not delivered (a warning): resend with `bosun lane send`; do not open a second lane.
 
 ## Wait and talk
 
 - `bosun lane wait` returns the next event on one line: kind, lane, project, the report's result and
-  `report=<path>` (headings as in `templates/report.md`). `--timeout <seconds>` exits 2 when nothing came.
-  `bosun lane list` shows each lane's phase and status; `bosun status` adds PRs and checks.
+  `report=<path>`. `--timeout <seconds>` exits 2 when nothing came. `bosun lane list` shows phase and
+  status; `bosun status` adds PRs and checks.
+- No `report=` on an event: ask where the lane stands with `bosun lane send` (persona, Waiting).
 - `bosun lane send` answers or instructs a lane. Always pass the text in a quoted heredoc: findings and
   the owner's words hold backticks and `$(...)`, which double quotes would run as commands.
   ```sh
@@ -39,35 +37,37 @@ and what to ask the owner, is your coordinator persona.
 
 ## Take the report
 
-- `status: blocked`: answer the question under `## Questions for the owner`, or take it to the owner.
-- `status: failed`: read why, then reopen the lane's work or take it to the owner.
-- `status: needs-tier`: close the lane `kept` and re-home its work one tier up (Fix rounds, below).
-- `status: done`: check it yourself before you believe it: the diff, the checks, the files it touched.
+- `status: blocked`: your persona (Decide or ask) says who answers; answer with `bosun lane send`.
+- `status: needs-tier` or `failed`: park the lane (persona, Closing and parking), then open a new one, a
+  tier up for `needs-tier` or a failed `swift` lane; its brief names the pushed branch to merge. Take a
+  failure you cannot explain to the owner.
+- `status: done`: check it yourself before you believe it (persona, Taking a report).
 
 ## Review and merge
 
-1. Open a `reviewer` lane on the same issue with `--commit <the builder's head>`.
-2. Once its report says `verdict: approve` or `block` (a `blocked` one stays open), copy it next to the brief
-   file, outside the repo: closing removes it with the worktree. Then close the reviewer at once, always before
-   `lane merge`: `bosun lane close <reviewer> --outcome abandoned`. Never `merged`, nor after its issue closed.
-3. On the owner's yes, or a Standing yes: `bosun lane merge <builder lane> --head <sha>`, the commit the
-   review passed. It refuses with one line when the PR is not ready; success closes the lane and the issue.
-
-**Fix rounds.** A builder lane stays open through review and merge: send each `blocker` and `major` block,
-word for word, to it with `bosun lane send`; a fresh reviewer then reads the new commit. Only when it is
-already closed, a fresh builder lane re-homes its PR: it merges the old branch (its brief names it) into its
-own and opens a replacement PR. Once that merges, you close the old PR on the host with a comment naming it.
+1. Review as your persona says (which reviewers, what tier), each opened with `--commit <the builder's
+   head, full sha>`. A later round's brief: `templates/brief.md`, For a review lane.
+2. Once a reviewer's report says `verdict: approve` or `block` (a `blocked` one stays open), copy it next to
+   the brief file, outside the repo: closing removes it with the worktree. Then close the reviewer at once,
+   always before `lane merge`: `bosun lane close <reviewer> --outcome abandoned`, never `merged`.
+3. Fix rounds: your persona, Review (at most two rounds).
+4. On the owner's yes, or a Standing yes: `bosun lane merge <builder lane> --head <sha>`, the commit the
+   review passed. If the base moved since the lane's checks, see your persona (Merging) first. It refuses
+   with one line when the PR is not ready; success closes the lane and the issue.
+   - Printed `merged` but exit 1: tell the owner the error; if the issue did not close, rerun
+     `bosun lane close <lane> --outcome merged`.
 
 ## Close
 
 `bosun lane close <lane> --outcome <outcome> --reason "<why>"`. `lane merge` closes the lane itself.
 
-| Outcome | Worktree | Issue |
+| Outcome | Branch worktree | Issue |
 |---|---|---|
 | `merged` | removed with its branch, unchecked | closed |
 | `abandoned` | removed; kept with unmerged work unless `--force` (only the owner asks for it) | claim given up |
 | `kept` | left in place | claim given up |
 
+- A review checkout or a scout differs: `docs/architecture.md`, Workspace by role.
 - `merged` is only for a PR already confirmed merged on the host with nothing left in the worktree: it
   checks no PR and removes unpushed and uncommitted work.
 - A refused `abandoned` still closes the lane and gives up its claim; only the worktree stays, and it

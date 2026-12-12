@@ -138,9 +138,20 @@ class OneRuleTest(unittest.TestCase):
 
 class RehomingTest(unittest.TestCase):
     def test_a_rehomed_pr_is_closed_by_the_coordinator_naming_its_replacement(self):
-        for path in (SKILLS / "bosun-lanes" / "SKILL.md", PERSONAS / "coordinator.md"):
-            text = " ".join(path.read_text().split())
-            self.assertRegex(text, r"re-homes? its PR.{0,200}close the old PR on the host with a comment naming", path.name)
+        text = " ".join((PERSONAS / "coordinator.md").read_text().split())
+        self.assertRegex(text, r"re-homes? its PR.{0,200}close the old PR on the host with a comment naming")
+        # The skill points there for fix rounds instead of repeating them (bosun-a8k.12).
+        self.assertIn("Fix rounds: your persona, Review (at most two rounds)",
+                      (SKILLS / "bosun-lanes" / "SKILL.md").read_text())
+
+
+class ReportTemplateReachTest(unittest.TestCase):
+    def test_no_lane_is_sent_to_a_template_only_the_bosun_checkout_has(self):
+        for path in [*PERSONAS.glob("*.md"), TEMPLATES / "brief.md"]:
+            if path.stem == "coordinator":
+                continue
+            text = path.read_text().split("```markdown")[-1]
+            self.assertNotIn("templates/report.md", text, path.name)
 
 
 class TemplateTest(unittest.TestCase):
