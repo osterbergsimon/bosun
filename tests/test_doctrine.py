@@ -168,6 +168,46 @@ class RatchetSkillsTest(unittest.TestCase):
         self.assertRegex(refused, r"Recording it again refused.{0,60}close its lane `--outcome kept`.{0,80}summary")
         self.assertIn("Rounds already used still count, two in all: you count them", refused)
 
+    def test_an_empty_scout_is_followed_by_one_exploratory_pass(self):
+        scout = self.flat("bosun-ratchet").split("**Scout**")[1].split("**Build**")[0]
+        self.assertRegex(scout, r"Nothing worth doing: run the exploratory pass\.")
+        self.assertRegex(scout, r"`--phase idle`, this step once more, `--tier` one up")
+        for asks in ("what is missing", "what users would hit", "how similar tools do it", "bigger ideas",
+                     "larger than one lane"):
+            self.assertIn(asks, scout)
+        self.assertIn("Build from it only what fits one lane, is inside the focus and is no new feature", scout)
+
+    def test_ideas_for_the_owner_are_filed_and_never_built_unattended(self):
+        text = self.flat("bosun-ratchet")
+        self.assertRegex(text, r"New features, anything outside the focus or larger than a lane: file.{0,40}`bd defer`"
+                               r".{0,120}`handover`.{0,80}Never build it unattended")
+        self.assertIn("ideas for the owner", text.split("## Stop and wrap up")[1])
+
+    def test_two_empty_passes_end_the_cycles_and_leave_the_ratchet_on(self):
+        text = self.flat("bosun-ratchet")
+        self.assertRegex(text, r"Nothing to build either: `--phase idle`, note `both scout passes empty` there, "
+                               r"tell the owner and leave the ratchet on")
+        # A later session must see the note before it starts a cycle.
+        self.assertRegex(text.split("## Stop and wrap up")[1],
+                         r"Start no new cycle once.{0,200}`both scout passes empty`")
+
+    def test_the_scout_reads_an_exploratory_brief_as_such(self):
+        text = " ".join((PERSONAS / "scout.md").read_text().split())
+        self.assertRegex(text, r"brief that says exploratory.{0,200}what is missing.{0,200}larger than one lane")
+
+    def test_the_exploratory_pass_is_a_new_lane_the_state_machine_takes(self):
+        at = ratchet.now()
+        state = ratchet.start(at, "main", "0" * 40, None, None)
+        state = ratchet.step(ratchet.step(state, at, "scout"), at, "scout", lane="s-1")
+        state = ratchet.step(state, at, "idle")
+        later = at + ratchet.timedelta(hours=1)
+        second = ratchet.step(state, later, "scout")
+        self.assertEqual(second["cycle"]["lane_started"], ratchet.stamp(later))  # its own deadline
+        second = ratchet.step(ratchet.step(second, later, "scout", lane="s-2"), later, "build", item="a")
+        self.assertEqual(second["cycle"]["phase"], "build")
+        with self.assertRaises(ratchet.RatchetError):
+            ratchet.step(ratchet.drain(state, at), later, "scout")
+
     def test_parked_items_and_deadlines_outlast_the_session(self):
         text = self.flat("bosun-ratchet")
         self.assertRegex(text, r"note item and why on its issue and in the bd memory `handover`, under the away branch")
