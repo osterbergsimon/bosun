@@ -13,6 +13,8 @@ coordinator checks the lane's work against.
   put each line of anything you quote (earlier findings, a path, a command) behind `> ` or in code. A
   line right after a `>` line stays quoted too, and an inline code span may wrap across lines.
   Write a placeholder you want filled bare: one inside backticks stays literal.
+- When config gives the role skills or tools, `bosun` adds a line naming them after `Report to:`.
+  Don't name skills or tools in a brief yourself.
 - Quote the owner wherever they decided something, with the date, so the lane neither asks again nor
   widens it.
 - The brief narrows the lane's persona; it never widens it. No brief lets a lane merge, close an issue

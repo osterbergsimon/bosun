@@ -60,7 +60,7 @@ makes that kind of workspace. Every one of them is still a child lane of the coo
 
 | Mode | Roles | Workspace | On close (merged or abandoned) |
 |---|---|---|---|
-| `branch` | builder, debugger | a new worktree on a new branch from `origin/<base>` | removed with its branch; without `--force`, refused while dirty or with commits not on `origin/<base>`. A branch already deleted (e.g. by the PR merge) counts as gone, but a non-force remove still refuses unless the worktree's work is elsewhere: clean with every commit on a remote (the remotes are fetched with `--prune` first, so a stale remote-tracking ref never counts, and an unreachable remote refuses), or, if the ref went from under it, an index equal to `origin/<base>` |
+| `branch` | builder, frontend-builder, debugger | a new worktree on a new branch from `origin/<base>` | removed with its branch; without `--force`, refused while dirty or with commits not on `origin/<base>`. A branch already deleted (e.g. by the PR merge) counts as gone, but a non-force remove still refuses unless the worktree's work is elsewhere: clean with every commit on a remote (the remotes are fetched with `--prune` first, so a stale remote-tracking ref never counts, and an unreachable remote refuses), or, if the ref went from under it, an index equal to `origin/<base>` |
 | `commit` | reviewer, design-reviewer | a detached worktree at `--commit <sha>` (fetched from origin), no branch | removed, untracked files (such as build output) included, unless it is on a branch, has tracked changes, holds commits not on any remote (checked as for `branch`; a checkout still at its commit needs no remote), is not under the worktree root, or is the main checkout: then it stays and the close says why. `--force` does not override these. |
 | `none` | scout | the main checkout itself (`created` false); the lane stays read-only | nothing is removed |
 
@@ -257,6 +257,14 @@ lessons = ""                          # e.g. "basic-memory:lessons"
 machine = "box1"                      # this machine's name, as the machines it places lanes on know it; unset by default
 accept_lanes_from = ["hub"]           # remote homes whose coordinators may place lanes here; default [] (none)
 
+[roles.frontend-builder]              # what a lane role's brief tells it to use; default: nothing
+skills = ["frontend-design", "modern-web-guidance", "ui-ux-pro-max"]
+tools = ["playwright"]
+
+[roles.design-reviewer]
+skills = ["ui-ux-pro-max"]
+tools = ["playwright"]
+
 [extensions]
 sandbox-srt = { module = "bosun_srt", path = "~/code/bosun/extensions/sandbox-srt" }
 
@@ -271,7 +279,20 @@ required = true
 key = "BSN"
 tiers = { swift = "none", standard = "claude:sonnet", deep = "opencode:demo/big", top = "claude:opus" }
 wrappers = ["+sandbox-srt"]           # + adds to the machine's list, - removes (not for required ones)
+
+[roles.frontend-builder]
+skills = ["-ui-ux-pro-max"]           # all +/-: edits the machine's list; plain names replace it
+tools = []                            # this project's UI is not a web page: no browser
 ```
+
+**Roles.** `[roles.<role>]` names the `skills` and `tools` a lane role is told to use; only config names
+them, never a persona, skill or template (the one rule). Any lane role may have one (`coordinator` may not:
+it gets no brief). A project's `[roles.<role>]` sets the machine's per key: a list of plain names replaces
+the machine's, a list whose every entry is `+name` or `-name` edits it (mixing is an error, as is `-name`
+for a name not there). Replacing is the common case (a project's UI stack differs from the machine's
+default); edits keep the machine's list and change one entry. A role left with neither is dropped.
+Skills are folder names in a skill folder (below); tools are free words (an MCP server, a program) the
+core passes on unread.
 
 With no machine file at all, bosun uses the first installed orchestrator adapter that declares `requires()`
 with all its programs on PATH (Herdr declares `hc`; else it stops with a hint; the core names none), `harness = "claude"` (the built-in default harness), `gates = ["clean-checkout", "lane-cap"]`
@@ -306,7 +327,9 @@ took a little longer.
 
 - `personas/<role>.md`: frontmatter (`role`, `default_tier`, `readonly`, `workspace`, `reviews`) and a
   short body. The
-  roles are `coordinator`, `builder`, `reviewer`, `design-reviewer`, `debugger` and `scout`.
+  roles are `coordinator`, `builder`, `frontend-builder` (a builder for a change to what a user sees:
+  before/after shots, fixture data, contrast and keyboard by hand, its gallery entries, `DESIGN.md`),
+  `reviewer`, `design-reviewer`, `debugger` and `scout`.
   `Orchestrator.install_persona` turns each (role, tier) into whatever the orchestrator uses, with the
   command set from the tier table. A persona template is named by its content, shared only by identical
   launches (same command and persona), and unused ones are pruned. Where an adapter keeps them and how it
@@ -353,7 +376,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | Command | Does |
 |---|---|
 | `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there, and each `skills/<name>` into the `skill_dirs()` of the harnesses in use (those the registered projects' tiers name; with no project, the default tiers') and `~/.agents/skills` (idempotent; a project that starts using another harness needs `bosun install` again). It checks every target first and changes nothing when one is refused: a file or folder that is not a symlink, a link that bosun did not make (a skill link not pointing at `<a bosun checkout>/skills/<name>`, or a `bin/bosun` link not pointing at `<a bosun checkout>/bin/bosun`, a dangling one from a moved checkout included), or a skills folder that cannot be made |
-| `bosun doctor` | prints the configuration, the harnesses in use (as for `install`) and which of git, bd, gh, the configured orchestrator's and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); exit 1 if something needed is missing or a project is untrusted |
+| `bosun doctor` | prints the configuration, the harnesses in use (as for `install`) and which of git, bd, gh, the configured orchestrator's and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); the skill folders (as for `install`), the bosun skills not installed in one of them, and per role (`[roles]`, then each project whose roles differ, as `[<project>] <role>`) its skills and tools and the skills found in no skill folder by folder name (tools are listed, not checked). Missing skills never fail it: a harness may load skills from places bosun cannot see (a plugin). Exit 1 if something needed is missing or a project is untrusted |
 | `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--force]` | writes `.bosun/project.toml` (tiers the `--tiers` do not set come from the default harness's `default_tiers()`; for `claude`: `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`), adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |
 | `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |
@@ -386,7 +409,10 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   `no branch, base <base>` for a lane without a worktree) in plain text only: lines starting with `>`
   (and text lines right after one, until a blank line, list item, heading or fence), fenced code blocks
   and inline code spans (which may wrap, but not across list items) are left as written, so a brief can
-  quote findings; for a lane without a worktree the workspace is the main checkout, whose
+  quote findings. When config gives the lane's role skills or tools (`[roles.<role>]`, the project's
+  merged over the machine's), one line follows the filled `Report to: <report path>` line (or ends the
+  brief when there is none): `Use these skills: a, b; tools: c.` (`Use these skills: a, b.` or
+  `Use these tools: c.` when only one is set); with neither, nothing is added. For a lane without a worktree the workspace is the main checkout, whose
   `.bosun/lanes/` is ignored too; the report path is `<workspace>/.bosun/lanes/<lane>/report.md`. The
   lane's request carries the brief as that relative path, which the agent reads from its working directory.
 - **Wait:** scans every open lane's `report.md`; one newer than the last seen sets the phase to `reported`

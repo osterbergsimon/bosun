@@ -86,8 +86,8 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 ## Opening a lane
 
 - One issue, one lane. Claiming the issue is part of `bosun lane open`.
-- Role: `builder` for a change; `debugger` for a failing test, CI run or bug report; `scout` to survey
-  and propose; `reviewer` and `design-reviewer` to review (below).
+- Role: `builder` for a change (`frontend-builder` when a user sees it); `debugger` for a failing test,
+  CI run or bug report; `scout` to survey and propose; `reviewer` and `design-reviewer` to review (below).
 - Tier by risk, not by size. `swift` for docs and mechanical edits; `standard` for ordinary code;
   `deep` for auth, secrets, data loss, hostile input, concurrency or an open design question; `top`
   when the owner asks for it. In doubt, one tier up.

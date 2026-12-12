@@ -2,7 +2,9 @@
 
 Machine: ~/.config/bosun/config.toml. Project: <repo>/.bosun/project.toml. See docs/architecture.md
 (Extensions). A project's list fields use "+name" (add) and "-name" (remove) against the machine list;
-a project can never remove a gate the machine marks `required`.
+a project can never remove a gate the machine marks `required`. `[roles.<role>]` gives a lane role
+the skills and tools its brief names; a project's table for a role replaces the machine's list per key,
+or edits it when every entry is "+name" or "-name".
 """
 
 from __future__ import annotations
@@ -13,15 +15,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from .model import TIERS
+from .model import ROLES, TIERS
 from .registry import Registry
 
 LIST_FIELDS = ("gates", "wrappers", "hooks")
 MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wrappers", "hooks", "lessons",
-                "extensions", "gate", "machine", "accept_lanes_from"}
+                "extensions", "gate", "machine", "accept_lanes_from", "roles"}
 # Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
 REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
-PROJECT_KEYS = {"key", "tiers", "gates", "wrappers", "hooks", "lessons", "gate"}
+PROJECT_KEYS = {"key", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles"}
+LANE_ROLES = tuple(r for r in ROLES if r != "coordinator")  # the coordinator gets no brief to carry them
+ROLE_KEYS = ("skills", "tools")
 
 
 class ConfigError(Exception):
@@ -33,6 +37,14 @@ class ExtensionSpec:
     name: str
     module: str
     path: str | None = None
+
+
+@dataclass(frozen=True)
+class RoleKit:
+    """What a lane role is told to use: skill names (folders in a harness's skill dirs) and tool names
+    (free text: an MCP server, a program). Only config names them; the core passes them on as words."""
+    skills: tuple[str, ...] = ()
+    tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -52,6 +64,7 @@ class Config:
     tiers: Mapping[str, str] = field(default_factory=dict)  # tier -> "harness:model" or "none"
     machine: str = ""  # this machine's name, as the machines it places lanes on know it; "" = unnamed
     accept_lanes_from: tuple[str, ...] = ()  # remote homes whose lanes may be placed here (opt-in)
+    roles: Mapping[str, RoleKit] = field(default_factory=dict)  # lane role -> its skills and tools
 
 
 def default_machine_path() -> Path:
@@ -135,6 +148,33 @@ def _merge_list(field_name: str, machine: list[str], edits: list[str], required:
     return result
 
 
+def _role_tables(data: Mapping[str, Any], path: Path) -> dict[str, dict[str, list[str]]]:
+    table = data.get("roles", {})
+    if not isinstance(table, dict):
+        raise ConfigError(f"{path}: [roles] must be a table")
+    out = {}
+    for role, spec in table.items():
+        if role not in LANE_ROLES:
+            raise ConfigError(f"{path}: unknown role {role!r} in [roles]; one of {', '.join(LANE_ROLES)}")
+        if not isinstance(spec, dict):
+            raise ConfigError(f"{path}: roles.{role} must be a table with skills and tools")
+        for k in spec:
+            if k not in ROLE_KEYS:
+                raise ConfigError(f"{path}: roles.{role}: unknown key {k!r}; one of {', '.join(ROLE_KEYS)}")
+        out[role] = {k: _names(spec, k, path) for k in ROLE_KEYS if k in spec}
+    return out
+
+
+def _merge_role(role: str, key: str, machine: list[str], project: list[str], path: Path) -> list[str]:
+    """A project's list replaces the machine's, or edits it when every entry is +name or -name."""
+    edits = [e[:1] in ("+", "-") for e in project]
+    if not any(edits):
+        return list(project)
+    if not all(edits):
+        raise ConfigError(f"{path}: roles.{role}.{key} mixes +/- edits and plain names; use one or the other")
+    return _merge_list(f"roles.{role}.{key}", machine, project, frozenset(), path)
+
+
 def _tiers(data: Mapping[str, Any], path: Path) -> dict[str, str]:
     return check_tiers(data.get("tiers", {}), path)
 
@@ -189,6 +229,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
     orchestrator, harness, tracker, workspace, lessons = (
         _str(mdata, k, mpath) for k in ("orchestrator", "harness", "tracker", "workspace", "lessons"))
     project_key, tiers = "", {}
+    roles = _role_tables(mdata, mpath)
 
     if repo is not None:
         ppath = Path(repo) / ".bosun" / "project.toml"
@@ -204,6 +245,10 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             if "required" in opts:
                 raise ConfigError(f"{ppath}: gate.{name}.required can only be set in the machine config")
             gate_tables.setdefault(name, {}).update(opts)
+        for role, spec in _role_tables(pdata, ppath).items():
+            mine = roles.setdefault(role, {})
+            for key, names in spec.items():
+                mine[key] = _merge_role(role, key, mine.get(key, []), names, ppath)
 
     return Config(
         machine=_str(mdata, "machine", mpath), accept_lanes_from=tuple(_names(mdata, "accept_lanes_from", mpath)),
@@ -212,6 +257,8 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         lessons=lessons, extensions=_extensions(mdata, mpath),
         gate_options={k: dict(v) for k, v in gate_tables.items()},
         required_gates=frozenset(required), project_key=project_key, tiers=dict(tiers),
+        roles={r: RoleKit(tuple(spec.get("skills", ())), tuple(spec.get("tools", ())))
+               for r, spec in roles.items() if spec.get("skills") or spec.get("tools")},
     )
 
 
