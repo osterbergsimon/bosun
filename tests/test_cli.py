@@ -199,7 +199,7 @@ class InstallTest(CliCase):
     def skill_links(self):
         home = Path(os.environ["HOME"])
         return [home / base / "skills" / name for base in (".claude", ".agents")
-                for name in ("bosun-lanes", "coordinator", "lanes")]
+                for name in ("bosun-lanes", "coordinator", "lanes", "bosun-ratchet", "ratchet")]
 
     def test_install_links_the_skills_for_both_skill_folders(self):
         self.ok("install", "--bin-dir", str(self.tmp / "bin"))
@@ -209,7 +209,7 @@ class InstallTest(CliCase):
                 self.assertEqual(link.resolve(), (cli.ROOT / "skills" / link.name).resolve())
                 self.assertTrue((link / "SKILL.md").is_file())
         out = self.ok("install", "--bin-dir", str(self.tmp / "bin"))
-        self.assertEqual(out.count("already installed"), 7)
+        self.assertEqual(out.count("already installed"), 11)
 
     def test_install_relinks_a_skill_from_a_moved_bosun_checkout(self):
         link = self.skill_links()[0]
@@ -265,7 +265,7 @@ class InstallTest(CliCase):
         self.assertEqual(keep.read_text(), "keep\n")
         self.assertEqual(link.resolve(), (cli.ROOT / "skills" / "lanes").resolve())
         self.assertEqual(sorted(p.name for p in link.parent.iterdir()),
-                         [".lanes.tmp", "bosun-lanes", "coordinator", "lanes"])
+                         [".lanes.tmp", "bosun-lanes", "bosun-ratchet", "coordinator", "lanes", "ratchet"])
 
     def test_install_changes_nothing_when_a_skills_folder_cannot_be_made(self):
         home = Path(os.environ["HOME"])
@@ -281,7 +281,7 @@ class InstallTest(CliCase):
                 self.assertIn(str(skills), err)
                 self.assertEqual(out, "")
                 self.assertFalse((self.tmp / "bin" / "bosun").is_symlink())
-                self.assertFalse(any(l.is_symlink() for l in self.skill_links()[:3]))
+                self.assertFalse(any(l.is_symlink() for l in self.skill_links()[:5]))
                 skills.unlink()
 
     def test_install_changes_nothing_when_a_skill_folder_is_in_the_way(self):

@@ -8,7 +8,7 @@ user-invocable: false
 
 A lane is one issue and one worker agent, reached only through `bosun`: a builder or debugger on a new
 branch in a worktree, a reviewer in a detached checkout, a scout in the main checkout. When to run one, and
-what to ask the owner, is your coordinator persona.
+what to ask the owner, is your coordinator persona. A ratchet item's lanes also follow `bosun-ratchet`.
 
 ## Open
 

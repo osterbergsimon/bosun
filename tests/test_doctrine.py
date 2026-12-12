@@ -2,6 +2,7 @@
 template defines every heading the CLI parses."""
 
 import re
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -9,6 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from bosun import ratchet  # noqa: E402
+from bosun.cli import parser  # noqa: E402
 from bosun.model import ROLES, TIERS, WORKSPACE_MODES  # noqa: E402
 
 PERSONAS = ROOT / "personas"
@@ -16,7 +19,7 @@ TEMPLATES = ROOT / "templates"
 SKILLS = ROOT / "skills"
 
 # skill name -> may the owner type it (otherwise it is for agents only)
-SKILL_NAMES = {"bosun-lanes": False, "coordinator": True, "lanes": True}
+SKILL_NAMES = {"bosun-lanes": False, "bosun-ratchet": False, "coordinator": True, "lanes": True, "ratchet": True}
 
 REQUIRED_KEYS = ("role", "default_tier", "readonly", "reviews")
 
@@ -117,6 +120,146 @@ class SkillTest(unittest.TestCase):
                 self.assertTrue(data.get("description"))
                 self.assertEqual(data.get("user-invocable", "true"), "true" if for_owner else "false")
                 self.assertLessEqual(len(text.splitlines()), MAX_LINES_DEFAULT)
+
+
+class RatchetSkillsTest(unittest.TestCase):
+    """bosun-7qc.3: only the owner starts the ratchet, and a coordinator runs it with the commands as built."""
+
+    @staticmethod
+    def flat(name):
+        return " ".join((SKILLS / name / "SKILL.md").read_text().split())
+
+    def test_only_the_owner_types_the_owner_commands(self):
+        for name, for_owner in SKILL_NAMES.items():
+            with self.subTest(skill=name):
+                data = frontmatter((SKILLS / name / "SKILL.md").read_text())
+                self.assertEqual(data.get("disable-model-invocation", "false"), "true" if for_owner else "false")
+
+    def test_it_starts_only_on_the_owners_own_command_and_confirmed_caps(self):
+        text = self.flat("ratchet")
+        self.assertIn("It starts only when the owner types `/ratchet on`", text)
+        self.assertRegex(text, r""""Goodnight", "I'm away".{0,80}never starts it""")
+        self.assertRegex(text, r"Show all four caps.{0,120}ask them to confirm\. Run nothing until they do")
+        for flag in ("--until", "--max-items", "--focus", "--deny-paths"):
+            self.assertIn(flag, text)
+        self.assertIn("Never run `ratchet on` except as the owner's typed `/ratchet on`", self.flat("bosun-ratchet"))
+        for path in doctrine_files():
+            if path.parent.name not in ("ratchet", "bosun-ratchet"):
+                self.assertNotIn("bosun ratchet on", path.read_text(), path.relative_to(ROOT).as_posix())
+
+    def test_the_checks_rule(self):
+        self.assertRegex(self.flat("ratchet"), r"must name `checks = \[\.\.\.\]`.{0,120}do not start")
+        cycle = self.flat("bosun-ratchet")
+        self.assertRegex(cycle, r"No `checks` in `\.bosun/project\.toml`.{0,40}start nothing")
+        self.assertIn("checks, by command, pass locally; CI is shown, not required", cycle)
+        self.assertRegex(cycle, r"away branch's own red.{0,260}run a fix item: docs and tests only, its builder first reproducing")
+        self.assertIn("never weakens a test", cycle)
+        self.assertRegex(cycle, r"a test file or a check script is in it.{0,200}\[changes tests or checks\]")
+        self.assertIn("items that change tests or checks, by name", cycle.split("## Stop and wrap up")[1])
+
+    def test_the_change_check_compares_the_reviewed_commit_with_the_away_branch(self):
+        self.assertIn("`git fetch origin`, then `git diff --name-only origin/<away branch>...<reviewed sha>`",
+                      self.flat("bosun-ratchet"))
+
+    def test_a_blocked_item_is_never_dropped_without_a_record(self):
+        refused = self.flat("bosun-ratchet").split("## When the merge refuses")[1].split("## Stop and wrap up")[0]
+        self.assertRegex(refused, r"Park it if `status` says `draining` or fewer than two merges are left.*Else `--phase idle`")
+        self.assertIn("park the fix item, record the blocked one again, and park it", refused)
+        self.assertRegex(refused, r"Recording it again refused.{0,60}close its lane `--outcome kept`.{0,80}summary")
+        self.assertIn("Rounds already used still count, two in all: you count them", refused)
+
+    def test_parked_items_and_deadlines_outlast_the_session(self):
+        text = self.flat("bosun-ratchet")
+        self.assertRegex(text, r"note item and why on its issue and in the bd memory `handover`, under the away branch")
+        self.assertIn("**Scout** (`--phase scout`): read `handover`", text)
+        self.assertIn("parked or skipped and why (read `handover`)", text)
+        self.assertIn("`bosun lane wait --timeout <seconds left to the cycle's deadline>`", text)
+
+    def test_a_title_is_safe_in_a_shell(self):
+        self.assertIn("no quotes, backticks, backslashes or `$`", self.flat("bosun-ratchet"))
+
+    def test_an_unknown_coordinator_is_not_just_sent_to(self):
+        self.assertRegex(self.flat("ratchet"), r"An `unknown` one:.{0,160}start and send nothing.{0,120}start it too")
+
+    def test_the_persona_and_the_lanes_skill_point_to_it(self):
+        self.assertIn("follow the `bosun-ratchet` skill", (PERSONAS / "coordinator.md").read_text())
+        self.assertIn("`bosun-ratchet`", self.flat("bosun-lanes"))
+
+    def test_every_command_and_flag_it_names_exists(self):
+        for name in ("ratchet", "bosun-ratchet"):
+            text = (SKILLS / name / "SKILL.md").read_text().replace("\\\n", " ")
+            # Inline code spans (which may wrap) and the lines of fenced blocks.
+            blocks = re.findall(r"(?ms)^ *```sh\n(.*?)^ *```", text)
+            prose = re.sub(r"(?ms)^ *```sh\n.*?^ *```", "", text)
+            spans = [" ".join(s.split()) for s in re.findall(r"`([^`]+)`", prose)]
+            spans += [line.strip() for block in blocks for line in block.splitlines()]
+            commands = [s for s in spans if s.startswith("bosun ")]
+            self.assertTrue(commands, name)
+            for command in commands:
+                with self.subTest(skill=name, command=command):
+                    words = command.split()[1:]
+                    at = parser()
+                    while words and (sub := self.subcommands(at)) and words[0] in sub:
+                        at = sub[words.pop(0)]
+                    self.assertIsNot(at.get_default("fn"), None, "not a command")
+                    known = {o for a in at._actions for o in a.option_strings}
+                    for flag in re.findall(r"(?<!\S)--[a-z][a-z-]*", command):
+                        self.assertIn(flag, known)
+
+    def test_every_phase_and_outcome_it_names_exists(self):
+        commands = self.subcommands(parser())
+        cycle, close = self.subcommands(commands["ratchet"])["cycle"], self.subcommands(commands["lane"])["close"]
+        choices = {o: a.choices for at in (cycle, close) for a in at._actions for o in a.option_strings if a.choices}
+        for name in ("ratchet", "bosun-ratchet"):
+            # Anywhere in the text: most are written without their command (`--phase scout`).
+            for flag, value in re.findall(r"(--phase|--close|--outcome)\s+([a-z][\w-]*)", self.flat(name)):
+                with self.subTest(skill=name, flag=flag, value=value):
+                    self.assertIn(value, choices[flag])
+
+    @staticmethod
+    def subcommands(at):
+        return next((a.choices for a in at._actions if isinstance(a.choices, dict)), None)
+
+    def test_the_cycle_it_describes_is_one_the_state_machine_takes(self):
+        at = ratchet.now()
+        state = ratchet.start(at, "main", "0" * 40, None, 3)
+        step = lambda phase, **kw: ratchet.step(state, at, phase, **kw)
+        # A scout, then a blocked item: recorded before its lane, again with its id.
+        for phase, kw in (("scout", {}), ("scout", {"lane": "s-1"}), ("idle", {}),
+                          ("build", {"item": "a"}), ("build", {"lane": "a-1"}),
+                          ("review", {"pr": 1}), ("review", {"lane": "a-1-r"}),
+                          # the away branch's own red: drop the cycle, fix it, come back
+                          ("idle", {}), ("build", {"item": "fix"}), ("build", {"lane": "f-1"}),
+                          ("review", {"pr": 2})):
+            state = step(phase, **kw)
+        state, _ = ratchet.merged(state, at, "f-1", "a" * 40, 2)
+        # The count starts again at 0, so the skill has the coordinator carry the rounds already used.
+        state = step("build", item="a", lane="a-1")
+        state = step("review", pr=1)
+        state = step("review", item="a [changes tests or checks]")
+        self.assertEqual((state["cycle"]["lane"], state["cycle"]["round"]), ("a-1", 1))
+        state, data = ratchet.merged(state, at, "a-1", "b" * 40, 1)
+        self.assertEqual(data["item"], "a [changes tests or checks]")
+
+    def test_a_blocked_item_can_be_parked_in_the_order_it_gives(self):
+        at = ratchet.now()
+        held = ratchet.start(at, "main", "0" * 40, None, None)
+        for phase, kw in (("build", {"item": "a", "lane": "a-1"}), ("review", {"pr": 1})):
+            held = ratchet.step(held, at, phase, **kw)
+        # Draining: parked while the cycle still holds it; once idle it can be neither parked nor recorded again.
+        draining = ratchet.drain(held, at)
+        ratchet.close(draining, at, "parked", findings="red")
+        idle = ratchet.step(draining, at, "idle")
+        with self.assertRaises(ratchet.RatchetError):
+            ratchet.close(idle, at, "parked", findings="red")
+        with self.assertRaises(ratchet.RatchetError):
+            ratchet.step(idle, at, "build", item="a", lane="a-1")
+        # A fix that needs code: park the fix item, record the blocked one again, park it.
+        state = ratchet.step(ratchet.step(held, at, "idle"), at, "build", item="fix", lane="f-1")
+        state, _ = ratchet.close(state, at, "parked", findings="needs code")
+        state = ratchet.step(state, at, "build", item="a", lane="a-1")
+        state, data = ratchet.close(state, at, "parked", findings="red")
+        self.assertEqual((data["item"], state["cycle"]["phase"]), ("a", "idle"))
 
 
 class OneRuleTest(unittest.TestCase):

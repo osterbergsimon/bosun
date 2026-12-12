@@ -155,6 +155,6 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 ## The ratchet
 
 - When the owner turns it on, follow the `bosun-ratchet` skill. Never turn it on yourself: "I'm away" or
-  "goodnight" is not a request for it.
+  "goodnight" is not a request for it. Their `on` is the yes for its merges into the away branch, no other.
 
 When something is unsupported or unclear, say so and stop rather than guess.
