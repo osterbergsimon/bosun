@@ -113,6 +113,14 @@ class HeadlessTest(unittest.TestCase):
         self.assertEqual(on.spawn(spec(machine="box")).machine, "box")
         self.assertIsNone(off.spawn(spec()).machine)
 
+    def test_read_file_on_another_machine(self):
+        on = HeadlessOrchestrator({"remote"})
+        on.machine_files[("nuc", "a/b.toml")] = "x"
+        self.assertEqual(on.read_file("nuc", "a/b.toml"), "x")
+        self.assertIsNone(on.read_file("nuc", "other"))
+        with self.assertRaises(PortError):
+            HeadlessOrchestrator([]).read_file("nuc", "a/b.toml")
+
     def test_ui_flag_is_only_reported(self):
         self.assertIn("ui", HeadlessOrchestrator({"ui"}).capabilities())
         self.assertNotIn("ui", HeadlessOrchestrator([]).capabilities())

@@ -14,11 +14,12 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Mapping
 
+from .config import REMOTE_CONFIG_PATH, ConfigError, accepted_homes
 from .errors import PortError
 from .model import (
     Decision, Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Workspace,
 )
-from .ports import PERSONA_TEMPLATES, Gate, Harness, Hook, Orchestrator, Tracker, Wrapper, WorkspaceProvider
+from .ports import PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT, Gate, Harness, Hook, Orchestrator, Tracker, Wrapper, WorkspaceProvider
 from .state import LaneRecord, StateStore
 
 PersonaLoader = Callable[[str], str]  # role -> persona text
@@ -151,6 +152,40 @@ def _place_files(files: Mapping[str, str], root: Path) -> list[Path]:
     return targets
 
 
+def placement_problem(spec: LaunchSpec, orchestrator: Orchestrator, home: str) -> str | None:
+    """Why the lane `spec` describes cannot be placed, or None. A lane on this machine (`spec.machine`
+    None) always can. One on another machine needs the orchestrator's `remote`, `remote_report` when it
+    has a starter to report to, and that machine's opt-in: its bosun config must list this machine's
+    name (`home`, the machine config's `machine`) in `accept_lanes_from`. When in doubt it refuses."""
+    target = spec.machine
+    if target is None:
+        return None
+    caps = orchestrator.capabilities()
+    if REMOTE not in caps:
+        return f"cannot place the lane on {target}: the orchestrator cannot start lanes on another machine " \
+               f"(no {REMOTE} capability)"
+    if spec.parent is not None and REMOTE_REPORT not in caps:
+        return f"cannot place the lane on {target}: a lane there could not report to its starter on this " \
+               f"machine (the orchestrator has no {REMOTE_REPORT} capability)"
+    if not home:
+        return f"cannot place the lane on {target}: this machine has no name; set machine = \"<name>\" in " \
+               f"its bosun config, the name {target} lists in accept_lanes_from"
+    read = getattr(orchestrator, "read_file", None)
+    if not callable(read):
+        return f"cannot place the lane on {target}: the orchestrator cannot read {target}'s bosun config " \
+               f"to check that it accepts lanes from {home}"
+    source = f"{target}:~/{REMOTE_CONFIG_PATH}"
+    try:
+        text = read(target, REMOTE_CONFIG_PATH)
+        accepted = () if text is None else accepted_homes(text, source)
+    except (PortError, ConfigError) as exc:
+        return f"cannot place the lane on {target}: its opt-in could not be read ({exc})"
+    if home not in accepted:
+        return f"cannot place the lane on {target}: it does not accept lanes from {home}; on {target}, add " \
+               f"\"{home}\" to accept_lanes_from in ~/{REMOTE_CONFIG_PATH}"
+    return None
+
+
 class _Run:
     """Event emission and error collection shared by open and close."""
 
@@ -178,7 +213,10 @@ def open_lane(
     ports: Ports,
     state: StateStore,
     persona_loader: PersonaLoader,
+    home: str = "",
 ) -> OpenResult:
+    """`home` is this machine's name (the machine config's `machine`), which a lane placed on another
+    machine must be accepted from (`placement_problem`)."""
     run = _Run(ports, state, request.project)
     undo: list[tuple[str, Callable[[], None]]] = []  # pushed in step order, run in reverse
     step = 1
@@ -238,6 +276,13 @@ def open_lane(
         spec = _stamp(spec, request)
 
         step = 7
+        # Before anything reaches the orchestrator: a placement it cannot do, or that the target machine
+        # did not opt in to, is refused, and what steps 4-6 made is undone.
+        problem = placement_problem(spec, ports.orchestrator, home)
+        if problem:
+            unwind()
+            run.emit("lane.denied", request.lane_id, reason=problem, step=7)
+            return OpenResult("denied", request, reason=problem, step=7, errors=tuple(run.errors))
         if templated:  # after the wrappers, so the template's command is the final argv
             name = ports.orchestrator.install_persona(request.role, request.tier, persona, spec.argv)
             if not name:
