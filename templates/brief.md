@@ -66,13 +66,14 @@ attempts at the same check, and when the work needs a higher tier than <tier>.
 <Delete this section for any other role.>
 - Review commit <full sha> on <reviewed branch> against <base>. You are not given the lane's
   report, on purpose.
+- <A design review: the full path of the builder's before shots.>
 - <A later round: the commit reviewed last, <sha>, and its findings, quoted whole, every line behind `> `. Check each is fixed,
   then review only what changed since and what it touches.>
 
 ## Report
 
 When you stop, for any reason, write your report to <report path> in the shape of the report template
-(`templates/report.md`): the headings `## Result`, `## Verification`, `## Findings`,
+(`report-template.md`, next to this brief): the headings `## Result`, `## Verification`, `## Findings`,
 `## Questions for the owner`, `## Issues filed` and `## Notes`, every one present. Then end your turn.
 
 - Before you report, stop every process you started, unless the coordinator needs it running; list any

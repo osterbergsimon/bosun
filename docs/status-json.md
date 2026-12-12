@@ -34,12 +34,13 @@ Project {
                                    // phase: the cycle's phase ("scout", "build", "review", "merge", "idle", ...)
   capacity: { builders: Usage, reviewers: Usage },
                                    // lanes working or awaiting review, counted always: builders (builder,
-                                   // debugger, scout) and reviewers (reviewer, design-reviewer) apart; the
+                                   // frontend-builder, debugger, scout) and reviewers (reviewer, design-reviewer) apart; the
                                    // coordinator counts toward neither. cap comes from the lane-cap gate
   coordinator: { lane_id: string, address: string or null, status: Status } or null,
                                    // null: no coordinator running or recorded
   lanes: [Lane],                   // every lane not yet closed, in the order they were opened
-  parked: [Lane]                   // lanes closed with outcome "kept" (builder, debugger, scout) whose PR is
+  parked: [Lane]                   // lanes closed with outcome "kept" (builder, frontend-builder,
+                                   // debugger, scout) whose PR is
                                    // still open or draft, in the order they were opened. phase "closed",
                                    // status "exited", address as recorded, report null, pr never null. A
                                    // lane leaves the list when its PR merges or closes, or the lane is
@@ -65,7 +66,7 @@ Lane {                            // also the shape of a `parked` entry
   lane_id: string,
   issue: string,                   // tracker id, e.g. "bosun-hka.3"
   issue_title: string or null,
-  role: "builder" | "reviewer" | "design-reviewer" | "debugger" | "scout",
+  role: "builder" | "frontend-builder" | "reviewer" | "design-reviewer" | "debugger" | "scout",
   tier: "swift" | "standard" | "deep" | "top",
   branch: string or null,          // null until the workspace exists, and for lanes with no branch (review, scout)
   pr: { number: number, state: PrState, checks: Checks, url: string or null } or null,

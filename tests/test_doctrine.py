@@ -138,9 +138,31 @@ class OneRuleTest(unittest.TestCase):
 
 class RehomingTest(unittest.TestCase):
     def test_a_rehomed_pr_is_closed_by_the_coordinator_naming_its_replacement(self):
-        for path in (SKILLS / "bosun-lanes" / "SKILL.md", PERSONAS / "coordinator.md"):
-            text = " ".join(path.read_text().split())
-            self.assertRegex(text, r"re-homes? its PR.{0,200}close the old PR on the host with a comment naming", path.name)
+        text = " ".join((PERSONAS / "coordinator.md").read_text().split())
+        self.assertRegex(text, r"re-homes? its PR.{0,200}close the old PR on the host with a comment naming")
+        # The skill points there for fix rounds instead of repeating them (bosun-a8k.12).
+        self.assertIn("Fix rounds: your persona, Review (at most two rounds)",
+                      (SKILLS / "bosun-lanes" / "SKILL.md").read_text())
+
+    def test_a_lane_replaced_after_needs_tier_or_failed_reaches_the_old_pr_rule(self):
+        text = (PERSONAS / "coordinator.md").read_text()
+        section = lambda name: " ".join(text.split(f"## {name}\n")[1].split("\n## ")[0].split())
+        self.assertRegex(section("Taking a report"),
+                         r"`status: needs-tier` or `failed` from a builder, frontend-builder or debugger lane: park it and "
+                         r"open a new one \(below\).*second failure on the issue goes to the owner")
+        self.assertRegex(section("Closing and parking"),
+                         r"re-homes its PR \(the old one parked.*close the old PR on the host with a comment naming")
+        skill = " ".join((SKILLS / "bosun-lanes" / "SKILL.md").read_text().split())
+        self.assertIn("Closing and parking covers the old PR", skill)
+
+
+class ReportTemplateReachTest(unittest.TestCase):
+    def test_no_lane_is_sent_to_a_template_only_the_bosun_checkout_has(self):
+        for path in [*PERSONAS.glob("*.md"), TEMPLATES / "brief.md"]:
+            if path.stem == "coordinator":
+                continue
+            text = path.read_text().split("```markdown")[-1]
+            self.assertNotIn("templates/report.md", text, path.name)
 
 
 class TemplateTest(unittest.TestCase):

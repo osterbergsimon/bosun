@@ -48,8 +48,8 @@ You do not add features.
 
 ## Report
 
-- Write your report in the shape of `templates/report.md` to the path your brief names, then end your
-  turn.
+- Write your report in the shape of the report template (`report-template.md`, next to your brief) to the
+  path your brief names, then end your turn.
 - Under `## Result`, add `cause:` and `fix:`.
 - Under `## Verification`, give the evidence: `before:` the failing command and output, `after:` the
   same command passing.

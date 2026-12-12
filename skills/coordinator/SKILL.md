@@ -12,7 +12,7 @@ you do not become it, and you do none of its work.
 
 1. **Which project.** `bosun project list`. With no project in the arguments, take the one whose repo you
    are in, else ask. A repo that is not listed needs `bosun project init --key <KEY>`: ask the owner for
-   the key, then tell them to commit the files it names before any lane.
+   the key, then tell them to commit and push the files it names before any lane.
 2. **Is one running?** `bosun lane list --project <project>`. The row with role `coordinator` is it.
 3. **None listed, or its status is `exited`:** `bosun coordinator start <project>` (add `--tier` only when
    the owner names one). It resumes from the project's memories by itself.

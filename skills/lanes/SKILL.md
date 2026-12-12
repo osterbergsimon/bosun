@@ -9,15 +9,16 @@ disable-model-invocation: true
 
 Show the owner where things stand. This only reads: never start, message, merge or close anything from here.
 
-1. `bosun status` for each project: ready count, coordinator, lanes and their PRs.
-2. `bosun lane list` (add `--project <project>` when the arguments name one) for the addresses and which
-   lane opened which.
+1. `bosun status --json`: every project's ready count, coordinator, lanes and parked PRs, each lane with
+   its address, parent, PR, checks and report (shape: `docs/status-json.md`, two folders above this skill's
+   real folder).
+2. Show only the project the arguments name, else all of them.
 
 Answer with what needs the owner first, then the rest, one line per lane: lane id, issue, role, phase and
 status, PR and checks.
 
-- Needs the owner: a lane that is `blocked`, `exited` or `unknown`, a `reported` lane waiting on a
-  decision, a coordinator that is `exited` or `unknown`, a project with ready work and no coordinator.
-- A lane's report is at `.bosun/lanes/<lane>/report.md` in its worktree; open it only when the owner asks
-  about that lane.
-- Say `unknown` when `bosun` says it. Do not guess a state, and show only the project the arguments name.
+- Needs the owner: a lane whose `status` is `blocked`, `exited` or `unknown`, one whose `report.status` is
+  `blocked`, `failed` or `needs-tier`, another `reported` lane waiting on a decision, a parked PR (the
+  `parked` list), a coordinator that is `exited` or `unknown`, a project with ready work and no coordinator.
+- Open a lane's report (`report_path`) only when the owner asks about that lane.
+- Say `unknown` when `bosun` says it. Do not guess a state.

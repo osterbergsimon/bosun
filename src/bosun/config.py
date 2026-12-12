@@ -230,6 +230,10 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         _str(mdata, k, mpath) for k in ("orchestrator", "harness", "tracker", "workspace", "lessons"))
     project_key, tiers = "", {}
     roles = _role_tables(mdata, mpath)
+    for role, spec in roles.items():
+        for key, names in spec.items():
+            if any(n[:1] in ("+", "-") for n in names):
+                raise ConfigError(f"{mpath}: roles.{role}.{key}: only a project's table can use +name or -name")
 
     if repo is not None:
         ppath = Path(repo) / ".bosun" / "project.toml"

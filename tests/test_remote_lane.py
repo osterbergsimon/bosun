@@ -117,6 +117,7 @@ class RemoteLaneCli(CliCase):
         # The brief, its report path on box1, and the lane folder ignored there.
         brief = (self.wt / ".bosun/lanes/abc-1/brief.md").read_text()
         self.assertIn(f"Report to: {self.wt / '.bosun/lanes/abc-1/report.md'}", brief)
+        self.assertIn("## Fill-in", (self.wt / ".bosun/lanes/abc-1/report-template.md").read_text())
         self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=self.wt, capture_output=True,
                                         text=True).stdout, "")
         # Nothing of it on this machine.

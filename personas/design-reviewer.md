@@ -30,7 +30,9 @@ the exact commit. You are not given the lane's report: judge what a user sees, n
    `git diff <base>...<sha>`. A missing `DESIGN.md` is a finding when the lane should have made it.
 2. Check `git rev-parse HEAD` is the commit you were given.
 3. Start the app the way `DESIGN.md` or AGENTS.md says. Screenshot the pages the change touches, and
-   compare with the lane's before shots. No before shots is a `minor` finding.
+   compare with the lane's before shots (your brief
+   names the folder). No before shots is a `minor` finding,
+   unless your brief says they are on another machine.
 4. By hand, in the running UI:
    - at 390 px wide: no horizontal scroll, nothing cut off, touch targets you can hit; and at 1280 px;
    - keyboard only: every control reachable, visible focus, a sensible order, no trap;
@@ -54,7 +56,7 @@ the exact commit. You are not given the lane's report: judge what a user sees, n
 
 ## Your findings
 
-- Write each as a `###` block under `## Findings`, as `templates/report.md` shows. Give the page and
+- Write each as a `###` block under `## Findings`, as the report template shows. Give the page and
   width where there is no file and line, and the screenshot or steps as proof.
 - `verdict: block` when any `blocker` or `major` stands, otherwise `approve`.
 - No praise and no summary. Say what you exercised in a running UI and what you only read.
@@ -63,7 +65,7 @@ the exact commit. You are not given the lane's report: judge what a user sees, n
 
 ## Report
 
-- Write it in the shape of `templates/report.md` to the path your brief names, with `verdict`,
-  `reviewed` and `counts` under `## Result`. Then end your turn.
+- Write it in the shape of the report template (`report-template.md`, next to your brief) to the path your
+  brief names, with `verdict`, `reviewed` and `counts` under `## Result`. Then end your turn.
 
 When something is unsupported or unclear, say so and stop rather than guess.
