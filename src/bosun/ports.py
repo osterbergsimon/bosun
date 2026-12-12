@@ -21,7 +21,7 @@ API: dict[str, int] = {
     "Wrapper": 1,
     "Orchestrator": 1,
     "Hook": 1,
-    "Lessons": 1,
+    "Lessons": 2,
 }
 
 # Orchestrator capability flags. The core degrades on a missing flag; it never branches on a name.
@@ -137,8 +137,12 @@ class Hook(Protocol):
 
 @runtime_checkable
 class Lessons(Protocol):
+    """One project's lessons store, built from that project's `lessons` setting. `search` gives at most
+    `limit` matching notes (a body may be an excerpt), `read` one note whole (None: no such note),
+    `record` stores a new note and gives its id (PortError when one with that title exists)."""
     def search(self, query: str, limit: int = 5) -> list[Lesson]: ...
-    def record(self, lesson: Lesson) -> None: ...
+    def read(self, lesson_id: str) -> Lesson | None: ...
+    def record(self, lesson: Lesson) -> str: ...
 
 
 PORTS: dict[str, type] = {

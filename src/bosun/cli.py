@@ -28,7 +28,9 @@ from .builtin.gates import LaneCap
 from .builtin.remote_worktree import MachineWorkspaces, RemoteWorktreeProvider
 from .config import Config, ConfigError, RoleKit, build_registry, check_tiers, load_config, tier_harness
 from .errors import ApiMismatch, PortError
-from .model import ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Workspace
+from .lessons import private_data
+from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Lesson,
+                    Workspace)
 from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane, record_merged, undelivered
 from .ports import PORTS
 from .registry import Registry
@@ -525,6 +527,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     harnesses: dict[str, Any] = {}
     orch_requires: list[str] = []
     cfg: Config | None = None
+    reg: Registry | None = None
     projects: dict[str, Path] = {}
     try:
         cfg = load(None)
@@ -549,6 +552,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"projects: {projects_path()} ({len(projects)})")
         for n, repo in sorted(projects.items()):
             print(f"  {n}: {repo}" + ("" if (repo / '.bosun' / 'project.toml').exists() else "  (no .bosun/project.toml)"))
+            try:
+                lessons = load(repo).lessons if repo.is_dir() else ""
+                print(f"    lessons: {lessons or 'off'}")
+                if lessons and reg is not None and lessons.partition(":")[0] not in reg.names("Lessons"):
+                    print(f"    lessons error: no Lessons store named {lessons.partition(':')[0]!r} "
+                          f"(registered: {', '.join(reg.names('Lessons')) or 'none'})")
+                    ok = False
+            except ConfigError as e:
+                print(f"    lessons error: {e}")
+                ok = False
             problem = project_trust_problem(n, repo) if repo.is_dir() else None
             if problem:
                 print(f"    UNTRUSTED: {problem}")
@@ -1931,6 +1944,104 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 # -- argument parsing ---------------------------------------------------------------------------------
 
+# -- lessons -------------------------------------------------------------------------------------
+
+def lessons_store(name: str, repo: Path, cfg: Config) -> Any:
+    """The project's own lessons store, built from its `lessons` setting ("<store>:<where>"): the
+    Lessons implementation named <store> gets <where> as `target`, plus `project` and `repo`. Unset:
+    lessons are off for the project, and every lessons command says so and fails."""
+    if not cfg.lessons:
+        raise CliError(f"lessons are off for {name}: it has no lessons store "
+                       f'(set lessons = "<store>:<where>" in its .bosun/project.toml)')
+    kind, _, target = cfg.lessons.partition(":")
+    return create(make_registry(cfg), "Lessons", kind, {"repo": repo, "project": name, "target": target})
+
+
+def lane_caller(project: str, cfg: Config, store: StateStore) -> str | None:
+    """Why the caller is a lane, not the project's coordinator or its owner (None: it is not a lane):
+    $BOSUN_LANE names anything but the coordinator, the current folder is in an open lane's workspace
+    (a lane without one works in the main checkout, as the coordinator does), or the orchestrator's
+    optional caller_address() is an open lane's."""
+    lane = os.environ.get("BOSUN_LANE")
+    if lane and lane != coordinator_id(project):
+        return f"BOSUN_LANE is {lane}"
+    lanes = [r for r in store.list_lanes(project) if r.phase != "closed"]
+    here = Path.cwd().resolve()
+    for r in lanes:
+        ws = r.workspace
+        if ws is not None and ws.machine is None and ws.mode != "none":
+            path = Path(ws.path).resolve()
+            if here == path or path in here.parents:
+                return f"this folder is lane {r.request.lane_id}'s workspace"
+    if cfg.orchestrator:
+        get = getattr(build_orchestrator(cfg, store), "caller_address", None)
+        address = get() if callable(get) else None
+        if address:
+            for r in lanes:
+                if r.handle is not None and r.handle.address == address:
+                    return f"this terminal is lane {r.request.lane_id}"
+    return None
+
+
+def first_line(text: str, width: int = 100) -> str:
+    line = next((x.strip() for x in text.splitlines() if x.strip() and not x.startswith("#")), "")
+    return line if len(line) <= width else line[:width - 1] + "…"
+
+
+def cmd_lessons_search(args: argparse.Namespace) -> int:
+    name, repo = resolve_project(args.project)
+    query = " ".join(args.words).strip()
+    if not query:
+        raise CliError("lessons search needs words to search for")
+    if args.limit < 1:
+        raise CliError("--limit must be 1 or more")
+    found = lessons_store(name, repo, load(repo)).search(query, args.limit)
+    if not found:
+        print(f"no lessons in {name} match: {query}")
+    for lesson in found:
+        print(f"{lesson.id}  {lesson.title}")
+        excerpt = first_line(lesson.body)
+        if excerpt:
+            print(f"    {excerpt}")
+    return EXIT_OK
+
+
+def cmd_lessons_read(args: argparse.Namespace) -> int:
+    name, repo = resolve_project(args.project)
+    lesson = lessons_store(name, repo, load(repo)).read(args.id)
+    if lesson is None:
+        raise CliError(f"no lesson {args.id!r} in {name}'s lessons store")
+    print(f"# {lesson.title}\n\n{lesson.body.strip()}")
+    return EXIT_OK
+
+
+def cmd_lessons_add(args: argparse.Namespace) -> int:
+    name, repo = resolve_project(args.project)
+    cfg = load(repo)
+    lessons = lessons_store(name, repo, cfg)
+    why = lane_caller(name, cfg, StateStore())
+    if why:
+        raise CliError(f"not written: lanes never write lessons ({why}). Put the lesson in your report; "
+                       "the coordinator records it")
+    title = args.title.strip()
+    if not title or len(title.splitlines()) > 1:
+        raise CliError("--title is one line of text")
+    if args.body is not None:
+        body = args.body
+    elif sys.stdin.isatty():
+        raise CliError("lessons add needs the note's body: give it after --title, or on stdin")
+    else:
+        body = sys.stdin.read()
+    if not body.strip():
+        raise CliError("the note's body is empty")
+    hits = [f"{kind} in the {where}" for where, text in (("title", title), ("body", body))
+            for kind in private_data(text)]
+    if hits:
+        raise CliError(f"not written: the note holds {'; '.join(hits)} (not shown). Say it without them")
+    print(lessons.record(Lesson(title, body.strip() + "\n")))
+    return EXIT_OK
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="bosun", description="Run software projects with coding agents.")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
@@ -2022,6 +2133,23 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--project")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_lane_merge)
+
+    les = sub.add_parser("lessons", help="search, read and add to the project's own lessons store").add_subparsers(
+        dest="sub", required=True, metavar="SUBCOMMAND")
+    p = les.add_parser("search", help="the project's lessons that match some words")
+    p.add_argument("words", nargs="+")
+    p.add_argument("--limit", type=int, default=5, help="at most this many (default 5)")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_lessons_search)
+    p = les.add_parser("read", help="one lesson in full, by the id search prints")
+    p.add_argument("id")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_lessons_read)
+    p = les.add_parser("add", help="record a new lesson (coordinators only; refused from a lane)")
+    p.add_argument("--title", required=True, help="one line")
+    p.add_argument("body", nargs="?", help="the note (Markdown); read from stdin when left out")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_lessons_add)
     return ap
 
 

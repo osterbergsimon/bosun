@@ -157,6 +157,9 @@ class Verdict:
 
 @dataclass(frozen=True)
 class Lesson:
+    """One note in a project's lessons store. `id` is the store's own (one printable line, opaque to the
+    core): what `Lessons.search` and `record` give and `Lessons.read` takes; "" for one not stored yet."""
     title: str
     body: str
     tags: tuple[str, ...] = ()
+    id: str = ""
