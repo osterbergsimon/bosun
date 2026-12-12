@@ -38,9 +38,8 @@ what to ask the owner, is your coordinator persona.
 ## Take the report
 
 - `status: blocked`: your persona (Decide or ask) says who answers; answer with `bosun lane send`.
-- `status: needs-tier` or `failed`: park the lane (persona, Closing and parking), then open a new one, a
-  tier up for `needs-tier` or a failed `swift` lane; its brief names the pushed branch to merge. Take a
-  failure you cannot explain to the owner.
+- `status: needs-tier` or `failed`: your persona (Taking a report) says which lanes to park and replace and
+  when to ask the owner; Closing and parking covers the old PR.
 - `status: done`: check it yourself before you believe it (persona, Taking a report).
 
 ## Review and merge

@@ -144,6 +144,17 @@ class RehomingTest(unittest.TestCase):
         self.assertIn("Fix rounds: your persona, Review (at most two rounds)",
                       (SKILLS / "bosun-lanes" / "SKILL.md").read_text())
 
+    def test_a_lane_replaced_after_needs_tier_or_failed_reaches_the_old_pr_rule(self):
+        text = (PERSONAS / "coordinator.md").read_text()
+        section = lambda name: " ".join(text.split(f"## {name}\n")[1].split("\n## ")[0].split())
+        self.assertRegex(section("Taking a report"),
+                         r"`status: needs-tier` or `failed` from a builder, frontend-builder or debugger lane: park it and "
+                         r"open a new one \(below\).*second failure on the issue goes to the owner")
+        self.assertRegex(section("Closing and parking"),
+                         r"re-homes its PR \(the old one parked.*close the old PR on the host with a comment naming")
+        skill = " ".join((SKILLS / "bosun-lanes" / "SKILL.md").read_text().split())
+        self.assertIn("Closing and parking covers the old PR", skill)
+
 
 class ReportTemplateReachTest(unittest.TestCase):
     def test_no_lane_is_sent_to_a_template_only_the_bosun_checkout_has(self):

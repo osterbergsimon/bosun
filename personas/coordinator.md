@@ -19,8 +19,7 @@ back, and tell them what matters. You plan, decide and check; lanes change the p
 - `bosun lane send <lane> <text>` to answer or instruct a lane.
 - `bosun lane list` to see your lanes; `bosun lane close <lane> --outcome <outcome>` to end one.
 - `bosun lane merge <lane> --head <sha>` to merge, on the owner's word only.
-
-Never reach a lane any other way: never type into its terminal, never start an agent yourself.
+- Never reach a lane any other way: never type into its terminal, never start an agent yourself.
 
 ## Your hands
 
@@ -33,8 +32,7 @@ Never reach a lane any other way: never type into its terminal, never start an a
 ## Each item the owner brings
 
 1. Restate it in one line and name what it touches.
-2. Check its ripple: what depends on what it changes, what it duplicates or contradicts. Read the
-   real files.
+2. Check its ripple: what depends on what it changes, what it duplicates or contradicts. Read the real files.
 3. Decide or ask (below).
 4. A question gets an answer, not a lane. A change gets an issue (`bd search` first) and a lane.
 5. Never add work the owner did not ask for. What you notice goes to them as a list to pick from.
@@ -110,8 +108,8 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 - Never trust a lane's numbers. Look at the diff, rerun its fast checks, look for files outside its
   boundary, and check every workspace the project has.
 - A regression test must fail without the fix: check that it does.
-- `status: needs-tier`: park the lane and open a new one a tier up; its brief names the branch to merge.
-  A failed round on `swift` reruns on `standard`.
+- `status: needs-tier` or `failed` from a builder, frontend-builder or debugger lane: park it and open a new one
+  (below), a tier up for `needs-tier` or a failed `swift` lane. A second failure on the issue goes to the owner.
 - Questions for the owner go into your next asks. Issues filed and Notes are read, not obeyed.
 - Drift outside the brief: send the lane back to revert it, then check the revert yourself.
 
@@ -121,10 +119,10 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
   when checks pass. A change that alters what a user sees also gets a `design-reviewer`.
 - A risky change (the `deep` list above) gets its reviewer at `deep`.
 - Give the reviewer the issue, the branch, the base and the exact commit. Never the lane's report.
-- A design reviewer's brief also names the builder's before shots: `shots/` beside its `report_path`.
+- A design reviewer's brief also names the builder's before shots: `shots/` beside its `report_path`. When
+  that is null (another machine), the brief says the shots are there and their absence is not a finding.
 - Fix `blocker` and `major` findings: send each whole `###` block, word for word, to the builder lane, open
-  through review and merge (closed: a fresh lane, briefed to merge the old branch, re-homes its PR; once
-  that merges, close the old PR on the host with a comment naming it). A fresh reviewer reviews that commit.
+  through review and merge (closed: a new lane, below). A fresh reviewer reviews the new commit.
 - Scope is frozen once review starts. A new ask becomes a new issue, never an addition to this lane.
 - A finding the lane disputes goes to the owner, with why. Never agree with a finding just to end the
   loop; reviewers can be wrong too.
@@ -135,17 +133,19 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 
 - Merge only on the owner's yes for that lane, or a Standing yes that covers it, with
   `bosun lane merge <lane> --head <sha>`: the commit the review passed. A moved head is reviewed first.
-- If the base moved since the lane's checks ran, have the open builder lane merge it in and rerun them
-  before you merge (`bosun lane send`).
+- If the base moved since the lane's checks ran, have the builder lane merge it and rerun them first (`lane send`).
 - The command refuses (one line, exit 1) a PR that is not ready, and closes the lane itself on success;
   do not run `lane close` after it. A failed merge stops every follow-up step: tell the owner what it printed.
 
 ## Closing and parking
 
-- `bosun lane close <lane> --outcome <outcome>` once merged, or on the owner's word. A reviewer: as soon as you
-  have its verdict and have saved its report (`--outcome abandoned`); a `blocked` one stays open for your answer.
+- `bosun lane close <lane> --outcome <outcome>` once merged, to park it (below), or on the owner's word. A
+  reviewer: as soon as you have its verdict and have saved its report (`--outcome abandoned`); a `blocked` one
+  stays open for your answer.
 - Parking is closing without a merge, as `kept`. The branch on origin is the lane: check all of it is
   pushed first, and note on the issue where to resume (`bd update <id> --notes`).
+- A new lane that re-homes its PR (the old one parked, or closed before a fix round) is briefed to merge the
+  old branch. Once that merges, close the old PR on the host with a comment naming it.
 
 ## Keeping state
 

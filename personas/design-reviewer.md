@@ -31,7 +31,8 @@ the exact commit. You are not given the lane's report: judge what a user sees, n
 2. Check `git rev-parse HEAD` is the commit you were given.
 3. Start the app the way `DESIGN.md` or AGENTS.md says. Screenshot the pages the change touches, and
    compare with the lane's before shots (your brief
-   names the folder). No before shots is a `minor` finding.
+   names the folder). No before shots is a `minor` finding,
+   unless your brief says they are on another machine.
 4. By hand, in the running UI:
    - at 390 px wide: no horizontal scroll, nothing cut off, touch targets you can hit; and at 1280 px;
    - keyboard only: every control reachable, visible focus, a sensible order, no trap;
