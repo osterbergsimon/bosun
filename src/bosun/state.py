@@ -13,8 +13,10 @@ import errno
 import json
 import os
 import re
+import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
@@ -137,6 +139,30 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 _NO_FLOCK = {errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOSYS}
+DELETE = object()  # from an update_ratchet change: remove the file
+
+
+@contextmanager
+def _locked(path: Path, waiting: str | None = None) -> Iterator[None]:
+    """An exclusive flock on a hidden lock file beside `path` (not *.json, so listings never see it).
+    `waiting`: a line for stderr when another process holds it."""
+    fd = os.open(path.with_name("." + path.name + ".lock"), os.O_WRONLY | os.O_CREAT, 0o644)
+    try:
+        if fcntl is not None:
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if waiting:
+                        print(waiting, file=sys.stderr)
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+            except OSError as e:
+                if e.errno not in _NO_FLOCK:
+                    raise
+                # A mount without flock: go on unlocked (last writer wins), as without fcntl.
+        yield
+    finally:
+        os.close(fd)  # drops the lock
 
 
 class StateStore:
@@ -171,24 +197,13 @@ class StateStore:
         path = self._lane_path(project, lane_id)
         if not path.exists():
             raise FileNotFoundError(path)  # before the lock file and its folders are made
-        lock = path.with_name("." + path.name + ".lock")  # not *.json: list_lanes never sees it
-        fd = os.open(lock, os.O_WRONLY | os.O_CREAT, 0o644)
-        try:
-            if fcntl is not None:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX)
-                except OSError as e:
-                    if e.errno not in _NO_FLOCK:
-                        raise
-                    # A mount without flock: go on unlocked (last writer wins), as without fcntl.
+        with _locked(path):
             old = self.read_lane(project, lane_id)
             new = change(old)
             if new is None:
                 return old, False
             self.write_lane(new)
             return new, True
-        finally:
-            os.close(fd)  # drops the lock
 
     def update_phase(self, project: str, lane_id: str, phase: str, at: float | None = None,
                      outcome: str | None = None) -> LaneRecord:
@@ -229,6 +244,21 @@ class StateStore:
 
     def put_ratchet(self, project: str, data: Mapping[str, Any]) -> None:
         _atomic_write(self._ratchet_path(project), json.dumps(dict(data), indent=2, sort_keys=True) + "\n")
+
+    def update_ratchet(self, project: str, change: Callable[[dict[str, Any]], Any]) -> Any:
+        """Read, change and write ratchet.json under an exclusive lock on the project, as `update_lane`
+        does for a lane: two bosun processes never lose each other's change. `change` gets the state as
+        it is now ({} when there is none) and returns (new state or None to leave it, or DELETE to
+        remove the file; a value given back to the caller). A file that is not JSON raises ValueError."""
+        path = self._ratchet_path(project)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _locked(path, f"bosun: waiting for {project}'s ratchet lock (another bosun ratchet command holds it)"):
+            new, value = change(self.get_ratchet(project))
+            if new is DELETE:
+                path.unlink(missing_ok=True)
+            elif new is not None:
+                self.put_ratchet(project, new)
+            return value
 
     # -- events
     @property

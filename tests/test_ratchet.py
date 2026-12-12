@@ -1,0 +1,431 @@
+"""bosun ratchet on|off|status|cycle|drained, and the state machine under it (src/bosun/ratchet.py)."""
+
+import json
+import subprocess
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS.parent / "src"))
+sys.path.insert(0, str(TESTS))
+
+from bosun import ratchet  # noqa: E402
+from bosun.ratchet import RatchetError  # noqa: E402
+from bosun.state import StateStore  # noqa: E402
+from test_cli import CliCase, git  # noqa: E402
+
+TZ = timezone(timedelta(hours=1))
+T0 = datetime(2026, 12, 11, 22, 0, tzinfo=TZ)
+
+
+def fresh(max_items=None, end=None):
+    return ratchet.start(T0, "main", "abc1234", end, max_items)
+
+
+def walk_to_merge(st, item="faster status"):
+    st = ratchet.step(st, T0, "scout", lane="orc-scout")
+    st = ratchet.step(st, T0, "build", item=item, lane="orc-build")
+    st = ratchet.step(st, T0, "review", lane="orc-build-r1", pr=7)
+    return ratchet.step(st, T0, "merge")
+
+
+class MachineTest(unittest.TestCase):
+    def test_start_is_on_with_an_away_branch_and_an_idle_cycle(self):
+        st = fresh(3)
+        self.assertEqual(ratchet.check(st), st)
+        self.assertEqual((st["phase"], st["git"]["branch"], st["cycle"]["phase"]), ("on", "away/2026-12-11", "idle"))
+        self.assertEqual(st["caps"]["max_items"], 3)
+
+    def test_check_refuses_other_versions_and_shapes(self):
+        for bad in ({}, {**fresh(), "v": 2}, {**fresh(), "phase": "wrapped"}, {**fresh(), "merges": None}, []):
+            with self.assertRaises(RatchetError):
+                ratchet.check(bad)
+
+    def test_until_takes_a_time_of_day_or_an_iso_time(self):
+        self.assertEqual(ratchet.parse_until("07:30", T0), datetime(2026, 12, 12, 7, 30, tzinfo=TZ))
+        self.assertEqual(ratchet.parse_until("23:15", T0), datetime(2026, 12, 11, 23, 15, tzinfo=TZ))
+        self.assertEqual(ratchet.parse_until("2026-12-12T08:00:00+01:00", T0),
+                         datetime(2026, 12, 12, 8, 0, tzinfo=TZ))
+        for bad in ("25:00", "tomorrow", "2026-12-01T00:00:00+01:00"):
+            with self.assertRaises(RatchetError):
+                ratchet.parse_until(bad, T0)
+
+    def test_end_time_drains_on_the_first_read_after_it(self):
+        st = fresh(end=T0 + timedelta(hours=1))
+        same, moved = ratchet.settle(st, T0 + timedelta(minutes=59))
+        self.assertFalse(moved)
+        self.assertEqual(same["phase"], "on")
+        later, moved = ratchet.settle(st, T0 + timedelta(hours=1))
+        self.assertTrue(moved)
+        self.assertEqual(later["phase"], "draining")
+        self.assertEqual(later["period"]["ended"], ratchet.stamp(T0 + timedelta(hours=1)))
+
+    def test_a_full_cycle_counts_one_merge(self):
+        st = walk_to_merge(fresh())
+        self.assertEqual((st["cycle"]["lane"], st["cycle"]["reviewer"], st["cycle"]["round"]),
+                         ("orc-build", "orc-build-r1", 1))
+        st, data = ratchet.close(st, T0 + timedelta(minutes=30), "merged", sha="def4567")
+        self.assertEqual(st["cycle"]["phase"], "idle")
+        self.assertEqual(st["cycle"]["last_outcome"], "merged")
+        self.assertEqual(st["merges"], [{"pr": 7, "item": "faster status", "sha": "def4567",
+                                         "at": ratchet.stamp(T0 + timedelta(minutes=30))}])
+        self.assertEqual((data["outcome"], data["rounds"], data["lane_minutes"]), ("merged", 1, 30))
+
+    def test_max_items_refuses_a_new_scout_once_reached(self):
+        st, _ = ratchet.close(walk_to_merge(fresh(max_items=1)), T0, "merged", sha="def4567")
+        self.assertIn("--max-items 1 reached", ratchet.cap_reached(st))
+        with self.assertRaisesRegex(RatchetError, "max-items 1 reached"):
+            ratchet.step(st, T0, "scout")
+        with self.assertRaisesRegex(RatchetError, "max-items 1 reached"):
+            ratchet.step(st, T0, "build", item="another")
+
+    def test_a_draining_period_starts_no_new_lane_but_lands_the_running_one(self):
+        st = ratchet.step(ratchet.step(fresh(), T0, "scout"), T0, "build", item="x")
+        st = ratchet.drain(st, T0)
+        with self.assertRaisesRegex(RatchetError, "draining"):
+            ratchet.step(ratchet.step(st, T0, "idle"), T0, "scout")
+        st = ratchet.step(ratchet.step(st, T0, "review", pr=8), T0, "merge")
+        st, _ = ratchet.close(st, T0, "merged", sha="abcdef1")
+        self.assertEqual(len(st["merges"]), 1)
+
+    def test_phases_go_in_order(self):
+        st = fresh()
+        with self.assertRaisesRegex(RatchetError, "at idle; next is scout, build, idle, not review"):
+            ratchet.step(st, T0, "review")
+        st = ratchet.step(st, T0, "scout")
+        with self.assertRaisesRegex(RatchetError, "needs the --item"):
+            ratchet.step(st, T0, "build")
+
+    def test_a_new_lane_gets_a_deadline_and_a_fix_round_keeps_it(self):
+        st = ratchet.step(fresh(), T0, "scout", budget_min=60)
+        self.assertEqual(st["cycle"]["deadline"], ratchet.stamp(T0 + timedelta(minutes=60)))
+        later = T0 + timedelta(minutes=10)
+        st = ratchet.step(st, later, "build", item="x", lane="orc-b")
+        self.assertEqual(st["cycle"]["deadline"], ratchet.stamp(later + timedelta(minutes=240)))
+        st = ratchet.step(st, later, "review", lane="orc-b-r1")
+        st = ratchet.step(st, T0 + timedelta(hours=2), "build")
+        self.assertEqual(st["cycle"]["deadline"], ratchet.stamp(later + timedelta(minutes=240)))
+        self.assertEqual(st["cycle"]["lane"], "orc-b")
+
+    def test_two_review_rounds_then_park(self):
+        st = ratchet.step(ratchet.step(fresh(), T0, "build", item="x"), T0, "review")
+        st = ratchet.step(ratchet.step(st, T0, "build"), T0, "review")
+        self.assertEqual(st["cycle"]["round"], 2)
+        st = ratchet.step(st, T0, "build")
+        with self.assertRaisesRegex(RatchetError, "park it"):
+            ratchet.step(st, T0, "review")
+        with self.assertRaisesRegex(RatchetError, "needs --findings"):
+            ratchet.close(st, T0, "parked")
+        with self.assertRaisesRegex(RatchetError, "at most 4000"):
+            ratchet.close(st, T0, "parked", findings="x" * 4001)
+        st, data = ratchet.close(st, T0, "parked", findings="tests flaky on CI")
+        self.assertEqual((st["cycle"]["phase"], st["merges"], data["findings"]), ("idle", [], "tests flaky on CI"))
+
+    def test_merged_needs_the_merge_phase_a_sha_and_a_pr(self):
+        st = ratchet.step(ratchet.step(fresh(), T0, "build", item="x"), T0, "review", pr=9)
+        with self.assertRaisesRegex(RatchetError, "only a merge closes as merged"):
+            ratchet.close(st, T0, "merged", sha="abcdef1")
+        st = ratchet.step(st, T0, "merge")
+        with self.assertRaisesRegex(RatchetError, "needs --sha"):
+            ratchet.close(st, T0, "merged")
+
+    def test_drain_needs_off_or_a_cap_and_an_idle_cycle(self):
+        st = fresh(max_items=1)
+        with self.assertRaisesRegex(RatchetError, "run `bosun ratchet off`"):
+            ratchet.may_drain(st)
+        busy = ratchet.drain(ratchet.step(st, T0, "scout"), T0)
+        with self.assertRaisesRegex(RatchetError, "a cycle is at scout"):
+            ratchet.may_drain(busy)
+        ratchet.may_drain(ratchet.drain(st, T0))
+        capped, _ = ratchet.close(walk_to_merge(st), T0, "merged", sha="abcdef1")
+        ratchet.may_drain(capped)  # on, but at its cap
+
+    def test_continue_changes_only_what_is_given(self):
+        st = ratchet.change_caps(fresh(max_items=1), T0, "keep", 5, None, None)
+        self.assertEqual((st["caps"]["max_items"], st["period"]["end"]), (5, None))
+        with self.assertRaisesRegex(RatchetError, "draining"):
+            ratchet.change_caps(ratchet.drain(st, T0), T0, "keep", 6, None, None)
+
+
+class StoreTest(unittest.TestCase):
+    def test_update_ratchet_writes_deletes_and_leaves_alone(self):
+        import tempfile
+        from bosun.state import DELETE
+        store = StateStore(tempfile.mkdtemp(prefix="bosun-ratchet-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(store.root)])
+        self.assertEqual(store.update_ratchet("demo", lambda old: ({"v": 1, "seen": old}, "w")), "w")
+        self.assertEqual(store.get_ratchet("demo"), {"v": 1, "seen": {}})
+        self.assertEqual(store.update_ratchet("demo", lambda old: (None, old["v"])), 1)
+        store.update_ratchet("demo", lambda old: (DELETE, None))
+        self.assertEqual(store.get_ratchet("demo"), {})
+        self.assertEqual([p.name for p in (store.root / "demo").iterdir()], [".ratchet.json.lock"])
+
+    def test_a_held_lock_says_it_waits(self):
+        import contextlib
+        import fcntl
+        import io
+        import os
+        import tempfile
+        import threading
+        store = StateStore(tempfile.mkdtemp(prefix="bosun-ratchet-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(store.root)])
+        (store.root / "demo").mkdir()
+        fd = os.open(store.root / "demo" / ".ratchet.json.lock", os.O_WRONLY | os.O_CREAT, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            t = threading.Thread(target=store.update_ratchet, args=("demo", lambda old: ({"v": 1}, None)))
+            t.start()
+            t.join(0.5)
+            self.assertTrue(t.is_alive())  # waits
+            os.close(fd)
+            t.join(5)
+        self.assertIn("waiting for demo's ratchet lock", err.getvalue())
+        self.assertEqual(store.get_ratchet("demo"), {"v": 1})
+
+
+class RatchetCliTest(CliCase):
+    def setUp(self):
+        super().setUp()
+        self.init_project()
+        # gh: `pr create` answers with a PR url; `pr comment` is logged.
+        (self.fakebin / "gh").write_text(
+            f"#!/bin/sh\necho \"$@\" >> '{self.fakebin}/gh.log'\n"
+            f"if [ -f '{self.fakebin}/gh-fail' ]; then echo 'gh: failed' >&2; exit 1; fi\n"
+            "case \"$1 $2\" in\n"
+            "'pr create') echo https://github.com/example/orchard/pull/50;;\n"
+            "*) echo '[]';;\nesac\n")
+        self.clock = T0
+        patcher = mock.patch.object(ratchet, "now", lambda: self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.store = StateStore()
+
+    def refused(self, *argv):
+        rc, out, err = self.run_cli(*argv)
+        self.assertEqual(rc, 1, f"bosun {' '.join(argv)} -> {rc}\nstdout: {out}\nstderr: {err}")
+        return err
+
+    def events(self):
+        return [(e.kind, dict(e.data)) for e, _ in self.store.read_events() if e.kind.startswith("ratchet.")]
+
+    def gh_log(self):
+        log = self.fakebin / "gh.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def remote_branch(self, branch):
+        return subprocess.run(["git", "ls-remote", "--heads", "origin", branch], cwd=self.repo,
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_on_cuts_the_away_branch_opens_the_draft_pr_and_records_it(self):
+        main = self.head()
+        out = self.ok("ratchet", "on", "--max-items", "2", "--until", "07:00", "--focus", "speed")
+        self.assertIn("orchard: on · away/2026-12-11 · PR #50 · items 0/2 · until 2026-12-12T07:00:00+01:00", out)
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual((st["git"]["branch"], st["git"]["integration"], st["git"]["pr"]),
+                         ("away/2026-12-11", "main", 50))
+        self.assertEqual(st["owner"]["focus"], "speed")
+        start = st["git"]["start_sha"]
+        self.assertIn(start, self.remote_branch("away/2026-12-11"))
+        git("fetch", "-q", "origin", cwd=self.repo)
+        log = subprocess.run(["git", "log", "--format=%P %s", "-1", start], cwd=self.repo,
+                             capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(log, f"{main} away: start 2026-12-11")
+        self.assertEqual(self.head(), main)  # the main checkout is not touched
+        create = [c for c in self.gh_log() if c.startswith("pr create")]
+        self.assertEqual(len(create), 1)
+        self.assertIn("--draft --base main --head away/2026-12-11 --title away: 2026-12-11 (orchard)", create[0])
+        self.assertEqual(self.events(), [("ratchet.on", {"project": "orchard", "branch": "away/2026-12-11",
+                                                         "pr": 50, "end": "2026-12-12T07:00:00+01:00",
+                                                         "max_items": 2, "continued": False})])
+
+    def test_on_twice_is_refused_and_continue_changes_the_caps(self):
+        self.ok("ratchet", "on", "--max-items", "1")
+        self.assertIn("already on for orchard on away/2026-12-11; change its caps with `on --continue`",
+                      self.refused("ratchet", "on"))
+        out = self.ok("ratchet", "on", "--continue", "--max-items", "4")
+        self.assertIn("items 0/4", out)
+        self.assertEqual(len([c for c in self.gh_log() if c.startswith("pr create")]), 1)
+        self.assertEqual([d["continued"] for k, d in self.events()], [False, True])
+
+    def test_on_refuses_bad_caps_before_touching_git(self):
+        self.assertIn("--max-items must be 1 or more", self.refused("ratchet", "on", "--max-items", "0"))
+        self.assertIn("not a time of day", self.refused("ratchet", "on", "--until", "24:00"))
+        self.assertEqual(self.remote_branch("away/2026-12-11"), "")
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+
+    def test_on_refuses_an_away_branch_that_is_already_on_origin(self):
+        git("push", "-q", "origin", "HEAD:refs/heads/away/2026-12-11", cwd=self.repo)
+        self.assertIn("origin already has away/2026-12-11", self.refused("ratchet", "on"))
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+
+    def test_on_without_gh_still_starts_and_drained_opens_the_pr(self):
+        (self.fakebin / "gh-fail").write_text("")
+        rc, out, err = self.run_cli("ratchet", "on")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("no draft summary PR yet", err)
+        self.assertIsNone(self.store.get_ratchet("orchard")["git"]["pr"])
+        self.ok("ratchet", "off")
+        self.assertIn("could not open the draft summary PR", self.refused("ratchet", "drained"))
+        self.assertNotEqual(self.store.get_ratchet("orchard"), {})  # nothing changed
+        (self.fakebin / "gh-fail").unlink()
+        self.assertIn("waits in draft PR #50", self.ok("ratchet", "drained"))
+
+    def test_on_is_refused_from_a_lane(self):
+        with mock.patch.dict("os.environ", {"BOSUN_LANE": "abc-1"}):
+            self.assertIn("lanes never run the ratchet", self.refused("ratchet", "on"))
+
+    def test_status_shows_off_then_on(self):
+        self.assertEqual(self.ok("ratchet", "status"), "orchard: off\n")
+        self.ok("ratchet", "on", "--max-items", "3")
+        self.assertIn("orchard: on · away/2026-12-11 · PR #50 · items 0/3 · until off · cycle idle",
+                      self.ok("ratchet", "status"))
+        rows = json.loads(self.ok("ratchet", "status", "--json"))
+        self.assertEqual((rows[0]["project"], rows[0]["phase"], rows[0]["caps"]), ("orchard", "on", {"max_items": 3}))
+        self.assertEqual(self.status()["projects"][0]["ratchet"], {"on": True, "phase": "idle", "until": None})
+
+    def test_status_says_an_unreadable_state_and_on_never_overwrites_it(self):
+        path = self.store.root / "orchard" / "ratchet.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json")
+        rc, out, _ = self.run_cli("ratchet", "status")
+        self.assertEqual(rc, 1)
+        self.assertIn("orchard: unreadable:", out)
+        self.assertIn("unreadable", self.refused("ratchet", "on"))
+        self.assertIn("unreadable", self.refused("ratchet", "off"))
+        self.assertIn("unreadable", self.refused("ratchet", "cycle"))
+        path.write_text(json.dumps({"v": 9}))
+        self.assertIn("version 9", self.refused("ratchet", "on"))
+        self.assertEqual(path.read_text(), json.dumps({"v": 9}))
+        self.assertIsNone(self.status()["projects"][0]["ratchet"])
+
+    def test_the_end_time_drains_on_the_next_read(self):
+        self.ok("ratchet", "on", "--until", "23:00")
+        self.clock = T0 + timedelta(hours=1)
+        self.assertEqual(self.status()["projects"][0]["ratchet"]["phase"], "draining")  # shown, not written
+        self.assertEqual(self.store.get_ratchet("orchard")["phase"], "on")
+        self.assertIn("orchard: draining", self.ok("ratchet", "status"))
+        self.assertEqual(self.store.get_ratchet("orchard")["phase"], "draining")
+        self.assertIn(("ratchet.off", {"project": "orchard", "reason": "end", "branch": "away/2026-12-11"}),
+                      self.events())
+        self.assertIn("draining", self.refused("ratchet", "cycle", "--phase", "scout"))
+
+    def test_off_drains_and_drained_closes_with_the_summary(self):
+        self.ok("ratchet", "on")
+        self.assertIn("the ratchet is on and below its caps", self.refused("ratchet", "drained"))
+        self.assertIn("orchard: draining", self.ok("ratchet", "off"))
+        self.assertIn("orchard: draining", self.ok("ratchet", "off"))  # again: no change, no event
+        summary = self.tmp / "summary.md"
+        summary.write_text("Two items landed.\n")
+        out = self.ok("ratchet", "drained", "--summary-file", str(summary))
+        self.assertIn("orchard: drained; away/2026-12-11 with 0 item(s) waits in draft PR #50", out)
+        self.assertIn("pr comment 50 --body Two items landed.", "\n".join(self.gh_log()))
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+        self.assertEqual(self.ok("ratchet", "status"), "orchard: off\n")
+        self.assertEqual([k for k, _ in self.events()], ["ratchet.on", "ratchet.off", "ratchet.drained"])
+        self.assertIn("already off", self.ok("ratchet", "off"))
+        self.assertIn("the ratchet is off for orchard", self.refused("ratchet", "drained"))
+
+    def test_cycle_records_each_step_and_max_items_stops_the_next(self):
+        self.ok("ratchet", "on", "--max-items", "1")
+        self.ok("ratchet", "cycle", "--phase", "scout", "--lane", "orc-s1")
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status", "--lane", "orc-b1")
+        self.ok("ratchet", "cycle", "--phase", "review", "--lane", "orc-b1-r1", "--pr", "61")
+        self.ok("ratchet", "cycle", "--phase", "merge")
+        cycle = json.loads(self.ok("ratchet", "cycle"))
+        self.assertEqual((cycle["phase"], cycle["item"], cycle["pr"], cycle["round"]), ("merge", "faster status", 61, 1))
+        self.clock = T0 + timedelta(minutes=45)
+        out = self.ok("ratchet", "cycle", "--close", "merged", "--sha", "abcdef1234")
+        self.assertIn("items 1/1", out)
+        self.assertIn("no new cycle (--max-items 1 reached (1 merged)); wrap up with `bosun ratchet drained`", out)
+        closed = [d for k, d in self.events() if k == "ratchet.cycle" and "outcome" in d]
+        self.assertEqual(closed, [{"project": "orchard", "outcome": "merged", "item": "faster status", "pr": 61,
+                                   "rounds": 1, "lane": "orc-b1", "lane_minutes": 45, "sha": "abcdef1234"}])
+        self.assertIn("max-items 1 reached", self.refused("ratchet", "cycle", "--phase", "scout"))
+        self.assertEqual(self.store.get_ratchet("orchard")["cycle"]["phase"], "idle")
+        self.assertIn("with 1 item(s)", self.ok("ratchet", "drained"))  # at its cap: no `off` needed
+
+    def test_cycle_refusals_are_one_line_and_change_nothing(self):
+        self.assertIn("the ratchet is off for orchard", self.refused("ratchet", "cycle", "--phase", "scout"))
+        self.ok("ratchet", "on")
+        before = self.store.get_ratchet("orchard")
+        self.assertIn("next is scout, build, idle, not merge", self.refused("ratchet", "cycle", "--phase", "merge"))
+        self.assertIn("no cycle to close", self.refused("ratchet", "cycle", "--close", "parked", "--findings", "x"))
+        self.assertIn("give --phase or --close", self.refused("ratchet", "cycle", "--phase", "idle", "--close", "parked"))
+        self.assertEqual(self.store.get_ratchet("orchard"), before)
+
+    def stateful_gh(self):
+        """gh as GitHub is: `pr create` makes PR #50 once ("already exists" after, or with no url when
+        create-no-url is there); `pr list` finds it; `pr comment` fails while comment-fail is there."""
+        b = self.fakebin
+        (b / "gh").write_text(
+            f"#!/bin/sh\necho \"$@\" >> '{b}/gh.log'\n"
+            "case \"$1 $2\" in\n"
+            f"'pr create') if [ -f '{b}/made' ]; then echo 'a pull request for branch already exists' >&2; exit 1; fi\n"
+            f"  touch '{b}/made'; if [ -f '{b}/create-no-url' ]; then exit 1; fi\n"
+            "  echo https://github.com/example/orchard/pull/50;;\n"
+            f"'pr list') if [ -f '{b}/made' ]; then echo '[{{\"number\": 50}}]'; else echo '[]'; fi;;\n"
+            f"'pr comment') if [ -f '{b}/comment-fail' ]; then echo 'gh: comment failed' >&2; exit 1; fi;;\n"
+            "*) echo '[]';;\nesac\n")
+
+    def test_drained_keeps_the_pr_gh_made_when_the_comment_fails(self):
+        self.stateful_gh()
+        (self.fakebin / "create-no-url").write_text("")
+        self.ok("ratchet", "on")  # gh made PR #50 but said nothing useful: found by `pr list`
+        self.assertEqual(self.store.get_ratchet("orchard")["git"]["pr"], 50)
+        self.store.update_ratchet("orchard", lambda st: ({**st, "git": {**st["git"], "pr": None}}, None))
+        self.ok("ratchet", "off")
+        summary = self.tmp / "s.md"
+        summary.write_text("done\n")
+        (self.fakebin / "comment-fail").write_text("")
+        err = self.refused("ratchet", "drained", "--summary-file", str(summary))
+        self.assertIn("posting the summary on PR #50 failed (gh: comment failed); still draining", err)
+        self.assertEqual(self.store.get_ratchet("orchard")["git"]["pr"], 50)  # known now
+        (self.fakebin / "comment-fail").unlink()
+        self.assertIn("waits in draft PR #50", self.ok("ratchet", "drained", "--summary-file", str(summary)))
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+
+    def test_a_bad_time_in_the_state_is_unreadable_not_a_crash(self):
+        self.ok("ratchet", "on")
+        self.store.update_ratchet("orchard", lambda st: ({**st, "period": {**st["period"], "end": "tomorrow"}}, None))
+        rc, out, err = self.run_cli("status", "--json")
+        self.assertEqual(rc, 0, err)
+        self.assertIsNone(json.loads(out)["projects"][0]["ratchet"])
+        self.assertIn("period.end 'tomorrow'", err)
+        rc, out, _ = self.run_cli("ratchet", "status")
+        self.assertEqual(rc, 1)
+        self.assertIn("unreadable", out)
+
+    def test_a_lanes_read_shows_the_lazy_end_without_writing_it(self):
+        self.ok("ratchet", "on", "--until", "23:00")
+        self.clock = T0 + timedelta(hours=2)
+        with mock.patch.dict("os.environ", {"BOSUN_LANE": "abc-1"}):
+            self.assertIn("orchard: draining", self.ok("ratchet", "status"))
+            self.assertEqual(json.loads(self.ok("ratchet", "cycle"))["phase"], "idle")
+        self.assertEqual(self.store.get_ratchet("orchard")["phase"], "on")
+        self.assertEqual([k for k, _ in self.events()], ["ratchet.on"])
+        self.assertIn("orchard: draining", self.ok("ratchet", "status"))  # not a lane: written
+        self.assertEqual(self.store.get_ratchet("orchard")["phase"], "draining")
+
+    def test_on_names_a_start_commit_left_by_an_on_that_did_not_finish(self):
+        tree = subprocess.run(["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "away: start 2026-12-11"],
+                              cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
+        git("push", "-q", "origin", f"{tree}:refs/heads/away/2026-12-11", cwd=self.repo)
+        err = self.refused("ratchet", "on")
+        self.assertIn("holding only the start commit of an `on` that did not finish", err)
+        self.assertIn("git push origin --delete away/2026-12-11", err)
+
+    def test_drained_waits_for_the_running_cycle(self):
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "x")
+        self.ok("ratchet", "off")
+        self.assertIn("a cycle is at build (x)", self.refused("ratchet", "drained"))
+        self.ok("ratchet", "cycle", "--close", "parked", "--findings", "ran out of time")
+        self.ok("ratchet", "drained")
+
+
+if __name__ == "__main__":
+    unittest.main()

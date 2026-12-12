@@ -2,15 +2,17 @@
 # `herdr-app check` renders a mod's first frame only, before init's async work (the fixture read)
 # lands. This builds a throwaway copy of the mod whose view renders fixture.json at once, wide and as
 # the rail, with a few fake live terminals, and checks that. Needs herdr-app; changes nothing outside
-# a temp directory.
+# a temp directory: herdr-app runs from an empty environment with a private HOME (it writes app data under
+# HOME), so no HC_* or HERDR_* variable from the caller's shell can point it at a running Herdr or core.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 mod="$here/../mods/bosun-sidebar"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cp -f "$mod"/*.js "$mod"/*.svg "$mod"/mod.json "$tmp"/
-{ printf 'export default '; cat "$mod/fixture.json"; printf ';\n'; } > "$tmp/fixture-data.js"
-cat > "$tmp/main.js" <<'EOF'
+mkdir -p "$tmp/mod"
+cp -f "$mod"/*.js "$mod"/*.svg "$mod"/mod.json "$tmp/mod"/
+{ printf 'export default '; cat "$mod/fixture.json"; printf ';\n'; } > "$tmp/mod/fixture-data.js"
+cat > "$tmp/mod/main.js" <<'EOF'
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { theme } from "herdr";
@@ -42,7 +44,8 @@ export default class Harness extends View {
   }
 }
 EOF
-out=$(herdr-app check "$tmp" --print-spec 2>&1) || { printf '%s\n' "$out"; exit 1; }
+mkdir -p "$tmp/home"
+out=$(env -i PATH="$PATH" LANG="${LANG:-C.UTF-8}" HOME="$tmp/home" herdr-app check "$tmp/mod" --print-spec 2>&1) || { printf '%s\n' "$out"; exit 1; }
 # The fixture's rows must be in the spec, not just a passing empty frame.
 for want in 'bosun-hka.3' 'ratchet · build' 'both full' 'Builder lanes 3 of 3, reviewer lanes 2 of 2: full' 'Builder lanes 4 of 4, reviewer lanes 2 of 2: full' '#9 …' 'reviewer' 'Other agents' 'coordinator' '#41 ✓' 'Ready' 'Crash when the state directory is missing' 'P0' 'bosun-aaa.4' 'Status: open' 'Open PRs · 2' 'PR #7 open, checks passing' 'Open PRs · 2: #7 passing, #142 failing' 'lane closed' 'bosun\nOpen PRs · 2: #7 passing, #142 failing' 'Show the PR of a closed lane' '#7 ✓' '#142 ✗' 'Open PR' 'status: done' 'builder hka-3' 'click for details' 'bs-pr-bosun/hka-10-2' 'bs-pr-bosun/a8k-3-2'; do
   printf '%s' "$out" | grep -qF "$want" || { printf 'missing in rendered spec: %s\n%s\n' "$want" "$out"; exit 1; }

@@ -16,8 +16,9 @@ lists only with an issue that says why.
 - **Review:** a fresh reviewer lane per round. Findings are tagged blocker/major/minor/nit, and after two
   rounds the coordinator settles it or escalates.
 - **Merge gate:** pinned to the head SHA; checks green; the issue is closed in the same step.
-- **Ratchet:** `bosun ratchet on|off|status`, one `away/<date>` branch per project, a scout → build →
-  review → merge cycle, caps (`--max-items`, `--until`), a draft summary PR, and a drain on off.
+- **Ratchet:** `bosun ratchet on|off|status|cycle|drained`, one `away/<date>` branch per project, a
+  scout → build → review → merge cycle, caps (`--max-items`, `--until`), a draft summary PR, and a drain
+  on off. The ratchet merge gate is bosun-7qc.5.
 - **Decide vs ask** and the "Standing yes" list ([tenets](tenets.md#the-owner-and-the-coordinator)).
 - **Ports:** Tracker, Gate, Workspace, Harness, Wrapper, Orchestrator, Hook and Lessons
   (`docs/architecture.md`).

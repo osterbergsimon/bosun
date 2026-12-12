@@ -298,7 +298,7 @@ class LiveLayoutIsolationTest(unittest.TestCase):
         for m in re.finditer(r"(?m)^\s*export HOME\b", readme):
             self.assertIn("\n(\n", readme[:m.start()][-600:] + "\n", "export HOME outside a subshell")
         self.assertIn("Xvfb", recipe)
-        self.assertIn("unset WAYLAND_DISPLAY", recipe)
+        self.assertIn("env -i", recipe)  # Herdr starts from a clean environment (test_herdr_render_isolation runs it)
         self.assertIn("XDG_RUNTIME_DIR=", recipe)
         self.assertIn("HERDR_APP_HOME=", recipe)
         self.assertIn("hc server stop", recipe)
