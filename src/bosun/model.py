@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Mapping
 
 
-ROLES = ("coordinator", "builder", "reviewer", "design-reviewer", "debugger", "scout")
+ROLES = ("coordinator", "builder", "frontend-builder", "reviewer", "design-reviewer", "debugger", "scout")
 TIERS = ("swift", "standard", "deep", "top")
 # What a lane works in, set by its persona's `workspace:` frontmatter. branch: a new worktree on a new
 # branch; commit: a detached worktree at the commit under review; none: the main checkout, read-only.

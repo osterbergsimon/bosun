@@ -148,7 +148,7 @@ def check_status_contract(t, data):
             t.assertTrue(lane["report_path"] is None or Path(lane["report_path"]).is_absolute())
             if lane["report"] is not None:
                 t.assertEqual(set(lane["report"]), {"status", "verdict", "counts", "summary"})
-            t.assertIn(lane["role"], ("builder", "reviewer", "design-reviewer", "debugger", "scout"))
+            t.assertIn(lane["role"], ("builder", "frontend-builder", "reviewer", "design-reviewer", "debugger", "scout"))
             t.assertIn(lane["tier"], ("swift", "standard", "deep", "top"))
             t.assertIn(lane["phase"], ("requested", "started", "reported", "merged", "closed", "failed"))
             t.assertIn(lane["status"], STATUSES)
@@ -333,6 +333,16 @@ class RoleKitTest(CliCase):
         text, report = self.placed_brief("abc-1")
         self.assertIn(f"Report to: {report}\nUse these skills: house-style, ui-kit; tools: browser.\n\n## Goal", text)
         self.assertEqual(text.count("Use these"), 1)
+
+    def test_a_frontend_builder_lane_gets_a_branch_and_its_kit(self):
+        self.machine_roles('[roles.frontend-builder]\nskills = ["ui-kit"]\ntools = ["browser"]\n')
+        self.init_project()
+        out = self.ok("lane", "open", "orchard-abc.1", "--role", "frontend-builder")
+        self.assertEqual(out.split()[0], "abc-1")
+        self.assertNotEqual(out.split()[2], "-")  # a branch, as a builder's
+        text, report = self.placed_brief("abc-1")
+        self.assertIn(f"Report to: {report}\nUse these skills: ui-kit; tools: browser.\n", text)
+        self.assertIn("role frontend-builder", text)
 
     def test_the_default_brief_gets_the_line_too_and_only_skills_or_tools(self):
         self.machine_roles('[roles.builder]\ntools = ["browser"]\n')
