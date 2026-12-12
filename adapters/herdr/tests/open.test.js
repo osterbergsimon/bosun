@@ -77,27 +77,28 @@ async function toast(ctx, { terms = [], address = "t7" } = {}) {
 
 test("a sample-data row: an info toast that names the lane and says so", async () => {
   assert.deepEqual(await toast({ node: row({ doc: report, pr: { url: PR } }), sample: "/x/fixture.json" }),
-    { title: "No terminal for orc-1", body: "Sample data; right-click for the report or PR.", level: "info" });
+    { title: "No terminal for orc-1", body: "Sample data; right-click for report or PR.", level: "info" });
 });
 
-test("a closed lane says it is closed and offers only what its menu has", async () => {
-  assert.equal((await toast({ node: row({ phase: "closed", pr: { url: PR } }) })).body, "Lane closed; right-click for the PR.");
+// Merged and not yet closed: the only done phase a clickable row can have (closed lanes have no address).
+test("a merged lane says it is merged, not closed", async () => {
+  assert.equal((await toast({ node: row({ phase: "merged", pr: { url: PR } }) })).body, "Lane merged; right-click for PR.");
   assert.equal((await toast({ node: row({ phase: "merged", doc: { name: "brief", path: "/tmp/b.md" } }) })).body,
-    "Lane closed; right-click for the brief.");
+    "Lane merged; right-click for brief.");
+  assert.equal((await toast({ node: row({ phase: "merged" }) })).body, "This lane is merged.");
 });
 
 // Herdr refuses to peek at a terminal that is not running ("no running terminal"), so no toast offers it.
 test("an ended terminal, gone or finished, never offers Peek and shows no raw state or address", async () => {
   for (const terms of [[], [lane({ state: "finished" })]]) {
     assert.deepEqual(await toast({ node: row({ doc: report, pr: { url: PR } }) }, { terms }),
-      { title: "No terminal for orc-1", body: "Its terminal has ended; right-click for the report or PR.", level: "info" });
+      { title: "No terminal for orc-1", body: "Terminal ended; right-click for report or PR.", level: "info" });
   }
 });
 
 test("with nothing on the menu, the body only gives the cause", async () => {
   assert.equal((await toast({ node: row() })).body, "Its terminal has ended.");
   assert.equal((await toast({ node: row(), sample: "/x/f.json" })).body, "Sample data, so there is no terminal.");
-  assert.equal((await toast({ node: row({ phase: "closed" }) })).body, "This lane is closed.");
 });
 
 test("the narrow rail has no menu, so its toast only gives the cause", async () => {

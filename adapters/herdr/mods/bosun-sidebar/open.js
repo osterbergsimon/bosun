@@ -1,7 +1,7 @@
 // A left click on a row: focus its terminal. A bosun lane is started without a pane, so there is
 // nothing to focus: label it for the project's Herdr space first (the same labels the adapter gives a
 // top-level terminal), which Herdr adopts as a new tab, then focus it once the pane is there.
-// A row with nothing to focus (sample data, closed lane, ended terminal) gets an info toast instead.
+// A row with nothing to focus (sample data, merged lane, ended terminal) gets an info toast instead.
 // Imports only pure modules: the host calls come in as `host`, so `node --test adapters/herdr/tests` can load it.
 //   host: { terminals(), panes(), hc(args), run(name, args), sleep(ms), notify(n), stale() }
 
@@ -31,17 +31,16 @@ export async function openTerminal(address, host, row = {}) {
 }
 
 // The toast for a row with nothing to focus: the lane, the cause, and what its menu still offers. Never
-// Peek: Herdr refuses it for a terminal that is not running. Herdr's toast cuts the body to one line, so
-// it stays one short sentence.
+// Peek: Herdr refuses it for a terminal that is not running. A long body wraps in Herdr's toast, so it
+// stays short enough for one line.
 function noTerminal({ node, sample, narrow }, fallback) {
-  const closed = node?.phase === "closed" || node?.phase === "merged";
   const [cause, alone] = sample ? ["Sample data", "Sample data, so there is no terminal."]
-    : closed ? ["Lane closed", "This lane is closed."]
-    : ["Its terminal has ended", "Its terminal has ended."];
+    : node?.phase === "merged" ? ["Lane merged", "This lane is merged."]
+    : ["Terminal ended", "Its terminal has ended."];
   // A rail dot has no menu.
   const ids = narrow || !node ? [] : menuItems(node).map((i) => i.id);
   const things = [ids.includes("doc") && (node.doc.name === "brief" ? "brief" : "report"), ids.includes("pr") && "PR"].filter(Boolean);
-  const body = things.length ? `${cause}; right-click for the ${things.join(" or ")}.` : alone;
+  const body = things.length ? `${cause}; right-click for ${things.join(" or ")}.` : alone;
   return { title: `No terminal for ${node?.lane_id ?? fallback}`, body, level: "info" };
 }
 

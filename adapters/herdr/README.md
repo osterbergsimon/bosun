@@ -131,7 +131,7 @@ Other agents                                  3
   the header ends with a PR icon in the color of its worst PR (red failing, amber pending, blue passing; none for
   a draft or unchecked one, where the rail shows a dim icon); the rail shows the same icon, never a lane dot, and nothing breathes. Open it for
   one row per PR, with the PR number and its checks. Right-click a row for its menu.
-- Click a row to focus that agent. A row with no terminal left (sample data, a closed lane, an ended terminal with no pane)
+- Click a row to focus that agent. A row with no terminal left (sample data, a merged lane, an ended terminal with no pane)
   gets an info toast instead, naming the lane, the cause and whether the menu has a report or PR.
   Right-click a lane, coordinator or Open PRs row for a menu: Peek, Open in a tab, Show report (or brief), Open PR (GitHub pull URLs only), Copy branch, Copy lane id. It stays open on the row it belongs to (highlighted), hangs below the row and covers the rows under it until closed. Escape or a click outside closes it. Nothing in it changes the lane. It is mouse only for now: the rows are not keyboard reachable either (bosun-8wt). Other agents and the rail dots peek on right-click.
 - A lane is started without a pane, so the
