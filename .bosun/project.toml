@@ -1,3 +1,9 @@
 key = "BSN"
 tiers = { swift = "none", standard = "claude:sonnet", deep = "claude:opus", top = "claude:opus" }
 lessons = "basic-memory:bosun"
+# Local checks an away merge needs: the same two runs as .github/workflows/test.yml. Each is split into
+# argv without a shell, so node gets the quoted glob and expands it itself.
+checks = [
+    "python3 -m unittest discover -s tests",
+    "node --test 'adapters/herdr/tests/*.test.js'",
+]
