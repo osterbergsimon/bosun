@@ -1,0 +1,382 @@
+"""bosun lane merge for a ratchet lane: into the away branch, gated on the project's own local checks, counted
+under the ratchet lock; and ordinary lanes refused when their head carries away commits."""
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS.parent / "src"))
+sys.path.insert(0, str(TESTS))
+
+from bosun import away, ratchet  # noqa: E402
+from bosun.config import ConfigError, load_config  # noqa: E402
+from bosun.state import StateStore  # noqa: E402
+from test_cli import CliCase, git  # noqa: E402
+from test_ratchet import T0  # noqa: E402
+
+BRANCH = "away/2026-12-11"
+# Fails when the checked-out tree has a file `red`: so it also proves the checks run on the merged tree.
+GREEN_UNLESS_RED = "python3 -c \"import pathlib, sys; sys.exit(1 if pathlib.Path('red').exists() else 0)\""
+
+
+def out_of(*args, cwd):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+
+
+class AwayMergeTest(CliCase):
+    def setUp(self):
+        super().setUp()
+        b = self.fakebin
+        (b / "gh").write_text(
+            f"#!/bin/sh\necho \"$@\" >> '{b}/gh.log'\n"
+            "case \"$1 $2\" in\n"
+            "'pr create') echo https://github.com/example/orchard/pull/50;;\n"
+            f"'pr view') cat '{b}/pr-view.json';;\n"
+            "*) echo '[]';;\nesac\n")
+        patcher = mock.patch.object(ratchet, "now", lambda: T0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.store = StateStore()
+
+    # -- setup helpers
+    def project(self, checks=(GREEN_UNLESS_RED,), timeout=None):
+        self.ok("project", "init", "--key", "ORC")
+        toml = self.repo / ".bosun" / "project.toml"
+        extra = ""
+        if checks is not None:
+            extra += "checks = [" + ", ".join(json.dumps(c) for c in checks) + "]\n"
+        if timeout is not None:
+            extra += f"checks_timeout = {timeout}\n"
+        toml.write_text(toml.read_text() + extra)
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "bosun", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
+
+    def ratchet_lane(self, *on_args, files=None, item="faster status"):
+        """A period, a ratchet build lane abc-1 with one commit pushed, its cycle at review: the head sha."""
+        self.ok("ratchet", "on", *on_args)
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", item, "--lane", "abc-1")
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        for name, text in (files or {"feature.txt": "fast\n"}).items():
+            (ws / name).parent.mkdir(parents=True, exist_ok=True)
+            (ws / name).write_text(text)
+        git("add", ".", cwd=ws)
+        git("commit", "-q", "-m", "faster status", cwd=ws)
+        self.branch = out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=ws)
+        git("push", "-q", "origin", f"HEAD:refs/heads/{self.branch}", cwd=ws)
+        self.ok("ratchet", "cycle", "--phase", "review", "--lane", "abc-1-r1", "--pr", "41")
+        self.ws = ws
+        return out_of("rev-parse", "HEAD", cwd=ws)
+
+    def set_pr(self, sha, base=BRANCH, **over):
+        pr = {"number": 41, "state": "OPEN", "headRefOid": sha, "isDraft": False, "mergeable": "MERGEABLE",
+              "mergeStateStatus": "CLEAN", "baseRefName": base,
+              "statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+        pr.update(over)
+        (self.fakebin / "pr-view.json").write_text(json.dumps(pr))
+
+    def away_tip(self):
+        return out_of("ls-remote", "--heads", "origin", BRANCH, cwd=self.repo).split()[0]
+
+    def refused(self, lane, sha):
+        tip = self.away_tip()
+        rc, out, err = self.run_cli("lane", "merge", lane, "--head", sha)
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertEqual(err.count("\n"), 1, err)
+        self.assertEqual(self.away_tip(), tip)  # nothing merged
+        self.assertNotIn("pr merge", (self.fakebin / "gh.log").read_text())
+        return err
+
+    def merges(self):
+        return self.store.get_ratchet("orchard")["merges"]
+
+    def assert_untouched(self):
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.store.get_ratchet("orchard")["cycle"]["phase"], "review")
+        self.assertTrue(self.ws.exists())
+        self.assertEqual(self.status()["projects"][0]["lanes"][0]["phase"], "started")
+
+    # -- tests
+    def test_a_ratchet_lane_is_cut_from_the_away_branch(self):
+        self.project()
+        self.ratchet_lane()
+        start = self.store.get_ratchet("orchard")["git"]["start_sha"]
+        self.assertEqual(out_of("rev-parse", "HEAD^", cwd=self.ws), start)
+        self.assertEqual(self.store.read_lane("orchard", "abc-1").workspace.base, BRANCH)
+
+    def test_ratchet_lane_open_needs_a_period_and_a_branch_role(self):
+        self.project()
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
+        self.assertEqual(rc, 1)
+        self.assertIn("the ratchet is off for orchard", err)
+        self.ok("ratchet", "on")
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "scout", "--ratchet")
+        self.assertEqual(rc, 1)
+        self.assertIn("--ratchet is for a lane on a new branch", err)
+
+    def test_checks_green_merges_a_merge_commit_into_the_away_branch_and_counts_it(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        before = self.away_tip()
+        self.set_pr(sha)
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        tip = self.away_tip()
+        self.assertIn(f"merged abc-1 PR #41 {sha[:7]} into {BRANCH} as {tip[:7]} (items 1/3; checks passed; CI green)",
+                      out)
+        git("fetch", "-q", "origin", cwd=self.repo)
+        self.assertEqual(out_of("log", "-1", "--format=%P", tip, cwd=self.repo).split(), [before, sha])
+        self.assertEqual(out_of("log", "-1", "--format=%s", tip, cwd=self.repo), "away: faster status")
+        self.assertIn("Pull request #41", out_of("log", "-1", "--format=%b", tip, cwd=self.repo))
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual([(m["pr"], m["item"], m["sha"]) for m in st["merges"]], [(41, "faster status", tip)])
+        self.assertEqual((st["cycle"]["phase"], st["cycle"]["last_outcome"]), ("idle", "merged"))
+        closes = [dict(e.data) for e, _ in self.store.read_events()
+                  if e.kind == "ratchet.cycle" and "outcome" in e.data]
+        self.assertEqual([(d["outcome"], d["sha"], d["pr"]) for d in closes], [("merged", tip, 41)])
+        self.assertNotIn("pr merge", (self.fakebin / "gh.log").read_text())  # git did it, not GitHub
+        self.assertEqual(out_of("ls-remote", "--heads", "origin", self.branch, cwd=self.repo), "")
+        self.assertFalse(self.ws.exists())
+        self.assertEqual(self.status()["projects"][0]["lanes"], [])
+        self.assertEqual(out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=self.repo), "main")  # main untouched
+        self.assertEqual(out_of("worktree", "list", "--porcelain", cwd=self.repo).count("worktree "), 1)
+
+    def test_checks_failing_refuse_and_merge_nothing(self):
+        self.project()
+        sha = self.ratchet_lane(files={"red": "x\n"})
+        self.set_pr(sha)
+        err = self.refused("abc-1", sha)
+        self.assertIn("check `python3 -c", err)
+        self.assertIn("failed (exit 1)", err)
+        self.assertIn("nothing merged (CI green)", err)
+        log = self.store.root / "orchard" / "checks" / "abc-1.log"
+        self.assertIn(str(log), err)
+        self.assertIn("exit 1", log.read_text())
+        self.assert_untouched()
+        self.assertEqual(out_of("worktree", "list", "--porcelain", cwd=self.repo).count("worktree "), 2)  # + lane
+
+    def test_checks_unset_refuse(self):
+        self.project(checks=None)
+        sha = self.ratchet_lane()
+        self.set_pr(sha)
+        self.assertIn('names no local checks, and an away merge is gated on them: set checks = ["<command>", ...] '
+                      "in .bosun/project.toml", self.refused("abc-1", sha))
+        self.assert_untouched()
+
+    def test_a_check_past_its_timeout_fails(self):
+        self.project(checks=["python3 -c \"import time; time.sleep(30)\""], timeout=0.5)
+        sha = self.ratchet_lane()
+        self.set_pr(sha)
+        self.assertIn("timed out after 0.5s", self.refused("abc-1", sha))
+        self.assert_untouched()
+
+    def test_ci_red_with_checks_green_still_merges_and_says_so(self):
+        self.project()
+        sha = self.ratchet_lane()
+        self.set_pr(sha, statusCheckRollup=[{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"}])
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertIn("checks passed; CI not green: unit (failure))", out)
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_the_last_slot_is_counted_again_under_the_lock(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "1")
+        self.set_pr(sha)
+        real = away.run_checks
+
+        def another_coordinator_merges_meanwhile(*a, **kw):
+            self.store.update_ratchet("orchard", lambda st: (
+                {**st, "merges": [{"pr": 40, "item": "other", "sha": "abcdef1", "at": "x"}]}, None))
+            return real(*a, **kw)
+
+        with mock.patch.object(away, "run_checks", another_coordinator_merges_meanwhile):
+            self.assertIn("--max-items 1 reached (1 merged); nothing more merges this period; nothing merged",
+                          self.refused("abc-1", sha))
+        self.assertEqual(len(self.merges()), 1)
+        self.assertTrue(self.ws.exists())
+
+    def test_the_push_and_the_count_happen_under_the_ratchet_lock(self):
+        self.project()
+        sha = self.ratchet_lane()
+        self.set_pr(sha)
+        real, held = away.push, []
+
+        def push(*a, **kw):
+            fd = os.open(self.store.root / "orchard" / ".ratchet.json.lock", os.O_WRONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(False)
+            except BlockingIOError:
+                held.append(True)
+            finally:
+                os.close(fd)
+            return real(*a, **kw)
+
+        with mock.patch.object(away, "push", push):
+            self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(held, [True])
+
+    def test_an_away_branch_that_moved_is_not_overwritten(self):
+        self.project()
+        sha = self.ratchet_lane()
+        self.set_pr(sha)
+        real = away.run_checks
+
+        def someone_pushes_meanwhile(*a, **kw):
+            other = self.tmp / "other"
+            git("clone", "-q", "-b", BRANCH, str(self.tmp / "origin.git"), str(other), cwd=self.tmp)
+            (other / "x.txt").write_text("x\n")
+            git("add", ".", cwd=other)
+            git("commit", "-q", "-m", "x", cwd=other)
+            git("push", "-q", "origin", BRANCH, cwd=other)
+            return real(*a, **kw)
+
+        with mock.patch.object(away, "run_checks", someone_pushes_meanwhile):
+            rc, _, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"pushing {BRANCH} failed", err)
+        self.assertEqual(self.merges(), [])
+
+    def test_an_away_branch_moved_backward_is_not_overwritten(self):
+        self.project()
+        self.ok("ratchet", "on")
+        start = self.away_tip()
+        other = self.tmp / "other"
+        git("clone", "-q", "-b", BRANCH, str(self.tmp / "origin.git"), str(other), cwd=self.tmp)
+        (other / "bad.txt").write_text("bad\n")
+        git("add", ".", cwd=other)
+        git("commit", "-q", "-m", "a bad item", cwd=other)
+        git("push", "-q", "origin", BRANCH, cwd=other)
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")  # cut from the bad item
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status", "--lane", "abc-1")
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        (ws / "feature.txt").write_text("fast\n")
+        git("add", ".", cwd=ws)
+        git("commit", "-q", "-m", "faster status", cwd=ws)
+        git("push", "-q", "origin", "HEAD:refs/heads/" + out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=ws), cwd=ws)
+        self.ok("ratchet", "cycle", "--phase", "review", "--lane", "abc-1-r1", "--pr", "41")
+        sha = out_of("rev-parse", "HEAD", cwd=ws)
+        self.set_pr(sha)
+        real = away.run_checks
+
+        def the_owner_drops_the_bad_item_meanwhile(*a, **kw):
+            git("push", "-q", "--force", "origin", f"{start}:refs/heads/{BRANCH}", cwd=other)
+            return real(*a, **kw)
+
+        with mock.patch.object(away, "run_checks", the_owner_drops_the_bad_item_meanwhile):
+            rc, _, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 1, err)
+        self.assertIn(f"pushing {BRANCH} failed", err)
+        self.assertEqual(self.away_tip(), start)  # the dropped item stays dropped
+        self.assertEqual(self.merges(), [])
+
+    def test_off_or_at_the_cap_refuses_and_draining_still_lands(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "2")
+        self.set_pr(sha)
+        saved = self.store.get_ratchet("orchard")
+        self.store.update_ratchet("orchard", lambda st: (
+            {**st, "merges": [{"pr": 1, "item": "a", "sha": "abcdef1", "at": "x"},
+                              {"pr": 2, "item": "b", "sha": "abcdef2", "at": "x"}]}, None))
+        self.assertIn("--max-items 2 reached (2 merged)", self.refused("abc-1", sha))  # wrapped up
+        path = self.store.root / "orchard" / "ratchet.json"
+        path.unlink()
+        self.assertIn(f"the ratchet is off for orchard; nothing merges into {BRANCH}", self.refused("abc-1", sha))
+        self.store.put_ratchet("orchard", saved)
+        self.ok("ratchet", "off")
+        self.assertIn("items 1/2", self.ok("lane", "merge", "abc-1", "--head", sha))
+
+    def test_a_deny_path_hit_refuses(self):
+        self.project()
+        sha = self.ratchet_lane("--deny-paths", "secrets/*,.github/*", files={"secrets/key.txt": "x\n"})
+        self.set_pr(sha)
+        self.assertIn("the item changes a denied path: secrets/key.txt", self.refused("abc-1", sha))
+        self.assert_untouched()
+
+    def test_the_wrong_cycle_or_pr_refuses(self):
+        self.project()
+        sha = self.ratchet_lane()
+        self.set_pr(sha, base="main")
+        self.assertIn(f"PR #41 targets main, not the away branch {BRANCH}", self.refused("abc-1", sha))
+        self.set_pr(sha)
+        self.assertIn("head moved", self.refused("abc-1", "f" * 40))
+        self.ok("ratchet", "cycle", "--phase", "review", "--lane", "abc-1-r1")
+        self.store.update_ratchet("orchard", lambda st: ({**st, "cycle": {**st["cycle"], "lane": "abc-9"}}, None))
+        self.assertIn("the cycle's build lane is abc-9, not abc-1", self.refused("abc-1", sha))
+
+    # -- ordinary lanes
+    def ordinary_lane(self, carry_away):
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-2"
+        if carry_away:
+            git("fetch", "-q", "origin", BRANCH, cwd=ws)
+            git("merge", "-q", "--no-edit", f"origin/{BRANCH}", cwd=ws)
+        (ws / "plain.txt").write_text("plain\n")
+        git("add", ".", cwd=ws)
+        git("commit", "-q", "-m", "plain", cwd=ws)
+        branch = out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=ws)
+        git("push", "-q", "origin", f"HEAD:refs/heads/{branch}", cwd=ws)
+        return out_of("rev-parse", "HEAD", cwd=ws)
+
+    def test_an_ordinary_lane_carrying_away_commits_is_refused(self):
+        self.project()
+        self.ok("ratchet", "on")
+        sha = self.ordinary_lane(carry_away=True)
+        self.set_pr(sha, base="main")
+        rc, out, err = self.run_cli("lane", "merge", "abc-2", "--head", sha)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn(f"the head carries 1 commit(s) of {BRANCH}; ratchet work reaches main only through the "
+                      "owner's summary PR", err)
+        self.assertNotIn("pr merge", (self.fakebin / "gh.log").read_text())
+
+    def test_an_ordinary_lane_without_away_commits_still_merges_while_the_ratchet_runs(self):
+        self.project()
+        self.ok("ratchet", "on")
+        sha = self.ordinary_lane(carry_away=False)
+        self.set_pr(sha, base="main")
+        self.assertIn("merged abc-2 PR #41", self.ok("lane", "merge", "abc-2", "--head", sha))
+        self.assertIn(f"pr merge 41 --squash --delete-branch --match-head-commit {sha}",
+                      (self.fakebin / "gh.log").read_text())
+
+    def test_an_ordinary_lane_may_not_merge_into_an_away_branch(self):
+        self.project()
+        self.ok("ratchet", "on")
+        sha = self.ordinary_lane(carry_away=False)
+        self.set_pr(sha)
+        rc, _, err = self.run_cli("lane", "merge", "abc-2", "--head", sha)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"PR #41 targets {BRANCH}; only a ratchet lane", err)
+
+
+class ChecksConfigTest(unittest.TestCase):
+    def project(self, text):
+        repo = Path(tempfile.mkdtemp(prefix="bosun-checks-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(repo)])
+        (repo / ".bosun").mkdir()
+        (repo / ".bosun" / "project.toml").write_text('key = "ORC"\n' + text)
+        empty = repo / "machine.toml"
+        empty.write_text("")
+        return load_config(repo, machine_path=empty)
+
+    def test_checks_are_argv_lists_split_without_a_shell(self):
+        cfg = self.project('checks = ["python3 -m unittest", "make \'a b\'"]\nchecks_timeout = 60\n')
+        self.assertEqual(cfg.checks, (("python3", "-m", "unittest"), ("make", "a b")))
+        self.assertEqual(cfg.checks_timeout, 60.0)
+        self.assertEqual(self.project("").checks, ())
+
+    def test_bad_checks_are_config_errors(self):
+        for text in ('checks = "make"\n', 'checks = [""]\n', "checks = [1]\n", 'checks = ["a \'b"]\n',
+                     "checks_timeout = 0\n", 'checks_timeout = "1"\n'):
+            with self.assertRaises(ConfigError, msg=text):
+                self.project(text)
+
+
+if __name__ == "__main__":
+    unittest.main()

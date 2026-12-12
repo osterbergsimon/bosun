@@ -10,9 +10,10 @@ writes what they give back. Layout and rules: docs/architecture.md (The ratchet)
 
 from __future__ import annotations
 
+import fnmatch
 import re
 from datetime import datetime, timedelta
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 VERSION = 1
 CYCLE_PHASES = ("idle", "scout", "build", "review", "merge")
@@ -248,6 +249,41 @@ def close(state: Mapping[str, Any], at: datetime, outcome: str, sha: str | None 
     else:
         raise RatchetError(f"unknown outcome {outcome!r}; merged or parked")
     return {**state, "merges": merges, "cycle": idle_cycle(at, outcome)}, data
+
+
+def why_no_merge(state: Mapping[str, Any], lane: str) -> str | None:
+    """Why `lane`'s item may not merge into the away branch now, or None. A draining period still lands
+    the running item; a reached --max-items cap lands nothing more (the Nth merge is the last)."""
+    cap = cap_reached(state)
+    if cap:
+        return f"{cap}; nothing more merges this period"
+    c = state["cycle"]
+    if c["phase"] not in ("review", "merge"):
+        return (f"the cycle is at {c['phase']}, not review or merge; record the item's review first "
+                "(`bosun ratchet cycle --phase review`)")
+    if c.get("lane") != lane:
+        return (f"the cycle's build lane is {c.get('lane') or 'not recorded'}, not {lane}; "
+                f"record it with `bosun ratchet cycle --phase {c['phase']} --lane {lane}`")
+    if not c.get("item"):
+        return "the cycle names no item"
+    return None
+
+
+def merged(state: Mapping[str, Any], at: datetime, lane: str, sha: str, pr: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Record `lane`'s item merged into the away branch as merge commit `sha`: the cycle goes to merge
+    (from review) and closes as merged, counting toward --max-items. Gives (new state, event data)."""
+    why = why_no_merge(state, lane)
+    if why:
+        raise RatchetError(why)
+    if state["cycle"]["phase"] == "review":
+        state = step(state, at, "merge", pr=pr)
+    return close(state, at, "merged", sha=sha, pr=pr)
+
+
+def deny_hits(paths: Iterable[str], globs: Iterable[str]) -> list[str]:
+    """The paths a deny glob matches (fnmatch: `*` also crosses `/`), in order, each once."""
+    globs = [g for g in globs if g]
+    return [p for p in dict.fromkeys(paths) if any(fnmatch.fnmatchcase(p, g) for g in globs)]
 
 
 def may_drain(state: Mapping[str, Any]) -> None:

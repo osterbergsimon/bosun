@@ -38,6 +38,7 @@ class LaneRequest:
     workspace: str = "branch"  # one of WORKSPACE_MODES
     commit: str | None = None  # the commit under review; set exactly when workspace is "commit"
     machine: str | None = None  # the machine to place the lane on, as the orchestrator names it; None: here
+    base: str | None = None  # the branch a new branch is cut from (a ratchet lane: the away branch); None: the default
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:

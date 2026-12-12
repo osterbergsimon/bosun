@@ -332,6 +332,9 @@ def open_lane(
         if ws.mode != request.workspace:  # a provider that ignores the mode must not pass as one that has it
             raise PortError(f"workspace provider {type(ports.workspace).__name__} gave a {ws.mode} workspace; "
                             f"role {request.role} needs {request.workspace}")
+        if request.base is not None and ws.base != request.base:  # nor one that ignores the base
+            raise PortError(f"workspace provider {type(ports.workspace).__name__} cut the lane from {ws.base}; "
+                            f"it was asked for on {request.base}")
         if request.machine is not None and ws.machine != request.machine:  # nor one that ignores the machine
             raise PortError(f"workspace provider {type(ports.workspace).__name__} gave a workspace on "
                             f"{ws.machine or 'this machine'}; the lane was asked for on "
