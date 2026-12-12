@@ -136,14 +136,15 @@ export default class BosunSidebar extends View {
     }
   }
 
-  // Focuses a row's terminal, giving it a pane first when it has none (open.js).
-  open(terminal) {
+  // Focuses a row's terminal, giving it a pane first when it has none (open.js, which also says what
+  // to do with a row that has no terminal left: node is the row, narrow a rail dot).
+  open(terminal, node, narrow = false) {
     const click = ++this.clicks;
     this.cx.spawn(async (cx) => openTerminal(terminal, {
       terminals, panes, hc, run, notify,
       sleep: (ms) => cx.sleep(ms),
       stale: () => click !== this.clicks,
-    }));
+    }, { node, narrow, sample: this.sample }));
   }
 
   isFolded(key, dflt) {
@@ -189,12 +190,12 @@ export default class BosunSidebar extends View {
       setMenu: (key, items = null) => { this.menuKey = key; this.menuSnap = key ? items : null; },
       menuAct: (it, project, l, cx) => {
         if (it.id === "peek") run("terminal.peek", { terminal: it.arg });
-        else if (it.id === "open") this.open(it.arg);
+        else if (it.id === "open") this.open(it.arg, l);
         else if (it.id === "doc") ui.openLane(project, l);
         else if (it.id === "pr") openPr(it.arg);
         else if (it.id === "copy") { cx.write_to_clipboard(it.arg); notify({ title: "Copied", body: it.arg, level: "info", timeout: 1500 }); }
       },
-      focus: (terminal) => this.open(terminal),
+      focus: (node) => this.open(node.address, node, ui.narrow),
       peek: (terminal) => run("terminal.peek", { terminal }),
       openLane: (project, l) => openOverlay({
         mod: "bosun-sidebar", kind: "dialog", width: 720, height: 520,
