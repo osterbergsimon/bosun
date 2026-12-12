@@ -23,6 +23,9 @@ TIMEOUT = 900.0  # seconds: a first run downloads the package and its search mod
 FOLDER = "lessons"
 PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 LESSON_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,199}")  # a note's permalink in the folder
+# `read`'s answer for a path that holds no note and starts with another project's name: `lessons/<id>`,
+# once the CLI has taken our project off, on a machine with a project called `lessons`.
+OTHER_PROJECT_MISS = "Qualified project references must use /knowledge/links/resolve"
 
 
 class BasicMemoryLessons:
@@ -54,8 +57,14 @@ class BasicMemoryLessons:
                 raise PortError(f"basic-memory: {verb} printed no JSON") from None
         return None, _error(r.stderr, verb, r.returncode)
 
+    def _folder(self) -> str:
+        """The lessons folder as `search --path` and `read` must spell it: they take a first part that
+        names any Basic Memory project (one called `lessons`, say) as the project, so ours comes first.
+        `write --directory` is only ever a folder name."""
+        return f"{self.target}/{FOLDER}"
+
     def search(self, query: str, limit: int = 5) -> list[Lesson]:
-        data, err = self._run("search", [f"--path={FOLDER}", f"--page-size={max(1, min(limit, 100))}"], [query])
+        data, err = self._run("search", [f"--path={self._folder()}", f"--page-size={max(1, min(limit, 100))}"], [query])
         if data is None:
             raise PortError(f"basic-memory: {err}")
         out = []
@@ -69,9 +78,9 @@ class BasicMemoryLessons:
     def read(self, lesson_id: str) -> Lesson | None:
         if not LESSON_ID.fullmatch(lesson_id):
             return None  # not a note of the folder: never reach outside it
-        data, err = self._run("read", [], [f"{FOLDER}/{lesson_id}"])
+        data, err = self._run("read", [], [f"{self._folder()}/{lesson_id}"])
         if data is None:
-            if err.startswith("NOT_FOUND"):
+            if err.startswith("NOT_FOUND") or OTHER_PROJECT_MISS in err:
                 return None
             raise PortError(f"basic-memory: {err}")
         if _lesson_id(data) != lesson_id:
@@ -87,7 +96,7 @@ class BasicMemoryLessons:
                 raise PortError(f"basic-memory: a lesson titled {lesson.title!r} exists; nothing was written "
                                 "(search for it, or pick another title)")
             raise PortError(f"basic-memory: {err}")
-        lesson_id = _lesson_id(data)
+        lesson_id = _lesson_id(data, written=True)
         if not lesson_id:
             raise PortError("basic-memory: write gave no permalink in the lessons folder")
         return lesson_id
@@ -112,11 +121,14 @@ def _error(stderr: str, verb: str, code: int) -> str:
     return f"{verb} failed (exit {code})" + (f": {line}" if line else "")
 
 
-def _lesson_id(note: dict) -> str:
-    """A note's id: the last part of its permalink, when it is a note in the lessons folder."""
+def _lesson_id(note: dict, written: bool = False) -> str:
+    """A note's id: the last part of its permalink, when it is a note in the lessons folder. `file_path`
+    says where it is: `write` gives it from the project's root, `read` and `search` put the project first."""
     path, perm = str(note.get("file_path", "")), str(note.get("permalink", ""))
+    if not written:
+        path = path.partition("/")[2]
     parts = perm.split("/")
-    if f"/{FOLDER}/" not in f"/{path}" or len(parts) < 2 or parts[-2] != FOLDER or not LESSON_ID.fullmatch(parts[-1]):
+    if not path.startswith(f"{FOLDER}/") or len(parts) < 2 or parts[-2] != FOLDER or not LESSON_ID.fullmatch(parts[-1]):
         return ""
     return parts[-1]
 
