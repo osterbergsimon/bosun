@@ -4,7 +4,8 @@ Machine: ~/.config/bosun/config.toml. Project: <repo>/.bosun/project.toml. See d
 (Extensions). A project's list fields use "+name" (add) and "-name" (remove) against the machine list;
 a project can never remove a gate the machine marks `required`. `[roles.<role>]` gives a lane role
 the skills and tools its brief names; a project's table for a role replaces the machine's list per key,
-or edits it when every entry is "+name" or "-name".
+or edits it when every entry is "+name" or "-name". `lessons` (a project's own lessons store) is set
+only in the project file: the machine file may leave it empty, never give it a value.
 """
 
 from __future__ import annotations
@@ -226,8 +227,13 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             raise ConfigError(f"{mpath}: gate {name!r} is marked required but is not in gates")
 
     lists = {f: _names(mdata, f, mpath) for f in LIST_FIELDS}
-    orchestrator, harness, tracker, workspace, lessons = (
-        _str(mdata, k, mpath) for k in ("orchestrator", "harness", "tracker", "workspace", "lessons"))
+    orchestrator, harness, tracker, workspace = (
+        _str(mdata, k, mpath) for k in ("orchestrator", "harness", "tracker", "workspace"))
+    if _str(mdata, "lessons", mpath):
+        # Each project has its own store: one machine-wide value would make every project share it.
+        raise ConfigError(f"{mpath}: lessons is set per project, in <repo>/.bosun/project.toml, never "
+                          "machine-wide (projects never share a lessons store)")
+    lessons = ""
     project_key, tiers = "", {}
     roles = _role_tables(mdata, mpath)
     for role, spec in roles.items():

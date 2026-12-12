@@ -28,8 +28,8 @@ Why: [tenets.md](tenets.md#the-core).
    │ model · lane pipeline · ratchet state machine · merge gate · config │
    └───┬────────┬─────────┬──────────┬────────┬────────┬─────────┬─────┘
      Tracker  Gates  Workspace  Harness  Wrappers  Orchestrator  Hooks   ← ports (interfaces)
-     beads    cap,   git        claude   (sandbox  herdr         ledger,
-              clean  worktree   opencode  later)   orca (later)  lessons
+     beads    cap,   git        claude   (sandbox  herdr         ledger
+              clean  worktree   opencode  later)   orca (later)          (+ Lessons, per project)
 ```
 
 The **core** is Python 3.11+ with the standard library only. **Ports** are `typing.Protocol` classes in
@@ -123,6 +123,7 @@ These are frozen dataclasses in `src/bosun/model.py`. Ports take and return them
 | `CommandResult` | `returncode` (127: the program was not found there), `stdout`, `stderr`: what `Orchestrator.run_command` gives |
 | `Event` | `kind`, `lane_id`, `at`, `data`; kinds listed below |
 | `Verdict` | `allow` · `defer(reason, retry_after)` · `deny(reason)` |
+| `Lesson` | `title`, `body`, `tags`, `id` (the store's own, one printable line; `""` before it is stored) |
 
 `LaunchSpec` is plain data on purpose. A wrapper changes a spec by returning a new one, for example
 `argv = ["srt", "--policy", p, "--", *argv]`, extra `env`, or a different `machine`. It never starts
@@ -142,8 +143,8 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?` | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
 | **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `read_file(machine, path) → str?` (a file on another machine, an absolute path or one from the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot; must not block indefinitely: time out and raise PortError) | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
-| **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | lessons (Basic Memory), notifications, metrics |
-| **Lessons** | `search(query, limit) → [Lesson]`, `record(lesson)` | none (off) | `basic-memory` |
+| **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | notifications, metrics |
+| **Lessons** (API 2) | `search(query, limit=5) → [Lesson]` (a body may be an excerpt), `read(id) → Lesson?` (None: no such note), `record(lesson) → id` (PortError when the title is taken; never replaces a note) | none (off) | `basic-memory` (`extensions/basic-memory/`) |
 
 **The core is agent-agnostic.** A lane's tier picks its harness: the tier's `harness:model` names a
 registered Harness, which gets the whole tier table and launches its own tiers; `none` means no lane on
@@ -280,7 +281,6 @@ workspace = "git-worktree"            # default
 gates = ["clean-checkout", "lane-cap"]
 wrappers = []                         # e.g. ["sandbox-srt"]
 hooks = ["ledger"]
-lessons = ""                          # e.g. "basic-memory:lessons"
 machine = "box1"                      # this machine's name, as the machines it places lanes on know it; unset by default
 accept_lanes_from = ["hub"]           # remote homes whose coordinators may place lanes here; default [] (none)
 
@@ -306,6 +306,7 @@ required = true
 key = "BSN"
 tiers = { swift = "none", standard = "claude:sonnet", deep = "opencode:demo/big", top = "claude:opus" }
 wrappers = ["+sandbox-srt"]           # + adds to the machine's list, - removes (not for required ones)
+lessons = "basic-memory:orchard-lessons"  # this project's own lessons store; unset: off (see "Lessons")
 
 [roles.frontend-builder]
 skills = ["-ui-ux-pro-max"]           # all +/-: edits the machine's list; plain names replace it
@@ -330,7 +331,40 @@ tier defaults (`lane open`, `coordinator start`, `project init`); `status`, `ins
 warn and go on with no defaults, and `doctor` reports it.
 The CLI builds each port from its registered factory, passing whichever of these keyword arguments the
 factory names: `repo` (the main checkout), `project`, `store` (the `StateStore`), `tiers`, `base` (the
-default branch) and `root` (the worktree root), plus a gate's `[gate.<name>]` options.
+default branch) and `root` (the worktree root), plus a gate's `[gate.<name>]` options, and for the
+Lessons store `target` (what its setting gives after the colon).
+
+### Lessons
+
+Each project has its own lessons store: notes its coordinator wrote about what lanes taught it, read back
+before a later brief where they help. Lanes never write them, and nothing searches or records them on its
+own (no fill at `lane open`, no record at `lane close`).
+
+- **Setting.** `lessons = "<store>:<where>"` in the project's `.bosun/project.toml`: the Lessons
+  implementation registered as `<store>` gets `<where>` as `target`, plus `project` and `repo`. Only the
+  project file sets it: the machine file may leave `lessons` empty and is refused a value, so two
+  projects never share a store through it; `bosun doctor` reports an error when two registered projects
+  name the same store. Unset: lessons are off for the project, and every
+  `bosun lessons` command says so on stderr and exits 1. `bosun doctor` shows each project's setting,
+  or `off`.
+- **Addressed by project.** `search` and `read` reach the store of the project they run in, or of
+  `--project`: a coordinator may read another project's lessons. `add` has no `--project`: it writes
+  only to the store of the project it runs in.
+- **add** refuses, writing nothing, when the caller is a lane: `$BOSUN_LANE` names anything but the
+  project's coordinator, the current folder is in an open lane's workspace on this machine (a lane
+  without a worktree works in the main checkout, as the coordinator does), or the orchestrator's
+  `caller_address()` is an open lane's; the lanes of every registered project count, and `$BOSUN_LANE`
+  naming another project's coordinator counts as a lane. This catches a lane writing by mistake, not one
+  working around it (a lane that leaves its worktree and hides its terminal is not caught). It refuses a title or body holding private data, naming each kind
+  and where, never the value (`src/bosun/lessons.py`): a path under a home folder (`/home/<name>`,
+  also after `file://`, `/var/home/<name>`, `/Users/<name>`, `/root`, `~/<folder>` or `$HOME/<folder>`; a dot folder such as `~/.config` passes), a
+  private IP address (10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16, fc00::/7, fe80::/10; loopback
+  and the documentation ranges pass), a token (known prefixes, a JWT, an Authorization scheme, a
+  secret-named key or flag with a value, a password in a URL's `user:<password>@`) or a private key block. A scan is no proof.
+- **basic-memory** (`extensions/basic-memory/`, loaded through `[extensions]`): `target` is a Basic Memory
+  project; notes go in its `lessons/` folder and a lesson's id is its permalink there. It runs the pinned
+  `uvx basic-memory@1.0.0 tool <verb> --project=<target> --json` with a 900 s timeout and
+  `BASIC_MEMORY_MCP_PROJECT` set to the target; search and read reach only that folder.
 
 **Exec extensions** (planned; an issue tracks it): a built-in bridge loads any executable that answers a
 port's methods as JSON on stdin/stdout (`<cmd> wrap < request.json`). That way a sandbox or a gate can be
@@ -406,7 +440,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | Command | Does |
 |---|---|
 | `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there, and each `skills/<name>` into the `skill_dirs()` of the harnesses in use (those the registered projects' tiers name; with no project, the default tiers') and `~/.agents/skills` (idempotent; a project that starts using another harness needs `bosun install` again). It checks every target first and changes nothing when one is refused: a file or folder that is not a symlink, a link that bosun did not make (a skill link not pointing at `<a bosun checkout>/skills/<name>`, or a `bin/bosun` link not pointing at `<a bosun checkout>/bin/bosun`, a dangling one from a moved checkout included), or a skills folder that cannot be made |
-| `bosun doctor` | prints the configuration, the harnesses in use (as for `install`) and which of git, bd, gh, the configured orchestrator's and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); the skill folders (as for `install`), the bosun skills not installed in one of them, and per role (`[roles]`, then each project whose roles differ, as `[<project>] <role>`) its skills and tools, the skills found in no skill folder by folder name, and the skills a harness in use cannot see: each harness is checked against its own `skill_dirs()` (one without any: `~/.agents/skills`). A project's table also counts the same folders below its repo (e.g. `<repo>/.claude/skills`). Tools are listed, not checked. Missing skills never fail it: a harness may load skills from places bosun cannot see (a plugin). Exit 1 if something needed is missing or a project is untrusted |
+| `bosun doctor` | prints the configuration, the harnesses in use (as for `install`) and which of git, bd, gh, the configured orchestrator's and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); the skill folders (as for `install`), the bosun skills not installed in one of them, and per role (`[roles]`, then each project whose roles differ, as `[<project>] <role>`) its skills and tools, the skills found in no skill folder by folder name, and the skills a harness in use cannot see: each harness is checked against its own `skill_dirs()` (one without any: `~/.agents/skills`). A project's table also counts the same folders below its repo (e.g. `<repo>/.claude/skills`). Tools are listed, not checked. Missing skills never fail it: a harness may load skills from places bosun cannot see (a plugin). Per project, `lessons: <setting>` or `lessons: off`, and an error when no Lessons store has that name. Exit 1 if something needed is missing, a project is untrusted or its lessons setting is wrong |
 | `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--force]` | writes `.bosun/project.toml` (tiers the `--tiers` do not set come from the default harness's `default_tiers()`; for `claude`: `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`), adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |
 | `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |
@@ -419,6 +453,9 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun lane close <lane> --outcome merged\|abandoned\|kept [--force] [--reason R]` | the close pipeline (the outcome is kept on the lane record; a `kept` lane whose PR is open is listed under `parked` in `status --json`); exit 1 if a step failed (each is printed) |
 | `bosun lane merge <lane> --head <sha> [--project P] [--reason R] [--json]` | the merge gate: refuses a lane with no branch (a reviewer's or scout's detached or absent checkout; merge the builder's lane), finds the lane's PR (`gh pr view <branch>`) and refuses, one line and exit 1, unless it is open, not a draft, still at `<sha>` (the reviewed commit), every check success/skipped/neutral, and mergeable and not behind its base. Then squash-merges pinned to `<sha>` (`--match-head-commit`, no `--admin`) and deletes the branch; if gh fails its error is printed and the lane stays open. On success: `lane.merged`, then the close pipeline (`--outcome merged`), then a fast-forward pull of the main checkout when it is clean and on the base branch. Prints `merged <lane> PR #<n> <sha7>` |
 | `bosun status [--json]` | every project; `--json` is `docs/status-json.md` |
+| `bosun lessons search <words>... [--limit N] [--project P]` | the project's lessons that match (default 5), each as `<id>  <title>` and an indented first line; `no lessons in <project> match: …` when none. See "Lessons" |
+| `bosun lessons read <id> [--project P]` | one lesson in full, `# <title>`, a blank line and its body; exit 1 when there is no such lesson |
+| `bosun lessons add --title T [<body>]` | records a new lesson in the store of the project it runs in (no `--project`: other stores are read only) (body from stdin when left out) and prints its id; refused from a lane, for private data and for a taken title |
 
 - **Project:** `--project`, else the registered project whose main checkout holds the current directory
   (a lane's worktree counts as its project's).

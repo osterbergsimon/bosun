@@ -26,6 +26,9 @@ lists only with an issue that says why.
 - **Built-ins:** beads tracker, `git-worktree` workspace, `claude` and `opencode` harnesses, `clean-checkout` and
   `lane-cap` gates, `ledger` hook, `headless` orchestrator (tests).
 - **Herdr adapter:** orchestrator over `hc`, persona templates, and the nested sidebar mod with a layout.
+- **Lessons:** `bosun lessons search|read|add`, each project its own store (set per project, off when
+  unset); coordinators write, lanes never; `add` refuses private data. The `basic-memory` extension is the
+  first store (bosun-ero.4).
 - **Skills:** `/coordinator`, `/lanes` and `/ratchet` for the owner; `bosun-lanes` and `bosun-ratchet`
   for agents.
 
@@ -34,7 +37,8 @@ lists only with an issue that says why.
 - **sandbox:** a Wrapper (srt, bubblewrap or containers); the first proof that the ports hold.
 - **budget:** a Gate plus a Hook (usage feed, weekly ceiling, steps).
 - **machine room:** a Gate (load, memory, CPU and disk before a launch).
-- **lessons:** the `basic-memory` implementation of the Lessons port.
+- **lessons across projects:** a machine coordinator with its own store, and coordinators reading each
+  other's stores. A store is already addressed by its project (`--project`).
 - **codex, pi:** Harnesses.
 - **orca:** an Orchestrator adapter. It also tests that the core really is agnostic.
 - **boxes:** a remote Workspace plus `spec.machine`; Herdr's `hc run --on` covers the transport.
