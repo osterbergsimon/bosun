@@ -2,6 +2,8 @@
 extension behind it. The real basic-memory CLI never runs here: a stub `uvx` on PATH keeps notes in a
 folder per Basic Memory project and logs every call."""
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -126,9 +128,8 @@ class LessonsCliCase(CliCase):
         git("push", "-q", cwd=repo)
         return repo
 
-    def add(self, title, body, cwd=None, project=None):
-        argv = ["lessons", "add", "--title", title, body] + (["--project", project] if project else [])
-        return self.run_cli(*argv, cwd=cwd)
+    def add(self, title, body, cwd=None):
+        return self.run_cli("lessons", "add", "--title", title, body, cwd=cwd)
 
 
 class LessonsOffTest(LessonsCliCase):
@@ -217,6 +218,16 @@ class LessonsStoreTest(LessonsCliCase):
         for call in self.bm.calls():
             project = next(a for a in call["argv"] if a.startswith("--project="))[len("--project="):]
             self.assertEqual(call["mcp_project"], project)
+
+    def test_add_cannot_reach_another_projects_store(self):
+        demo = self.second_project()
+        self.set_lessons(demo, "basic-memory:demo-lessons")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
+            self.run_cli("lessons", "add", "--title", "Into demo", "From orchard.", "--project", "demo")
+        self.assertEqual(e.exception.code, 2)  # usage: add has no --project
+        self.assertEqual((self.bm.notes("demo-lessons"), self.bm.calls("write")), ([], []))
+        self.ok("lessons", "add", "--title", "Orchard only", "Written to orchard's own store.")
+        self.assertEqual((self.bm.notes("orchard-lessons"), self.bm.notes("demo-lessons")), (["orchard-only"], []))
 
     def test_a_project_without_a_store_never_reaches_another_projects(self):
         demo = self.second_project()

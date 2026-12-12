@@ -28,6 +28,8 @@ shows each project's setting, or `off`.
 - Notes go in the `lessons/` folder of that project, as `type: lesson`. `search` and `read` reach only
   that folder; a lesson's id is its permalink there (`lessons/<id>`).
 - A note whose title is taken is refused, never replaced.
+- `bosun lessons search` and `read` may reach another project's store (`--project`); `bosun lessons add`
+  writes only to the store of the project it runs in.
 - Every call runs the pinned CLI, `uvx basic-memory@1.0.0 tool <verb> --project=<project> --json`, with
   `BASIC_MEMORY_MCP_PROJECT` set to that project and a 900 s timeout (a first run downloads the package and
   its models). It needs `uvx` on PATH.

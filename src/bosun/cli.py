@@ -2016,7 +2016,7 @@ def cmd_lessons_read(args: argparse.Namespace) -> int:
 
 
 def cmd_lessons_add(args: argparse.Namespace) -> int:
-    name, repo = resolve_project(args.project)
+    name, repo = resolve_project(None)  # only the caller's own project: no --project (other stores are read only)
     cfg = load(repo)
     lessons = lessons_store(name, repo, cfg)
     why = lane_caller(name, cfg, StateStore())
@@ -2148,7 +2148,6 @@ def parser() -> argparse.ArgumentParser:
     p = les.add_parser("add", help="record a new lesson (coordinators only; refused from a lane)")
     p.add_argument("--title", required=True, help="one line")
     p.add_argument("body", nargs="?", help="the note (Markdown); read from stdin when left out")
-    p.add_argument("--project")
     p.set_defaults(fn=cmd_lessons_add)
     return ap
 

@@ -346,8 +346,9 @@ own (no fill at `lane open`, no record at `lane close`).
   projects never share a store through it. Unset: lessons are off for the project, and every
   `bosun lessons` command says so on stderr and exits 1. `bosun doctor` shows each project's setting,
   or `off`.
-- **Addressed by project.** The commands reach the store of the project they run in, or of `--project`
-  (a later step lets coordinators consult each other's stores).
+- **Addressed by project.** `search` and `read` reach the store of the project they run in, or of
+  `--project`: a coordinator may read another project's lessons. `add` has no `--project`: it writes
+  only to the store of the project it runs in.
 - **add** refuses, writing nothing, when the caller is a lane: `$BOSUN_LANE` names anything but the
   project's coordinator, the current folder is in an open lane's workspace on this machine (a lane
   without a worktree works in the main checkout, as the coordinator does), or the orchestrator's
@@ -451,7 +452,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun status [--json]` | every project; `--json` is `docs/status-json.md` |
 | `bosun lessons search <words>... [--limit N] [--project P]` | the project's lessons that match (default 5), each as `<id>  <title>` and an indented first line; `no lessons in <project> match: …` when none. See "Lessons" |
 | `bosun lessons read <id> [--project P]` | one lesson in full, `# <title>`, a blank line and its body; exit 1 when there is no such lesson |
-| `bosun lessons add --title T [<body>] [--project P]` | records a new lesson (body from stdin when left out) and prints its id; refused from a lane, for private data and for a taken title |
+| `bosun lessons add --title T [<body>]` | records a new lesson in the store of the project it runs in (no `--project`: other stores are read only) (body from stdin when left out) and prints its id; refused from a lane, for private data and for a taken title |
 
 - **Project:** `--project`, else the registered project whose main checkout holds the current directory
   (a lane's worktree counts as its project's).
