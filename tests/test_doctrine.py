@@ -49,7 +49,7 @@ REPORT_HEADINGS = (
 MAX_LINES = {"coordinator": 160}
 
 # Each lane role's workspace (bosun-eny.15). The coordinator is not a lane: it runs in the main checkout.
-WORKSPACES = {"builder": "branch", "debugger": "branch", "reviewer": "commit", "design-reviewer": "commit",
+WORKSPACES = {"builder": "branch", "frontend-builder": "branch", "debugger": "branch", "reviewer": "commit", "design-reviewer": "commit",
               "scout": "none"}
 MAX_LINES_DEFAULT = 75
 
@@ -194,6 +194,21 @@ class OrchestratorAgnosticCoreTest(unittest.TestCase):
             for n, line in enumerate(path.read_text().splitlines(), 1):
                 match = ORCHESTRATOR_NAMES.search(line)
                 self.assertIsNone(match, f"{path.relative_to(ROOT)}:{n} names {match and match.group(0)!r}")
+
+
+class FrontendBuilderTest(unittest.TestCase):
+    """bosun-a8k.10: the frontend builder's additions to the builder; skill and tool names live in config."""
+
+    def test_it_says_what_a_frontend_change_needs(self):
+        text = " ".join((PERSONAS / "frontend-builder.md").read_text().split())
+        for words in ("4.5:1", "3:1", "keyboard", "fixture data", "private environment", "DESIGN.md",
+                      "component gallery", "Before your first edit, screenshot", ".bosun/lanes/<lane>/shots/"):
+            self.assertIn(words, text)
+
+    def test_it_names_no_skill_or_tool(self):
+        text = (PERSONAS / "frontend-builder.md").read_text().lower()
+        for name in ("playwright", "frontend-design", "modern-web-guidance", "ui-ux-pro-max", "mcp", "storybook"):
+            self.assertNotIn(name, text)
 
 
 class LiveLayoutIsolationTest(unittest.TestCase):

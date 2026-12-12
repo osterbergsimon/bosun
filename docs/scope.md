@@ -8,7 +8,9 @@ lists only with an issue that says why.
 - **Coordinator:** one per project. Plans from the tracker, writes briefs, opens and reviews lanes, merges
   on the owner's word, raises decisions to the owner (batched, each with a recommendation).
 - **Lanes:** one issue → one branch, one worktree, one PR, one worker on a tier. Roles: `builder`,
-  `reviewer`, `design-reviewer`, `debugger` and `scout`.
+  `frontend-builder`, `reviewer`, `design-reviewer`, `debugger` and `scout`.
+- **Role kits:** `[roles.<role>]` in config names the skills and tools a role's brief tells it to use
+  (machine-wide, a project overrides); `bosun doctor` names configured skills it cannot find.
 - **Brief and report contract:** a fixed template in each direction.
 - **Tiers:** `swift`, `standard`, `deep` and `top`, mapped per project to harness:model, or `none`.
 - **Review:** a fresh reviewer lane per round. Findings are tagged blocker/major/minor/nit, and after two

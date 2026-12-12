@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from bosun.config import ConfigError, accepted_homes, build_registry, load_config  # noqa: E402
+from bosun.config import ConfigError, RoleKit, accepted_homes, build_registry, load_config  # noqa: E402
 from bosun.errors import ApiMismatch  # noqa: E402
 
 MACHINE = """
@@ -138,6 +138,49 @@ class ProjectMergeTest(ConfigCase):
         build_registry(c)  # no check: fine
         with self.assertRaisesRegex(ConfigError, "no Wrapper named 'nope'"):
             build_registry(c, check=True)
+
+
+class RolesTest(ConfigCase):
+    """[roles.<role>] skills and tools: machine-wide, a project replaces or edits them (bosun-a8k.10)."""
+
+    ROLES = MACHINE + """
+    [roles.builder]
+    skills = ["tidy", "lint-fix"]
+    tools = ["browser"]
+    """
+
+    def test_machine_roles(self):
+        c = self.load(self.ROLES)
+        self.assertEqual(c.roles["builder"], RoleKit(("tidy", "lint-fix"), ("browser",)))
+        self.assertNotIn("reviewer", c.roles)
+        self.assertEqual(self.load().roles, {})
+
+    def test_a_project_list_replaces_the_machines(self):
+        c = self.load(self.ROLES, project='[roles.builder]\nskills = ["house-style"]\n')
+        self.assertEqual(c.roles["builder"], RoleKit(("house-style",), ("browser",)))
+
+    def test_a_project_edits_with_plus_and_minus(self):
+        c = self.load(self.ROLES, project='[roles.builder]\nskills = ["-tidy", "+house-style"]\n'
+                                          '[roles.reviewer]\ntools = ["+browser"]\n')
+        self.assertEqual(c.roles["builder"].skills, ("lint-fix", "house-style"))
+        self.assertEqual(c.roles["reviewer"], RoleKit((), ("browser",)))
+
+    def test_a_project_clears_a_role(self):
+        c = self.load(self.ROLES, project='[roles.builder]\nskills = []\ntools = []\n')
+        self.assertNotIn("builder", c.roles)
+
+    def test_bad_role_tables(self):
+        for text, msg in (('[roles.chef]\nskills = ["x"]', "unknown role 'chef'"),
+                          ('[roles.coordinator]\nskills = ["x"]', "unknown role 'coordinator'"),
+                          ('[roles.builder]\nmcp = ["x"]', "unknown key 'mcp'"),
+                          ('[roles.builder]\nskills = "x"', "must be a list of names"),
+                          ('roles = 1', r"\[roles\] must be a table")):
+            with self.subTest(text=text), self.assertRaisesRegex(ConfigError, msg):
+                self.load(text + "\n" + MACHINE if text.startswith("roles") else MACHINE + text)
+        with self.assertRaisesRegex(ConfigError, "mixes"):
+            self.load(self.ROLES, project='[roles.builder]\nskills = ["+a", "b"]\n')
+        with self.assertRaisesRegex(ConfigError, "'ghost' is not in the machine list"):
+            self.load(self.ROLES, project='[roles.builder]\nskills = ["-ghost"]\n')
 
 
 EXT = '''

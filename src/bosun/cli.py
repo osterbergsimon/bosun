@@ -26,7 +26,7 @@ from typing import Any, Mapping, Sequence
 from .builtin import DEFAULT_HARNESS, register_builtins
 from .builtin.gates import LaneCap
 from .builtin.remote_worktree import MachineWorkspaces, RemoteWorktreeProvider
-from .config import Config, ConfigError, build_registry, check_tiers, load_config, tier_harness
+from .config import Config, ConfigError, RoleKit, build_registry, check_tiers, load_config, tier_harness
 from .errors import ApiMismatch, PortError
 from .model import ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Workspace
 from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane, record_merged, undelivered
@@ -408,6 +408,38 @@ def _made_by_bosun(old: Path, name: str, folder: str = "skills") -> bool:
     return (checkout / "bin" / "bosun").is_file() and (folder != "bin" or (checkout / "src" / "bosun" / "cli.py").is_file())
 
 
+def skill_homes(harnesses: Mapping[str, Any]) -> list[Path]:
+    """Where skills are read from: each harness's optional `skill_dirs()`, then ~/.agents/skills."""
+    homes = [Path(d).expanduser() for h in harnesses.values() for d in optional(h, "skill_dirs")]
+    return list(dict.fromkeys([*homes, Path.home() / ".agents" / "skills"]))
+
+
+def doctor_skills(cfg: Config | None, harnesses: Mapping[str, Any], projects: Mapping[str, Path]) -> None:
+    """Prints the bosun skills not installed in a skill home, and per role the configured skills found in
+    no skill home (by folder name) and its tools (listed, not checked). Never fails doctor: a harness may
+    also load skills from places bosun cannot see (a plugin)."""
+    homes = skill_homes(harnesses)
+    print(f"skill folders: {', '.join(map(str, homes))}")
+    ours = sorted(p.name for p in (ROOT / "skills").iterdir() if p.is_dir())
+    missing = [f"{name} in {home}" for home in homes for name in ours if not (home / name).is_dir()]
+    if missing:
+        print(f"  bosun skills not installed (run bosun install): {'; '.join(missing)}")
+    tables = [("", cfg.roles if cfg else {})]
+    for n, repo in sorted(projects.items()):
+        try:
+            roles = load(repo).roles
+        except ConfigError:
+            continue  # "harness error" above already names it
+        if roles != tables[0][1]:
+            tables.append((f"[{n}] ", roles))
+    for prefix, roles in tables:
+        for role, kit in sorted(roles.items()):
+            print(f"  {prefix}{role}: skills {', '.join(kit.skills) or 'none'}; tools {', '.join(kit.tools) or 'none'}")
+            lost = [s for s in kit.skills if not any((home / s).is_dir() for home in homes)]
+            if lost:
+                print(f"    skills not found in any skill folder: {', '.join(lost)}")
+
+
 def cmd_install(args: argparse.Namespace) -> int:
     """Links bin/bosun into --bin-dir and each skills/<name> into the skill folders of the harnesses in
     use (their optional `skill_dirs()`) and into ~/.agents/skills."""
@@ -416,8 +448,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     harnesses, problems = harnesses_in_use(cfg, make_registry(cfg))
     for problem in problems:
         warn(problem)
-    homes = [Path(d).expanduser() for h in harnesses.values() for d in optional(h, "skill_dirs")]
-    homes = list(dict.fromkeys([*homes, Path.home() / ".agents" / "skills"]))
+    homes = skill_homes(harnesses)
     links = [(bin_dir / "bosun", ROOT / "bin" / "bosun")]
     links += [(home / skill.name, skill) for home in homes for skill in sorted((ROOT / "skills").iterdir())]
     for target, src in links:  # check every target first, so a refusal changes nothing
@@ -455,6 +486,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     ok = True
     harnesses: dict[str, Any] = {}
     orch_requires: list[str] = []
+    cfg: Config | None = None
+    projects: dict[str, Path] = {}
     try:
         cfg = load(None)
         print(f"orchestrator: {cfg.orchestrator or 'MISSING (install an orchestrator adapter whose program is on PATH, or set it)'}")
@@ -485,6 +518,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except ConfigError as e:
         print(f"projects error: {e}")
         ok = False
+    doctor_skills(cfg, harnesses, projects)
     print(f"state: {StateStore().root}")
     tools = {"git": True, "bd": True, "gh": False}
     tools.update((program, True) for program in orch_requires)
@@ -805,13 +839,36 @@ def default_brief(request: LaneRequest) -> str:
             f"shape of the report template (`templates/report.md`), then end your turn.\n")
 
 
+def kit_line(kit: RoleKit | None) -> str:
+    """The brief's line naming the skills and tools config gives the lane's role; "" when none."""
+    if kit is None or not (kit.skills or kit.tools):
+        return ""
+    if not kit.tools:
+        return f"Use these skills: {', '.join(kit.skills)}."
+    if not kit.skills:
+        return f"Use these tools: {', '.join(kit.tools)}."
+    return f"Use these skills: {', '.join(kit.skills)}; tools: {', '.join(kit.tools)}."
+
+
+def add_kit_line(brief: str, report: Path, line: str) -> str:
+    """The filled brief with `line` right after its `Report to: <report>` line, else at the end."""
+    if not line:
+        return brief
+    lines = brief.splitlines(keepends=True)
+    for i, l in enumerate(lines):
+        if l.rstrip("\n") == f"Report to: {report}":
+            return "".join([*lines[:i + 1], f"{line}\n", *lines[i + 1:]])
+    return brief.rstrip("\n") + f"\n\n{line}\n"
+
+
 class BriefPlacer:
     """A Workspace provider around another: after create, writes the lane's brief (report path filled
-    in) to <workspace>/.bosun/lanes/<lane>/brief.md. The folder ignores itself. A workspace on another
+    in, and the role's skills and tools line when config sets one) to <workspace>/.bosun/lanes/<lane>/brief.md.
+    The folder ignores itself. A workspace on another
     machine gets both files through the orchestrator's optional `write_file`."""
 
-    def __init__(self, inner: Any, brief_text: str | None, orchestrator: Any = None):
-        self.inner, self.brief_text, self.orchestrator = inner, brief_text, orchestrator
+    def __init__(self, inner: Any, brief_text: str | None, orchestrator: Any = None, kit: str = ""):
+        self.inner, self.brief_text, self.orchestrator, self.kit = inner, brief_text, orchestrator, kit
 
     def requires(self) -> list[str]:
         return optional(self.inner, "requires")
@@ -820,7 +877,8 @@ class BriefPlacer:
         ws = self.inner.create(request)
         folder = ws.path / LANE_DIR / request.lane_id
         text = self.brief_text if self.brief_text is not None else default_brief(request)
-        brief = fill_brief(text, folder / "report.md", request.lane_id, ws)
+        report = folder / "report.md"
+        brief = add_kit_line(fill_brief(text, report, request.lane_id, ws), report, self.kit)
         try:
             if ws.machine is not None:
                 write = getattr(self.orchestrator, "write_file", None)
@@ -911,7 +969,8 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     request = LaneRequest(project=name, issue=args.issue, role=args.role, tier=tier, lane_id=lane_id,
                           brief=LANE_DIR / lane_id / "brief.md", parent=parent, workspace=mode,
                           commit=args.commit if mode == "commit" else None, machine=args.machine or None)
-    ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text, ports.orchestrator))
+    ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text, ports.orchestrator,
+                                                             kit_line(cfg.roles.get(args.role))))
     result = open_lane(request, ports, store, file_persona_loader(ROOT), home=cfg.machine)
     for err in result.errors:
         warn(err)
@@ -1620,7 +1679,7 @@ def capacity_of(store: StateStore, project: str, gate: Any) -> dict[str, Any]:
             "reviewers": {"used": counts(project, True), "cap": caps[1]}}
 
 
-PARKED_ROLES = ("builder", "debugger", "scout")  # a reviewer's branch is the builder's: its PR shows there
+PARKED_ROLES = ("builder", "frontend-builder", "debugger", "scout")  # a reviewer's branch is the builder's: its PR shows there
 
 
 def branch_exists(repo: Path, branch: str | None) -> bool:
