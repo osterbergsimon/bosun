@@ -243,6 +243,29 @@ class WorktreeTest(unittest.TestCase):
         self.assertFalse(ws.path.exists())
         self.assertNotIn(str(ws.path), git(self.clone, "worktree", "list"))
 
+    def test_review_checkout_with_untracked_build_output_is_removed(self):
+        # A review changes no tracked files, so what its build left behind is not work (owner, eny.20).
+        # An abandoned close removes with force, a merged one without.
+        sha = self.pushed_commit()
+        for force in (True, False):
+            with self.subTest(force=force):
+                ws = self.p.create(self.review(sha, lane=f"built-{force}"))
+                (ws.path / "build.out").write_text("x")
+                (ws.path / "dist").mkdir()
+                (ws.path / "dist" / "app").write_text("x")
+                self.p.remove(ws, force=force)
+                self.assertFalse(ws.path.exists())
+                self.assertNotIn(str(ws.path), git(self.clone, "worktree", "list"))
+
+    def test_review_checkout_with_a_staged_new_file_stays(self):
+        ws = self.p.create(self.review(self.pushed_commit()))
+        (ws.path / "new.py").write_text("x")
+        git(ws.path, "add", "new.py")
+        with self.assertRaises(PortError) as cm:
+            self.p.remove(ws, force=True)
+        self.assertIn("uncommitted", cm.exception.reason)
+        self.assertTrue((ws.path / "new.py").exists())
+
     def test_review_checkout_with_uncommitted_changes_stays_even_with_force(self):
         ws = self.p.create(self.review(self.pushed_commit()))
         (ws.path / "f").write_text("changed")
