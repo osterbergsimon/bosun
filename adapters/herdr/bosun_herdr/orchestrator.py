@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 from bosun.errors import PortError
 from bosun.model import ROLES, TIERS, AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
-from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, REMOTE, UI
+from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT, UI
 
 LANE_LABEL = "bosun.lane"
 LABEL_PREFIX = "bosun."
@@ -35,6 +35,7 @@ PRUNE_TIMEOUT = 5.0  # seconds per hc call: the cleanup must not hang a lane ope
 PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
 LOCK_TIMEOUT = 35.0  # seconds per hc call made under the seen-file lock: above the 30 s a lost remote takes to answer
 REAP_BUDGET = 35.0  # seconds _reap works in all per call; the entries left over wait for the next one
+READ_TIMEOUT = 35.0  # seconds for `hc file read --on`: above the 30 s a lost remote takes to answer
 STOP_TIMEOUT = 10.0  # seconds stop waits for a killed terminal to finish before it can be removed
 NAME_MAX = 32  # hc: a terminal name is 1-32 of a-z 0-9 - _, unique among live terminals
 NAME_HASH = 6
@@ -173,7 +174,34 @@ class HerdrOrchestrator:
     # -- Orchestrator port -------------------------------------------------
 
     def capabilities(self) -> frozenset[str]:
-        return frozenset({PARENT_CHILD, LABELS, PERSONA_TEMPLATES, REMOTE, UI})
+        # remote_report: a lane on another machine reaches its parent here because spawn starts it only
+        # from that parent's own terminal (docs/multi-host.md); any other remote parent is refused.
+        return frozenset({PARENT_CHILD, LABELS, PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT, UI})
+
+    def read_file(self, machine: str, path: str) -> str | None:
+        """`hc file read --json --on <machine> <path>`: the text of a file on another machine, `path`
+        from the home folder there (hc's start with --on). None when hc says not_found. Anything else
+        raises PortError, with what to run when hc knows: the machine is not added here, its link needs a
+        login, or its hc an update. A read that takes longer than READ_TIMEOUT raises PortError too. A
+        file hc gave only in part (it gives at most 8 MB) is refused rather than read short."""
+        res = self._run(["hc", "file", "read", "--json", "--on", machine, path], READ_TIMEOUT)
+        if res.returncode != 0:
+            kind = _error_kind(res.stderr)
+            if kind == "not_found":
+                return None
+            todo = {
+                "machine_unknown": f"; {machine} is not added to hc here: `hc machine add <ssh target> --name {machine}`",
+                "unavailable": f"; check `hc machine ls`, and `hc machine login {machine}` if it needs a login",
+                "needs_update": f"; `hc machine update {machine}`",
+            }.get(kind or "", "")
+            raise PortError(f"herdr: cannot read {path} on {machine}: {_hc_message(res)}{todo}")
+        out = _loads(res.stdout)
+        text = out.get("text")
+        if not isinstance(text, str):
+            raise PortError(f"herdr: `hc file read` gave no text for {path} on {machine}")
+        if out.get("last") != out.get("lines"):
+            raise PortError(f"herdr: `hc file read` gave only part of {path} on {machine}")
+        return text
 
     def spawn(self, spec: LaunchSpec) -> LaneHandle:
         """`hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P] [--keep]
