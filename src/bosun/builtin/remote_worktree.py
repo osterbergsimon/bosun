@@ -105,10 +105,11 @@ class RemoteWorktreeProvider:
         if self._ok(machine, "test", "-e", str(path)):
             raise PortError(f"workspace path already exists on {machine}: {path}")
         self._ensure_clone(machine, clone, url, lane)
-        self._git(machine, "-C", str(clone), "fetch", "--quiet", "origin", self._base, timeout=LONG)
+        base = request.base or self._base
+        self._git(machine, "-C", str(clone), "fetch", "--quiet", "origin", base, timeout=LONG)
         self._git(machine, "-C", str(clone), "worktree", "add", "--quiet", str(path), "-b", branch,
-                  f"origin/{self._base}")
-        return Workspace(path=Path(str(path)), branch=branch, base=self._base, machine=machine, created=True)
+                  f"origin/{base}")
+        return Workspace(path=Path(str(path)), branch=branch, base=base, machine=machine, created=True)
 
     def _ensure_clone(self, machine: str, clone: PurePosixPath, url: str, lane: str) -> None:
         """Reuse the project's clone on `machine` when it is one of `url`; else clone it there. The first

@@ -5,12 +5,15 @@ Machine: ~/.config/bosun/config.toml. Project: <repo>/.bosun/project.toml. See d
 a project can never remove a gate the machine marks `required`. `[roles.<role>]` gives a lane role
 the skills and tools its brief names; a project's table for a role replaces the machine's list per key,
 or edits it when every entry is "+name" or "-name". `lessons` (a project's own lessons store) is set
-only in the project file: the machine file may leave it empty, never give it a value.
+only in the project file: the machine file may leave it empty, never give it a value. `checks` (the
+project's own local checks, each a command line run without a shell) and `checks_timeout` (seconds per
+check) are project-only too: a ratchet item merges into the away branch only when every check passes.
 """
 
 from __future__ import annotations
 
 import os
+import shlex
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,7 +27,8 @@ MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wra
                 "extensions", "gate", "machine", "accept_lanes_from", "roles"}
 # Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
 REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
-PROJECT_KEYS = {"key", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles"}
+PROJECT_KEYS = {"key", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "checks_timeout"}
+CHECKS_TIMEOUT = 1800.0  # seconds a project check may run before it counts as failed
 LANE_ROLES = tuple(r for r in ROLES if r != "coordinator")  # the coordinator gets no brief to carry them
 ROLE_KEYS = ("skills", "tools")
 
@@ -66,6 +70,8 @@ class Config:
     machine: str = ""  # this machine's name, as the machines it places lanes on know it; "" = unnamed
     accept_lanes_from: tuple[str, ...] = ()  # remote homes whose lanes may be placed here (opt-in)
     roles: Mapping[str, RoleKit] = field(default_factory=dict)  # lane role -> its skills and tools
+    checks: tuple[tuple[str, ...], ...] = ()  # the project's local checks, each an argv (no shell)
+    checks_timeout: float = CHECKS_TIMEOUT  # seconds per check
 
 
 def default_machine_path() -> Path:
@@ -101,6 +107,28 @@ def _names(data: Mapping[str, Any], k: str, path: Path) -> list[str]:
     if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
         raise ConfigError(f"{path}: {k} must be a list of names")
     return v
+
+
+def _checks(data: Mapping[str, Any], path: Path) -> tuple[tuple[str, ...], ...]:
+    """`checks = ["python3 -m unittest", ...]`: each a command line, split as a POSIX shell would split
+    words (shlex) but never run through one."""
+    v = data.get("checks", [])
+    if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+        raise ConfigError(f"{path}: checks must be a list of command lines")
+    out = []
+    for line in v:
+        try:
+            out.append(tuple(shlex.split(line)))
+        except ValueError as e:
+            raise ConfigError(f"{path}: checks: {line!r}: {e}") from None
+    return tuple(out)
+
+
+def _checks_timeout(data: Mapping[str, Any], path: Path) -> float:
+    v = data.get("checks_timeout", CHECKS_TIMEOUT)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+        raise ConfigError(f"{path}: checks_timeout must be a number of seconds above 0")
+    return float(v)
 
 
 def _gate_tables(data: Mapping[str, Any], path: Path) -> dict[str, dict[str, Any]]:
@@ -235,6 +263,8 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
                           "machine-wide (projects never share a lessons store)")
     lessons = ""
     project_key, tiers = "", {}
+    checks: tuple[tuple[str, ...], ...] = ()
+    checks_timeout = CHECKS_TIMEOUT
     roles = _role_tables(mdata, mpath)
     for role, spec in roles.items():
         for key, names in spec.items():
@@ -251,6 +281,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             lists[f] = _merge_list(f, lists[f], _names(pdata, f, ppath), frozenset(required), ppath)
         if "lessons" in pdata:
             lessons = _str(pdata, "lessons", ppath)
+        checks, checks_timeout = _checks(pdata, ppath), _checks_timeout(pdata, ppath)
         for name, opts in _gate_tables(pdata, ppath).items():
             if "required" in opts:
                 raise ConfigError(f"{ppath}: gate.{name}.required can only be set in the machine config")
@@ -269,6 +300,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         required_gates=frozenset(required), project_key=project_key, tiers=dict(tiers),
         roles={r: RoleKit(tuple(spec.get("skills", ())), tuple(spec.get("tools", ())))
                for r, spec in roles.items() if spec.get("skills") or spec.get("tools")},
+        checks=checks, checks_timeout=checks_timeout,
     )
 
 

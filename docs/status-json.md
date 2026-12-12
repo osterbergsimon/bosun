@@ -31,7 +31,9 @@ Project {
   ready: [Ready],                  // the first 25 of them, by priority (0 first) then id
   ratchet: { on: bool, phase: string or null, until: string or null } or null,
                                    // null: never set up for this project. until: ISO 8601, the cap.
-                                   // phase: the cycle's phase ("scout", "build", "review", "merge", "idle", ...)
+                                   // phase: the cycle's phase ("idle", "scout", "build", "review", "merge"),
+                                   // or "draining" once the period drains (off, or its end passed) and the
+                                   // cycle is idle. on stays true until `bosun ratchet drained`.
   capacity: { builders: Usage, reviewers: Usage },
                                    // lanes working or awaiting review, counted always: builders (builder,
                                    // frontend-builder, debugger, scout) and reviewers (reviewer, design-reviewer) apart; the

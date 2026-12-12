@@ -15,10 +15,13 @@ lists only with an issue that says why.
 - **Tiers:** `swift`, `standard`, `deep` and `top`, mapped per project to harness:model, or `none`.
 - **Review:** a fresh reviewer lane per round. Findings are tagged blocker/major/minor/nit, and after two
   rounds the coordinator settles it or escalates.
-- **Merge gate:** pinned to the head SHA; checks green; the issue is closed in the same step.
+- **Merge gate:** pinned to the head SHA; checks green; the issue is closed in the same step. A ratchet
+  item merges into its away branch on the project's own local checks, which bosun runs itself; GitHub CI
+  is shown, not required.
 - **Ratchet:** `bosun ratchet on|off|status|cycle|drained`, one `away/<date>` branch per project, a
   scout → build → review → merge cycle, caps (`--max-items`, `--until`), a draft summary PR, and a drain
-  on off. The ratchet merge gate is bosun-7qc.5.
+  on off, and the away merge: `lane open --ratchet` and `lane merge` into the away branch as `away: <item>`,
+  gated on local checks, counted under the lock.
 - **Decide vs ask** and the "Standing yes" list ([tenets](tenets.md#the-owner-and-the-coordinator)).
 - **Ports:** Tracker, Gate, Workspace, Harness, Wrapper, Orchestrator, Hook and Lessons
   (`docs/architecture.md`).

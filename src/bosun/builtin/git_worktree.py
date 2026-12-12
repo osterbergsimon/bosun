@@ -73,10 +73,11 @@ class GitWorktreeProvider:
             return self._create_detached(request)
         branch = branch_name(request)
         path = self._lane_path(request)
-        self._git("fetch", "origin", self._base)
+        base = request.base or self._base
+        self._git("fetch", "origin", base)
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._git("worktree", "add", str(path), "-b", branch, f"origin/{self._base}")
-        return Workspace(path=path, branch=branch, base=self._base, created=True)
+        self._git("worktree", "add", str(path), "-b", branch, f"origin/{base}")
+        return Workspace(path=path, branch=branch, base=base, created=True)
 
     def _create_detached(self, request: LaneRequest) -> Workspace:
         commit = request.commit or ""
