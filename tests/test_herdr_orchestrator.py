@@ -80,7 +80,7 @@ class Fake:
             if (machine, path) not in self.files:
                 return HcResult(3, "", json.dumps({"error": {"kind": "not_found", "message": f"no file {path}"}}))
             text = self.files[(machine, path)]
-            n = text.count("\n")
+            n = len(text.splitlines())  # as hc counts: a last line needs no newline
             return HcResult(0, json.dumps({"first": 1, "last": n, "lines": n, "text": text}))
         return HcResult(0, "{}")
 
@@ -783,18 +783,18 @@ def remote_ls(link, *terminals):
 
 
 class RemoteHome(unittest.TestCase):
-    """A coordinator homed on another machine (desk) opens a lane on this one (nuc) (bosun-t7h.6)."""
+    """A coordinator homed on another machine (hub) opens a lane on this one (box1) (bosun-t7h.6)."""
 
-    CONFIG = 'machine = "nuc"\naccept_lanes_from = ["desk"]\n'
+    CONFIG = 'machine = "box1"\naccept_lanes_from = ["hub"]\n'
 
     def test_read_file_reads_it_on_that_machine_from_its_home(self):
         f = Fake()
-        f.files[("nuc", ".config/bosun/config.toml")] = self.CONFIG
-        self.assertEqual(HerdrOrchestrator(f).read_file("nuc", ".config/bosun/config.toml"), self.CONFIG)
-        self.assertEqual(f.calls, [["hc", "file", "read", "--json", "--on", "nuc", ".config/bosun/config.toml"]])
+        f.files[("box1", ".config/bosun/config.toml")] = self.CONFIG
+        self.assertEqual(HerdrOrchestrator(f).read_file("box1", ".config/bosun/config.toml"), self.CONFIG)
+        self.assertEqual(f.calls, [["hc", "file", "read", "--json", "--on", "box1", ".config/bosun/config.toml"]])
 
     def test_read_file_of_a_missing_file_is_none(self):
-        self.assertIsNone(HerdrOrchestrator(Fake()).read_file("nuc", ".config/bosun/config.toml"))
+        self.assertIsNone(HerdrOrchestrator(Fake()).read_file("box1", ".config/bosun/config.toml"))
 
     def test_read_file_times_out(self):
         # A link that hangs must not hang `bosun lane open`: every read has a timeout.
@@ -804,50 +804,50 @@ class RemoteHome(unittest.TestCase):
             timeouts.append(timeout)
             raise PortError("herdr: `hc file read` timed out")
         with self.assertRaisesRegex(PortError, "timed out"):
-            HerdrOrchestrator(runner).read_file("nuc", ".config/bosun/config.toml")
-        self.assertIsNotNone(timeouts[0])
+            HerdrOrchestrator(runner).read_file("box1", ".config/bosun/config.toml")
+        self.assertGreater(timeouts[0], 30)  # hc's own `unavailable` answer comes first
 
     def test_read_file_failures_are_port_errors_that_say_what_to_do(self):
         for (code, kind), says in {
             (4, "machine_unknown"): "hc machine add",
-            (5, "unavailable"): "hc machine login nuc",
-            (1, "needs_update"): "hc machine update nuc",
-            (1, "not_text"): "not_text on nuc",
-            (1, "io"): "io on nuc",
+            (5, "unavailable"): "hc machine login box1",
+            (1, "needs_update"): "hc machine update box1",
+            (1, "not_text"): "not_text on box1",
+            (1, "io"): "io on box1",
         }.items():
             with self.subTest(kind):
                 f = Fake()
                 f.read_error = (code, kind)
                 with self.assertRaisesRegex(PortError, says):
-                    HerdrOrchestrator(f).read_file("nuc", ".config/bosun/config.toml")
+                    HerdrOrchestrator(f).read_file("box1", ".config/bosun/config.toml")
 
     def test_read_file_refuses_a_cut_or_odd_answer(self):
         cut = {"first": 1, "last": 2, "lines": 9, "text": "a\nb\n"}  # hc gives at most 8 MB
         for out in (json.dumps(cut), json.dumps({"lines": 0}), "not json"):
             with self.subTest(out):
                 with self.assertRaises(PortError):
-                    HerdrOrchestrator(lambda argv, timeout=None, input=None: HcResult(0, out)).read_file("nuc", "x")
+                    HerdrOrchestrator(lambda argv, timeout=None, input=None: HcResult(0, out)).read_file("box1", "x")
 
     def test_the_home_places_a_lane_here_only_with_this_machines_opt_in(self):
         from bosun.pipeline import placement_problem
-        spec = LaunchSpec(("claude",), Path("/w/a"), "lane-a", labels={"bosun.lane": "a"}, machine="nuc",
+        spec = LaunchSpec(("claude",), Path("/w/a"), "lane-a", labels={"bosun.lane": "a"}, machine="box1",
                           task="do it", parent=LaneHandle("coord", "t1"))
         f = Fake()
         o = HerdrOrchestrator(f)
-        self.assertRegex(placement_problem(spec, o, "desk"), "does not accept lanes from desk")  # no file
-        f.files[("nuc", ".config/bosun/config.toml")] = 'accept_lanes_from = ["box1"]\n'
-        self.assertRegex(placement_problem(spec, o, "desk"), "does not accept lanes from desk")
+        self.assertRegex(placement_problem(spec, o, "hub"), "does not accept lanes from hub")  # no file
+        f.files[("box1", ".config/bosun/config.toml")] = 'accept_lanes_from = ["box2"]\n'
+        self.assertRegex(placement_problem(spec, o, "hub"), "does not accept lanes from hub")
         f.read_error = (4, "machine_unknown")
-        self.assertRegex(placement_problem(spec, o, "desk"), "opt-in could not be read.*hc machine add")
+        self.assertRegex(placement_problem(spec, o, "hub"), "opt-in could not be read.*hc machine add")
         f.read_error = None
-        f.files[("nuc", ".config/bosun/config.toml")] = self.CONFIG
-        self.assertIsNone(placement_problem(spec, o, "desk"))
+        f.files[("box1", ".config/bosun/config.toml")] = self.CONFIG
+        self.assertIsNone(placement_problem(spec, o, "hub"))
         f.calls.clear()
-        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"}):  # the coordinator's own terminal on desk
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"}):  # the coordinator's own terminal on hub
             h = o.spawn(spec)
-        self.assertEqual(h, LaneHandle("a", "t9", "nuc"))
+        self.assertEqual(h, LaneHandle("a", "t9", "box1"))
         self.assertEqual(f.calls[0][f.calls[0].index("--on"):f.calls[0].index("--on") + 4],
-                         ["--on", "nuc", "--outlive-parent", "--no-notify"])
+                         ["--on", "box1", "--outlive-parent", "--no-notify"])
 
 
 class LostLink(unittest.TestCase):

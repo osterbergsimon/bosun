@@ -132,10 +132,10 @@ class OnMachine(Wrapper):
 
 
 class PlacementTest(unittest.TestCase):
-    """A lane placed on another machine (nuc) by a project homed here (desk): the orchestrator must be
-    able to do it and nuc must have opted in to lanes from desk."""
+    """A lane placed on another machine (box1) by a project homed here (hub): the orchestrator must be
+    able to do it and box1 must have opted in to lanes from hub."""
 
-    OPT_IN = 'machine = "nuc"\naccept_lanes_from = ["desk"]\n'
+    OPT_IN = 'machine = "box1"\naccept_lanes_from = ["hub"]\n'
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -143,14 +143,14 @@ class PlacementTest(unittest.TestCase):
         self.state = StateStore(self.tmp.name)
         self.log = Log()
 
-    def open(self, capabilities=CAPABILITIES - {PERSONA_TEMPLATES}, nuc_config=OPT_IN, home="desk",
-             parent=LaneHandle("desk-coord", "h0"), orchestrator=None):
+    def open(self, capabilities=CAPABILITIES - {PERSONA_TEMPLATES}, box1_config=OPT_IN, home="hub",
+             parent=LaneHandle("hub-coord", "h0"), orchestrator=None):
         orch = orchestrator or LoggedOrchestrator(self.log, capabilities=capabilities)
-        if nuc_config is not None and hasattr(orch, "machine_files"):
-            orch.machine_files[("nuc", REMOTE_CONFIG_PATH)] = nuc_config
+        if box1_config is not None and hasattr(orch, "machine_files"):
+            orch.machine_files[("box1", REMOTE_CONFIG_PATH)] = box1_config
         self.orch = orch
         p = Ports(tracker=Tracker(self.log), workspace=Workspaces(self.log), harness=Harness(),
-                  orchestrator=orch, wrappers=(OnMachine("nuc", self.log),))
+                  orchestrator=orch, wrappers=(OnMachine("box1", self.log),))
         request = LaneRequest("demo", "DEMO-1", "builder", "standard", "DEMO-1-b", parent=parent)
         return open_lane(request, p, self.state, lambda role: "persona", home=home)
 
@@ -170,39 +170,39 @@ class PlacementTest(unittest.TestCase):
     def test_allowed_when_the_machine_opted_in_and_the_orchestrator_can(self):
         res = self.open()
         self.assertTrue(res.ok, res.reason)
-        self.assertEqual(res.handle.machine, "nuc")
-        self.assertEqual(self.orch.spec(res.handle).machine, "nuc")
+        self.assertEqual(res.handle.machine, "box1")
+        self.assertEqual(self.orch.spec(res.handle).machine, "box1")
         self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").phase, "started")
 
     def test_a_lane_without_a_starter_needs_no_report_capability(self):
         self.assertTrue(self.open(capabilities={REMOTE}, parent=None).ok)
 
     def test_refused_without_an_opt_in(self):
-        res = self.open(nuc_config=None)  # nuc has no bosun config at all
-        self.assertRefused(res, "nuc", "does not accept lanes from desk", "accept_lanes_from")
+        res = self.open(box1_config=None)  # box1 has no bosun config at all
+        self.assertRefused(res, "box1", "does not accept lanes from hub", "accept_lanes_from")
 
     def test_refused_when_the_opt_in_names_other_homes(self):
-        self.assertRefused(self.open(nuc_config='accept_lanes_from = ["box1"]'), "does not accept lanes from desk")
+        self.assertRefused(self.open(box1_config='accept_lanes_from = ["box2"]'), "does not accept lanes from hub")
 
     def test_refused_when_the_opt_in_cannot_be_read(self):
-        self.assertRefused(self.open(nuc_config="accept_lanes_from = ["), "nuc", "could not be read", "invalid TOML")
+        self.assertRefused(self.open(box1_config="accept_lanes_from = ["), "box1", "could not be read", "invalid TOML")
 
     def test_refused_without_a_name_for_this_machine(self):
         self.assertRefused(self.open(home=""), "this machine has no name", "machine =")
 
     def test_refused_without_the_remote_capability(self):
         self.assertRefused(self.open(capabilities=CAPABILITIES - {PERSONA_TEMPLATES, REMOTE}),
-                           "nuc", "no remote capability")
+                           "box1", "no remote capability")
 
     def test_refused_without_the_report_capability(self):
         self.assertRefused(self.open(capabilities=CAPABILITIES - {PERSONA_TEMPLATES, REMOTE_REPORT}),
-                           "nuc", "could not report", "remote_report")
+                           "box1", "could not report", "remote_report")
 
     def test_refused_when_the_orchestrator_cannot_read_the_opt_in(self):
         class NoRead(LoggedOrchestrator):
             read_file = None
         orch = NoRead(self.log, capabilities=CAPABILITIES - {PERSONA_TEMPLATES})
-        self.assertRefused(self.open(orchestrator=orch), "cannot read nuc's bosun config")
+        self.assertRefused(self.open(orchestrator=orch), "cannot read box1's bosun config")
 
     def test_a_lane_on_this_machine_needs_no_opt_in_or_name(self):
         p = Ports(tracker=Tracker(self.log), workspace=Workspaces(self.log), harness=Harness(),

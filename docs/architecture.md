@@ -179,7 +179,7 @@ refuses the placement, with a reason naming what is missing, unless all of these
 
 1. the orchestrator has `remote`;
 2. it has `remote_report`, when the lane has a parent to report to;
-3. the home has a name (`machine = "desk"`);
+3. the home has a name (`machine = "hub"`);
 4. the orchestrator has `read_file`, and the target's bosun config, read from `~/.config/bosun/config.toml`
    there, is valid and lists the home in `accept_lanes_from`.
 
@@ -215,8 +215,8 @@ gates = ["clean-checkout", "lane-cap"]
 wrappers = []                         # e.g. ["sandbox-srt"]
 hooks = ["ledger"]
 lessons = ""                          # e.g. "basic-memory:lessons"
-machine = "nuc"                       # this machine's name, as the machines it places lanes on know it; unset by default
-accept_lanes_from = ["desk"]          # remote homes whose coordinators may place lanes here; default [] (none)
+machine = "box1"                      # this machine's name, as the machines it places lanes on know it; unset by default
+accept_lanes_from = ["hub"]           # remote homes whose coordinators may place lanes here; default [] (none)
 
 [extensions]
 sandbox-srt = { module = "bosun_srt", path = "~/code/bosun/extensions/sandbox-srt" }
