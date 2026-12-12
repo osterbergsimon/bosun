@@ -343,7 +343,8 @@ own (no fill at `lane open`, no record at `lane close`).
 - **Setting.** `lessons = "<store>:<where>"` in the project's `.bosun/project.toml`: the Lessons
   implementation registered as `<store>` gets `<where>` as `target`, plus `project` and `repo`. Only the
   project file sets it: the machine file may leave `lessons` empty and is refused a value, so two
-  projects never share a store through it. Unset: lessons are off for the project, and every
+  projects never share a store through it; `bosun doctor` reports an error when two registered projects
+  name the same store. Unset: lessons are off for the project, and every
   `bosun lessons` command says so on stderr and exits 1. `bosun doctor` shows each project's setting,
   or `off`.
 - **Addressed by project.** `search` and `read` reach the store of the project they run in, or of
@@ -352,12 +353,14 @@ own (no fill at `lane open`, no record at `lane close`).
 - **add** refuses, writing nothing, when the caller is a lane: `$BOSUN_LANE` names anything but the
   project's coordinator, the current folder is in an open lane's workspace on this machine (a lane
   without a worktree works in the main checkout, as the coordinator does), or the orchestrator's
-  `caller_address()` is an open lane's. It refuses a title or body holding private data, naming each kind
+  `caller_address()` is an open lane's; the lanes of every registered project count, and `$BOSUN_LANE`
+  naming another project's coordinator counts as a lane. This catches a lane writing by mistake, not one
+  working around it (a lane that leaves its worktree and hides its terminal is not caught). It refuses a title or body holding private data, naming each kind
   and where, never the value (`src/bosun/lessons.py`): a path under a home folder (`/home/<name>`,
-  `/Users/<name>`, `/root`, `~/<folder>` or `$HOME/<folder>`; a dot folder such as `~/.config` passes), a
+  also after `file://`, `/var/home/<name>`, `/Users/<name>`, `/root`, `~/<folder>` or `$HOME/<folder>`; a dot folder such as `~/.config` passes), a
   private IP address (10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16, fc00::/7, fe80::/10; loopback
   and the documentation ranges pass), a token (known prefixes, a JWT, an Authorization scheme, a
-  secret-named key with a value) or a private key block. A scan is no proof.
+  secret-named key or flag with a value, a password in a URL's `user:<password>@`) or a private key block. A scan is no proof.
 - **basic-memory** (`extensions/basic-memory/`, loaded through `[extensions]`): `target` is a Basic Memory
   project; notes go in its `lessons/` folder and a lesson's id is its permalink there. It runs the pinned
   `uvx basic-memory@1.0.0 tool <verb> --project=<target> --json` with a 900 s timeout and

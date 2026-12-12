@@ -529,6 +529,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     cfg: Config | None = None
     reg: Registry | None = None
     projects: dict[str, Path] = {}
+    stores: dict[str, str] = {}  # lessons setting -> the first project naming it
     try:
         cfg = load(None)
         print(f"orchestrator: {cfg.orchestrator or 'MISSING (install an orchestrator adapter whose program is on PATH, or set it)'}")
@@ -555,6 +556,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             try:
                 lessons = load(repo).lessons if repo.is_dir() else ""
                 print(f"    lessons: {lessons or 'off'}")
+                if lessons and lessons in stores:
+                    print(f"    lessons error: {stores[lessons]} names the same store; each project needs "
+                          "its own")
+                    ok = False
+                stores.setdefault(lessons, n) if lessons else None
                 if lessons and reg is not None and lessons.partition(":")[0] not in reg.names("Lessons"):
                     print(f"    lessons error: no Lessons store named {lessons.partition(':')[0]!r} "
                           f"(registered: {', '.join(reg.names('Lessons')) or 'none'})")
@@ -1958,14 +1964,18 @@ def lessons_store(name: str, repo: Path, cfg: Config) -> Any:
 
 
 def lane_caller(project: str, cfg: Config, store: StateStore) -> str | None:
-    """Why the caller is a lane, not the project's coordinator or its owner (None: it is not a lane):
-    $BOSUN_LANE names anything but the coordinator, the current folder is in an open lane's workspace
-    (a lane without one works in the main checkout, as the coordinator does), or the orchestrator's
-    optional caller_address() is an open lane's."""
+    """Why the caller is not `project`'s coordinator or its owner but a lane (None: it is not a lane):
+    $BOSUN_LANE names anything but `project`'s coordinator (another project's coordinator included),
+    the current folder is in an open lane's workspace, or the orchestrator's optional caller_address()
+    is an open lane's: the open lanes of every registered project, so a lane of one project is caught
+    writing to another's store. A lane without a worktree works in the main checkout, as the coordinator
+    does, so its folder says nothing. A guard against a lane writing by mistake, not a boundary: a lane
+    that leaves its worktree and hides its terminal is not caught."""
     lane = os.environ.get("BOSUN_LANE")
     if lane and lane != coordinator_id(project):
         return f"BOSUN_LANE is {lane}"
-    lanes = [r for r in store.list_lanes(project) if r.phase != "closed"]
+    names = {project, *read_projects()}
+    lanes = [r for n in sorted(names) for r in store.list_lanes(n) if r.phase != "closed"]
     here = Path.cwd().resolve()
     for r in lanes:
         ws = r.workspace

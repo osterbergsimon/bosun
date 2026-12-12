@@ -15,9 +15,11 @@ PRIVATE_IP = "a private IP address"
 TOKEN = "a token"
 KEY_BLOCK = "a private key block"
 
-# /home/<name>, /Users/<name>, /root; ~/<folder> and $HOME/<folder>, except a dot folder (~/.config is
-# every machine's tool config). Only where a path starts: a URL's /home/ page is no folder of this machine.
-_HOME = re.compile(r"(?<![\w.~/-])(?:/home/|/Users/)[\w][\w.-]*|(?<![\w.~/-])/root(?![\w.-])"
+# /home/<name>, /var/home/<name>, /Users/<name>, /root; ~/<folder> and $HOME/<folder>, except a dot folder
+# (~/.config is every machine's tool config). Only where a path starts, or after file:// : a URL's /home/
+# page is no folder of this machine.
+_HOME = re.compile(r"(?:(?<![\w.~/-])|(?<=file://)|(?<=(?<![\w.~/-])/var))(?:/home/|/Users/)[\w][\w.-]*"
+                   r"|(?<![\w.~/-])/root(?![\w.-])"
                    r"|(?<![\w$])(?:~[\w.-]*|\$HOME|\$\{HOME\})/(?!\.)[\w-]")
 _IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w]|\.\d)")
 _IPV6 = re.compile(r"(?<![\w:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
@@ -34,9 +36,13 @@ _TOKEN_SHAPE = re.compile(
     r"|xox[abposr]-|AKIA|ASIA|AIza|ya29\.)[A-Za-z0-9_-]{16,}"
     r"|(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
 _BEARER = re.compile(r"\b(?:Bearer|Basic)[ \t]+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{12,}")
+_SECRET_NAME = r"(?:password|passwd|pass|pwd|secret|token|api[_.-]?key|access[_.-]?key|auth[_.-]?key)"
 _KEY_VALUE = re.compile(
-    r"(?i)(?<![\w-])[\w.-]*(?:password|passwd|secret|token|api[_.-]?key|access[_.-]?key|auth[_.-]?key)"
-    r"[\"']?[ \t]*[=:][ \t]*[\"']?(?P<value>[^\s\"',;)\]}]+)")
+    r"(?i)(?<![\w-])[\w.-]*" + _SECRET_NAME + r"[\"']?[ \t]*[=:][ \t]*[\"']?(?P<value>[^\s\"',;)\]}]+)"
+    # a flag and its value as two words: --token abc123..., --password s3cr3t...
+    r"|(?<![\w-])--[\w-]*" + _SECRET_NAME + r"[ \t]+[\"']?(?P<flagged>[^\s\"',;)\]}-][^\s\"',;)\]}]*)")
+# a password in a URL: scheme://user:<value>@host
+_USERINFO = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]+:(?P<value>[^\s/@]+)@")
 _NO_VALUE = re.compile(r"[<$*{\[%]|\.\.\.|…|x{4,}|(?i:redacted|changeme|example)")
 _KEY_BLOCK = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")
 
@@ -63,8 +69,13 @@ def _token(text: str) -> bool:
     if _BEARER.search(text):
         return True
     for m in _KEY_VALUE.finditer(text):
-        value = m["value"].rstrip(".:!?`")
+        value = (m["value"] or m["flagged"]).rstrip(".:!?`")
         if len(value) >= 8 and re.search(r"\d", value) and not _NO_VALUE.search(value):
+            return True
+    for m in _USERINFO.finditer(text):
+        value = m["value"]
+        if not _NO_VALUE.search(value) and value.lower() not in ("password", "pass", "secret", "token") \
+                and (re.search(r"\d", value) or len(value) >= 12):
             return True
     return False
 

@@ -20,8 +20,8 @@ lessons = "basic-memory:orchard-lessons"
 ```
 
 The Basic Memory project must exist (`uvx basic-memory@1.0.0 project add orchard-lessons <folder>`).
-Give each bosun project its own: two projects naming the same one share their lessons. `bosun doctor`
-shows each project's setting, or `off`.
+Give each bosun project its own: two projects naming the same one would share their lessons, and
+`bosun doctor` reports that as an error. It shows each project's setting, or `off`.
 
 ## What it does
 

@@ -52,7 +52,7 @@ class BasicMemoryLessons:
                 return json.loads(r.stdout), ""
             except json.JSONDecodeError:
                 raise PortError(f"basic-memory: {verb} printed no JSON") from None
-        return None, _error(r.stderr) or f"{verb} failed (exit {r.returncode})"
+        return None, _error(r.stderr, verb, r.returncode)
 
     def search(self, query: str, limit: int = 5) -> list[Lesson]:
         data, err = self._run("search", [f"--path={FOLDER}", f"--page-size={max(1, min(limit, 100))}"], [query])
@@ -93,8 +93,13 @@ class BasicMemoryLessons:
         return lesson_id
 
 
-def _error(stderr: str) -> str:
-    """The CLI's `Error: {"error": KIND, "message": ...}` line as `KIND: message`, else its last line."""
+EXCEPTION = re.compile(r"[A-Za-z_][\w.]*(?:Error|Exception): ")
+
+
+def _error(stderr: str, verb: str, code: int) -> str:
+    """The CLI's `Error: {"error": KIND, "message": ...}` line as `KIND: message`. Anything else (the CLI
+    crashed, say) as `<verb> failed (exit N): <line>`, the line being the last that names an exception,
+    else the last line."""
     lines = [x.strip() for x in stderr.splitlines() if x.strip()]
     for line in reversed(lines):
         if line.startswith("Error: {"):
@@ -103,7 +108,8 @@ def _error(stderr: str) -> str:
                 return f"{e.get('error', 'ERROR')}: {e.get('message', '')}"
             except json.JSONDecodeError:
                 pass
-    return lines[-1] if lines else ""
+    line = next((x for x in reversed(lines) if EXCEPTION.match(x)), lines[-1] if lines else "")
+    return f"{verb} failed (exit {code})" + (f": {line}" if line else "")
 
 
 def _lesson_id(note: dict) -> str:

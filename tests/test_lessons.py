@@ -150,6 +150,15 @@ class LessonsOffTest(LessonsCliCase):
         machine.write_text('lessons = ""\n')  # empty: nothing set, as before
         self.assertEqual(load_config(machine_path=machine).lessons, "")
 
+    def test_doctor_reports_two_projects_naming_the_same_store(self):
+        demo = self.second_project()
+        self.set_lessons(demo, "basic-memory:shared")
+        self.set_lessons(self.repo, "basic-memory:shared")
+        rc, out, _ = self.run_cli("doctor")
+        self.assertEqual(rc, 1)
+        self.assertRegex(out, r"(?m)^  orchard: .*\n    lessons: basic-memory:shared\n"
+                              r"    lessons error: demo names the same store; each project needs its own$")
+
     def test_doctor_shows_each_projects_store_or_off(self):
         demo = self.second_project()
         self.set_lessons(demo, "basic-memory:demo-lessons")
@@ -266,6 +275,17 @@ class LessonsAddFromALaneTest(LessonsCliCase):
         with mock.patch.object(type(bosun_clifake.ORCH), "caller_address", create=True, new=lambda self: address):
             self.refused(f"this terminal is lane {lane}")
 
+    def test_a_lane_of_one_project_cannot_write_another_projects_store(self):
+        demo = self.second_project()
+        self.set_lessons(demo, "basic-memory:demo-lessons")
+        out = self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
+        lane, address = out.split()[:2]
+        with mock.patch.object(type(bosun_clifake.ORCH), "caller_address", create=True, new=lambda self: address):
+            self.refused(f"this terminal is lane {lane}", cwd=demo)
+        os.environ["BOSUN_LANE"] = "orchard-coord"  # another project's coordinator is no coordinator of demo
+        self.refused("BOSUN_LANE is orchard-coord", cwd=demo)
+        self.assertEqual(self.bm.notes("demo-lessons"), [])
+
     def test_the_coordinator_and_the_owner_may_add(self):
         self.ok("lessons", "add", "--title", "By the owner", "Written from the main checkout.")
         os.environ["BOSUN_LANE"] = "orchard-coord"
@@ -285,6 +305,12 @@ class LessonsPrivateDataTest(LessonsCliCase):
         cases = [
             ("The fixtures live in /home/someone/code/orchard/tests.", "a path under a home folder"),
             ("Clone it to ~/code/orchard first.", "a path under a home folder"),
+            ("Open file:///home/someone/report.html.", "a path under a home folder"),
+            ("On Silverblue it is /var/home/someone/x.", "a path under a home folder"),
+            ("Connect with postgres://app:" + "s3cr3tpw@db.example.com/x.", "a token"),
+            ("Push to https://someone:" + "gh5ecret123@github.com once.", "a token"),
+            ("Run it with --token " + "abc123def456ghi789.", "a token"),
+            ("Export DB_PASS=" + "abc123def456 first.", "a token"),
             ("The box answers on 192.168.1.20 only.", "a private IP address"),
             ("Ask fd12:3456:789a::1 for the mirror.", "a private IP address"),
             (f"Log in with {token} once.", "a token"),
@@ -305,7 +331,9 @@ class LessonsPrivateDataTest(LessonsCliCase):
     def test_what_is_not_private_passes(self):
         texts = ["Edit ~/.config/bosun/config.toml, then rerun.", "Bind to 127.0.0.1, never 0.0.0.0.",
                  "Examples use 192.0.2.10.", "The token: never print it.", "See https://example.com/home/docs.",
-                 "Tests write into $TMPDIR and src/root/main.py.", "sk-learn-demo is a package name."]
+                 "Tests write into $TMPDIR and src/root/main.py.", "sk-learn-demo is a package name.",
+                 "Use postgres://user:password@localhost/db as the template.", "Pass --token <your token>.",
+                 "Use --password-file to pass it.", "See https://example.com/var/home/docs."]
         for text in texts:
             with self.subTest(text=text):
                 self.assertEqual(private_data(text), [])
@@ -360,7 +388,17 @@ class BasicMemoryExtensionTest(unittest.TestCase):
             with self.assertRaisesRegex(PortError, "did not finish in 5 s"):
                 store.search("x")
         with mock.patch.dict(os.environ, {"FAKE_BM": str(self.tmp / "nowhere")}):
-            with self.assertRaisesRegex(PortError, "basic-memory: "):
+            with self.assertRaisesRegex(PortError, r"basic-memory: search failed \(exit 1\): FileNotFoundError: "):
+                store.search("x")
+
+    def test_a_crashed_cli_says_which_verb_failed_and_names_the_exception(self):
+        crash = ("Traceback (most recent call last):\n  File \"x.py\", line 1\n"
+                 "ImportError: The SQLAlchemy asyncio module requires that the Python 'greenlet'\n"
+                 "library is installed.  use the\n'sqlalchemy[asyncio]' install target\n")
+        done = subprocess.CompletedProcess([], 1, "", crash)
+        store = bosun_basic_memory.BasicMemoryLessons(target="demo-lessons")
+        with mock.patch("subprocess.run", return_value=done):
+            with self.assertRaisesRegex(PortError, r"^basic-memory: search failed \(exit 1\): ImportError: The SQLAlchemy"):
                 store.search("x")
 
 
