@@ -230,7 +230,14 @@ there through `run_command` (origin is the only state the two machines share):
     After a `lane send` it answers an earlier message: the turn end is given without `report`.
   - no file there (`read_file` None), a PortError (unreachable, timed out, cut) or no `read_file`: the
     turn end is given with `report` and a `reason` (`no report at …`, `report unreadable: …`); nothing is
-    taken, so the next turn end reads it again.
+    taken.
+  - Before the read the lane record notes it as pending (`times.pending`); a read that gets the text or
+    finds no file clears it. A failed read, or a `wait` killed while it reads, leaves it pending: every
+    later `wait` slice retries it (outside the lock) until it succeeds, with no new turn end needed, and
+    gives `lane.reported` (`source` `report`) for a new report, or for no file there with its `reason`; a
+    retry that fails again gives nothing. A `lane send` after it ends the retries.
+  - A read may run up to the adapter's read timeout (Herdr: 35 s), so `wait --timeout S` can return that
+    much later than S.
   Known gap: a report rewritten word for word after a `lane send` counts as the old one.
   `report_path` and `doc` stay null (the file is not on this machine); `report` in `status` is the one
   taken, until a `lane send`.

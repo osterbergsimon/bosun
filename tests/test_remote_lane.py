@@ -262,9 +262,40 @@ class RemoteLaneCli(CliCase):
         self.assertIn("unavailable", data["reason"])
         self.assertIn("abc-1  started/", self.ok("lane", "list"))
         self.assertIsNone(self.status()["projects"][0]["lanes"][0]["report"])
-        rc, out = self.turn_ends()  # readable again: the next turn end takes it
-        self.assertEqual(rc, 0)
-        self.assertIn("status=done", out)
+        # Readable again: the next wait takes it with no new turn end (the lane sits idle; none comes).
+        rc, out, _ = self.run_cli("lane", "wait", "--timeout", "0")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("lane.reported abc-1 orchard status=done report=box1:", out)
+        self.assertIn("abc-1  reported/", self.ok("lane", "list"))
+        self.assertEqual(self.status()["projects"][0]["lanes"][0]["report"]["status"], "done")
+        self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)  # once
+
+    def test_a_still_unreachable_machine_keeps_the_read_pending_without_events(self):
+        self.assertEqual(self.open_on_box1()[0], 0)
+        (self.wt / ".bosun/lanes/abc-1/report.md").write_text("## Result\nstatus: done\n")
+
+        def unreachable(machine, path):
+            raise PortError("unavailable")
+        with mock.patch.object(bosun_clifake.ORCH, "read_file", unreachable):
+            self.assertIn("reason=report unreadable", self.turn_ends()[1])
+            self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)  # no repeated news
+        self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
+
+    def test_a_wait_killed_while_it_reads_there_leaves_the_report_for_the_next_wait(self):
+        self.assertEqual(self.open_on_box1()[0], 0)
+        (self.wt / ".bosun/lanes/abc-1/report.md").write_text("## Result\nstatus: done\nsummary: built it\n")
+        with mock.patch.object(bosun_clifake.ORCH, "read_file", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.turn_ends()[0], 130)  # the turn end was taken from the orchestrator, then lost
+        out = self.ok("lane", "wait", "--timeout", "0")
+        self.assertIn("lane.reported abc-1 orchard status=done summary=built it", out)
+
+    def test_a_report_with_a_lone_surrogate_is_taken_not_a_crash(self):
+        self.assertEqual(self.open_on_box1()[0], 0)
+        with mock.patch.object(bosun_clifake.ORCH, "read_file",
+                               lambda machine, path: "## Result\nstatus: done\nsummary: \ud800\n"):
+            rc, out = self.turn_ends("--json")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(json.loads(out)["data"]["result"]["status"], "done")
 
     def test_through_herdr_the_turn_end_reads_the_report_with_hc_file_read_there(self):
         self.assertEqual(self.open_on_box1()[0], 0)

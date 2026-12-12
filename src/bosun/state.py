@@ -49,7 +49,7 @@ class LaneRecord:
     workspace: Workspace | None = None
     handle: LaneHandle | None = None
     phase: str = "requested"
-    times: Mapping[str, float] = field(default_factory=dict)  # phase -> when entered; "sent" -> last `lane send`; "idle" -> first time `status` saw the agent not working after a report (written by `status`)
+    times: Mapping[str, float] = field(default_factory=dict)  # phase -> when entered; "sent" -> last `lane send`; "idle" -> first time `status` saw the agent not working after a report (written by `status`); "pending" -> a lane on another machine whose report read there is not done yet (written by `lane wait`)
     outcome: str | None = None  # how a closed lane was closed (merged, abandoned, kept); None until closed
     # A lane on another machine: the last report `lane wait` read there, {"digest": sha256 of its text,
     # "result": its `## Result` lines}, taken at times["reported"]. None: none read yet (or a local lane).
