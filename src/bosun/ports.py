@@ -107,7 +107,18 @@ class Orchestrator(Protocol):
     Optional on an instance: `read_file(machine, path) -> str | None`: the text of a file on another
     machine, `path` relative to the home folder there; None when there is no such file. The core reads
     that machine's bosun config with it before it places a lane there (its opt-in); without it no lane is
-    placed on another machine."""
+    placed on another machine. It raises PortError when the machine cannot be reached or the file cannot be
+    read, and must not block indefinitely (time out and raise PortError).
+
+    Optional on an instance, for a workspace on another machine (`bosun lane open --machine`); without
+    them no lane is opened there:
+    `run_command(machine, argv, timeout=60.0) -> CommandResult`: run `argv` (no shell) in the home folder
+    of `machine`, with the PATH a login shell there gets, and give its exit code and output. A program not
+    found there gives returncode 127. It may cap `timeout` (an adapter says to what); a command that does not finish
+    in time, a machine it cannot reach and output it can give only in part raise PortError.
+    `write_file(machine, path, text)`: write a file there (an absolute path, or one from the home folder),
+    making its folders; PortError when it cannot. It must not block indefinitely (time out and raise
+    PortError)."""
 
     def capabilities(self) -> frozenset[str]: ...
     def spawn(self, spec: LaunchSpec) -> LaneHandle: ...

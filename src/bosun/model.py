@@ -37,6 +37,7 @@ class LaneRequest:
     parent: "LaneHandle | None" = None
     workspace: str = "branch"  # one of WORKSPACE_MODES
     commit: str | None = None  # the commit under review; set exactly when workspace is "commit"
+    machine: str | None = None  # the machine to place the lane on, as the orchestrator names it; None: here
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:
@@ -81,6 +82,15 @@ class LaneHandle:
     lane_id: str
     address: str  # orchestrator-specific; opaque to the core
     machine: str | None = None
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    """What a command run on another machine (`Orchestrator.run_command`) gave back."""
+
+    returncode: int  # 127: the program was not found there
+    stdout: str = ""
+    stderr: str = ""
 
 
 class AgentStatus(str, Enum):

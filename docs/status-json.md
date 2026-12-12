@@ -73,6 +73,8 @@ Lane {                            // also the shape of a `parked` entry
   phase: "requested" | "started" | "reported" | "merged" | "closed" | "failed",
                                    // `bosun lane send` puts "reported" back to "started"
   address: string or null,         // the orchestrator's handle (opaque; on Herdr a terminal like "t7")
+  machine: string or null,         // the machine the lane runs on, as the orchestrator names it
+                                   // (`bosun lane open --machine`); null: this machine
   parent: string or null,          // lane_id of the lane that opened it: the coordinator's lane_id, also for
                                    // its reviewers (shown under the lane they review, see below).
                                    // null: opened by the owner.
