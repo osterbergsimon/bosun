@@ -49,6 +49,13 @@ class LaneTest(Base):
         self.store.write_lane(r)
         self.assertEqual(self.store.read_lane("demo", "L2"), r)
 
+    def test_round_trip_ratchet_lane_base(self):
+        q = LaneRequest("demo", "i", "builder", "deep", "L3", base="away/2026-12-11")
+        r = LaneRecord(q, Workspace(Path("/w/L3"), "b", "away/2026-12-11", created=True))
+        self.store.write_lane(r)
+        self.assertEqual(self.store.read_lane("demo", "L3").request.base, "away/2026-12-11")
+        self.assertEqual(self.store.read_lane("demo", "L3"), r)
+
     def test_round_trip_remote_report(self):
         r = record(phase="reported", times={"requested": 1.0, "reported": 2.0},
                    remote_report={"digest": "ab" * 32, "result": {"status": "done"}})

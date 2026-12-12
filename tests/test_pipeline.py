@@ -742,6 +742,13 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("needs commit", res.reason)
         self.assertEqual(self.log, ["tracker.get", "ws.create", "ws.remove:force=False"])
 
+    def test_provider_that_ignores_the_base_fails_the_open(self):
+        p = self.ports(workspace=Workspaces(self.log))  # cuts every lane from main
+        res = open_lane(replace(self.request(), base="away/2026-12-11"), p, self.state, self.persona)
+        self.assertEqual((res.status, res.step), ("failed", 4))
+        self.assertIn("cut the lane from main; it was asked for on away/2026-12-11", res.reason)
+        self.assertEqual(self.log, ["tracker.get", "ws.create", "ws.remove:force=False"])
+
     def test_files_never_placed_in_the_main_checkout(self):
         class FilesWrapper(Wrapper):
             def wrap(self, spec, request, workspace):

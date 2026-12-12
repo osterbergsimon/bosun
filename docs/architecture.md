@@ -44,7 +44,7 @@ never by patching the core.
 ```
 bosun lane open <issue> --role builder --tier standard
   1. Tracker.get(issue)                      → Issue
-  2. LaneRequest(project, issue, role, tier, parent, brief, workspace, commit, machine)
+  2. LaneRequest(project, issue, role, tier, parent, brief, workspace, commit, machine, base)
   3. Gates: each Gate.check(request)         → allow | defer(reason, retry_after) | deny(reason)
   4. request.machine set: placement check and the programs there → refuse (denied) | go on
      Workspace.create(request)               → Workspace(path, branch, base, machine, mode, commit)
@@ -65,7 +65,9 @@ makes that kind of workspace. Every one of them is still a child lane of the coo
 | `none` | scout | the main checkout itself (`created` false); the lane stays read-only | nothing is removed |
 
 A provider that returns a different `mode` than the request asked for fails the open at step 4, so a
-provider that does not know the modes never gives a reviewer a branch. The pipeline places no
+provider that does not know the modes never gives a reviewer a branch. Likewise for `request.base` (set
+only for a ratchet lane, `lane open --ratchet`: the away branch): a provider that cut the branch from
+another base fails the open. The pipeline places no
 `spec.files` in a `none` workspace (the main checkout). The git-worktree provider refuses to remove the
 main checkout in every mode.
 
@@ -307,6 +309,8 @@ key = "BSN"
 tiers = { swift = "none", standard = "claude:sonnet", deep = "opencode:demo/big", top = "claude:opus" }
 wrappers = ["+sandbox-srt"]           # + adds to the machine's list, - removes (not for required ones)
 lessons = "basic-memory:orchard-lessons"  # this project's own lessons store; unset: off (see "Lessons")
+checks = ["python3 -m unittest discover -s tests"]  # the local checks an away merge needs (see "The ratchet")
+checks_timeout = 1800                 # seconds per check
 
 [roles.frontend-builder]
 skills = ["-ui-ux-pro-max"]           # all +/-: edits the machine's list; plain names replace it
@@ -446,12 +450,12 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |
 | `bosun coordinator send <project> <text>` | a message to the project's coordinator |
 | `bosun coordinator stop <project>` | stops it and forgets it |
-| `bosun lane open <issue> --role R [--tier T] [--commit SHA] [--machine NAME] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. `--machine` opens it on another machine that opted in (see "Lanes on another machine"). `--commit` is required for a `commit` role (reviewer, design-reviewer) and refused for the others. Prints `<lane> <address> <branch>`, with the commit's full sha in place of the branch for a review checkout and `-` for a lane without a worktree; exit 3 when a gate defers, 1 when denied or failed. |
+| `bosun lane open <issue> --role R [--tier T] [--commit SHA] [--machine NAME] [--ratchet] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. `--machine` opens it on another machine that opted in (see "Lanes on another machine"). `--ratchet` (a role on a new branch only; refused while the ratchet is off or unreadable) cuts the branch from the period's away branch (`request.base`), so `lane merge` takes it into that branch (see "The ratchet"). `--commit` is required for a `commit` role (reviewer, design-reviewer) and refused for the others. Prints `<lane> <address> <branch>`, with the commit's full sha in place of the branch for a review checkout and `-` for a lane without a worktree; exit 3 when a gate defers, 1 when denied or failed. |
 | `bosun lane wait [--timeout S] [--project P] [--json]` | the next lane event, one line (`<kind> <lane> <project> key=value...`); exit 2 on timeout |
 | `bosun lane send <lane> <text>` | a message to a lane, or to the coordinator by its lane id (`<project>-coord`) |
 | `bosun lane list [--project P] [--json]` | open lanes, each project's coordinator first (`role` `coordinator`, `issue` and `branch` null); `machine` names the machine a lane runs on, null for this one |
 | `bosun lane close <lane> --outcome merged\|abandoned\|kept [--force] [--reason R]` | the close pipeline (the outcome is kept on the lane record; a `kept` lane whose PR is open is listed under `parked` in `status --json`); exit 1 if a step failed (each is printed) |
-| `bosun lane merge <lane> --head <sha> [--project P] [--reason R] [--json]` | the merge gate: refuses a lane with no branch (a reviewer's or scout's detached or absent checkout; merge the builder's lane), finds the lane's PR (`gh pr view <branch>`) and refuses, one line and exit 1, unless it is open, not a draft, still at `<sha>` (the reviewed commit), every check success/skipped/neutral, and mergeable and not behind its base. Then squash-merges pinned to `<sha>` (`--match-head-commit`, no `--admin`) and deletes the branch; if gh fails its error is printed and the lane stays open. On success: `lane.merged`, then the close pipeline (`--outcome merged`), then a fast-forward pull of the main checkout when it is clean and on the base branch. Prints `merged <lane> PR #<n> <sha7>` |
+| `bosun lane merge <lane> --head <sha> [--project P] [--reason R] [--json]` | the merge gate: refuses a lane with no branch (a reviewer's or scout's detached or absent checkout; merge the builder's lane), finds the lane's PR (`gh pr view <branch>`) and refuses, one line and exit 1, unless it is open, not a draft, still at `<sha>` (the reviewed commit), every check success/skipped/neutral, and mergeable and not behind its base. Then squash-merges pinned to `<sha>` (`--match-head-commit`, no `--admin`) and deletes the branch; if gh fails its error is printed and the lane stays open. It also refuses a PR into an `away/*` branch, and a head that carries any commit of an away branch on origin (`rev-list`, against `origin/<base>`; one it cannot read refuses): ratchet work reaches the base only through the owner's summary PR. On success: `lane.merged`, then the close pipeline (`--outcome merged`), then a fast-forward pull of the main checkout when it is clean and on the base branch. Prints `merged <lane> PR #<n> <sha7>`. A ratchet lane (cut from an `away/*` branch) takes the away merge instead (see "The ratchet", Away merge) and prints `merged <lane> PR #<n> <sha7> into <away branch> as <merge7> (items <n>/<max>; checks passed; <CI as read>)` |
 | `bosun status [--json]` | every project; `--json` is `docs/status-json.md` |
 | `bosun lessons search <words>... [--limit N] [--project P]` | the project's lessons that match (default 5), each as `<id>  <title>` and an indented first line; `no lessons in <project> match: …` when none. See "Lessons" |
 | `bosun lessons read <id> [--project P]` | one lesson in full, `# <title>`, a blank line and its body; exit 1 when there is no such lesson |
@@ -540,10 +544,36 @@ commands are `bosun ratchet` (see The CLI).
   lane, reviewer, pr, round, deadline} and for each close {outcome: `merged`|`parked`, item, pr, rounds,
   lane, lane_minutes, sha or findings} (the ledger); `ratchet.drained` {branch, pr, merged, items,
   started}.
-- **Not yet:** items reach the away branch through the coordinator, recorded with `cycle --close merged`;
-  the merge gate for ratchet lanes (merging into the away branch, counting `--max-items` under the lock,
-  deny paths) is bosun-7qc.5, the summary PR's generated body and refresh bosun-7qc.6, `ratchet tick`
-  bosun-7qc.4 and the skills bosun-7qc.3.
+- **Away merge** (`bosun lane merge <lane> --head <sha>` for a lane opened with `--ratchet`). The gate is
+  the project's own local checks, not GitHub CI: CI belongs to the integration branch and gates only the
+  summary PR, which the owner merges. A local red the item did not cause is fixed by a later item on the
+  away branch (bosun-7qc.7). One refusal line and exit 1, nothing merged, unless: the ratchet is on or
+  draining (the running item still lands) with this lane's away branch; `--max-items` is not reached (a
+  period at its cap is wrapped up: nothing more merges); the cycle is at `review` or `merge` with this
+  lane as its build lane and an item; the project names its checks; the PR is open, not a draft, still at
+  `<sha>` and into the away branch; `<sha>` merges cleanly onto the away branch's tip on origin; no path
+  the item changes (both sides of a rename) matches a `deny_paths` glob (fnmatch: `*` crosses `/`); and
+  every check passes. bosun runs the checks itself, in a clean detached worktree of that very merge (the
+  reviewed head merged `--no-ff` onto the away tip as `away: <item>`, body `Pull request #<n>`), each an
+  argv without a shell, in order, each with the project's timeout (the check and what it started are
+  killed past it); their output goes to `<state>/<project>/checks/<lane>.log`, which a refusal names.
+  Then, under the ratchet lock, it reads the state again (another coordinator may have taken the last
+  slot meanwhile), pushes that merge commit to the away branch as a compare-and-swap on the tip it was built on
+  (`--force-with-lease=<branch>:<tip>`; the merge descends from that tip, so it is still a fast-forward):
+  refused if the branch moved, forward or back (run it again) and records it: the cycle goes to `merge` and closes as `merged` with the merge
+  commit's sha, counted in `merges` (a `ratchet.cycle` close event). Then it deletes the lane's branch on
+  origin, emits `lane.merged` {pr, sha, merge, target} and runs the close pipeline. CI on the PR is read
+  and shown, never required. Not yet: the entry headings, the review-comment proof and the secret and
+  private-name scans (bosun-7qc.9).
+- **Checks** are named in `.bosun/project.toml`, project only: `checks = ["python3 -m unittest", ...]`,
+  each a command line split into words as a POSIX shell would (shlex), never run through one, and
+  `checks_timeout` (seconds per check, default 1800). Unset: every away merge is refused, saying to set it.
+  The list comes from the main checkout, so an item cannot change it, but each check runs in the merged
+  tree: the item's own test files, check scripts and modules. An item that weakens or deletes tests, or
+  shadows what a check runs, can make the checks pass. The review lane and the owner's `deny_paths` are
+  what guard the tests; bosun adds no test-path refusal of its own.
+- **Not yet:** the summary PR's generated body and refresh is bosun-7qc.6, `ratchet tick` bosun-7qc.4 and
+  the skills bosun-7qc.3.
 
 ## Events
 

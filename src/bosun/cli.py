@@ -33,7 +33,7 @@ from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandl
                     Workspace)
 from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane, record_merged, undelivered
 from .ports import PORTS
-from . import ratchet
+from . import away, ratchet
 from .registry import Registry
 from .state import DELETE, LaneRecord, StateStore, check_name
 
@@ -1009,6 +1009,15 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     if mode != "commit" and args.commit:
         raise CliError(f"--commit is for review roles; a {args.role} lane gets "
                        + ("a new branch" if mode == "branch" else "no worktree"))
+    base = None
+    if args.ratchet:
+        if mode != "branch":
+            raise CliError(f"--ratchet is for a lane on a new branch; a {args.role} lane gets "
+                           + ("the commit under review" if mode == "commit" else "no worktree"))
+        st = shown(store, name)
+        if st is None:
+            raise CliError(f"the ratchet is off for {name}; a ratchet lane needs a period (`bosun ratchet on`)")
+        base = st["git"]["branch"]
     tier = args.tier or meta.get("default_tier") or "standard"
     if tier not in TIERS:
         raise CliError(f"tier {tier!r}: one of {', '.join(TIERS)}")
@@ -1029,7 +1038,8 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
         warn(trust)
     request = LaneRequest(project=name, issue=args.issue, role=args.role, tier=tier, lane_id=lane_id,
                           brief=LANE_DIR / lane_id / "brief.md", parent=parent, workspace=mode,
-                          commit=args.commit if mode == "commit" else None, machine=args.machine or None)
+                          commit=args.commit if mode == "commit" else None, machine=args.machine or None,
+                          base=base)
     ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text, ports.orchestrator,
                                                              kit_line(cfg.roles.get(args.role))))
     result = open_lane(request, ports, store, persona_loader(), home=cfg.machine)
@@ -1160,18 +1170,8 @@ def merge_refusal(pr: Mapping[str, Any], head: str) -> str | None:
     return None
 
 
-def cmd_lane_merge(args: argparse.Namespace) -> int:
-    project, repo, rec, _ = find_lane(args.lane, args.project)
-    if rec is None:
-        raise CliError(f"{args.lane} is a coordinator, not a lane")
-    if rec.phase == "closed":
-        raise CliError(f"lane {args.lane} is already closed")
-    if rec.workspace is None:
-        raise CliError(f"lane {args.lane} has no branch")
-    branch = rec.workspace.branch
-    if rec.workspace.mode != "branch" or not branch:
-        raise CliError(f"lane {args.lane} is a {rec.request.role} lane with no branch; "
-                       "merge the builder's lane")
+def pr_of_branch(repo: Path, branch: str) -> tuple[int, dict[str, Any]]:
+    """The lane's PR, as `gh pr view <branch>` gives it: (number, fields)."""
     if shutil.which("gh") is None:
         raise CliError("gh is not installed; cannot merge")
     fields = "number,state,headRefOid,isDraft,mergeable,mergeStateStatus,statusCheckRollup,baseRefName"
@@ -1185,10 +1185,35 @@ def cmd_lane_merge(args: argparse.Namespace) -> int:
         raise CliError(f"no PR for {branch}" + (f" ({detail[0]})" if detail else ""))
     try:
         pr = json.loads(p.stdout)
-        number = int(pr["number"])
+        return int(pr["number"]), pr
     except (ValueError, KeyError, TypeError):
         raise CliError(f"no PR for {branch} (unreadable gh output)") from None
+
+
+def cmd_lane_merge(args: argparse.Namespace) -> int:
+    project, repo, rec, _ = find_lane(args.lane, args.project)
+    if rec is None:
+        raise CliError(f"{args.lane} is a coordinator, not a lane")
+    if rec.phase == "closed":
+        raise CliError(f"lane {args.lane} is already closed")
+    if rec.workspace is None:
+        raise CliError(f"lane {args.lane} has no branch")
+    branch = rec.workspace.branch
+    if rec.workspace.mode != "branch" or not branch:
+        raise CliError(f"lane {args.lane} is a {rec.request.role} lane with no branch; "
+                       "merge the builder's lane")
+    if rec.workspace.base.startswith("away/"):
+        return merge_away(args, project, repo, rec)
+    number, pr = pr_of_branch(repo, branch)
     refusal = merge_refusal(pr, args.head)
+    if not refusal and str(pr.get("baseRefName") or "").startswith("away/"):
+        refusal = (f"PR #{number} targets {pr['baseRefName']}; only a ratchet lane (`bosun lane open --ratchet`) "
+                   "merges into an away branch")
+    if not refusal:
+        try:
+            refusal = away.away_commits(repo, rec.workspace.base, branch, args.head)
+        except away.AwayError as e:
+            refusal = f"cannot check the head for away commits ({e})"
     if refusal:
         raise CliError(f"{args.lane}: {refusal}")
     sha = str(pr["headRefOid"])
@@ -1220,6 +1245,109 @@ def cmd_lane_merge(args: argparse.Namespace) -> int:
         print(f"bosun: {note}", file=sys.stderr)
     for err in result.errors:
         print(f"bosun: {args.lane}: {err}", file=sys.stderr)
+    return EXIT_OK if result.ok else EXIT_ERROR
+
+
+def away_refusal(pr: Mapping[str, Any], head: str, branch: str) -> str | None:
+    """Why a ratchet lane's PR may not merge into `branch` at `head`, or None. CI is not asked."""
+    n, actual = pr.get("number"), str(pr.get("headRefOid") or "")
+    if str(pr.get("state", "")).upper() != "OPEN":
+        return f"PR #{n} is {str(pr.get('state', '')).lower()}, not open"
+    if pr.get("isDraft"):
+        return f"PR #{n} is a draft"
+    if actual != head:
+        return f"head moved, review the new commit: PR #{n} is at {actual[:12]}, you passed {head[:12]}"
+    if pr.get("baseRefName") != branch:
+        return f"PR #{n} targets {pr.get('baseRefName')}, not the away branch {branch}"
+    return None
+
+
+def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneRecord) -> int:
+    """A ratchet lane: merge its reviewed head into the away branch, gated on the project's own checks
+    run on that very merge, and record it under the project's ratchet lock. GitHub CI is shown only."""
+    store = StateStore()
+    cfg = load(repo)
+    lane, branch, target = args.lane, rec.workspace.branch, rec.workspace.base
+    paths: list[str] = []
+
+    def gate(st: Mapping[str, Any] | None) -> str | None:
+        if st is None:
+            return f"the ratchet is off for {project}; nothing merges into {target}"
+        if st["git"]["branch"] != target:
+            return f"the lane was cut from {target}, but the ratchet's away branch is {st['git']['branch']}"
+        why = ratchet.why_no_merge(st, lane)
+        if why:
+            return why
+        hits = ratchet.deny_hits(paths, st["owner"].get("deny_paths") or ())
+        if hits:
+            return f"the item changes a denied path: {', '.join(hits[:5])}" + (" ..." if len(hits) > 5 else "")
+        return None
+
+    st = shown(store, project)
+    refusal = gate(st)
+    if refusal:
+        raise CliError(f"{lane}: {refusal}")
+    item = st["cycle"]["item"]
+    if not cfg.checks:
+        raise CliError(f"{lane}: {project} names no local checks, and an away merge is gated on them: set "
+                       'checks = ["<command>", ...] in .bosun/project.toml')
+    number, pr = pr_of_branch(repo, branch)
+    refusal = away_refusal(pr, args.head, target)
+    if refusal:
+        raise CliError(f"{lane}: {refusal}")
+    bad = check_problems(pr.get("statusCheckRollup"))
+    ci = ("CI not run" if not pr.get("statusCheckRollup")
+          else "CI green" if not bad else f"CI not green: {', '.join(bad)}")
+    try:
+        away.fetch_commit(repo, branch, args.head)
+        tip = away.away_tip(repo, target)
+        trial = away.Trial(repo, tip, args.head,
+                           f"away: {item}\n\nPull request #{number} (lane {lane}, head {args.head})")
+    except away.AwayError as e:
+        raise CliError(f"{lane}: {e}") from None
+    try:
+        paths = trial.changed_paths()
+        refusal = gate(shown(store, project))
+        if refusal:
+            raise CliError(f"{lane}: {refusal}")
+        log = store.root / project / "checks" / f"{lane}.log"
+        failed = away.run_checks(cfg.checks, trial.path, cfg.checks_timeout, log)
+        if failed:
+            raise CliError(f"{lane}: {failed}; nothing merged ({ci})")
+
+        def record(st: dict[str, Any], at: Any) -> Any:
+            why = gate(st)  # again, under the lock: another coordinator may have taken the last slot
+            if why:
+                raise CliError(f"{lane}: {why}; nothing merged")
+            new, data = ratchet.merged(st, at, lane, trial.merge, number)
+            try:
+                away.push(repo, trial.merge, target, trial.tip)  # under the lock: the count and the branch move together
+            except away.AwayError as e:
+                raise CliError(f"{lane}: {e}") from None
+            return new, new, [("ratchet.cycle", {"project": project, **data})]
+
+        st = settled(store, project_hooks(project, repo, cfg, store), project, record)
+    finally:
+        trial.close()
+    rc, why = run_tool(["git", "push", "-q", "origin", "--delete", branch], repo)
+    note = None if rc == 0 else f"could not delete {branch} on origin ({why})"
+    ports = build_ports(project, repo, cfg, store)
+    record_merged(project, lane, ports, store, pr=number, sha=args.head, merge=trial.merge, target=target)
+    result = close_lane(project, lane, "merged", ports, store,
+                        reason=args.reason or f"PR #{number} merged into {target}")
+    most = st["caps"].get("max_items")
+    items = f"{len(st['merges'])}/{most if most is not None else '-'}"
+    if args.json:
+        print_json({"lane": lane, "project": project, "pr": number, "sha": args.head, "merge": trial.merge,
+                    "target": target, "items": len(st["merges"]), "ci": ci,
+                    "workspace_removed": result.workspace_removed, "errors": list(result.errors), "note": note})
+    else:
+        print(f"merged {lane} PR #{number} {args.head[:7]} into {target} as {trial.merge[:7]} "
+              f"(items {items}; checks passed; {ci})")
+    if note:
+        print(f"bosun: {note}", file=sys.stderr)
+    for err in result.errors:
+        print(f"bosun: {lane}: {err}", file=sys.stderr)
     return EXIT_OK if result.ok else EXIT_ERROR
 
 
@@ -2446,6 +2574,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--commit", metavar="SHA", help="the commit under review (reviewer, design-reviewer)")
     p.add_argument("--machine", metavar="NAME",
                    help="open the lane on another machine, as the orchestrator names it (that machine must opt in)")
+    p.add_argument("--ratchet", action="store_true",
+                   help="a ratchet build lane: its branch is cut from the project's away branch and merges back there")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_lane_open)
     p = lane.add_parser("wait", help="wait for the next lane event (exit 2 on timeout)")
