@@ -27,7 +27,7 @@ what to ask the owner, is your coordinator persona.
 - `bosun lane wait` returns the next event on one line: kind, lane, project, the report's result and
   `report=<path>`. `--timeout <seconds>` exits 2 when nothing came.
 - `bosun lane send` answers or instructs a lane, and asks where it stands after an event with no `report=`.
-  Always quote the text in a heredoc: in double quotes, backticks and `$(...)` in it would run as commands.
+  Always pass the text in a quoted heredoc: in double quotes, backticks and `$(...)` in it would run as commands.
   ```sh
   bosun lane send <lane> "$(cat <<'EOF'
   <the text, word for word>
@@ -48,9 +48,9 @@ what to ask the owner, is your coordinator persona.
 2. Once a reviewer's report says `verdict: approve` or `block` (a `blocked` one stays open), copy it next to
    the brief file, outside the repo: closing removes it with the worktree. Then close the reviewer at once,
    always before `lane merge`: `bosun lane close <reviewer> --outcome abandoned`, never `merged`.
-3. On the owner's yes, or a Standing yes: `bosun lane merge <builder lane> --head <sha>`, the commit the
-   review passed (base moved since the lane's checks: persona, Merging, first). It refuses with one line when
-   the PR is not ready; success closes the lane and the issue.
+3. On the owner's yes, or a Standing yes, lesson first (Close): `bosun lane merge <builder lane> --head <sha>`,
+   the commit the review passed (base moved since the lane's checks: persona, Merging, first). It refuses with
+   one line when the PR is not ready; success closes the lane and the issue.
    - Printed `merged` but exit 1: tell the owner the error; if the issue did not close, rerun
      `bosun lane close <lane> --outcome merged`.
 

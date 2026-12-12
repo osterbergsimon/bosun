@@ -173,7 +173,15 @@ class LessonsDoctrineTest(unittest.TestCase):
         self.assertRegex(close, r"Before a close or a merge.{0,200}later lane of this project.{0,120}search finds no note"
                                 r".{0,80}`bosun lessons add --title")
         self.assertIn("lanes never write lessons", close.lower())
-        self.assertIn('"lessons are off"', close)
+        self.assertIn('If "lessons are off", skip every lesson step', close)
+        self.assertIn("the note on stdin in a quoted heredoc", close)
+
+    def test_the_merge_step_points_at_the_record_step(self):
+        merge = self.flat(SKILLS / "bosun-lanes" / "SKILL.md").split("## Review and merge")[1].split("## Close")[0]
+        self.assertRegex(merge, r"lesson first \(Close\).{0,40}`bosun lane merge <builder lane>")
+
+    def test_sent_text_goes_in_a_quoted_heredoc(self):
+        self.assertIn("Always pass the text in a quoted heredoc", self.flat(SKILLS / "bosun-lanes" / "SKILL.md"))
 
     def test_one_place_and_only_the_coordinators(self):
         said = [p.relative_to(ROOT).as_posix() for p in doctrine_files() if "bosun lessons" in p.read_text()]
