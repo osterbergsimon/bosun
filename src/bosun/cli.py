@@ -1321,7 +1321,7 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
                 raise CliError(f"{lane}: {why}; nothing merged")
             new, data = ratchet.merged(st, at, lane, trial.merge, number)
             try:
-                away.push(repo, trial.merge, target)  # under the lock: the count and the branch move together
+                away.push(repo, trial.merge, target, trial.tip)  # under the lock: the count and the branch move together
             except away.AwayError as e:
                 raise CliError(f"{lane}: {e}") from None
             return new, new, [("ratchet.cycle", {"project": project, **data})]

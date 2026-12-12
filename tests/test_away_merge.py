@@ -244,6 +244,39 @@ class AwayMergeTest(CliCase):
         self.assertIn(f"pushing {BRANCH} failed", err)
         self.assertEqual(self.merges(), [])
 
+    def test_an_away_branch_moved_backward_is_not_overwritten(self):
+        self.project()
+        self.ok("ratchet", "on")
+        start = self.away_tip()
+        other = self.tmp / "other"
+        git("clone", "-q", "-b", BRANCH, str(self.tmp / "origin.git"), str(other), cwd=self.tmp)
+        (other / "bad.txt").write_text("bad\n")
+        git("add", ".", cwd=other)
+        git("commit", "-q", "-m", "a bad item", cwd=other)
+        git("push", "-q", "origin", BRANCH, cwd=other)
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")  # cut from the bad item
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status", "--lane", "abc-1")
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        (ws / "feature.txt").write_text("fast\n")
+        git("add", ".", cwd=ws)
+        git("commit", "-q", "-m", "faster status", cwd=ws)
+        git("push", "-q", "origin", "HEAD:refs/heads/" + out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=ws), cwd=ws)
+        self.ok("ratchet", "cycle", "--phase", "review", "--lane", "abc-1-r1", "--pr", "41")
+        sha = out_of("rev-parse", "HEAD", cwd=ws)
+        self.set_pr(sha)
+        real = away.run_checks
+
+        def the_owner_drops_the_bad_item_meanwhile(*a, **kw):
+            git("push", "-q", "--force", "origin", f"{start}:refs/heads/{BRANCH}", cwd=other)
+            return real(*a, **kw)
+
+        with mock.patch.object(away, "run_checks", the_owner_drops_the_bad_item_meanwhile):
+            rc, _, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 1, err)
+        self.assertIn(f"pushing {BRANCH} failed", err)
+        self.assertEqual(self.away_tip(), start)  # the dropped item stays dropped
+        self.assertEqual(self.merges(), [])
+
     def test_off_or_at_the_cap_refuses_and_draining_still_lands(self):
         self.project()
         sha = self.ratchet_lane("--max-items", "2")

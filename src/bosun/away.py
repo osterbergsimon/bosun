@@ -126,10 +126,13 @@ def _kill_group(p: subprocess.Popen) -> None:
     p.wait()
 
 
-def push(repo: Path, merge: str, branch: str) -> None:
-    """Move origin's away branch to `merge`, never by force: refused when the branch moved meanwhile."""
+def push(repo: Path, merge: str, branch: str, tip: str) -> None:
+    """Move origin's away branch from `tip` to `merge`, a compare-and-swap: refused unless origin still has
+    exactly `tip` (moved forward, or back by a force push that dropped an item). `merge` descends from
+    `tip`, so the lease never forces anything; it only adds the exact-tip check."""
     try:
-        git(repo, "push", "-q", "origin", f"{merge}:refs/heads/{branch}")
+        git(repo, "push", "-q", f"--force-with-lease=refs/heads/{branch}:{tip}", "origin",
+            f"{merge}:refs/heads/{branch}")
     except AwayError as e:
         raise AwayError(f"pushing {branch} failed ({e}); it may have moved, so run the merge again") from None
 

@@ -558,8 +558,9 @@ commands are `bosun ratchet` (see The CLI).
   argv without a shell, in order, each with the project's timeout (the check and what it started are
   killed past it); their output goes to `<state>/<project>/checks/<lane>.log`, which a refusal names.
   Then, under the ratchet lock, it reads the state again (another coordinator may have taken the last
-  slot meanwhile), pushes that merge commit to the away branch without force (refused if the branch
-  moved; run it again) and records it: the cycle goes to `merge` and closes as `merged` with the merge
+  slot meanwhile), pushes that merge commit to the away branch as a compare-and-swap on the tip it was built on
+  (`--force-with-lease=<branch>:<tip>`; the merge descends from that tip, so it is still a fast-forward):
+  refused if the branch moved, forward or back (run it again) and records it: the cycle goes to `merge` and closes as `merged` with the merge
   commit's sha, counted in `merges` (a `ratchet.cycle` close event). Then it deletes the lane's branch on
   origin, emits `lane.merged` {pr, sha, merge, target} and runs the close pipeline. CI on the PR is read
   and shown, never required. Not yet: the entry headings, the review-comment proof and the secret and
@@ -567,6 +568,10 @@ commands are `bosun ratchet` (see The CLI).
 - **Checks** are named in `.bosun/project.toml`, project only: `checks = ["python3 -m unittest", ...]`,
   each a command line split into words as a POSIX shell would (shlex), never run through one, and
   `checks_timeout` (seconds per check, default 1800). Unset: every away merge is refused, saying to set it.
+  The list comes from the main checkout, so an item cannot change it, but each check runs in the merged
+  tree: the item's own test files, check scripts and modules. An item that weakens or deletes tests, or
+  shadows what a check runs, can make the checks pass. The review lane and the owner's `deny_paths` are
+  what guard the tests; bosun adds no test-path refusal of its own.
 - **Not yet:** the summary PR's generated body and refresh is bosun-7qc.6, `ratchet tick` bosun-7qc.4 and
   the skills bosun-7qc.3.
 
