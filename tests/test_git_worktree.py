@@ -141,6 +141,39 @@ class WorktreeTest(unittest.TestCase):
         self.p.remove(ws)
         self.assertFalse(ws.path.exists())
 
+    def delete_on_origin(self, branch):
+        git(self.clone.parent / "origin.git", "update-ref", "-d", f"refs/heads/{branch}")
+
+    def test_remove_detached_branch_gone_refuses_commits_only_on_a_stale_remote_ref(self):
+        # The PR was closed unmerged and its branch deleted on origin; origin/<branch> here is stale.
+        ws = self.p.create(self.req)
+        (ws.path / "w.py").write_text("x")
+        git(ws.path, "add", "w.py")
+        git(ws.path, "commit", "-q", "-m", "w")
+        git(ws.path, "push", "-q", "origin", f"HEAD:refs/heads/{ws.branch}")
+        self.delete_on_origin(ws.branch)
+        git(ws.path, "checkout", "-q", "--detach")
+        git(self.clone, "branch", "-D", ws.branch)
+        self.assertIn(f"origin/{ws.branch}", git(self.clone, "branch", "-r"))
+        with self.assertRaises(PortError) as cm:
+            self.p.remove(ws)
+        self.assertIn("not pushed", cm.exception.reason)
+        self.assertTrue(ws.path.exists())
+
+    def test_remove_detached_branch_gone_refuses_when_the_remote_is_unreachable(self):
+        ws = self.p.create(self.req)
+        (ws.path / "w.py").write_text("x")
+        git(ws.path, "add", "w.py")
+        git(ws.path, "commit", "-q", "-m", "w")
+        git(ws.path, "push", "-q", "origin", f"HEAD:refs/heads/{ws.branch}")
+        git(ws.path, "checkout", "-q", "--detach")
+        git(self.clone, "branch", "-D", ws.branch)
+        git(self.clone, "remote", "set-url", "origin", str(self.clone.parent / "gone.git"))
+        with self.assertRaises(PortError) as cm:
+            self.p.remove(ws)
+        self.assertIn("cannot check", cm.exception.reason)
+        self.assertTrue(ws.path.exists())
+
     def test_remove_still_reports_other_branch_failures(self):
         ws = self.p.create(self.req)
         (ws.path / "dirty").write_text("x")
@@ -210,6 +243,29 @@ class WorktreeTest(unittest.TestCase):
         self.assertFalse(ws.path.exists())
         self.assertNotIn(str(ws.path), git(self.clone, "worktree", "list"))
 
+    def test_review_checkout_with_untracked_build_output_is_removed(self):
+        # A review changes no tracked files, so what its build left behind is not work (owner, eny.20).
+        # An abandoned close removes with force, a merged one without.
+        sha = self.pushed_commit()
+        for force in (True, False):
+            with self.subTest(force=force):
+                ws = self.p.create(self.review(sha, lane=f"built-{force}"))
+                (ws.path / "build.out").write_text("x")
+                (ws.path / "dist").mkdir()
+                (ws.path / "dist" / "app").write_text("x")
+                self.p.remove(ws, force=force)
+                self.assertFalse(ws.path.exists())
+                self.assertNotIn(str(ws.path), git(self.clone, "worktree", "list"))
+
+    def test_review_checkout_with_a_staged_new_file_stays(self):
+        ws = self.p.create(self.review(self.pushed_commit()))
+        (ws.path / "new.py").write_text("x")
+        git(ws.path, "add", "new.py")
+        with self.assertRaises(PortError) as cm:
+            self.p.remove(ws, force=True)
+        self.assertIn("uncommitted", cm.exception.reason)
+        self.assertTrue((ws.path / "new.py").exists())
+
     def test_review_checkout_with_uncommitted_changes_stays_even_with_force(self):
         ws = self.p.create(self.review(self.pushed_commit()))
         (ws.path / "f").write_text("changed")
@@ -227,6 +283,37 @@ class WorktreeTest(unittest.TestCase):
             self.p.remove(ws, force=True)
         self.assertIn("not pushed", cm.exception.reason)
         self.assertTrue(ws.path.exists())
+
+    def test_review_checkout_with_commits_only_on_a_stale_remote_ref_stays(self):
+        ws = self.p.create(self.review(self.pushed_commit()))
+        (ws.path / "h").write_text("x")
+        git(ws.path, "add", "h")
+        git(ws.path, "commit", "-q", "-m", "pushed, then deleted on origin")
+        git(ws.path, "push", "-q", "origin", "HEAD:refs/heads/scratch")
+        self.delete_on_origin("scratch")
+        self.assertIn("origin/scratch", git(self.clone, "branch", "-r"))
+        with self.assertRaises(PortError) as cm:
+            self.p.remove(ws)
+        self.assertIn("not pushed", cm.exception.reason)
+        self.assertTrue(ws.path.exists())
+
+    def test_review_checkout_stays_when_the_remote_is_unreachable(self):
+        ws = self.p.create(self.review(self.pushed_commit()))
+        (ws.path / "h").write_text("x")
+        git(ws.path, "add", "h")
+        git(ws.path, "commit", "-q", "-m", "pushed")
+        git(ws.path, "push", "-q", "origin", "HEAD:refs/heads/scratch")
+        git(self.clone, "remote", "set-url", "origin", str(self.clone.parent / "gone.git"))
+        with self.assertRaises(PortError) as cm:
+            self.p.remove(ws)
+        self.assertIn("cannot check", cm.exception.reason)
+        self.assertTrue(ws.path.exists())
+
+    def test_untouched_review_checkout_is_removed_without_reaching_the_remote(self):
+        ws = self.p.create(self.review(self.pushed_commit()))
+        git(self.clone, "remote", "set-url", "origin", str(self.clone.parent / "gone.git"))
+        self.p.remove(ws)
+        self.assertFalse(ws.path.exists())
 
     def test_review_checkout_moved_onto_a_branch_stays(self):
         ws = self.p.create(self.review(self.pushed_commit()))

@@ -1,7 +1,8 @@
 """Workspace provider: one git worktree per lane, by the request's workspace mode.
 
 branch: a new worktree on a new branch from origin/<base>. commit: a detached worktree at the commit
-under review, no branch; removed only when it is still a clean, detached checkout under the root.
+under review, no branch; removed only when it is still a detached checkout under the root with no
+tracked changes (untracked files, such as build output, go with it).
 none: the main checkout itself; nothing is created and nothing is ever removed."""
 
 from __future__ import annotations
@@ -146,10 +147,19 @@ class GitWorktreeProvider:
             return
         if self._git("status", "--porcelain", cwd=path).strip():
             raise PortError(dirty)
+        self._refresh_remotes(f"workspace {path}", f"its branch {workspace.branch} is gone; use force to discard")
         extra = self._git("rev-list", "--count", "HEAD", "--not", "--remotes", cwd=path).strip()
         if extra != "0":
             raise PortError(f"workspace {path} has {extra} commit(s) not pushed anywhere and its branch "
                             f"{workspace.branch} is gone; use force to discard")
+
+    def _refresh_remotes(self, what: str, then: str) -> None:
+        """Make refs/remotes/* match the remotes as they are now (fetch every remote, pruning deleted
+        branches), so a stale remote-tracking ref never counts as "on a remote". Unreachable: refuse."""
+        try:
+            self._git("fetch", "--all", "--prune", "--quiet")
+        except PortError as e:
+            raise PortError(f"cannot check that the commits of {what} are on a remote ({e.reason}); {then}") from None
 
     def _branch_exists(self, branch: str) -> bool:
         """True when refs/heads/<branch> exists. Exit 1 from --quiet means no such ref; anything else raises."""
@@ -165,8 +175,9 @@ class GitWorktreeProvider:
         raise PortError(f"git rev-parse failed: {' '.join((p.stderr or p.stdout).split())[:300]}")
 
     def _remove_detached(self, workspace: Workspace) -> None:
-        """Remove a review checkout. Force never applies: a checkout that is on a branch, outside the
-        root, dirty or holding commits found nowhere else is refused, with the reason."""
+        """Remove a review checkout. The caller's force never applies: a checkout that is on a branch,
+        outside the root, holding tracked changes or commits found nowhere else is refused, with the
+        reason. Untracked files are not work (a review changes no tracked files) and are deleted."""
         path = workspace.path
         try:
             inside = self._root.resolve() in path.resolve().parents
@@ -181,13 +192,17 @@ class GitWorktreeProvider:
             raise PortError(f"{path} is not a worktree of its own; it stays")
         if self._run_ok("symbolic-ref", "-q", "HEAD", cwd=path):
             raise PortError(f"{path} is on a branch, not the detached review checkout; it stays")
-        if self._git("status", "--porcelain", cwd=path).strip():
+        if self._git("status", "--porcelain", "--untracked-files=no", cwd=path).strip():
             raise PortError(f"review checkout {path} has uncommitted changes; it stays")
+        # HEAD still at the commit under review holds nothing of its own: no remote needed to see that.
+        if not workspace.commit or self._git("rev-list", "--count", "HEAD", "--not", workspace.commit,
+                                             cwd=path).strip() != "0":
+            self._refresh_remotes(f"review checkout {path}", "it stays")
         keep = ["--not", "--remotes"] + ([workspace.commit] if workspace.commit else [])
         extra = self._git("rev-list", "--count", "HEAD", *keep, cwd=path).strip()
         if extra != "0":
             raise PortError(f"review checkout {path} has {extra} commit(s) not pushed anywhere; it stays")
-        self._git("worktree", "remove", str(path))
+        self._git("worktree", "remove", "--force", str(path))  # git counts untracked files as dirty
 
     def _run_ok(self, *args: str, cwd: Path) -> bool:
         try:

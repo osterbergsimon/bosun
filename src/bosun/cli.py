@@ -886,7 +886,7 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
                           brief=LANE_DIR / lane_id / "brief.md", parent=parent, workspace=mode,
                           commit=args.commit if mode == "commit" else None)
     ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text))
-    result = open_lane(request, ports, store, file_persona_loader(ROOT))
+    result = open_lane(request, ports, store, file_persona_loader(ROOT), home=cfg.machine)
     for err in result.errors:
         warn(err)
     if result.ok:

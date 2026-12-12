@@ -49,7 +49,8 @@ bosun lane open <issue> --role builder --tier standard
   4. Workspace.create(request)               → Workspace(path, branch, base, machine, mode, commit)
   5. Harness.launch(request, persona, task, workspace) → LaunchSpec(argv, env, cwd, files, labels)
   6. Wrappers, in order: w.wrap(spec, request, workspace) → LaunchSpec
-  7. Orchestrator.spawn(spec)                → LaneHandle(address, machine)
+  7. placement check (spec.machine)          → refuse (denied) | go on
+     Orchestrator.spawn(spec)                → LaneHandle(address, machine)
   8. state written (phase `started`) · Tracker.claim(issue, lane) · Hooks.on_event(lane.started). The record comes first so a close of another lane on the issue sees this lane as open; a failed claim marks it `failed`.
 ```
 
@@ -58,14 +59,17 @@ makes that kind of workspace. Every one of them is still a child lane of the coo
 
 | Mode | Roles | Workspace | On close (merged or abandoned) |
 |---|---|---|---|
-| `branch` | builder, debugger | a new worktree on a new branch from `origin/<base>` | removed with its branch; without `--force`, refused while dirty or with commits not on `origin/<base>`. A branch already deleted (e.g. by the PR merge) counts as gone, but a non-force remove still refuses unless the worktree's work is elsewhere: clean with every commit on a remote, or, if the ref went from under it, an index equal to `origin/<base>` |
-| `commit` | reviewer, design-reviewer | a detached worktree at `--commit <sha>` (fetched from origin), no branch | removed, unless it is on a branch, dirty, holds commits not on any remote, is not under the worktree root, or is the main checkout: then it stays and the close says why. `--force` does not override these. |
+| `branch` | builder, debugger | a new worktree on a new branch from `origin/<base>` | removed with its branch; without `--force`, refused while dirty or with commits not on `origin/<base>`. A branch already deleted (e.g. by the PR merge) counts as gone, but a non-force remove still refuses unless the worktree's work is elsewhere: clean with every commit on a remote (the remotes are fetched with `--prune` first, so a stale remote-tracking ref never counts, and an unreachable remote refuses), or, if the ref went from under it, an index equal to `origin/<base>` |
+| `commit` | reviewer, design-reviewer | a detached worktree at `--commit <sha>` (fetched from origin), no branch | removed, untracked files (such as build output) included, unless it is on a branch, has tracked changes, holds commits not on any remote (checked as for `branch`; a checkout still at its commit needs no remote), is not under the worktree root, or is the main checkout: then it stays and the close says why. `--force` does not override these. |
 | `none` | scout | the main checkout itself (`created` false); the lane stays read-only | nothing is removed |
 
 A provider that returns a different `mode` than the request asked for fails the open at step 4, so a
 provider that does not know the modes never gives a reviewer a branch. The pipeline places no
 `spec.files` in a `none` workspace (the main checkout). The git-worktree provider refuses to remove the
 main checkout in every mode.
+
+A refused placement at step 7 (see "Lanes on another machine") unwinds the same way, emits `lane.denied`
+with the reason and returns `denied`, before the orchestrator is called at all.
 
 A failure at step N unwinds steps N-1 to 4 in reverse: `Wrapper.teardown`, then `Workspace.remove` (only
 for a workspace this run created and only when it has no commits). The tracker is never claimed for a lane
@@ -131,7 +135,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()` | `git-worktree` | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?` | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
-| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured) | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
+| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `read_file(machine, path) → str?` (a file on another machine, path relative to the home folder there; None when absent) | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
 | **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | lessons (Basic Memory), notifications, metrics |
 | **Lessons** | `search(query, limit) → [Lesson]`, `record(lesson)` | none (off) | `basic-memory` |
 
@@ -162,8 +166,28 @@ branch on the orchestrator's name.
 | `parent_child` | the orchestrator knows which lane a coordinator started and reports children's events to it | the core records parents itself; `next_event` polls `list()` |
 | `labels` | key/value labels on terminals, visible to UIs | state lives only in `~/.local/state/bosun` |
 | `persona_templates` | personas can be installed as reusable templates (hc templates) | the persona is prepended to the first message |
-| `remote` | `spec.machine` can name another machine | a non-local spec is refused |
+| `remote` | `spec.machine` can name another machine: the starter starts a lane there | a non-local spec is refused |
+| `remote_report` | a lane on another machine reaches the starter (the coordinator) that opened it, on the starter's machine | a non-local spec with a parent is refused |
 | `ui` | there is a UI adapter (sidebar) for this orchestrator | CLI only |
+
+### Lanes on another machine
+
+A lane runs on another machine when its final `spec.machine` (set by the workspace, the harness or a
+wrapper) is not None. The project's **home** is the machine that runs `bosun lane open`, where its
+coordinator and state live; it names itself with `machine` in its machine config. Before spawn the pipeline
+refuses the placement, with a reason naming what is missing, unless all of these hold:
+
+1. the orchestrator has `remote`;
+2. it has `remote_report`, when the lane has a parent to report to;
+3. the home has a name (`machine = "desk"`);
+4. the orchestrator has `read_file`, and the target's bosun config, read from `~/.config/bosun/config.toml`
+   there, is valid and lists the home in `accept_lanes_from`.
+
+The opt-in is per remote home and off by default: no file, no key or an empty list accepts no one. When in
+doubt (the file cannot be read or parsed) the placement is refused. The opt-in says what the owner of the
+target machine allows; it is not access control. Reaching the machine at all (ssh trust, the orchestrator's
+machine links) is the orchestrator's setup, documented by its adapter. A lane on this machine
+(`spec.machine` None) needs neither the flags nor the opt-in.
 
 ## Extensions
 
@@ -191,6 +215,8 @@ gates = ["clean-checkout", "lane-cap"]
 wrappers = []                         # e.g. ["sandbox-srt"]
 hooks = ["ledger"]
 lessons = ""                          # e.g. "basic-memory:lessons"
+machine = "nuc"                       # this machine's name, as the machines it places lanes on know it; unset by default
+accept_lanes_from = ["desk"]          # remote homes whose coordinators may place lanes here; default [] (none)
 
 [extensions]
 sandbox-srt = { module = "bosun_srt", path = "~/code/bosun/extensions/sandbox-srt" }

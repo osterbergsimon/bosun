@@ -28,9 +28,10 @@ API: dict[str, int] = {
 PARENT_CHILD = "parent_child"
 LABELS = "labels"
 PERSONA_TEMPLATES = "persona_templates"
-REMOTE = "remote"
+REMOTE = "remote"  # spec.machine can name another machine: the starter starts a lane there
+REMOTE_REPORT = "remote_report"  # a lane on another machine reaches the starter that opened it
 UI = "ui"
-CAPABILITIES = frozenset({PARENT_CHILD, LABELS, PERSONA_TEMPLATES, REMOTE, UI})
+CAPABILITIES = frozenset({PARENT_CHILD, LABELS, PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT, UI})
 
 
 @runtime_checkable
@@ -101,7 +102,12 @@ class Orchestrator(Protocol):
     instance is built): `requires() -> [program]`: programs that must be on PATH for it to be usable
     here. With no `orchestrator` configured, the default is the first registered one that declares it
     and has all its programs on PATH; one that declares nothing is never the default.
-    With several usable, the first by name (alphabetical) wins; set `orchestrator` to choose."""
+    With several usable, the first by name (alphabetical) wins; set `orchestrator` to choose.
+
+    Optional on an instance: `read_file(machine, path) -> str | None`: the text of a file on another
+    machine, `path` relative to the home folder there; None when there is no such file. The core reads
+    that machine's bosun config with it before it places a lane there (its opt-in); without it no lane is
+    placed on another machine."""
 
     def capabilities(self) -> frozenset[str]: ...
     def spawn(self, spec: LaunchSpec) -> LaneHandle: ...
