@@ -313,6 +313,88 @@ class InstallTest(CliCase):
         self.assertIn("no bosun projects yet", p.stdout)
 
 
+class RoleKitTest(CliCase):
+    """A role's skills and tools from config reach its brief, and doctor finds missing skills (bosun-a8k.10)."""
+
+    def machine_roles(self, text):
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        path.write_text(path.read_text() + "\n" + text)
+
+    def placed_brief(self, lane):
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / lane
+        return (ws / ".bosun" / "lanes" / lane / "brief.md").read_text(), ws / ".bosun" / "lanes" / lane / "report.md"
+
+    def test_the_brief_names_the_roles_skills_and_tools(self):
+        self.machine_roles('[roles.builder]\nskills = ["house-style", "ui-kit"]\ntools = ["browser"]\n')
+        self.init_project()
+        brief = self.tmp / "brief.md"
+        brief.write_text("# Brief\n\nLane <lane>\nReport to: <report path>\n\n## Goal\n\nIt works.\n")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--brief", str(brief))
+        text, report = self.placed_brief("abc-1")
+        self.assertIn(f"Report to: {report}\nUse these skills: house-style, ui-kit; tools: browser.\n\n## Goal", text)
+        self.assertEqual(text.count("Use these"), 1)
+
+    def test_the_default_brief_gets_the_line_too_and_only_skills_or_tools(self):
+        self.machine_roles('[roles.builder]\ntools = ["browser"]\n')
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        text, report = self.placed_brief("abc-1")
+        self.assertIn(f"Report to: {report}\nUse these tools: browser.\n", text)
+
+    def test_no_line_when_the_role_has_none(self):
+        self.machine_roles('[roles.reviewer]\nskills = ["house-style"]\n')
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        text, _ = self.placed_brief("abc-1")
+        self.assertNotIn("Use these", text)
+        self.assertNotIn("house-style", text)
+
+    def test_the_project_overrides_the_machine(self):
+        self.machine_roles('[roles.builder]\nskills = ["house-style"]\ntools = ["browser"]\n')
+        self.ok("project", "init", "--key", "ORC")
+        with open(self.repo / ".bosun" / "project.toml", "a") as f:
+            f.write('\n[roles.builder]\nskills = ["orchard-style"]\ntools = ["-browser"]\n')
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "bosun", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        text, report = self.placed_brief("abc-1")
+        self.assertIn(f"Report to: {report}\nUse these skills: orchard-style.\n", text)
+        self.assertNotIn("house-style", text)
+        self.assertNotIn("browser", text)
+
+    def test_doctor_names_missing_skills_and_uninstalled_bosun_skills(self):
+        self.machine_roles('[roles.builder]\nskills = ["house-style", "ui-kit"]\ntools = ["browser"]\n')
+        home = Path(os.environ["HOME"])
+        (home / ".agents" / "skills" / "ui-kit").mkdir(parents=True)
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn(f"skill folders: {home / '.claude' / 'skills'}, {home / '.agents' / 'skills'}\n", out)
+        self.assertIn("bosun skills not installed (run bosun install): ", out)
+        self.assertIn(f"lanes in {home / '.agents' / 'skills'}", out)
+        self.assertIn("  builder: skills house-style, ui-kit; tools browser\n", out)
+        self.assertIn("    skills not found in any skill folder: house-style\n", out)
+        (home / ".claude" / "skills" / "house-style").mkdir(parents=True)
+        self.ok("install", "--bin-dir", str(self.tmp / "bin"))
+        _, out, _ = self.run_cli("doctor")
+        self.assertNotIn("not installed", out)
+        self.assertNotIn("not found", out)
+
+    def test_doctor_shows_a_projects_own_roles(self):
+        self.machine_roles('[roles.builder]\nskills = ["house-style"]\n')
+        self.ok("project", "init", "--key", "ORC")
+        with open(self.repo / ".bosun" / "project.toml", "a") as f:
+            f.write('\n[roles.builder]\nskills = ["orchard-style"]\n')
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("  builder: skills house-style; tools none\n", out)
+        self.assertIn("  [orchard] builder: skills orchard-style; tools none\n", out)
+        self.assertIn("    skills not found in any skill folder: orchard-style\n", out)
+
+    def test_doctor_with_no_roles_names_none(self):
+        _, out, _ = self.run_cli("doctor")
+        self.assertNotIn("skills not found", out)
+        self.assertNotIn("builder:", out)
+
+
 class ProjectTest(CliCase):
     def test_init_writes_registers_and_ignores(self):
         out = self.ok("project", "init", "--key", "ORC", "--tiers", "swift=claude:haiku")
