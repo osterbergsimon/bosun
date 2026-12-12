@@ -60,6 +60,9 @@ def route(path):
     if first != project:
         fail("INVALID_ARGUMENTS", f"path names project {first!r} but project {project!r} was passed")
     return rest
+def shown(n):
+    # `read` and `search` put the project before file_path; `write` does not.
+    return {**n, "file_path": f"{project.lower()}/{n['file_path']}"}
 if verb == "write":
     folder, title = opts["--directory"][0], opts["--title"][0]
     f = store / folder / (slug(title) + ".json")
@@ -71,15 +74,22 @@ if verb == "write":
     f.write_text(json.dumps(n))
     print(json.dumps({"action": "created", "title": title, "permalink": n["permalink"], "file_path": n["file_path"]}))
 elif verb == "read":
-    f = store / (route(pos[0]) + ".json")
+    path = route(pos[0])
+    first, _, rest = path.partition("/")
+    f = store / (path + ".json")
+    if not f.is_file() and first == project:
+        f = store / (rest + ".json")  # no such path: the path is also a permalink, of a note elsewhere
     if not f.is_file():
+        if first != project and (root / "projects" / first).is_dir():
+            print("Error: Qualified project references must use /knowledge/links/resolve", file=sys.stderr)
+            sys.exit(1)
         fail("NOT_FOUND", f"No note matches {pos[0]!r} in project {project!r}.")
-    n = json.loads(f.read_text())
+    n = shown(json.loads(f.read_text()))
     print(json.dumps({**n, "content": "---\ntitle: " + n["title"] + "\ntype: lesson\n---\n\n" + n["content"]}))
 elif verb == "search":
     folder = store / route(opts["--path"][0])
     words = pos[0].lower().split()
-    hits = [n for n in (json.loads(f.read_text()) for f in sorted(folder.glob("*.json")) if folder.is_dir())
+    hits = [shown(n) for n in (json.loads(f.read_text()) for f in sorted(folder.glob("*.json")) if folder.is_dir())
             if any(w in (n["title"] + " " + n["content"]).lower() for w in words)]
     print(json.dumps({"results": hits[:int(opts["--page-size"][0])]}))
 else:
@@ -215,12 +225,18 @@ class LessonsStoreTest(LessonsCliCase):
         self.assertEqual(self.bm.notes("lessons"), [])
         self.assertIn("pin-the-parser  Pin the parser", self.ok("lessons", "search", "parser"))
         self.assertIn("The new parser drops rows.", self.ok("lessons", "read", "pin-the-parser"))
+        rc, _, err = self.run_cli("lessons", "read", "no-such-note")
+        self.assertEqual(rc, 1)
+        self.assertIn("no lesson 'no-such-note' in orchard's lessons store", err)
 
     def test_a_store_in_a_project_named_like_the_folder_searches_only_the_folder(self):
         store = bosun_basic_memory.BasicMemoryLessons("lessons")
         lesson_id = store.record(Lesson("Pin the parser", "The new parser drops rows.", id=""))
         self.assertEqual([x.id for x in store.search("parser")], [lesson_id])
         self.assertEqual(store.read(lesson_id).body, "The new parser drops rows.")
+        (self.bm.root / "projects" / "lessons" / "root-note.json").write_text(json.dumps(
+            {"title": "Root note", "permalink": "lessons/root-note", "file_path": "Root note.md", "content": "x"}))
+        self.assertIsNone(store.read("root-note"))
 
     def test_add_reads_the_body_from_stdin_and_refuses_a_taken_title(self):
         with mock.patch("sys.stdin", new=_Stdin("Retry the fetch once.\n")):
