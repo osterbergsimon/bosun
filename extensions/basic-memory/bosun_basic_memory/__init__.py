@@ -54,8 +54,14 @@ class BasicMemoryLessons:
                 raise PortError(f"basic-memory: {verb} printed no JSON") from None
         return None, _error(r.stderr, verb, r.returncode)
 
+    def _folder(self) -> str:
+        """The lessons folder as `search --path` and `read` must spell it: they take a first part that
+        names any Basic Memory project (one called `lessons`, say) as the project, so ours comes first.
+        `write --directory` is only ever a folder name."""
+        return f"{self.target}/{FOLDER}"
+
     def search(self, query: str, limit: int = 5) -> list[Lesson]:
-        data, err = self._run("search", [f"--path={FOLDER}", f"--page-size={max(1, min(limit, 100))}"], [query])
+        data, err = self._run("search", [f"--path={self._folder()}", f"--page-size={max(1, min(limit, 100))}"], [query])
         if data is None:
             raise PortError(f"basic-memory: {err}")
         out = []
@@ -69,7 +75,7 @@ class BasicMemoryLessons:
     def read(self, lesson_id: str) -> Lesson | None:
         if not LESSON_ID.fullmatch(lesson_id):
             return None  # not a note of the folder: never reach outside it
-        data, err = self._run("read", [], [f"{FOLDER}/{lesson_id}"])
+        data, err = self._run("read", [], [f"{self._folder()}/{lesson_id}"])
         if data is None:
             if err.startswith("NOT_FOUND"):
                 return None

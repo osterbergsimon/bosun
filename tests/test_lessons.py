@@ -51,6 +51,15 @@ def fail(kind, msg):
     sys.exit(1)
 def slug(t):
     return re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")
+def route(path):
+    # `search --path` and `read` take a first part that names any project as the project, as 1.0.0 does;
+    # `write --directory` is a folder name only.
+    first, _, rest = path.partition("/")
+    if first != project and not (root / "projects" / first).is_dir():
+        return path
+    if first != project:
+        fail("INVALID_ARGUMENTS", f"path names project {first!r} but project {project!r} was passed")
+    return rest
 if verb == "write":
     folder, title = opts["--directory"][0], opts["--title"][0]
     f = store / folder / (slug(title) + ".json")
@@ -62,13 +71,13 @@ if verb == "write":
     f.write_text(json.dumps(n))
     print(json.dumps({"action": "created", "title": title, "permalink": n["permalink"], "file_path": n["file_path"]}))
 elif verb == "read":
-    f = store / (pos[0] + ".json")
+    f = store / (route(pos[0]) + ".json")
     if not f.is_file():
         fail("NOT_FOUND", f"No note matches {pos[0]!r} in project {project!r}.")
     n = json.loads(f.read_text())
     print(json.dumps({**n, "content": "---\ntitle: " + n["title"] + "\ntype: lesson\n---\n\n" + n["content"]}))
 elif verb == "search":
-    folder = store / opts["--path"][0]
+    folder = store / route(opts["--path"][0])
     words = pos[0].lower().split()
     hits = [n for n in (json.loads(f.read_text()) for f in sorted(folder.glob("*.json")) if folder.is_dir())
             if any(w in (n["title"] + " " + n["content"]).lower() for w in words)]
@@ -187,7 +196,7 @@ class LessonsStoreTest(LessonsCliCase):
             "csv-import-needs-the-streaming-parser  CSV import needs the streaming parser",
             "    Large CSV files run out of memory with the default parser."])
         (search,) = self.bm.calls("search")
-        self.assertIn("--path=lessons", search["argv"])
+        self.assertIn("--path=orchard-lessons/lessons", search["argv"])
         self.assertIn("--page-size=5", search["argv"])
         self.assertEqual(search["argv"][-1], "csv memory")
 
@@ -198,6 +207,20 @@ class LessonsStoreTest(LessonsCliCase):
         rc, _, err = self.run_cli("lessons", "read", "no-such-note")
         self.assertEqual(rc, 1)
         self.assertIn("no lesson 'no-such-note' in orchard's lessons store", err)
+
+    def test_a_basic_memory_project_named_like_the_folder_takes_nothing(self):
+        (self.bm.root / "projects" / "lessons").mkdir(parents=True)
+        self.ok("lessons", "add", "--title", "Pin the parser", "The new parser drops rows.")
+        self.assertEqual(self.bm.notes("orchard-lessons"), ["pin-the-parser"])
+        self.assertEqual(self.bm.notes("lessons"), [])
+        self.assertIn("pin-the-parser  Pin the parser", self.ok("lessons", "search", "parser"))
+        self.assertIn("The new parser drops rows.", self.ok("lessons", "read", "pin-the-parser"))
+
+    def test_a_store_in_a_project_named_like_the_folder_searches_only_the_folder(self):
+        store = bosun_basic_memory.BasicMemoryLessons("lessons")
+        lesson_id = store.record(Lesson("Pin the parser", "The new parser drops rows.", id=""))
+        self.assertEqual([x.id for x in store.search("parser")], [lesson_id])
+        self.assertEqual(store.read(lesson_id).body, "The new parser drops rows.")
 
     def test_add_reads_the_body_from_stdin_and_refuses_a_taken_title(self):
         with mock.patch("sys.stdin", new=_Stdin("Retry the fetch once.\n")):

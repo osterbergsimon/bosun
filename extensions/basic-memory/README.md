@@ -27,6 +27,9 @@ Give each bosun project its own: two projects naming the same one would share th
 
 - Notes go in the `lessons/` folder of that project, as `type: lesson`. `search` and `read` reach only
   that folder; a lesson's id is its permalink there (`lessons/<id>`).
+- `search --path` and `read` take a path's first part as a project name when any Basic Memory project has
+  that name, so both are given `<project>/lessons`: a project of yours called `lessons` changes nothing.
+  `write --directory` is only a folder name and is given `lessons`.
 - A note whose title is taken is refused, never replaced.
 - `bosun lessons search` and `read` may reach another project's store (`--project`); `bosun lessons add`
   writes only to the store of the project it runs in.
