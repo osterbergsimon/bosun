@@ -183,7 +183,7 @@ class HerdrOrchestrator:
 
     def read_file(self, machine: str, path: str) -> str | None:
         """`hc file read --json --on <machine> <path>`: the text of a file on another machine, `path`
-        from the home folder there (hc's start with --on). None when hc says not_found. Anything else
+        absolute or from the home folder there (hc's start with --on). None when hc says not_found. Anything else
         raises PortError, with what to run when hc knows: the machine is not added here, its link needs a
         login, or its hc an update. A read that takes longer than READ_TIMEOUT raises PortError too. A
         file hc gave only in part (it gives at most 8 MB) is refused rather than read short."""

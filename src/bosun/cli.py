@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import inspect
 import json
 import os
@@ -1308,6 +1309,25 @@ def report_path(rec: LaneRecord) -> Path | None:
     return rec.workspace.path / LANE_DIR / rec.request.lane_id / "report.md"
 
 
+def remote_report_path(rec: LaneRecord) -> str | None:
+    """The absolute path of the lane's report.md on the machine its workspace is on; None: a local lane."""
+    if rec.workspace is None or rec.workspace.machine is None:
+        return None
+    return str(rec.workspace.path / LANE_DIR / rec.request.lane_id / "report.md")
+
+
+def report_time(rec: LaneRecord) -> float | None:
+    """When the lane's current report was written: the file's mtime here, or, for a lane on another machine,
+    when `lane wait` read it there (times["reported"]). None: no report."""
+    if remote_report_path(rec) is not None:
+        return rec.times.get("reported") if rec.remote_report else None
+    path = report_path(rec)
+    try:
+        return path.stat().st_mtime if path else None
+    except OSError:
+        return None
+
+
 def plain_file(path: Path, root: Path | None = None) -> os.stat_result | None:
     """The lstat of a regular file with one link that is not a symlink, else None: the lane agent writes its
     folder, and a UI shows what we name. With `root` (the workspace), no folder from root down to the file may
@@ -1348,7 +1368,14 @@ def read_result(path: Path) -> dict[str, str]:
 
 
 def report_of(rec: LaneRecord) -> dict[str, str | None] | None:
-    """What the lane's report says, or None: no report, or the lane got a message after it was written."""
+    """What the lane's report says, or None: no report, or the lane got a message after it was written. For a
+    lane on another machine, the report `lane wait` last read there (status never reaches that machine)."""
+    if remote_report_path(rec) is not None:
+        taken = rec.remote_report or {}
+        result = taken.get("result") or {}
+        if not result or rec.times.get("reported", 0) <= rec.times.get("sent", 0):
+            return None
+        return {k: result.get(k) for k in ("status", "verdict", "counts", "summary")}
     path = report_path(rec)
     if path is None:
         return None
@@ -1371,11 +1398,10 @@ def resumed(store: StateStore, project: str, rec: LaneRecord, status: AgentStatu
     first time the agent is seen not working after the report it notes `times["idle"]`; when it works
     again, a `reported` phase goes back to `started`, so `lane list` and `status` agree; when the agent
     stops working and the report shows again, the phase goes back to `reported`."""
-    path = report_path(rec)
-    try:
-        mtime = path.stat().st_mtime if path else 0.0
-    except OSError:
+    found = report_time(rec)
+    if found is None:
         return False
+    mtime = found
     lane_id = rec.request.lane_id
 
     def note_idle(now: LaneRecord) -> LaneRecord | None:
@@ -1442,7 +1468,111 @@ def scan_reports(store: StateStore, projects: Sequence[str]) -> Event | None:
     return None
 
 
-def adopt(event: Event, store: StateStore, projects: Sequence[str]) -> Event | None:
+def read_remote(rec: LaneRecord, orch: Any) -> tuple[str | None, str | None]:
+    """Read a remote lane's report there: (text, None), (None, reason) when it cannot be read, or
+    (None, None) when there is no such file. Runs outside any lock: a read may take the adapter's timeout."""
+    machine, path = rec.workspace.machine, remote_report_path(rec)
+    read = getattr(orch, "read_file", None)
+    if read is None:
+        return None, f"report not read: the orchestrator cannot read files on {machine}"
+    try:
+        return read(machine, path), None
+    except (PortError, OSError, UnicodeError, ValueError) as e:
+        return None, f"report unreadable: {e}"
+
+
+def settle_remote(store: StateStore, project: str, rec: LaneRecord,
+                  text: str | None) -> tuple[LaneRecord | None, bool, dict[str, str]]:
+    """Clear the lane's pending read and, when `text` differs from the last report taken, take it (phase
+    `reported`, its result on the lane record), in one locked step. Gives (record as it stands, or None when
+    the lane is gone; whether this call took the report; its result)."""
+    result = {} if text is None else parse_result(text)
+    # surrogatepass: the text is the lane's output, and a lone surrogate must not crash the wait
+    digest = None if text is None else hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    at = time.time()
+
+    def change(cur: LaneRecord) -> LaneRecord | None:
+        if cur.phase == "closed":
+            return None
+        times = {k: v for k, v in cur.times.items() if k != "pending"}
+        if digest is not None and (cur.remote_report or {}).get("digest") != digest:
+            return dataclasses.replace(cur, phase="reported", times={**times, "reported": at},
+                                       remote_report={"digest": digest, "result": result})
+        return dataclasses.replace(cur, times=times) if "pending" in cur.times else None
+    try:
+        cur, _ = store.update_lane(project, rec.request.lane_id, change)
+    except FileNotFoundError:
+        return None, False, result
+    taken = digest is not None and cur.times.get("reported") == at and (cur.remote_report or {}).get("digest") == digest
+    return cur, taken, result
+
+
+def mark_pending(store: StateStore, project: str, lane_id: str) -> None:
+    """Note on the lane record that its report there is still to be read (times["pending"]), before the
+    read: a read that fails, or a wait killed while it reads, leaves it for the next `lane wait`."""
+    at = time.time()
+
+    def change(cur: LaneRecord) -> LaneRecord | None:
+        return None if cur.phase == "closed" else dataclasses.replace(cur, times={**cur.times, "pending": at})
+    try:
+        store.update_lane(project, lane_id, change)
+    except FileNotFoundError:
+        pass
+
+
+def adopt_remote(data: dict[str, Any], store: StateStore, project: str, rec: LaneRecord,
+                 orch: Any) -> bool:
+    """The turn end of a lane on another machine: read its report there with the orchestrator's `read_file`
+    (an absolute path) and fill `data` in. A report whose text differs from the last one taken is taken
+    (phase `reported`, its result kept on the lane record for `status`) and given with `report` and
+    `result`. One that cannot be read, or is not there, is given with `report` and a `reason`; one that
+    cannot be read stays pending, for the next `lane wait` to read (`scan_remote`). False: the report is the
+    one already taken, still current (no `lane send` since): the turn end is dropped."""
+    machine, path = rec.workspace.machine, remote_report_path(rec)
+    data["report"] = f"{machine}:{path}"
+    mark_pending(store, project, rec.request.lane_id)
+    text, reason = read_remote(rec, orch)
+    if reason is not None:
+        data["reason"] = reason
+        return True
+    cur, taken, result = settle_remote(store, project, rec, text)
+    if text is None:
+        data["reason"] = f"no report at {data['report']}"
+        return True
+    if taken:
+        data["result"] = result
+        return True
+    if cur is None or cur.phase == "closed" or cur.times.get("reported", 0) > cur.times.get("sent", 0):
+        return False  # current and taken already (by an earlier turn end or another wait)
+    del data["report"]  # unchanged since the last `lane send`: it answers an earlier message
+    return True
+
+
+def scan_remote(store: StateStore, projects: Sequence[str], orch: Any) -> Event | None:
+    """lane.reported for the first lane on another machine whose report read is pending (a turn end whose
+    read failed or was cut off) and now succeeds. A read that fails again stays pending, with no event."""
+    for project in projects:
+        for rec in open_lanes(store, project):
+            pending = rec.times.get("pending")
+            if remote_report_path(rec) is None or pending is None or pending <= rec.times.get("sent", 0):
+                continue
+            text, reason = read_remote(rec, orch)
+            if reason is not None:
+                continue
+            cur, taken, result = settle_remote(store, project, rec, text)
+            where = f"{rec.workspace.machine}:{remote_report_path(rec)}"
+            data: dict[str, Any] = {"project": project, "report": where, "source": "report"}
+            if text is None and cur is not None:
+                data["reason"] = f"no report at {where}"
+            elif taken:
+                data["result"] = result
+            else:
+                continue
+            return Event("lane.reported", rec.request.lane_id, time.time(), data)
+    return None
+
+
+def adopt(event: Event, store: StateStore, projects: Sequence[str], orch: Any = None) -> Event | None:
     """An orchestrator event for one of our open lanes, with its project (and report, when one is there).
     None: not ours (a coordinator is no lane: its own turns never wake it), or the end of a turn whose
     report is current (newer than the last `lane send`) and already taken."""
@@ -1451,7 +1581,10 @@ def adopt(event: Event, store: StateStore, projects: Sequence[str]) -> Event | N
         return None
     project, rec = index[event.lane_id]
     data = {**dict(event.data), "project": project, "source": "orchestrator"}
-    if event.kind == "lane.reported":
+    if event.kind == "lane.reported" and remote_report_path(rec) is not None:
+        if not adopt_remote(data, store, project, rec, orch):
+            return None
+    elif event.kind == "lane.reported":
         path = report_path(rec)
         if path is not None and path.exists():
             mtime = path.stat().st_mtime
@@ -1499,13 +1632,13 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
     orch = build_orchestrator(load(None), store)
     deadline = None if args.timeout is None else time.monotonic() + max(0.0, args.timeout)
     while True:
-        event = scan_reports(store, projects)
+        event = scan_reports(store, projects) or scan_remote(store, projects, orch)
         if event is None:
             remaining = None if deadline is None else deadline - time.monotonic()
             slice_ = WAIT_SLICE if remaining is None else max(0.0, min(WAIT_SLICE, remaining))
             started = time.monotonic()
             raw = orch.next_event(timeout=slice_)
-            event = adopt(raw, store, projects) if raw is not None else None
+            event = adopt(raw, store, projects, orch) if raw is not None else None
             if event is None and raw is None:
                 left = slice_ - (time.monotonic() - started)
                 if left > 0:

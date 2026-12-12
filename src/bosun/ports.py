@@ -105,9 +105,10 @@ class Orchestrator(Protocol):
     With several usable, the first by name (alphabetical) wins; set `orchestrator` to choose.
 
     Optional on an instance: `read_file(machine, path) -> str | None`: the text of a file on another
-    machine, `path` relative to the home folder there; None when there is no such file. The core reads
-    that machine's bosun config with it before it places a lane there (its opt-in); without it no lane is
-    placed on another machine. It raises PortError when the machine cannot be reached or the file cannot be
+    machine, `path` absolute or relative to the home folder there; None when there is no such file. The
+    core reads that machine's bosun config with it before it places a lane there (its opt-in); without it
+    no lane is placed on another machine. `bosun lane wait` reads a lane's report there with it (an
+    absolute path) when that lane's turn ends. It raises PortError when the machine cannot be reached or the file cannot be
     read, and must not block indefinitely (time out and raise PortError).
 
     Optional on an instance, for a workspace on another machine (`bosun lane open --machine`); without
