@@ -51,6 +51,9 @@ class LaneRecord:
     phase: str = "requested"
     times: Mapping[str, float] = field(default_factory=dict)  # phase -> when entered; "sent" -> last `lane send`; "idle" -> first time `status` saw the agent not working after a report (written by `status`)
     outcome: str | None = None  # how a closed lane was closed (merged, abandoned, kept); None until closed
+    # A lane on another machine: the last report `lane wait` read there, {"digest": sha256 of its text,
+    # "result": its `## Result` lines}, taken at times["reported"]. None: none read yet (or a local lane).
+    remote_report: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.phase not in PHASES:
@@ -83,6 +86,8 @@ def record_to_dict(r: LaneRecord) -> dict:
         "phase": r.phase,
         "times": dict(r.times),
         "outcome": r.outcome,
+        "remote_report": None if r.remote_report is None else {
+            "digest": r.remote_report.get("digest"), "result": dict(r.remote_report.get("result") or {})},
     }
 
 
@@ -105,6 +110,7 @@ def record_from_dict(d: dict) -> LaneRecord:
         phase=d["phase"],
         times=dict(d.get("times", {})),
         outcome=d.get("outcome"),
+        remote_report=d.get("remote_report"),
     )
 
 
@@ -190,7 +196,7 @@ class StateStore:
             times = dict(old.times)
             times[phase] = time.time() if at is None else at
             return LaneRecord(old.request, old.workspace, old.handle, phase, times,  # validates phase
-                              old.outcome if outcome is None else outcome)
+                              old.outcome if outcome is None else outcome, old.remote_report)
         return self.update_lane(project, lane_id, change)[0]
 
     # -- coordinator (one per project; not a lane, so the lane cap never counts it)

@@ -141,7 +141,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()`; optional `requires() → [program]` (needed on the machine a lane is placed on) | `git-worktree`; for a request that names a machine, the remote worktree (below) | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?` | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
-| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `read_file(machine, path) → str?` (a file on another machine, path relative to the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot; must not block indefinitely: time out and raise PortError) | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
+| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `read_file(machine, path) → str?` (a file on another machine, an absolute path or one from the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot; must not block indefinitely: time out and raise PortError) | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
 | **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | lessons (Basic Memory), notifications, metrics |
 | **Lessons** | `search(query, limit) → [Lesson]`, `record(lesson)` | none (off) | `basic-memory` |
 
@@ -217,8 +217,23 @@ there through `run_command` (origin is the only state the two machines share):
   named as on the home. Only `branch` lanes (builder, debugger); a review or scout lane is refused there.
 - **Brief and files.** The brief and `.bosun/lanes/.gitignore` are written with `write_file` (if that
   fails, the worktree just made is removed again before the open fails), as are
-  `spec.files` (same path rules as on the home). The lane's report stays on the target: `bosun lane wait`
-  and `status` do not read it (`report_path` null); its turn ending still comes from the orchestrator.
+  `spec.files` (same path rules as on the home).
+- **Report.** The lane writes its report on the target, at the absolute path its brief names. `wait`
+  does not scan it there; when the orchestrator gives the lane's turn end (`lane.reported`), `wait` reads
+  it once with `read_file(machine, <absolute path>)`, within the adapter's timeout, and gives the turn end
+  with `report` = `<machine>:<path>`:
+  - a text that differs from the last one taken (compared by sha256, not by mtime: the two machines'
+    clocks need not agree) is taken: phase `reported`, `times.reported` = when it was read here, and
+    its `## Result` lines in `data.result` and in the lane record (`remote_report`), where `status` and
+    `lane list` read it: they never reach the target.
+  - the text already taken, with no `lane send` since: the turn end is dropped, as for a local report.
+    After a `lane send` it answers an earlier message: the turn end is given without `report`.
+  - no file there (`read_file` None), a PortError (unreachable, timed out, cut) or no `read_file`: the
+    turn end is given with `report` and a `reason` (`no report at …`, `report unreadable: …`); nothing is
+    taken, so the next turn end reads it again.
+  Known gap: a report rewritten word for word after a `lane send` counts as the old one.
+  `report_path` and `doc` stay null (the file is not on this machine); `report` in `status` is the one
+  taken, until a `lane send`.
 - **Start.** The harness sets `spec.machine` from the workspace (the pipeline sets it when a harness
   leaves it out); a lane whose final `spec.machine` differs from its workspace's machine fails the open.
 - **Close.** `Workspace.remove` there follows the `branch` rules of the table above: without `--force` a
@@ -389,7 +404,8 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   quote findings; for a lane without a worktree the workspace is the main checkout, whose
   `.bosun/lanes/` is ignored too; the report path is `<workspace>/.bosun/lanes/<lane>/report.md`. The
   lane's request carries the brief as that relative path, which the agent reads from its working directory.
-- **Wait:** scans every open lane's `report.md`; one newer than the last seen sets the phase to `reported`
+- **Wait:** scans every open lane's `report.md` on this machine (a lane on another machine: see "Lanes on
+  another machine", Report); one newer than the last seen sets the phase to `reported`
   and gives `lane.reported` with the parsed `## Result` lines in `data.result`. Between scans it takes
   `Orchestrator.next_event` for this project's open lanes; events of a coordinator are dropped. A
   `lane.reported` from the orchestrator (a turn ended) is dropped when the lane's report is current
