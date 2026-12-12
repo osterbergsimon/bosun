@@ -820,21 +820,30 @@ class BriefPlacer:
         folder = ws.path / LANE_DIR / request.lane_id
         text = self.brief_text if self.brief_text is not None else default_brief(request)
         brief = fill_brief(text, folder / "report.md", request.lane_id, ws)
-        if ws.machine is not None:
-            write = getattr(self.orchestrator, "write_file", None)
-            if not callable(write):
-                raise PortError(f"the orchestrator cannot write the brief on {ws.machine}")
-            write(ws.machine, str(ws.path / LANE_DIR / ".gitignore"), "*\n")
-            write(ws.machine, str(folder / "brief.md"), brief)
-            return ws
         try:
-            folder.mkdir(parents=True, exist_ok=True)
-            ignore = ws.path / LANE_DIR / ".gitignore"
-            if not ignore.exists():
-                ignore.write_text("*\n")
-            (folder / "brief.md").write_text(brief)
-        except OSError as e:
-            raise PortError(f"could not write the brief into {ws.path}: {e}") from None
+            if ws.machine is not None:
+                write = getattr(self.orchestrator, "write_file", None)
+                if not callable(write):
+                    raise PortError(f"the orchestrator cannot write the brief on {ws.machine}")
+                write(ws.machine, str(ws.path / LANE_DIR / ".gitignore"), "*\n")
+                write(ws.machine, str(folder / "brief.md"), brief)
+                return ws
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                ignore = ws.path / LANE_DIR / ".gitignore"
+                if not ignore.exists():
+                    ignore.write_text("*\n")
+                (folder / "brief.md").write_text(brief)
+            except OSError as e:
+                raise PortError(f"could not write the brief into {ws.path}: {e}") from None
+        except Exception:
+            # The pipeline never sees a workspace whose create raised, so it cannot undo it: do it here.
+            if ws.created:
+                try:
+                    self.inner.remove(ws, force=False)
+                except Exception as e:  # noqa: BLE001 - the brief's failure is the one to report
+                    warn(f"could not remove the workspace {ws.path} after the brief failed: {e}")
+            raise
         return ws
 
     def remove(self, workspace: Workspace, force: bool = False) -> None:

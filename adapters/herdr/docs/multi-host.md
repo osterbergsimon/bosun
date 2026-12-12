@@ -188,7 +188,7 @@ tested against a real machine: the tests drive a fake hc and a folder standing i
 - **`write_file(machine, path, text)`** is `hc file write --json --on box1 <path>` with the text on stdin
   (35 s); hc makes the folders.
 - **What the core does with them**: it checks `bosun`, `git` and the agent CLI on the PATH; reuses or makes
-  the clone `~/.local/share/bosun/clones/<project>` (`git init`, `remote add origin <url>`, `fetch`, each
+  the clone `~/.local/share/bosun/clones/<project>` (`git init`, `remote add origin <url>`, `fetch` in a folder of the lane's own, then `mv`, each
   a separate hc exec; a fetch past 600 s refuses the lane and says to clone it there once by hand); adds
   the worktree `~/.local/share/bosun/worktrees/<project>/<lane>` on the lane's branch; writes the brief.
   The lane's report stays on `box1`; the coordinator hears the lane's turn end through hc, as for any lane.

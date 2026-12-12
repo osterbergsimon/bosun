@@ -30,7 +30,7 @@ import bosun_clifake  # noqa: E402
 from test_pipeline import Harness, Log, LoggedOrchestrator, Tracker  # noqa: E402
 
 OPT_IN = 'accept_lanes_from = ["hub"]\n'
-TOOLS = ("sh", "git", "printenv", "test", "rm")  # what the remote's PATH gets besides the stubs
+TOOLS = ("sh", "git", "printenv", "test", "rm", "mv")  # what the remote's PATH gets besides the stubs
 
 
 class FakeMachine:
@@ -137,6 +137,20 @@ class RemoteLaneCli(CliCase):
         self.assertTrue(marker.exists())
         self.assertTrue((self.box1.home / ".local/share/bosun/worktrees/orchard/abc-2/README.md").exists())
 
+    def test_a_failed_brief_write_leaves_no_worktree_or_branch_there(self):
+        def boom(machine, path, text):
+            raise PortError("herdr: cannot write (simulated)")
+        with mock.patch.object(bosun_clifake.ORCH, "write_file", boom):
+            rc, _, err = self.open_on_box1()
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot write (simulated)", err)
+        self.assertFalse(self.wt.exists())
+        branches = subprocess.run(["git", "branch", "--list"], cwd=self.clone, capture_output=True,
+                                  text=True, check=True).stdout
+        self.assertNotIn("abc-1", branches)
+        rc, _, err = self.open_on_box1()  # the same lane id opens on a retry
+        self.assertEqual(rc, 0, err)
+
     def test_a_program_missing_there_is_refused_by_name_before_anything_is_made(self):
         (self.box1.bin / "claude").unlink()
         rc, _, err = self.open_on_box1()
@@ -237,6 +251,36 @@ class RemoteWorktreeRemove(unittest.TestCase):
         git("push", "-q", "origin", "HEAD:refs/heads/kept", cwd=self.ws.path)
         self.provider.remove(self.ws)
         self.assertFalse(self.ws.path.exists())
+
+    def test_a_failed_first_clone_leaves_nothing_there(self):
+        clones = self.box1.home / ".local/share/bosun/clones"
+        broken = RemoteWorktreeProvider(self.provider._orch, self.tmp / "broken", "other")
+        (self.tmp / "broken").mkdir()
+        git("init", "-q", cwd=self.tmp / "broken")
+        git("remote", "add", "origin", str(self.tmp / "missing.git"), cwd=self.tmp / "broken")
+        with self.assertRaisesRegex(PortError, "clone it there once by hand"):
+            broken.create(LaneRequest("other", "O-1", "builder", "standard", "o-1", machine="box1"))
+        self.assertEqual(sorted(p.name for p in clones.iterdir()), ["demo"])  # no other, no other.tmp-o-1
+
+    def test_two_opens_at_once_on_a_machine_with_no_clone_both_work(self):
+        # The second open runs whole between the first one's `git init` and its `remote add`.
+        shutil.rmtree(self.box1.home / ".local/share/bosun")
+        run, done, started = self.box1.run_command, [], []
+
+        def interleaved(machine, argv, timeout=60.0):
+            if argv[:1] == ["git"] and "remote" in argv and "add" in argv and not started:
+                started.append(True)
+                done.append(self.provider.create(
+                    LaneRequest("demo", "DEMO-2", "builder", "standard", "d-2", machine="box1")))
+            return run(machine, argv, timeout)
+        self.provider._orch.machine_runner = interleaved
+        first = self.provider.create(LaneRequest("demo", "DEMO-3", "builder", "standard", "d-3", machine="box1"))
+        (second,) = done
+        self.assertTrue((first.path / "a.txt").exists())
+        self.assertTrue((second.path / "a.txt").exists())
+        clones = self.box1.home / ".local/share/bosun/clones"
+        self.assertEqual([p.name for p in clones.iterdir()], ["demo"])  # no tmp folder left beside it
+        self.assertEqual([p.name for p in (clones / "demo").iterdir()], [".git"])  # nor inside it
 
     def test_a_clone_of_something_else_is_not_reused(self):
         other = RemoteWorktreeProvider(self.provider._orch, self.tmp / "elsewhere", "demo")

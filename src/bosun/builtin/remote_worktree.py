@@ -104,30 +104,38 @@ class RemoteWorktreeProvider:
         path = clone.parent.parent / "worktrees" / self._project / lane
         if self._ok(machine, "test", "-e", str(path)):
             raise PortError(f"workspace path already exists on {machine}: {path}")
-        self._ensure_clone(machine, clone, url)
+        self._ensure_clone(machine, clone, url, lane)
         self._git(machine, "-C", str(clone), "fetch", "--quiet", "origin", self._base, timeout=LONG)
         self._git(machine, "-C", str(clone), "worktree", "add", "--quiet", str(path), "-b", branch,
                   f"origin/{self._base}")
         return Workspace(path=Path(str(path)), branch=branch, base=self._base, machine=machine, created=True)
 
-    def _ensure_clone(self, machine: str, clone: PurePosixPath, url: str) -> None:
-        """Reuse the project's clone on `machine` when it is one of `url`; else clone it there."""
-        if self._ok(machine, "test", "-e", str(clone)):
-            got = self._run(machine, ["git", "-C", str(clone), "remote", "get-url", "origin"])
-            if got.returncode != 0:
-                raise PortError(f"{clone} on {machine} is not a git clone; move it away or remove it")
-            if got.stdout.strip() != url:
-                raise PortError(f"{clone} on {machine} is a clone of {got.stdout.strip()}, not {url}; "
-                                f"move it away or remove it")
-            return
-        self._git(machine, "init", "--quiet", str(clone))  # makes the folders; then fetch what is needed
-        try:
-            self._git(machine, "-C", str(clone), "remote", "add", "origin", url)
-            self._git(machine, "-C", str(clone), "fetch", "--quiet", "origin", timeout=LONG)
-        except PortError as e:
-            self._run(machine, ["rm", "-rf", str(clone)])  # a half-made clone would be reused next time
-            raise PortError(f"{e.reason}. If it ran out of time, clone it there once by hand "
-                            f"(`git clone {url} {clone}`); later lanes reuse it") from None
+    def _ensure_clone(self, machine: str, clone: PurePosixPath, url: str, lane: str) -> None:
+        """Reuse the project's clone on `machine` when it is one of `url`; else clone it there. The first
+        clone is made in a folder of this lane's own (`<clone>.tmp-<lane>`) and renamed into place, so two
+        opens at once never touch each other's half-made clone; a failure removes only that folder. If
+        another open put its clone in place meanwhile, that one is reused and this one removed."""
+        if not self._ok(machine, "test", "-e", str(clone)):
+            tmp = f"{clone}.tmp-{lane}"
+            self._run(machine, ["rm", "-rf", tmp])  # left by an earlier open of this lane that was killed
+            try:
+                self._git(machine, "init", "--quiet", tmp)  # makes the folders; then fetch what is needed
+                self._git(machine, "-C", tmp, "remote", "add", "origin", url)
+                self._git(machine, "-C", tmp, "fetch", "--quiet", "origin", timeout=LONG)
+            except PortError as e:
+                self._run(machine, ["rm", "-rf", tmp])
+                raise PortError(f"{e.reason}. If it ran out of time, clone it there once by hand "
+                                f"(`git clone {url} {clone}`); later lanes reuse it") from None
+            if self._ok(machine, "test", "-e", str(clone)) or not self._ok(machine, "mv", tmp, str(clone)):
+                self._run(machine, ["rm", "-rf", tmp])  # another open got there first: use its clone
+            # mv into a folder that appeared just before it puts ours inside that one: take it out again.
+            self._run(machine, ["rm", "-rf", f"{clone}/{PurePosixPath(tmp).name}"])
+        got = self._run(machine, ["git", "-C", str(clone), "remote", "get-url", "origin"])
+        if got.returncode != 0:
+            raise PortError(f"{clone} on {machine} is not a git clone; move it away or remove it")
+        if got.stdout.strip() != url:
+            raise PortError(f"{clone} on {machine} is a clone of {got.stdout.strip()}, not {url}; "
+                            f"move it away or remove it")
 
     def remove(self, workspace: Workspace, force: bool = False) -> None:
         machine, path = workspace.machine, str(workspace.path)

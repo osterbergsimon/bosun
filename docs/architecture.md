@@ -141,7 +141,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()`; optional `requires() → [program]` (needed on the machine a lane is placed on) | `git-worktree`; for a request that names a machine, the remote worktree (below) | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?` | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
-| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `read_file(machine, path) → str?` (a file on another machine, path relative to the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot) | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
+| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `read_file(machine, path) → str?` (a file on another machine, path relative to the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot; must not block indefinitely: time out and raise PortError) | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
 | **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | lessons (Basic Memory), notifications, metrics |
 | **Lessons** | `search(query, limit) → [Lesson]`, `record(lesson)` | none (off) | `basic-memory` |
 
@@ -210,11 +210,13 @@ there through `run_command` (origin is the only state the two machines share):
 
 - **Clone.** `~/.local/share/bosun/clones/<project>` on the target: reused when its `origin` is the URL
   the home's main checkout has for `origin`, refused when it is a clone of something else, otherwise made
-  (`git init`, `remote add`, `fetch`). A fetch that runs past the orchestrator's limit (Herdr: 600 s)
+  (`git init`, `remote add`, `fetch` in a folder of the lane's own, then renamed into place, so two opens
+  at once never touch each other's half-made clone; if another open put one in place first, it is used). A fetch that runs past the orchestrator's limit (Herdr: 600 s)
   refuses the lane, saying to clone it there once by hand; later lanes reuse that clone.
 - **Worktree.** `~/.local/share/bosun/worktrees/<project>/<lane>` on a new branch from `origin/<base>`,
   named as on the home. Only `branch` lanes (builder, debugger); a review or scout lane is refused there.
-- **Brief and files.** The brief and `.bosun/lanes/.gitignore` are written with `write_file`, as are
+- **Brief and files.** The brief and `.bosun/lanes/.gitignore` are written with `write_file` (if that
+  fails, the worktree just made is removed again before the open fails), as are
   `spec.files` (same path rules as on the home). The lane's report stays on the target: `bosun lane wait`
   and `status` do not read it (`report_path` null); its turn ending still comes from the orchestrator.
 - **Start.** The harness sets `spec.machine` from the workspace (the pipeline sets it when a harness

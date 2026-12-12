@@ -117,7 +117,8 @@ class Orchestrator(Protocol):
     found there gives returncode 127. It may cap `timeout` (an adapter says to what); a command that does not finish
     in time, a machine it cannot reach and output it can give only in part raise PortError.
     `write_file(machine, path, text)`: write a file there (an absolute path, or one from the home folder),
-    making its folders; PortError when it cannot."""
+    making its folders; PortError when it cannot. It must not block indefinitely (time out and raise
+    PortError)."""
 
     def capabilities(self) -> frozenset[str]: ...
     def spawn(self, spec: LaunchSpec) -> LaneHandle: ...
