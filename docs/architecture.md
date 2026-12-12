@@ -232,12 +232,17 @@ there through `run_command` (origin is the only state the two machines share):
     turn end is given with `report` and a `reason` (`no report at …`, `report unreadable: …`); nothing is
     taken.
   - Before the read the lane record notes it as pending (`times.pending`); a read that gets the text or
-    finds no file clears it. A failed read, or a `wait` killed while it reads, leaves it pending: every
-    later `wait` slice retries it (outside the lock) until it succeeds, with no new turn end needed, and
-    gives `lane.reported` (`source` `report`) for a new report, or for no file there with its `reason`; a
-    retry that fails again gives nothing. A `lane send` after it ends the retries.
-  - A read may run up to the adapter's read timeout (Herdr: 35 s), so `wait --timeout S` can return that
-    much later than S.
+    finds no file clears it. A failed read, or a `wait` killed while it reads, leaves it pending: later
+    `wait`s retry it (outside the lock) until it succeeds, with no new turn end needed, and give
+    `lane.reported` (`source` `report`) for a new report, or for no file there with its `reason`; a
+    retry that fails again gives nothing. A failed read notes when (`times.failed`), and no retry of that
+    lane starts within 30 s of it, so an unreachable machine costs one read per 30 s, not one per wait
+    slice. A `lane send` after it ends the retries.
+  - The text is the lane's output: a lone surrogate in it (a JSON escape, say) becomes U+FFFD right after
+    the read, so the digest, `result`, the event log and stdout all see valid UTF-8.
+  - A read may run up to the adapter's read timeout (Herdr: 35 s). A `wait`'s first scan retries every
+    pending lane due one; later scans start no retry once its deadline has passed. So `wait --timeout S`
+    can return up to one read timeout per lane due a retry later than S (one per turn end it reads).
   Known gap: a report rewritten word for word after a `lane send` counts as the old one.
   `report_path` and `doc` stay null (the file is not on this machine); `report` in `status` is the one
   taken, until a `lane send`.

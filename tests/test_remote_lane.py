@@ -3,6 +3,8 @@ a close that settles that workspace by the local rules. The other machine is a f
 reached only through the orchestrator's optional run_command / write_file / read_file, as a real
 orchestrator would reach it; the git in it is real."""
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -263,8 +265,11 @@ class RemoteLaneCli(CliCase):
         self.assertIn("unavailable", data["reason"])
         self.assertIn("abc-1  started/", self.ok("lane", "list"))
         self.assertIsNone(self.status()["projects"][0]["lanes"][0]["report"])
-        # Readable again: the next wait takes it with no new turn end (the lane sits idle; none comes).
-        rc, out, _ = self.run_cli("lane", "wait", "--timeout", "0")
+        # Readable again: the next wait once the retry interval has passed takes it with no new turn end
+        # (the lane sits idle; none comes).
+        self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)  # within the interval
+        with mock.patch.object(cli, "REMOTE_RETRY_AFTER", 0.0):
+            rc, out, _ = self.run_cli("lane", "wait", "--timeout", "0")
         self.assertEqual(rc, 0, out)
         self.assertIn("lane.reported abc-1 orchard status=done report=box1:", out)
         self.assertIn("abc-1  reported/", self.ok("lane", "list"))
@@ -279,8 +284,10 @@ class RemoteLaneCli(CliCase):
             raise PortError("unavailable")
         with mock.patch.object(bosun_clifake.ORCH, "read_file", unreachable):
             self.assertIn("reason=report unreadable", self.turn_ends()[1])
-            self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)  # no repeated news
-        self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
+            with mock.patch.object(cli, "REMOTE_RETRY_AFTER", 0.0):
+                self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)  # no repeated news
+        with mock.patch.object(cli, "REMOTE_RETRY_AFTER", 0.0):
+            self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
 
     def test_a_wait_killed_while_it_reads_there_leaves_the_report_for_the_next_wait(self):
         self.assertEqual(self.open_on_box1()[0], 0)
@@ -297,6 +304,49 @@ class RemoteLaneCli(CliCase):
             rc, out = self.turn_ends("--json")
         self.assertEqual(rc, 0, out)
         self.assertEqual(json.loads(out)["data"]["result"]["status"], "done")
+
+    def test_a_lone_surrogate_in_a_report_reaches_a_strict_utf8_stdout_as_a_replacement_char(self):
+        # bosun-t7h.16: text mode through a real (strict UTF-8) stdout, not the harness's StringIO
+        self.assertEqual(self.open_on_box1()[0], 0)
+        bosun_clifake.ORCH.emit("lane.reported", "abc-1")
+        raw = io.BytesIO()
+        out = io.TextIOWrapper(raw, encoding="utf-8", errors="strict", write_through=True)
+        err = io.StringIO()
+        os.chdir(self.repo)
+        with mock.patch.object(bosun_clifake.ORCH, "read_file",
+                               lambda machine, path: "## Result\nstatus: done\nsummary: x\ud800y\n"), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["lane", "wait", "--timeout", "0"])
+        out.flush()
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertIn("lane.reported abc-1 orchard status=done summary=x\ufffdy report=box1:",
+                      raw.getvalue().decode("utf-8"))
+        self.assertIn("abc-1  reported/", self.ok("lane", "list"))
+        self.assertEqual(self.status()["projects"][0]["lanes"][0]["report"]["summary"], "x\ufffdy")
+        (event,) = [e for e, _ in StateStore().read_events() if e.kind == "lane.reported"]
+        self.assertEqual(event.data["result"]["summary"], "x\ufffdy")
+
+    def test_a_failed_read_there_is_retried_at_most_once_per_interval(self):
+        # bosun-t7h.17: an unreachable machine costs one read per interval, not one per wait slice
+        self.assertEqual(self.open_on_box1()[0], 0)
+        (self.wt / ".bosun/lanes/abc-1/report.md").write_text("## Result\nstatus: done\n")
+        reads = []
+
+        def unreachable(machine, path):
+            reads.append(path)
+            raise PortError("unavailable")
+        with mock.patch.object(bosun_clifake.ORCH, "read_file", unreachable):
+            self.assertIn("reason=report unreadable", self.turn_ends()[1])
+            self.assertEqual(len(reads), 1)
+            self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)
+            self.assertEqual(self.run_cli("lane", "wait", "--timeout", "3")[0], 2)  # spans more than one slice
+            self.assertEqual(len(reads), 1)  # within the interval: not read again
+            with mock.patch.object(cli, "REMOTE_RETRY_AFTER", 0.0):
+                self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)
+            self.assertEqual(len(reads), 2)  # the interval passed: one more read, failed again
+        self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)  # failed just now: waits again
+        with mock.patch.object(cli, "REMOTE_RETRY_AFTER", 0.0):
+            self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
 
     def test_through_herdr_the_turn_end_reads_the_report_with_hc_file_read_there(self):
         self.assertEqual(self.open_on_box1()[0], 0)

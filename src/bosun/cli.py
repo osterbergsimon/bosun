@@ -42,6 +42,7 @@ PR_CACHE_SECONDS = 60
 SETTLED_NO_PR_SECONDS = 600
 GH_BUDGET_SECONDS = 8.0  # total time `bosun status` spends asking GitHub; stale beats slow
 WAIT_SLICE = 2.0  # seconds between report-file scans in `bosun lane wait`
+REMOTE_RETRY_AFTER = 30.0  # seconds after a failed read of a report on another machine before the next try
 
 EXIT_OK, EXIT_ERROR, EXIT_TIMEOUT, EXIT_DEFERRED = 0, 1, 2, 3
 
@@ -1476,9 +1477,14 @@ def read_remote(rec: LaneRecord, orch: Any) -> tuple[str | None, str | None]:
     if read is None:
         return None, f"report not read: the orchestrator cannot read files on {machine}"
     try:
-        return read(machine, path), None
+        text = read(machine, path)
     except (PortError, OSError, UnicodeError, ValueError) as e:
         return None, f"report unreadable: {e}"
+    if text is None:
+        return None, None
+    # The lane's output, untrusted: a lone surrogate becomes U+FFFD here, once, so the digest, the result,
+    # the event log and a strict UTF-8 stdout all see valid text (a valid pair is kept).
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace"), None
 
 
 def settle_remote(store: StateStore, project: str, rec: LaneRecord,
@@ -1487,18 +1493,17 @@ def settle_remote(store: StateStore, project: str, rec: LaneRecord,
     `reported`, its result on the lane record), in one locked step. Gives (record as it stands, or None when
     the lane is gone; whether this call took the report; its result)."""
     result = {} if text is None else parse_result(text)
-    # surrogatepass: the text is the lane's output, and a lone surrogate must not crash the wait
-    digest = None if text is None else hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    digest = None if text is None else hashlib.sha256(text.encode("utf-8")).hexdigest()
     at = time.time()
 
     def change(cur: LaneRecord) -> LaneRecord | None:
         if cur.phase == "closed":
             return None
-        times = {k: v for k, v in cur.times.items() if k != "pending"}
+        times = {k: v for k, v in cur.times.items() if k not in ("pending", "failed")}
         if digest is not None and (cur.remote_report or {}).get("digest") != digest:
             return dataclasses.replace(cur, phase="reported", times={**times, "reported": at},
                                        remote_report={"digest": digest, "result": result})
-        return dataclasses.replace(cur, times=times) if "pending" in cur.times else None
+        return dataclasses.replace(cur, times=times) if times != cur.times else None
     try:
         cur, _ = store.update_lane(project, rec.request.lane_id, change)
     except FileNotFoundError:
@@ -1520,6 +1525,22 @@ def mark_pending(store: StateStore, project: str, lane_id: str) -> None:
         pass
 
 
+def mark_failed(store: StateStore, project: str, lane_id: str) -> None:
+    """Note when the lane's report read last failed (times["failed"]): `scan_remote` waits
+    REMOTE_RETRY_AFTER from then before it reads again, so an unreachable machine costs one read per
+    interval, not one per wait slice."""
+    at = time.time()
+
+    def change(cur: LaneRecord) -> LaneRecord | None:
+        if cur.phase == "closed" or "pending" not in cur.times:
+            return None
+        return dataclasses.replace(cur, times={**cur.times, "failed": at})
+    try:
+        store.update_lane(project, lane_id, change)
+    except FileNotFoundError:
+        pass
+
+
 def adopt_remote(data: dict[str, Any], store: StateStore, project: str, rec: LaneRecord,
                  orch: Any) -> bool:
     """The turn end of a lane on another machine: read its report there with the orchestrator's `read_file`
@@ -1533,6 +1554,7 @@ def adopt_remote(data: dict[str, Any], store: StateStore, project: str, rec: Lan
     mark_pending(store, project, rec.request.lane_id)
     text, reason = read_remote(rec, orch)
     if reason is not None:
+        mark_failed(store, project, rec.request.lane_id)
         data["reason"] = reason
         return True
     cur, taken, result = settle_remote(store, project, rec, text)
@@ -1548,16 +1570,24 @@ def adopt_remote(data: dict[str, Any], store: StateStore, project: str, rec: Lan
     return True
 
 
-def scan_remote(store: StateStore, projects: Sequence[str], orch: Any) -> Event | None:
+def scan_remote(store: StateStore, projects: Sequence[str], orch: Any,
+                deadline: float | None = None) -> Event | None:
     """lane.reported for the first lane on another machine whose report read is pending (a turn end whose
-    read failed or was cut off) and now succeeds. A read that fails again stays pending, with no event."""
+    read failed or was cut off) and now succeeds. A read that fails again stays pending, with no event, and
+    is not tried again for REMOTE_RETRY_AFTER. Once `deadline` (time.monotonic) has passed, no more reads
+    start in this scan."""
     for project in projects:
         for rec in open_lanes(store, project):
             pending = rec.times.get("pending")
             if remote_report_path(rec) is None or pending is None or pending <= rec.times.get("sent", 0):
                 continue
+            if time.time() - rec.times.get("failed", float("-inf")) < REMOTE_RETRY_AFTER:
+                continue
+            if deadline is not None and time.monotonic() > deadline:
+                return None
             text, reason = read_remote(rec, orch)
             if reason is not None:
+                mark_failed(store, project, rec.request.lane_id)
                 continue
             cur, taken, result = settle_remote(store, project, rec, text)
             where = f"{rec.workspace.machine}:{remote_report_path(rec)}"
@@ -1631,8 +1661,11 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
     store = StateStore()
     orch = build_orchestrator(load(None), store)
     deadline = None if args.timeout is None else time.monotonic() + max(0.0, args.timeout)
+    first = True
     while True:
-        event = scan_reports(store, projects) or scan_remote(store, projects, orch)
+        # Retries of pending remote reads: the first scan always, later ones only before the deadline.
+        event = scan_reports(store, projects) or scan_remote(store, projects, orch, None if first else deadline)
+        first = False
         if event is None:
             remaining = None if deadline is None else deadline - time.monotonic()
             slice_ = WAIT_SLICE if remaining is None else max(0.0, min(WAIT_SLICE, remaining))
