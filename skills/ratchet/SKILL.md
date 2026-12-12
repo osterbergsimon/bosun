@@ -52,8 +52,10 @@ the running one still lands, and the coordinator wraps up.
 ## Telling the coordinator
 
 You are that project's coordinator: follow `bosun-ratchet` yourself and send nothing. Otherwise
-`bosun lane list --project <project>`; with no `coordinator` row, or an `exited` one,
-`bosun coordinator start <project>`. Then:
+`bosun lane list --project <project>`. No `coordinator` row, or an `exited` one:
+`bosun coordinator start <project>`. An `unknown` one: if `lane list` warned `orchestrator list` or
+`no live status`, bosun could not ask, so tell the owner and start and send nothing; without that warning it
+is gone (a crash or a reboot), so start it too. Then:
 
 ```sh
 bosun coordinator send <project> "The owner ran /ratchet <on|off>. Read bosun ratchet status and follow bosun-ratchet."
