@@ -25,7 +25,7 @@ coordinator on another machine open lanes on this one, see
   local templates folder to `~/.config/herdr-core/templates/` on M (`hc file write --on M`), overwriting a
   file of that name, since hc there reads only its own folder. Any other template name goes to hc unchanged. A template that is not in the local folder, or a copy that fails, refuses the spawn. Copies on
   M are not pruned.
-- `read_file(machine, path)` -> `hc file read --json --on M PATH` (PATH from M's home; 35 s timeout).
+- `read_file(machine, path)` -> `hc file read --json --on M PATH` (PATH absolute or from M's home; 35 s timeout).
   None when hc says `not_found`; any other failure, a timeout or a file given only in part is a
   PortError, saying what to run for `machine_unknown` (`hc machine add`), `unavailable`
   (`hc machine login`) and `needs_update` (`hc machine update`). The core reads M's bosun config with it

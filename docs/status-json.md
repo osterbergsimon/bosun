@@ -82,15 +82,18 @@ Lane {                            // also the shape of a `parked` entry
   status: Status,                  // the orchestrator's view of the lane's agent
   report_path: string or null,     // absolute path of the lane's report.md in its workspace (the file may not
                                    // exist yet; its brief.md is next to it). null: no workspace, or one on
-                                   // another machine. Also set on `parked` entries
+                                   // another machine (its report is read there by `lane wait`; see
+                                   // `report`). Also set on `parked` entries
   doc: { name: "report" | "brief", path: string } or null,
                                    // what a UI shows for the lane: its report.md when that is a plain file
                                    // (not a symlink, pipe or hard link, and no symlinked folder between the
                                    // workspace and it) written after the last `bosun lane send`, else its
                                    // brief.md under the same rule, else null. Checked when status runs, not
                                    // when the file is read
-  report: Report or null           // what the lane's report says. null: no report with a `## Result`, a
-                                   // lane on another machine, `bosun lane send` since it was written, or the
+  report: Report or null           // what the lane's report says; for a lane on another machine, the report
+                                   // `bosun lane wait` last read there at the lane's turn end (status itself
+                                   // never reaches that machine). null: no report with a `## Result` (or none
+                                   // read yet there), `bosun lane send` since it was written, or the
                                    // agent was seen waiting after it and works again (answered by hand;
                                    // the stored phase "reported" goes back to "started", so `lane list` says
                                    // so too). "Waiting" includes a permission prompt (status "blocked"): a

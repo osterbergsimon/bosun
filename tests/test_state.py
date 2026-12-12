@@ -49,6 +49,16 @@ class LaneTest(Base):
         self.store.write_lane(r)
         self.assertEqual(self.store.read_lane("demo", "L2"), r)
 
+    def test_round_trip_remote_report(self):
+        r = record(phase="reported", times={"requested": 1.0, "reported": 2.0},
+                   remote_report={"digest": "ab" * 32, "result": {"status": "done"}})
+        self.store.write_lane(r)
+        self.assertEqual(self.store.read_lane("demo", "DEMO-1"), r)
+        self.assertEqual(self.store.update_phase("demo", "DEMO-1", "started").remote_report, r.remote_report)
+        d = record_to_dict(record())
+        del d["remote_report"]  # a record from before it
+        self.assertIsNone(record_from_dict(d).remote_report)
+
     def test_record_from_before_workspace_modes_reads_as_branch(self):
         d = record_to_dict(record())
         del d["request"]["workspace"], d["request"]["commit"], d["workspace"]["mode"], d["workspace"]["commit"]

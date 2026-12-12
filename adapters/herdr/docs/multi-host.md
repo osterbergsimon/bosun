@@ -191,7 +191,10 @@ tested against a real machine: the tests drive a fake hc and a folder standing i
   the clone `~/.local/share/bosun/clones/<project>` (`git init`, `remote add origin <url>`, `fetch` in a folder of the lane's own, then `mv`, each
   a separate hc exec; a fetch past 600 s refuses the lane and says to clone it there once by hand); adds
   the worktree `~/.local/share/bosun/worktrees/<project>/<lane>` on the lane's branch; writes the brief.
-  The lane's report stays on `box1`; the coordinator hears the lane's turn end through hc, as for any lane.
+  The lane's report stays on `box1`. The coordinator hears the lane's turn end through hc, as for any
+  lane; `bosun lane wait` then reads the report with `read_file` (`hc file read --json --on box1
+  <absolute path>`, 35 s), and gives a `reason` instead of a result when the file is not there or
+  `box1` cannot be reached.
 - **Close and merge** check and remove the worktree there by the same rules as a local one (refuse
   uncommitted changes or commits not on `origin/<base>` without `--force`), through `run_command`. While
   `box1` is unreachable the remove fails and says so; the lane is closed and the worktree stays.
