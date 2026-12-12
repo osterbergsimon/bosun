@@ -26,6 +26,15 @@ def _safe(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", text).lstrip(".-")
 
 
+def branch_name(request: LaneRequest) -> str:
+    """The lane's branch: <lane>-<issue slug>, or the lane id alone when the slug says the same."""
+    lane = _safe(request.lane_id)
+    slug = _slug(request.issue)
+    if not lane:
+        raise PortError(f"lane id {request.lane_id!r} has no usable characters")
+    return f"{lane}-{slug}" if slug and slug != lane.lower() else lane
+
+
 class GitWorktreeProvider:
     def __init__(self, repo: str | Path, root: str | Path = DEFAULT_ROOT, base: str = "main") -> None:
         self._repo = Path(repo).expanduser()
@@ -42,13 +51,6 @@ class GitWorktreeProvider:
             raise PortError(f"git {args[0]} failed: {msg}")
         return p.stdout
 
-    def _branch_name(self, request: LaneRequest) -> str:
-        lane = _safe(request.lane_id)
-        slug = _slug(request.issue)
-        if not lane:
-            raise PortError(f"lane id {request.lane_id!r} has no usable characters")
-        return f"{lane}-{slug}" if slug and slug != lane.lower() else lane
-
     def _lane_path(self, request: LaneRequest) -> Path:
         project = _safe(request.project)
         if not project:
@@ -63,11 +65,13 @@ class GitWorktreeProvider:
 
     # -- Workspace port ----------------------------------------------------
     def create(self, request: LaneRequest) -> Workspace:
+        if request.machine is not None:
+            raise PortError(f"the git-worktree provider makes workspaces on this machine only, not on {request.machine}")
         if request.workspace == "none":
             return Workspace(path=self._repo, branch="", base=self._base, created=False, mode="none")
         if request.workspace == "commit":
             return self._create_detached(request)
-        branch = self._branch_name(request)
+        branch = branch_name(request)
         path = self._lane_path(request)
         self._git("fetch", "origin", self._base)
         path.parent.mkdir(parents=True, exist_ok=True)

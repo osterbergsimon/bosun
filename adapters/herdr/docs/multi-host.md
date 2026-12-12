@@ -14,8 +14,10 @@ a parent that hc would look up on the target machine, and copies the persona tem
 - Before a lane goes to another machine, the core reads that machine's bosun config with `read_file`
   (`hc file read --on`) and refuses the lane unless it opts in. See
   [Lanes from another machine's coordinator](#lanes-from-another-machines-coordinator).
-- Not done yet: preparing the remote workspace (no brief, `spec.files` refused) and checking the remote
-  environment. See the table below.
+- `bosun lane open --machine <remote>` prepares the lane's workspace there (a clone of origin and a
+  worktree), writes its brief, and first checks the programs the lane needs on that machine's PATH. The
+  adapter does that with `run_command` (`hc exec --on`) and `write_file` (`hc file write --on`). See
+  [A lane's workspace on another machine](#a-lanes-workspace-on-another-machine).
 
 ## Model
 
@@ -78,7 +80,8 @@ the target are not pruned.
 
 - `hc file write --on <remote>` writes a file and makes its folders. `hc file edit` changes one.
 - `hc exec --on <remote>` runs a command: 60 s by default, 600 s at most. A clone of a big repository may
-  not fit; use `hc run --on` for that.
+  not fit; use `hc run --on` for that. Its stdout and stderr come back base64 in `--json` output, with
+  `code`, `signal`, `timed_out` and `truncated`. Its environment is the remote core's, not a login shell's.
 - `hc put` is not for `spec.files`: it lands in the terminal's private files folder, not the worktree,
   and is removed with the terminal.
 
@@ -147,8 +150,10 @@ Not tested end to end with bosun yet: the hc calls it makes were, one by one.
 3. **On `hub`: name the home** in its bosun machine config: `machine = "hub"`.
 4. **On `box1`: opt in** in `~/.config/bosun/config.toml`: `accept_lanes_from = ["hub"]`. It is read
    from that path under `box1`'s home (hc's start for `--on`), whatever `XDG_CONFIG_HOME` is on `box1`.
-5. **On `box1`: what a lane needs**: bosun, `hc` and the agent CLI on the login `PATH`, and the folder the
-   lane is started in. See [The remote environment](#the-remote-environment).
+5. **On `box1`: what a lane needs**: `bosun`, `git` and the agent CLI on the login `PATH` (checked at
+   every open; a missing one is named in the refusal), and `hc` there too. `box1` must reach the project's
+   `origin` with the URL the home's main checkout has for it (for an ssh URL: `box1`'s own key on the git
+   host). See [The remote environment](#the-remote-environment).
 
 **What then happens** when the coordinator runs `bosun lane open` for a lane placed on `box1`, from its own
 terminal on `hub`:
@@ -158,7 +163,8 @@ terminal on `hub`:
   is no opt-in. A `box1` that hc on `hub` does not know (`machine_unknown`), that does not answer
   (`unavailable`, or the timeout), or whose hc is too old (`needs_update`) refuses the lane, with the hc
   command to run in the reason.
-- With the opt-in, `spawn` starts the lane with `hc run --on box1`. hc makes the coordinator's terminal its
+- With the opt-in and the programs there, the workspace is prepared on `box1` (next section) and `spawn`
+  starts the lane in it with `hc run --on box1 --cwd <the worktree there>`. hc makes the coordinator's terminal its
   parent, so the lane's events reach that coordinator: `hc wait --children` and `hc ls --all` on `hub`
   see it. While the link is down it is listed as `unknown` (see [Logout and link loss](#logout-and-link-loss)).
 
@@ -166,6 +172,29 @@ terminal on `hub`:
 gives `hub`'s hc user what its ssh login on `box1` can do (`run`, `exec`, `file`). To stop new lanes,
 remove `hub` from `accept_lanes_from`; to take the reach away, `hc machine rm box1` on `hub` and remove
 its key on `box1` (running terminals keep running there).
+
+## A lane's workspace on another machine
+
+`bosun lane open <issue> --role builder --machine box1`, run in the coordinator's terminal on `hub`. Not
+tested against a real machine: the tests drive a fake hc and a folder standing in for `box1`.
+
+- **`run_command(machine, argv, timeout)`** is `hc exec --json --on box1 --timeout <s> -- sh -lc
+  'exec "$@"' sh ARGV...`. The login shell (`sh -l` reads `/etc/profile` and `~/.profile`) gives the
+  command the PATH a lane's terminal gets, which hc exec's own environment may lack. The timeout is capped
+  at 600 s (hc's limit); the hc call itself gets 30 s more. A program not found gives exit 127. A timeout,
+  a signal, cut output or an hc error (with what to run for `machine_unknown`, `unavailable`,
+  `needs_update`) raises PortError. A login profile that prints to stdout would mix that into what bosun
+  reads (`printenv HOME`), so keep it quiet for non-interactive shells.
+- **`write_file(machine, path, text)`** is `hc file write --json --on box1 <path>` with the text on stdin
+  (35 s); hc makes the folders.
+- **What the core does with them**: it checks `bosun`, `git` and the agent CLI on the PATH; reuses or makes
+  the clone `~/.local/share/bosun/clones/<project>` (`git init`, `remote add origin <url>`, `fetch`, each
+  a separate hc exec; a fetch past 600 s refuses the lane and says to clone it there once by hand); adds
+  the worktree `~/.local/share/bosun/worktrees/<project>/<lane>` on the lane's branch; writes the brief.
+  The lane's report stays on `box1`; the coordinator hears the lane's turn end through hc, as for any lane.
+- **Close and merge** check and remove the worktree there by the same rules as a local one (refuse
+  uncommitted changes or commits not on `origin/<base>` without `--force`), through `run_command`. While
+  `box1` is unreachable the remove fails and says so; the lane is closed and the worktree stays.
 
 ## Multi-hop (untested)
 
@@ -187,11 +216,11 @@ This table is what the adapter's calls and hc allow for a terminal that is on an
 | keep it running through link loss | the terminal lives in the remote machine's core | yes |
 | show a lost login as a clear error, not a hang | `unavailable`, `machines[].state` | in part: calls naming the lane fail `unavailable`; lists say `unknown` without the reason |
 | read a file there (the target's opt-in) | `read_file`: `hc file read --json --on` | yes; refused with the reason when the machine is unknown, unreachable or needs an update |
+| run a command there (the workspace, the PATH check) | `run_command`: `hc exec --json --on`, through a login shell | yes; 600 s at most per command |
+| write a file there (the brief, `spec.files`) | `write_file`: `hc file write --json --on` | yes |
 
-**hc allows it, bosun does not do it yet:** writing files and running commands on the machine
-(`file write --on`, `exec --on`). The adapter has no method for either (it reads files with `read_file`), and the core cannot prepare a remote
-workspace: a lane there gets no brief, and `spec.files` is refused. The adapter also passes `spec.cwd`
-straight to `--cwd`, so it has to be a path on the remote machine.
+The adapter passes `spec.cwd` straight to `--cwd`; for a lane opened with `--machine` it is the worktree's
+path on the remote machine.
 
 The adapter cannot:
 
@@ -207,6 +236,6 @@ The adapter cannot:
 
 In capability terms, hc allows starting on another machine and reach from a lane to the coordinator that
 started it, but not a lane on one machine starting lanes on another. The adapter reports `remote` and
-`remote_report`, and has `read_file`. Starting a lane there, and the lane reaching its parent, work from the
+`remote_report`, and has `read_file`, `run_command` and `write_file`. Starting a lane there, and the lane reaching its parent, work from the
 parent's own terminal; `spawn` refuses any other parent, which is why `remote_report` holds. A lane starting
 lanes elsewhere does not.

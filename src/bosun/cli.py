@@ -24,6 +24,7 @@ from typing import Any, Mapping, Sequence
 
 from .builtin import DEFAULT_HARNESS, register_builtins
 from .builtin.gates import LaneCap
+from .builtin.remote_worktree import MachineWorkspaces, RemoteWorktreeProvider
 from .config import Config, ConfigError, build_registry, check_tiers, load_config, tier_harness
 from .errors import ApiMismatch, PortError
 from .model import ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Workspace
@@ -289,11 +290,16 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
     reg = make_registry(cfg)
     ctx = context(name, repo, cfg, store, reg, lenient=tier is None)  # tier defaults matter only with a tier
     harness = tier_harness(ctx["tiers"], tier) if tier else None
+    orchestrator = create(reg, "Orchestrator", cfg.orchestrator, ctx)
+    # A lane asked for on another machine (`lane open --machine`) gets its workspace there from the
+    # built-in remote provider, through the orchestrator; every other lane from the configured one.
+    workspace = MachineWorkspaces(create(reg, "Workspace", cfg.workspace, ctx),
+                                  RemoteWorktreeProvider(orchestrator, repo, name, ctx["base"]))
     return Ports(
         tracker=create(reg, "Tracker", cfg.tracker, ctx),
-        workspace=create(reg, "Workspace", cfg.workspace, ctx),
+        workspace=workspace,
         harness=create(reg, "Harness", harness, ctx) if harness else None,
-        orchestrator=create(reg, "Orchestrator", cfg.orchestrator, ctx),
+        orchestrator=orchestrator,
         gates=tuple(create(reg, "Gate", g, ctx, cfg.gate_options.get(g)) for g in cfg.gates),
         wrappers=tuple(create(reg, "Wrapper", w, ctx) for w in cfg.wrappers),
         hooks=tuple(create(reg, "Hook", h, ctx) for h in cfg.hooks),
@@ -800,23 +806,33 @@ def default_brief(request: LaneRequest) -> str:
 
 class BriefPlacer:
     """A Workspace provider around another: after create, writes the lane's brief (report path filled
-    in) to <workspace>/.bosun/lanes/<lane>/brief.md. The folder ignores itself."""
+    in) to <workspace>/.bosun/lanes/<lane>/brief.md. The folder ignores itself. A workspace on another
+    machine gets both files through the orchestrator's optional `write_file`."""
 
-    def __init__(self, inner: Any, brief_text: str | None):
-        self.inner, self.brief_text = inner, brief_text
+    def __init__(self, inner: Any, brief_text: str | None, orchestrator: Any = None):
+        self.inner, self.brief_text, self.orchestrator = inner, brief_text, orchestrator
+
+    def requires(self) -> list[str]:
+        return optional(self.inner, "requires")
 
     def create(self, request: LaneRequest) -> Workspace:
         ws = self.inner.create(request)
+        folder = ws.path / LANE_DIR / request.lane_id
+        text = self.brief_text if self.brief_text is not None else default_brief(request)
+        brief = fill_brief(text, folder / "report.md", request.lane_id, ws)
         if ws.machine is not None:
-            return ws  # another machine: the orchestrator places files there (not yet supported)
+            write = getattr(self.orchestrator, "write_file", None)
+            if not callable(write):
+                raise PortError(f"the orchestrator cannot write the brief on {ws.machine}")
+            write(ws.machine, str(ws.path / LANE_DIR / ".gitignore"), "*\n")
+            write(ws.machine, str(folder / "brief.md"), brief)
+            return ws
         try:
-            folder = ws.path / LANE_DIR / request.lane_id
             folder.mkdir(parents=True, exist_ok=True)
             ignore = ws.path / LANE_DIR / ".gitignore"
             if not ignore.exists():
                 ignore.write_text("*\n")
-            text = self.brief_text if self.brief_text is not None else default_brief(request)
-            (folder / "brief.md").write_text(fill_brief(text, folder / "report.md", request.lane_id, ws))
+            (folder / "brief.md").write_text(brief)
         except OSError as e:
             raise PortError(f"could not write the brief into {ws.path}: {e}") from None
         return ws
@@ -884,8 +900,8 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
         warn(trust)
     request = LaneRequest(project=name, issue=args.issue, role=args.role, tier=tier, lane_id=lane_id,
                           brief=LANE_DIR / lane_id / "brief.md", parent=parent, workspace=mode,
-                          commit=args.commit if mode == "commit" else None)
-    ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text))
+                          commit=args.commit if mode == "commit" else None, machine=args.machine or None)
+    ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text, ports.orchestrator))
     result = open_lane(request, ports, store, file_persona_loader(ROOT), home=cfg.machine)
     for err in result.errors:
         warn(err)
@@ -1084,11 +1100,18 @@ def lane_json(rec: LaneRecord, titles: Mapping[str, str], live: Mapping[str, Age
         "lane_id": q.lane_id, "issue": q.issue, "issue_title": titles.get(q.issue), "role": q.role,
         "tier": q.tier, "branch": (rec.workspace.branch or None) if rec.workspace else None, "pr": pr,
         "phase": rec.phase, "address": h.address if h else None,
+        "machine": lane_machine(rec),
         "parent": q.parent.lane_id if q.parent else None,
         "status": live.get(h.address, AgentStatus.UNKNOWN) if h else AgentStatus.UNKNOWN,
         "report_path": str(path) if (path := report_path(rec)) else None,
         "doc": doc_of(rec),
     }
+
+
+def lane_machine(rec: LaneRecord) -> str | None:
+    """The machine the lane runs on, as the orchestrator names it; None: this one."""
+    return ((rec.handle.machine if rec.handle else None) or (rec.workspace.machine if rec.workspace else None)
+            or rec.request.machine)
 
 
 def coordinator_json(coord: Mapping[str, Any], live: Mapping[str, AgentStatus]) -> dict[str, Any]:
@@ -1097,6 +1120,7 @@ def coordinator_json(coord: Mapping[str, Any], live: Mapping[str, AgentStatus]) 
     return {
         "lane_id": coord["lane_id"], "issue": None, "issue_title": None, "role": "coordinator",
         "tier": coord.get("tier"), "branch": None, "pr": None, "phase": "started", "address": address,
+        "machine": coord.get("machine"),
         "parent": None, "status": live.get(address, AgentStatus.UNKNOWN) if address else AgentStatus.UNKNOWN,
         "report_path": None, "doc": None,
     }
@@ -1138,7 +1162,8 @@ def cmd_lane_list(args: argparse.Namespace) -> int:
     for r in rows:
         status = to_json(r["status"])
         print(f"{r['lane_id']}  {r['phase']}/{status}  {r['role']}·{r['tier']}  {r['issue'] or '-'}  "
-              f"{r['branch'] or '-'}  {r['address'] or '-'}" + (f"  parent {r['parent']}" if r["parent"] else ""))
+              f"{r['branch'] or '-'}  {r['address'] or '-'}" + (f"  on {r['machine']}" if r.get("machine") else "")
+              + (f"  parent {r['parent']}" if r["parent"] else ""))
     if not lanes:
         print("no open lanes")
     return EXIT_OK
@@ -1690,6 +1715,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--project")
     p.add_argument("--lane", help="lane id (default: derived from the issue)")
     p.add_argument("--commit", metavar="SHA", help="the commit under review (reviewer, design-reviewer)")
+    p.add_argument("--machine", metavar="NAME",
+                   help="open the lane on another machine, as the orchestrator names it (that machine must opt in)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_lane_open)
     p = lane.add_parser("wait", help="wait for the next lane event (exit 2 on timeout)")

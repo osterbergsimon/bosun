@@ -850,6 +850,71 @@ class RemoteHome(unittest.TestCase):
                          ["--on", "box1", "--outlive-parent", "--no-notify"])
 
 
+class RemoteWorkspace(unittest.TestCase):
+    """run_command and write_file: how the core prepares a lane's workspace on another machine (bosun-t7h.13)."""
+
+    @staticmethod
+    def answer(out=None, code=0, stderr=""):
+        def runner(argv, timeout=None, input=None):
+            runner.calls.append((list(argv), timeout, input))
+            return HcResult(code, json.dumps(out) if out is not None else "", stderr)
+        runner.calls = []
+        return runner
+
+    @staticmethod
+    def b64(text):
+        import base64
+        return base64.b64encode(text.encode()).decode()
+
+    def test_run_command_runs_argv_through_a_login_shell_on_that_machine(self):
+        r = self.answer({"code": 0, "signal": None, "stdout": self.b64("/home/u\n"), "stderr": "",
+                         "timed_out": False, "truncated": False})
+        res = HerdrOrchestrator(r).run_command("box1", ["printenv", "HOME"], 30)
+        self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "/home/u\n", ""))
+        (argv, timeout, _), = r.calls
+        self.assertEqual(argv, ["hc", "exec", "--json", "--on", "box1", "--timeout", "30", "--",
+                                "sh", "-lc", 'exec "$@"', "sh", "printenv", "HOME"])
+        self.assertGreater(timeout, 30)  # hc ends the command first
+
+    def test_run_command_caps_the_timeout_at_hcs_limit(self):
+        r = self.answer({"code": 0, "stdout": "", "stderr": ""})
+        HerdrOrchestrator(r).run_command("box1", ["git", "fetch"], 3600)
+        argv = r.calls[0][0]
+        self.assertEqual(argv[argv.index("--timeout") + 1], "600")
+
+    def test_run_command_gives_a_failing_exit_and_127_for_a_missing_program(self):
+        r = self.answer({"code": 127, "stdout": "", "stderr": self.b64("sh: exec: git: not found\n")})
+        res = HerdrOrchestrator(r).run_command("box1", ["git", "status"])
+        self.assertEqual(res.returncode, 127)
+        self.assertIn("not found", res.stderr)
+
+    def test_run_command_refuses_a_timeout_a_signal_or_cut_output(self):
+        for out, says in (({"code": None, "signal": 15, "timed_out": True}, "did not finish in 60 s"),
+                          ({"code": None, "signal": 9, "timed_out": False}, "without an exit code"),
+                          ({"code": 0, "stdout": "", "truncated": True}, "only part")):
+            with self.subTest(says):
+                with self.assertRaisesRegex(PortError, says):
+                    HerdrOrchestrator(self.answer(out)).run_command("box1", ["git", "clone"])
+
+    def test_run_command_on_an_unreachable_machine_says_what_to_do(self):
+        err = json.dumps({"error": {"kind": "unavailable", "message": "box1 needs a login"}})
+        with self.assertRaisesRegex(PortError, "hc machine login box1"):
+            HerdrOrchestrator(self.answer(code=5, stderr=err)).run_command("box1", ["true"])
+
+    def test_write_file_pipes_the_text_to_hc_file_write_there(self):
+        r = self.answer({"bytes": 3, "path": "/home/u/w/x"})
+        HerdrOrchestrator(r).write_file("box1", "/home/u/w/.bosun/lanes/a/brief.md", "hi\n")
+        (argv, timeout, text), = r.calls
+        self.assertEqual(argv, ["hc", "file", "write", "--json", "--on", "box1", "/home/u/w/.bosun/lanes/a/brief.md"])
+        self.assertEqual(text, "hi\n")
+        self.assertIsNotNone(timeout)
+
+    def test_write_file_failure_is_a_port_error(self):
+        err = json.dumps({"error": {"kind": "machine_unknown", "message": "unknown machine box1"}})
+        with self.assertRaisesRegex(PortError, "cannot write .* on box1.*hc machine add"):
+            HerdrOrchestrator(self.answer(code=4, stderr=err)).write_file("box1", "x", "y")
+
+
 class LostLink(unittest.TestCase):
     """While a machine is not connected, `hc ls` exits 0 and leaves its terminals out (bosun-t7h.7)."""
     TERMINAL = {"address": "vps/t1", "state": "live", "status": "working", "turn": 1}

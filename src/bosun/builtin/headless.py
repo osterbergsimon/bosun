@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from typing import Iterable
+from typing import Callable, Iterable
 
 from ..errors import PortError
-from ..model import AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
+from ..model import AgentStatus, CommandResult, Event, LaneHandle, LaneStatus, LaunchSpec
 from ..ports import CAPABILITIES, LABELS, PARENT_CHILD, PERSONA_TEMPLATES, REMOTE
 
 
@@ -29,6 +29,8 @@ class HeadlessOrchestrator:
         self.refuse_first_message: str | None = None  # set: every spawn's first message is undelivered
         self._undelivered: dict[str, str] = {}
         self.machine_files: dict[tuple[str, str], str] = {}  # (machine, path under home) -> text, for read_file
+        # For run_command: (machine, argv, timeout) -> CommandResult. None: no command runs on another machine.
+        self.machine_runner: Callable[[str, list[str], float], CommandResult] | None = None
 
     # -- Orchestrator port -------------------------------------------------
 
@@ -63,6 +65,18 @@ class HeadlessOrchestrator:
         if REMOTE not in self._caps:
             raise PortError(f"headless: machine {machine!r} unreachable; the remote capability is off")
         return self.machine_files.get((machine, path))
+
+    def run_command(self, machine: str, argv: list[str], timeout: float = 60.0) -> CommandResult:
+        """Optional (not part of the port): a command on another machine, answered by `machine_runner`."""
+        if REMOTE not in self._caps or self.machine_runner is None:
+            raise PortError(f"headless: cannot run commands on {machine!r}")
+        return self.machine_runner(machine, list(argv), timeout)
+
+    def write_file(self, machine: str, path: str, text: str) -> None:
+        """Optional (not part of the port): a file on another machine, kept in `machine_files`."""
+        if REMOTE not in self._caps:
+            raise PortError(f"headless: machine {machine!r} unreachable; the remote capability is off")
+        self.machine_files[(machine, path)] = text
 
     def send(self, handle: LaneHandle, text: str) -> None:
         self._known(handle)

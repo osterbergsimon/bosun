@@ -44,9 +44,10 @@ never by patching the core.
 ```
 bosun lane open <issue> --role builder --tier standard
   1. Tracker.get(issue)                      → Issue
-  2. LaneRequest(project, issue, role, tier, parent, brief, workspace, commit)
+  2. LaneRequest(project, issue, role, tier, parent, brief, workspace, commit, machine)
   3. Gates: each Gate.check(request)         → allow | defer(reason, retry_after) | deny(reason)
-  4. Workspace.create(request)               → Workspace(path, branch, base, machine, mode, commit)
+  4. request.machine set: placement check and the programs there → refuse (denied) | go on
+     Workspace.create(request)               → Workspace(path, branch, base, machine, mode, commit)
   5. Harness.launch(request, persona, task, workspace) → LaunchSpec(argv, env, cwd, files, labels)
   6. Wrappers, in order: w.wrap(spec, request, workspace) → LaunchSpec
   7. placement check (spec.machine)          → refuse (denied) | go on
@@ -68,7 +69,11 @@ provider that does not know the modes never gives a reviewer a branch. The pipel
 `spec.files` in a `none` workspace (the main checkout). The git-worktree provider refuses to remove the
 main checkout in every mode.
 
-A refused placement at step 7 (see "Lanes on another machine") unwinds the same way, emits `lane.denied`
+A lane asked for on another machine (`request.machine`) is checked at step 4 before anything is created
+(see "Lanes on another machine"); a refusal emits `lane.denied` and returns `denied` with nothing to undo.
+A provider whose workspace is not on the machine the request names fails the open at step 4, as for the
+mode. (A provider that picks another machine for a request that names none is checked only at step 7,
+after it made the workspace there.) A refused placement at step 7 unwinds the same way, emits `lane.denied`
 with the reason and returns `denied`, before the orchestrator is called at all.
 
 A failure at step N unwinds steps N-1 to 4 in reverse: `Wrapper.teardown`, then `Workspace.remove` (only
@@ -111,10 +116,11 @@ These are frozen dataclasses in `src/bosun/model.py`. Ports take and return them
 | Type | Fields (abridged) |
 |---|---|
 | `Issue` | `id`, `title`, `body`, `labels`, `status` |
-| `LaneRequest` | `project`, `issue`, `role`, `tier`, `parent` (the coordinator's lane handle), `brief` (path), `lane_id`, `workspace` (`branch`, `commit` or `none`), `commit` (the sha under review; set exactly when `workspace` is `commit`) |
+| `LaneRequest` | `project`, `issue`, `role`, `tier`, `parent` (the coordinator's lane handle), `brief` (path), `lane_id`, `workspace` (`branch`, `commit` or `none`), `commit` (the sha under review; set exactly when `workspace` is `commit`), `machine` (the machine to open the lane on, as the orchestrator names it; None means this computer) |
 | `Workspace` | `path`, `branch` (`""` unless mode `branch`), `base`, `machine` (None means this computer), `created` (by this run?), `mode` (as the request's `workspace`), `commit` (mode `commit`: the full sha checked out) |
 | `LaunchSpec` | `argv`, `env`, `cwd`, `files` (path relative to the workspace -> content; the pipeline writes them just before spawn and refuses absolute paths and `..`), `labels`, `name`, `machine`, `template` (set by the pipeline when the orchestrator has `persona_templates`), `task`, `parent` (copied from the request, so every orchestrator gets the starter the same way) |
 | `LaneHandle` | `lane_id`, `address` (orchestrator-specific, opaque to the core), `machine` |
+| `CommandResult` | `returncode` (127: the program was not found there), `stdout`, `stderr`: what `Orchestrator.run_command` gives |
 | `Event` | `kind`, `lane_id`, `at`, `data`; kinds listed below |
 | `Verdict` | `allow` · `defer(reason, retry_after)` · `deny(reason)` |
 
@@ -132,10 +138,10 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 |---|---|---|---|
 | **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)`; optional `drop_claim(id, lane)` | `beads` (bd CLI) | — |
 | **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | budget, machine room (load, memory), working hours |
-| **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()` | `git-worktree` | remote box, container volume |
+| **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()`; optional `requires() → [program]` (needed on the machine a lane is placed on) | `git-worktree`; for a request that names a machine, the remote worktree (below) | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?` | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
-| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `read_file(machine, path) → str?` (a file on another machine, path relative to the home folder there; None when absent) | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
+| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `read_file(machine, path) → str?` (a file on another machine, path relative to the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot) | `herdr` (`hc`) | `orca`, `tmux`, `headless` (tests) |
 | **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | lessons (Basic Memory), notifications, metrics |
 | **Lessons** | `search(query, limit) → [Lesson]`, `record(lesson)` | none (off) | `basic-memory` |
 
@@ -173,7 +179,8 @@ branch on the orchestrator's name.
 ### Lanes on another machine
 
 A lane runs on another machine when its final `spec.machine` (set by the workspace, the harness or a
-wrapper) is not None. The project's **home** is the machine that runs `bosun lane open`, where its
+wrapper) is not None. `bosun lane open --machine <name>` asks for that: it sets `request.machine`, and the
+lane's workspace, brief and terminal are all made there. The project's **home** is the machine that runs `bosun lane open`, where its
 coordinator and state live; it names itself with `machine` in its machine config. Before spawn the pipeline
 refuses the placement, with a reason naming what is missing, unless all of these hold:
 
@@ -187,7 +194,37 @@ The opt-in is per remote home and off by default: no file, no key or an empty li
 doubt (the file cannot be read or parsed) the placement is refused. The opt-in says what the owner of the
 target machine allows; it is not access control. Reaching the machine at all (ssh trust, the orchestrator's
 machine links) is the orchestrator's setup, documented by its adapter. A lane on this machine
-(`spec.machine` None) needs neither the flags nor the opt-in.
+(`spec.machine` None) needs neither the flags nor the opt-in. A machine name is the orchestrator's name
+for that machine; it is never compared with the home's own `machine`.
+
+**A lane opened with `--machine`.** At step 4, before anything is created there:
+
+1. the four conditions above, for `request.machine` and the request's parent;
+2. the orchestrator has `run_command`, and these are on that machine's PATH (asked with one
+   `sh -c 'command -v …'`): `bosun`, the workspace provider's optional `requires()` (the remote worktree:
+   `git`) and the harness's optional `requires()` (the agent program, e.g. `claude`). Missing ones are
+   named in the refusal.
+
+Then the CLI routes the workspace to the built-in **remote worktree** provider, which runs every command
+there through `run_command` (origin is the only state the two machines share):
+
+- **Clone.** `~/.local/share/bosun/clones/<project>` on the target: reused when its `origin` is the URL
+  the home's main checkout has for `origin`, refused when it is a clone of something else, otherwise made
+  (`git init`, `remote add`, `fetch`). A fetch that runs past the orchestrator's limit (Herdr: 600 s)
+  refuses the lane, saying to clone it there once by hand; later lanes reuse that clone.
+- **Worktree.** `~/.local/share/bosun/worktrees/<project>/<lane>` on a new branch from `origin/<base>`,
+  named as on the home. Only `branch` lanes (builder, debugger); a review or scout lane is refused there.
+- **Brief and files.** The brief and `.bosun/lanes/.gitignore` are written with `write_file`, as are
+  `spec.files` (same path rules as on the home). The lane's report stays on the target: `bosun lane wait`
+  and `status` do not read it (`report_path` null); its turn ending still comes from the orchestrator.
+- **Start.** The harness sets `spec.machine` from the workspace (the pipeline sets it when a harness
+  leaves it out); a lane whose final `spec.machine` differs from its workspace's machine fails the open.
+- **Close.** `Workspace.remove` there follows the `branch` rules of the table above: without `--force` a
+  worktree with uncommitted changes, or a branch with commits not on the clone's `origin/<base>`, is
+  refused (the lane closes, its workspace stays, and the close says why); a worktree whose branch is gone
+  must be clean with every commit on a remote (fetched with `--prune` first). `lane merge` removes it as
+  for a local lane. An unreachable machine fails the remove the same way.
+- **Shown.** `lane list` prints `on <machine>`; `lane list --json` and `status --json` carry `machine`.
 
 ## Extensions
 
@@ -320,10 +357,10 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |
 | `bosun coordinator send <project> <text>` | a message to the project's coordinator |
 | `bosun coordinator stop <project>` | stops it and forgets it |
-| `bosun lane open <issue> --role R [--tier T] [--commit SHA] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. `--commit` is required for a `commit` role (reviewer, design-reviewer) and refused for the others. Prints `<lane> <address> <branch>`, with the commit's full sha in place of the branch for a review checkout and `-` for a lane without a worktree; exit 3 when a gate defers, 1 when denied or failed. |
+| `bosun lane open <issue> --role R [--tier T] [--commit SHA] [--machine NAME] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. `--machine` opens it on another machine that opted in (see "Lanes on another machine"). `--commit` is required for a `commit` role (reviewer, design-reviewer) and refused for the others. Prints `<lane> <address> <branch>`, with the commit's full sha in place of the branch for a review checkout and `-` for a lane without a worktree; exit 3 when a gate defers, 1 when denied or failed. |
 | `bosun lane wait [--timeout S] [--project P] [--json]` | the next lane event, one line (`<kind> <lane> <project> key=value...`); exit 2 on timeout |
 | `bosun lane send <lane> <text>` | a message to a lane, or to the coordinator by its lane id (`<project>-coord`) |
-| `bosun lane list [--project P] [--json]` | open lanes, each project's coordinator first (`role` `coordinator`, `issue` and `branch` null) |
+| `bosun lane list [--project P] [--json]` | open lanes, each project's coordinator first (`role` `coordinator`, `issue` and `branch` null); `machine` names the machine a lane runs on, null for this one |
 | `bosun lane close <lane> --outcome merged\|abandoned\|kept [--force] [--reason R]` | the close pipeline (the outcome is kept on the lane record; a `kept` lane whose PR is open is listed under `parked` in `status --json`); exit 1 if a step failed (each is printed) |
 | `bosun lane merge <lane> --head <sha> [--project P] [--reason R] [--json]` | the merge gate: refuses a lane with no branch (a reviewer's or scout's detached or absent checkout; merge the builder's lane), finds the lane's PR (`gh pr view <branch>`) and refuses, one line and exit 1, unless it is open, not a draft, still at `<sha>` (the reviewed commit), every check success/skipped/neutral, and mergeable and not behind its base. Then squash-merges pinned to `<sha>` (`--match-head-commit`, no `--admin`) and deletes the branch; if gh fails its error is printed and the lane stays open. On success: `lane.merged`, then the close pipeline (`--outcome merged`), then a fast-forward pull of the main checkout when it is clean and on the base branch. Prints `merged <lane> PR #<n> <sha7>` |
 | `bosun status [--json]` | every project; `--json` is `docs/status-json.md` |

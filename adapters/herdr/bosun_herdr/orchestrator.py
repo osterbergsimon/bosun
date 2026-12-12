@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import fcntl
 import hashlib
 import json
@@ -18,7 +19,7 @@ from typing import Callable, Iterable, Iterator
 from urllib.parse import quote
 
 from bosun.errors import PortError
-from bosun.model import ROLES, TIERS, AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
+from bosun.model import ROLES, TIERS, AgentStatus, CommandResult, Event, LaneHandle, LaneStatus, LaunchSpec
 from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT, UI
 
 LANE_LABEL = "bosun.lane"
@@ -35,6 +36,8 @@ PRUNE_TIMEOUT = 5.0  # seconds per hc call: the cleanup must not hang a lane ope
 PRUNE_AFTER = 3600.0  # seconds since a template was last installed; covers the gap until its `hc run`
 LOCK_TIMEOUT = 35.0  # seconds per hc call made under the seen-file lock: above the 30 s a lost remote takes to answer
 REAP_BUDGET = 35.0  # seconds _reap works in all per call; the entries left over wait for the next one
+EXEC_MAX = 600  # seconds: the most hc exec allows a command
+EXEC_SLACK = 30.0  # seconds past a command's own limit before the hc call itself is given up
 READ_TIMEOUT = 35.0  # seconds for `hc file read --on`: above the 30 s a lost remote takes to answer
 STOP_TIMEOUT = 10.0  # seconds stop waits for a killed terminal to finish before it can be removed
 NAME_MAX = 32  # hc: a terminal name is 1-32 of a-z 0-9 - _, unique among live terminals
@@ -189,12 +192,7 @@ class HerdrOrchestrator:
             kind = _error_kind(res.stderr)
             if kind == "not_found":
                 return None
-            todo = {
-                "machine_unknown": f"; {machine} is not added to hc here: `hc machine add <ssh target> --name {machine}`",
-                "unavailable": f"; check `hc machine ls`, and `hc machine login {machine}` if it needs a login",
-                "needs_update": f"; `hc machine update {machine}`",
-            }.get(kind or "", "")
-            raise PortError(f"herdr: cannot read {path} on {machine}: {_hc_message(res)}{todo}")
+            raise PortError(f"herdr: cannot read {path} on {machine}: {_hc_message(res)}{_todo(kind, machine)}")
         out = _loads(res.stdout)
         text = out.get("text")
         if not isinstance(text, str):
@@ -202,6 +200,41 @@ class HerdrOrchestrator:
         if out.get("last") != out.get("lines"):
             raise PortError(f"herdr: `hc file read` gave only part of {path} on {machine}")
         return text
+
+    def run_command(self, machine: str, argv: list[str], timeout: float = 60.0) -> CommandResult:
+        """`hc exec --json --on <machine> --timeout <s> -- sh -lc 'exec "$@"' sh ARGV...`: ARGV in the home
+        folder there, through a login shell so it gets the PATH a lane's terminal gets (hc exec's own
+        environment is the remote core's, whose PATH may lack what the login profile adds). hc ends it
+        after `timeout` seconds, at most EXEC_MAX (600); a timeout, a signal, cut output or an hc error
+        raises PortError. A program not found gives 127 (from the shell)."""
+        secs = max(1, min(int(timeout), EXEC_MAX))
+        cmd = ["hc", "exec", "--json", "--on", machine, "--timeout", str(secs), "--",
+               "sh", "-lc", 'exec "$@"', "sh", *argv]
+        res = self._run(cmd, secs + EXEC_SLACK)
+        if res.returncode != 0:
+            kind = _error_kind(res.stderr)
+            raise PortError(f"herdr: cannot run {argv[0]} on {machine}: {_hc_message(res)}{_todo(kind, machine)}")
+        out = _loads(res.stdout)
+        if out.get("timed_out"):
+            raise PortError(f"herdr: {argv[0]} on {machine} did not finish in {secs} s (hc exec's limit is {EXEC_MAX} s)")
+        if out.get("truncated"):
+            raise PortError(f"herdr: hc exec gave only part of the output of {argv[0]} on {machine}")
+        code = out.get("code")
+        if not isinstance(code, int):
+            raise PortError(f"herdr: {argv[0]} on {machine} ended without an exit code (signal {out.get('signal')})")
+        try:
+            stdout, stderr = (base64.b64decode(out.get(k) or "").decode() for k in ("stdout", "stderr"))
+        except (ValueError, UnicodeDecodeError):
+            raise PortError(f"herdr: hc exec gave unreadable output for {argv[0]} on {machine}") from None
+        return CommandResult(code, stdout, stderr)
+
+    def write_file(self, machine: str, path: str, text: str) -> None:
+        """`hc file write --json --on <machine> <path>` with the text on stdin; hc makes the folders. `path`
+        is absolute or from the home folder there. PortError when hc fails or takes over READ_TIMEOUT."""
+        res = self._run(["hc", "file", "write", "--json", "--on", machine, path], READ_TIMEOUT, input=text)
+        if res.returncode != 0:
+            kind = _error_kind(res.stderr)
+            raise PortError(f"herdr: cannot write {path} on {machine}: {_hc_message(res)}{_todo(kind, machine)}")
 
     def spawn(self, spec: LaunchSpec) -> LaneHandle:
         """`hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P] [--keep]
@@ -676,6 +709,15 @@ class HerdrOrchestrator:
 
     def _json(self, cmd: list[str], timeout: float | None = None) -> dict:
         return _loads(self._run_checked(cmd, timeout).stdout)
+
+
+def _todo(kind: str | None, machine: str) -> str:
+    """What to run when hc says why it cannot reach `machine`; "" when it does not say."""
+    return {
+        "machine_unknown": f"; {machine} is not added to hc here: `hc machine add <ssh target> --name {machine}`",
+        "unavailable": f"; check `hc machine ls`, and `hc machine login {machine}` if it needs a login",
+        "needs_update": f"; `hc machine update {machine}`",
+    }.get(kind or "", "")
 
 
 def _hc_message(res: HcResult) -> str:
