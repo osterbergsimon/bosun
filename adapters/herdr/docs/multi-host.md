@@ -130,42 +130,42 @@ while `hc ls` already left the terminals out. So the adapter does not take a mis
 
 ## Lanes from another machine's coordinator
 
-A project homed on another machine (here `desk`, where its coordinator, its hc core and its bosun state
-live) can open lanes on this one (`nuc`), for example for a GPU or a display. In hc terms `desk` is the hub
-and `nuc` one of its machines, so everything above holds with `desk` as `<hub>` and `nuc` as `<remote>`.
+A project homed on another machine (here `hub`, where its coordinator, its hc core and its bosun state
+live) can open lanes on this one (`box1`), for example for a GPU or a display. In hc terms `hub` is the hub
+and `box1` one of its machines, so everything above holds with `hub` as `<hub>` and `box1` as `<remote>`.
 Not tested end to end with bosun yet: the hc calls it makes were, one by one.
 
 **Set it up once:**
 
-1. **On `desk`: ssh trust `desk` -> `nuc`.** The user that runs hc on `desk` must reach `nuc` with
-   `ssh` and a key, with no prompt (`nuc`'s `~/.ssh/authorized_keys` holds `desk`'s key; a `Host nuc` in
-   `desk`'s `~/.ssh/config` if the target needs a user or port).
-2. **On `desk`: `hc machine add <ssh target> --name nuc`.** The name is how `desk` addresses `nuc`: bosun
-   on `desk` passes the machine it places a lane on to `hc run --on` and `hc file read --on` unchanged, so
-   it must be this hc name. `hc machine ls` should then show `nuc` as `connected`, with
+1. **On `hub`: ssh trust `hub` -> `box1`.** The user that runs hc on `hub` must reach `box1` with
+   `ssh` and a key, with no prompt (`box1`'s `~/.ssh/authorized_keys` holds `hub`'s key; a `Host box1` in
+   `hub`'s `~/.ssh/config` if the target needs a user or port).
+2. **On `hub`: `hc machine add <ssh target> --name box1`.** The name is how `hub` addresses `box1`: bosun
+   on `hub` passes the machine it places a lane on to `hc run --on` and `hc file read --on` unchanged, so
+   it must be this hc name. `hc machine ls` should then show `box1` as `connected`, with
    `keeps_running_after_logout: true` (else see [Logout and link loss](#logout-and-link-loss)).
-3. **On `desk`: name the home** in its bosun machine config: `machine = "desk"`.
-4. **On `nuc`: opt in** in `~/.config/bosun/config.toml`: `accept_lanes_from = ["desk"]`. It is read
-   from that path under `nuc`'s home (hc's start for `--on`), whatever `XDG_CONFIG_HOME` is on `nuc`.
-5. **On `nuc`: what a lane needs**: bosun, `hc` and the agent CLI on the login `PATH`, and the folder the
+3. **On `hub`: name the home** in its bosun machine config: `machine = "hub"`.
+4. **On `box1`: opt in** in `~/.config/bosun/config.toml`: `accept_lanes_from = ["hub"]`. It is read
+   from that path under `box1`'s home (hc's start for `--on`), whatever `XDG_CONFIG_HOME` is on `box1`.
+5. **On `box1`: what a lane needs**: bosun, `hc` and the agent CLI on the login `PATH`, and the folder the
    lane is started in. See [The remote environment](#the-remote-environment).
 
-**What then happens** when the coordinator runs `bosun lane open` for a lane placed on `nuc`, from its own
-terminal on `desk`:
+**What then happens** when the coordinator runs `bosun lane open` for a lane placed on `box1`, from its own
+terminal on `hub`:
 
-- The core checks that the adapter has `remote` and `remote_report`, then reads `nuc`'s opt-in with
-  `read_file("nuc", ".config/bosun/config.toml")` (`hc file read --json --on nuc`, 35 s timeout). No file
-  is no opt-in. A `nuc` that hc on `desk` does not know (`machine_unknown`), that does not answer
+- The core checks that the adapter has `remote` and `remote_report`, then reads `box1`'s opt-in with
+  `read_file("box1", ".config/bosun/config.toml")` (`hc file read --json --on box1`, 35 s timeout). No file
+  is no opt-in. A `box1` that hc on `hub` does not know (`machine_unknown`), that does not answer
   (`unavailable`, or the timeout), or whose hc is too old (`needs_update`) refuses the lane, with the hc
   command to run in the reason.
-- With the opt-in, `spawn` starts the lane with `hc run --on nuc`. hc makes the coordinator's terminal its
-  parent, so the lane's events reach that coordinator: `hc wait --children` and `hc ls --all` on `desk`
+- With the opt-in, `spawn` starts the lane with `hc run --on box1`. hc makes the coordinator's terminal its
+  parent, so the lane's events reach that coordinator: `hc wait --children` and `hc ls --all` on `hub`
   see it. While the link is down it is listed as `unknown` (see [Logout and link loss](#logout-and-link-loss)).
 
-**What the opt-in is not.** It says what `nuc`'s owner allows; it is not access control. `hc machine add`
-gives `desk`'s hc user what its ssh login on `nuc` can do (`run`, `exec`, `file`). To stop new lanes,
-remove `desk` from `accept_lanes_from`; to take the reach away, `hc machine rm nuc` on `desk` and remove
-its key on `nuc` (running terminals keep running there).
+**What the opt-in is not.** It says what `box1`'s owner allows; it is not access control. `hc machine add`
+gives `hub`'s hc user what its ssh login on `box1` can do (`run`, `exec`, `file`). To stop new lanes,
+remove `hub` from `accept_lanes_from`; to take the reach away, `hc machine rm box1` on `hub` and remove
+its key on `box1` (running terminals keep running there).
 
 ## Multi-hop (untested)
 

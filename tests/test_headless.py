@@ -115,11 +115,11 @@ class HeadlessTest(unittest.TestCase):
 
     def test_read_file_on_another_machine(self):
         on = HeadlessOrchestrator({"remote"})
-        on.machine_files[("nuc", "a/b.toml")] = "x"
-        self.assertEqual(on.read_file("nuc", "a/b.toml"), "x")
-        self.assertIsNone(on.read_file("nuc", "other"))
+        on.machine_files[("box1", "a/b.toml")] = "x"
+        self.assertEqual(on.read_file("box1", "a/b.toml"), "x")
+        self.assertIsNone(on.read_file("box1", "other"))
         with self.assertRaises(PortError):
-            HeadlessOrchestrator([]).read_file("nuc", "a/b.toml")
+            HeadlessOrchestrator([]).read_file("box1", "a/b.toml")
 
     def test_ui_flag_is_only_reported(self):
         self.assertIn("ui", HeadlessOrchestrator({"ui"}).capabilities())
