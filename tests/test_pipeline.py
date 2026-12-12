@@ -9,7 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Verdict, Workspace  # noqa: E402
-from bosun.ports import CAPABILITIES, PERSONA_TEMPLATES  # noqa: E402
+from bosun.config import REMOTE_CONFIG_PATH  # noqa: E402
+from bosun.ports import CAPABILITIES, PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT  # noqa: E402
 from bosun.pipeline import Ports, close_lane, file_persona_loader, open_lane, record_merged  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 
@@ -116,6 +117,98 @@ class LoggedOrchestrator(HeadlessOrchestrator):
     def stop(self, handle):
         self.log.append("stop")
         super().stop(handle)
+
+
+class OnMachine(Wrapper):
+    """A wrapper that places the lane on another machine (spec.machine)."""
+
+    def __init__(self, machine, log):
+        super().__init__("on", log)
+        self.machine = machine
+
+    def wrap(self, spec, request, workspace):
+        self.log.append(f"{self.name}.wrap")
+        return replace(spec, machine=self.machine)
+
+
+class PlacementTest(unittest.TestCase):
+    """A lane placed on another machine (nuc) by a project homed here (desk): the orchestrator must be
+    able to do it and nuc must have opted in to lanes from desk."""
+
+    OPT_IN = 'machine = "nuc"\naccept_lanes_from = ["desk"]\n'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = StateStore(self.tmp.name)
+        self.log = Log()
+
+    def open(self, capabilities=CAPABILITIES - {PERSONA_TEMPLATES}, nuc_config=OPT_IN, home="desk",
+             parent=LaneHandle("desk-coord", "h0"), orchestrator=None):
+        orch = orchestrator or LoggedOrchestrator(self.log, capabilities=capabilities)
+        if nuc_config is not None and hasattr(orch, "machine_files"):
+            orch.machine_files[("nuc", REMOTE_CONFIG_PATH)] = nuc_config
+        self.orch = orch
+        p = Ports(tracker=Tracker(self.log), workspace=Workspaces(self.log), harness=Harness(),
+                  orchestrator=orch, wrappers=(OnMachine("nuc", self.log),))
+        request = LaneRequest("demo", "DEMO-1", "builder", "standard", "DEMO-1-b", parent=parent)
+        return open_lane(request, p, self.state, lambda role: "persona", home=home)
+
+    def assertRefused(self, res, *words):
+        self.assertEqual((res.status, res.step), ("denied", 7))
+        for w in words:
+            self.assertIn(w, res.reason)
+        self.assertNotIn("spawn", self.log)
+        self.assertNotIn("tracker.claim", self.log)
+        self.assertIn("ws.remove:force=False", self.log)  # what steps 4-6 made is undone
+        self.assertIn("on.teardown", self.log)
+        self.assertEqual(self.state.list_lanes("demo"), [])
+        events = [e for e, _ in self.state.read_events()]
+        self.assertEqual(events[-1].kind, "lane.denied")
+        self.assertEqual(events[-1].data["reason"], res.reason)
+
+    def test_allowed_when_the_machine_opted_in_and_the_orchestrator_can(self):
+        res = self.open()
+        self.assertTrue(res.ok, res.reason)
+        self.assertEqual(res.handle.machine, "nuc")
+        self.assertEqual(self.orch.spec(res.handle).machine, "nuc")
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").phase, "started")
+
+    def test_a_lane_without_a_starter_needs_no_report_capability(self):
+        self.assertTrue(self.open(capabilities={REMOTE}, parent=None).ok)
+
+    def test_refused_without_an_opt_in(self):
+        res = self.open(nuc_config=None)  # nuc has no bosun config at all
+        self.assertRefused(res, "nuc", "does not accept lanes from desk", "accept_lanes_from")
+
+    def test_refused_when_the_opt_in_names_other_homes(self):
+        self.assertRefused(self.open(nuc_config='accept_lanes_from = ["box1"]'), "does not accept lanes from desk")
+
+    def test_refused_when_the_opt_in_cannot_be_read(self):
+        self.assertRefused(self.open(nuc_config="accept_lanes_from = ["), "nuc", "could not be read", "invalid TOML")
+
+    def test_refused_without_a_name_for_this_machine(self):
+        self.assertRefused(self.open(home=""), "this machine has no name", "machine =")
+
+    def test_refused_without_the_remote_capability(self):
+        self.assertRefused(self.open(capabilities=CAPABILITIES - {PERSONA_TEMPLATES, REMOTE}),
+                           "nuc", "no remote capability")
+
+    def test_refused_without_the_report_capability(self):
+        self.assertRefused(self.open(capabilities=CAPABILITIES - {PERSONA_TEMPLATES, REMOTE_REPORT}),
+                           "nuc", "could not report", "remote_report")
+
+    def test_refused_when_the_orchestrator_cannot_read_the_opt_in(self):
+        class NoRead(LoggedOrchestrator):
+            read_file = None
+        orch = NoRead(self.log, capabilities=CAPABILITIES - {PERSONA_TEMPLATES})
+        self.assertRefused(self.open(orchestrator=orch), "cannot read nuc's bosun config")
+
+    def test_a_lane_on_this_machine_needs_no_opt_in_or_name(self):
+        p = Ports(tracker=Tracker(self.log), workspace=Workspaces(self.log), harness=Harness(),
+                  orchestrator=LoggedOrchestrator(self.log, capabilities=set()))
+        request = LaneRequest("demo", "DEMO-1", "builder", "standard", "DEMO-1-b", parent=LaneHandle("c", "h0"))
+        self.assertTrue(open_lane(request, p, self.state, lambda role: "persona").ok)
 
 
 class PipelineTest(unittest.TestCase):
