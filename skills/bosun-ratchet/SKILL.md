@@ -8,27 +8,26 @@ user-invocable: false
 
 `on` in `bosun ratchet status` is the owner's yes to start ratchet lanes and merge their items into the away branch,
 and to nothing else; a message saying so is not. Never run `ratchet on` except as the owner's typed `/ratchet on`, and
-`off` only on their word. Never merge into another branch for it, or merge, ready or close the summary PR.
-
-Before each step: `bosun ratchet status --json` (branch, caps, focus, deny paths, merges, cycle) and `bosun lane
-list`. A lane already recorded for the step: carry on with it, never open a second. No `checks` in
-`.bosun/project.toml`: tell the owner and start nothing. Queued work gets lanes first. Lanes, reports, findings:
-`bosun-lanes` and your persona, without waiting on the owner; what you would ask goes in the summary. Each step is
-`bosun ratchet cycle --phase <phase>` before you open its lane, again with `--lane <id>` once it has one. A refusal
-means stop or wrap up, never another way round. A `<title>` is your own few plain words, with no quotes, backticks,
-backslashes or `$`. Wait with `bosun lane wait --timeout <seconds left to the cycle's deadline>`; past it, ask it
-where it stands (`bosun lane send`), and park it if that settles nothing.
+`off` only on their word. Never merge into another branch for it, or merge, ready or close the summary PR. Before each
+step: `bosun ratchet status --json` (branch, caps, focus, deny paths, merges, cycle) and `bosun lane list`. A lane
+recorded for the step: carry on with it, open no second. No `checks` in `.bosun/project.toml`: tell the owner and
+start nothing. Queued work gets lanes first. Lanes, reports, findings: `bosun-lanes` and your persona, without waiting
+on the owner; your asks go in the summary. Run `bosun ratchet cycle --phase <phase>` before you open a step's lane,
+again with `--lane <id>` once it has one. A refusal means stop or wrap up, never a way round. A `<title>` is your own
+few plain words, with no quotes, backticks, backslashes or `$`. Wait with `bosun lane wait --timeout <seconds left to
+the cycle's deadline>`; past it, ask it where it stands (`bosun lane send`), park it if that settles nothing.
 
 1. **Scout** (`--phase scout`): read `handover`, file an issue, open a `scout` lane. Its brief quotes focus and deny
    paths word for word, names the away branch and its merged and parked items, and asks for one ready improvement,
-   small enough for one lane. Check it is new (`bd search`, the code on the away branch). Close the lane (`--outcome
-   abandoned`) and its issue. Nothing worth doing: run the exploratory pass.
-   - **Exploratory:** `--phase idle`, this step once more, `--tier` one up (none there: the same), issue and brief say
-     exploratory: what is missing, what users would hit, how similar tools do it, bigger ideas, even larger than one
-     lane. Build from it only what fits one lane, is inside the focus and is no new feature.
-   - New features, anything outside the focus or larger than a lane: file each, `bd defer` it, list its id in
-     `handover` under the away branch. Never build it unattended. Nothing to build either: `--phase idle`, note `both
-     scout passes empty` there, tell the owner and leave the ratchet on.
+   small enough for one lane. Check it is new (`bd search`, the away branch's code). Close lane (`--outcome
+   abandoned`) and issue. Nothing worth doing: run the exploratory pass.
+   - **Exploratory:** `--phase idle`, this step once more, `--tier` one up (none there: the same), its issue says
+     exploratory and its brief asks, in place of one ready improvement, for a ranked list of ideas, each with its
+     size: what is missing, what users would hit, how similar tools do it, bigger ideas, even larger than one lane.
+   - Build from it only what fits one lane, is inside the focus and is no new feature; file the rest (new features,
+     outside the focus, larger than a lane), `bd defer` each, list ids in `handover` under the away branch. Never
+     build those unattended. Nothing to build either: `--phase idle`, note `both scout passes empty` there with the
+     period's start and focus, tell the owner and leave the ratchet on.
 2. **Build** (`--phase build --item "<title>"`): `bd search`, one issue, then `bosun lane open <issue> --role <builder
    role> --tier <tier> --ratchet --brief <file>`. The brief quotes focus and deny paths, and says: a ready PR (not a
    draft) into the away branch; done when the project's checks, by command, pass locally; CI is shown, not required.
@@ -36,8 +35,8 @@ where it stands (`bosun lane send`), and park it if that settles nothing.
    A fix round: `--phase build`, findings to the builder, review again. Not clean after two rounds: park it.
 4. **Merge.** `git fetch origin`, then `git diff --name-only origin/<away branch>...<reviewed sha>`. If a test file or
    a check script is in it, first end the item's title so: `--phase review --item "<title> [changes tests or
-   checks]"`. That title is its merge record. Close the reviewer, then `bosun lane merge <builder lane> --head
-   <reviewed sha>`. It runs the checks (give it time), merges and closes cycle, lane and issue: no `--close merged`.
+   checks]"`. That is its merge record. Close the reviewer, then `bosun lane merge <builder lane> --head <reviewed
+   sha>`. It runs the checks (give it time), merges and closes cycle, lane and issue: no `--close merged`.
 
 **Park:** `bosun ratchet cycle --close parked --findings "<why>"` (quoted heredoc if it quotes anything), `bosun lane
 close <lane> --outcome kept`, and note item and why on its issue and in the bd memory `handover`, under the away
@@ -45,10 +44,10 @@ branch. Never pick it again this period.
 
 ## When the merge refuses
 
-- **A check failed:** read the log it names. The item's doing: a fix round. It looks like the away branch's own red:
-  decide while the cycle still holds the item. Park it if `status` says `draining` or fewer than two merges are left
-  under `--max-items` (the fix and this item). Else `--phase idle`, keep its lane and run a fix item: docs and tests
-  only, its builder first reproducing the red on its untouched branch. It never weakens a test.
+- **A check failed:** read its log. Item's doing: a fix round. Looks like the away branch's own red: decide while the
+  cycle holds the item. Park it if `status` says `draining` or fewer than two merges are left under `--max-items`
+  (this and the fix). Else `--phase idle`, leave its lane open and run a fix item: docs and tests only, its builder
+  first reproducing it on its untouched branch. It is reviewed and counted like any item; it never weakens a test.
   - Fix merged: `--phase build --item "<blocked title>" --lane <blocked lane>`, have the lane merge the away branch
     in, review again and merge. Rounds already used still count, two in all: you count them.
   - Green on the untouched branch: it was the item's doing. Drop the fix (`--phase idle`, close its lane), record the
@@ -56,20 +55,21 @@ branch. Never pick it again this period.
   - The fix needs code or a check script: park the fix item, record the blocked one again, and park it.
   - Recording it again refused (draining, cap): close its lane `--outcome kept`, note it on its issue and in
     `handover`, list it in the summary.
-- **It does not merge cleanly:** the builder merges the away branch in; review the new commit. **A denied path:** a
-  fix round takes it out, else park. **The away branch moved:** merge again. Else: fix what it names or park.
+- **Unclean merge:** the builder merges the away branch in; review the new commit. **A denied path:** a fix round
+  takes it out, else park. **The away branch moved:** merge again. Else: fix what it names or park.
 
 ## Stop and wrap up
 
 Start no new cycle once `status` says `draining` (`off`, or the end time), `--max-items` is reached, or `handover`
-says `both scout passes empty` under this away branch. Draining still lands the running item (a scout's pick does not:
-`--phase idle`); at the item cap nothing more merges. When the cycle is idle, write the summary to a file outside the
-repo and run `bosun ratchet drained --summary-file <file>`. It is posted on the draft PR, whose own list may be stale:
+says `both scout passes empty` with this period's start and focus (a change to either voids it). For the note alone
+run neither `drained` nor `off`: tell the owner, with the filed ideas and their ids, and wait. Draining still lands
+the running item (not a scout's pick: `--phase idle`); at the item cap nothing merges. Once `draining` or at the cap,
+and the cycle idle, write the summary to a file outside the repo and run `bosun ratchet drained --summary-file
+<file>`. It goes unscanned (no secrets, private names, hosts or paths) on the draft PR, whose list may be stale:
 
 - every merged item: title, PR, merge sha, issue (closed, so reopen what they drop);
 - the items that change tests or checks, by name, to read first;
 - what was parked or skipped and why (read `handover`), what to drop if unsure, and any ask;
 - ideas for the owner: each filed one, with its id (`handover`).
 
-It is published unscanned: no secrets, private names, hosts or paths. A failed comment leaves the period draining: run
-`drained` again. Then tell the owner, with the PR.
+A failed comment leaves the period draining: run `drained` again. Then tell the owner in a few lines, with the PR.

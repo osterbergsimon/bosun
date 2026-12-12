@@ -179,17 +179,40 @@ class RatchetSkillsTest(unittest.TestCase):
 
     def test_ideas_for_the_owner_are_filed_and_never_built_unattended(self):
         text = self.flat("bosun-ratchet")
-        self.assertRegex(text, r"New features, anything outside the focus or larger than a lane: file.{0,40}`bd defer`"
-                               r".{0,120}`handover`.{0,80}Never build it unattended")
+        self.assertRegex(text, r"file the rest \(new features, outside the focus, larger than a lane\), `bd defer` each"
+                               r".{0,80}`handover`.{0,40}Never build those unattended")
         self.assertIn("ideas for the owner", text.split("## Stop and wrap up")[1])
 
     def test_two_empty_passes_end_the_cycles_and_leave_the_ratchet_on(self):
         text = self.flat("bosun-ratchet")
-        self.assertRegex(text, r"Nothing to build either: `--phase idle`, note `both scout passes empty` there, "
-                               r"tell the owner and leave the ratchet on")
+        self.assertRegex(text, r"Nothing to build either: `--phase idle`, note `both scout passes empty` there "
+                               r"with the period's start and focus, tell the owner and leave the ratchet on")
         # A later session must see the note before it starts a cycle.
         self.assertRegex(text.split("## Stop and wrap up")[1],
                          r"Start no new cycle once.{0,200}`both scout passes empty`")
+
+    def test_two_empty_passes_never_drain_or_turn_off_the_ratchet(self):
+        stop = self.flat("bosun-ratchet").split("## Stop and wrap up")[1]
+        self.assertRegex(stop, r"For the note alone run neither `drained` nor `off`: tell the owner, with the filed ideas "
+                               r"and their ids, and wait")
+        self.assertRegex(stop, r"Once `draining` or at the cap, and the cycle idle, write the summary")
+        # Why: on and below its caps, `drained` is refused.
+        at = ratchet.now()
+        state = ratchet.start(at, "main", "0" * 40, None, None)
+        for phase in ("scout", "idle", "scout", "idle"):
+            state = ratchet.step(state, at, phase)
+        with self.assertRaises(ratchet.RatchetError):
+            ratchet.may_drain(state)
+
+    def test_the_exploratory_brief_replaces_the_one_improvement_ask(self):
+        self.assertIn("its brief asks, in place of one ready improvement, for a ranked list of ideas, each with its size",
+                      self.flat("bosun-ratchet"))
+
+    def test_the_empty_note_holds_only_while_the_owner_changes_nothing(self):
+        text = self.flat("bosun-ratchet")
+        self.assertIn("note `both scout passes empty` there with the period's start and focus", text)
+        self.assertRegex(text, r"`both scout passes empty` with this period's start and focus \(a change to either "
+                               r"voids it\)")
 
     def test_the_scout_reads_an_exploratory_brief_as_such(self):
         text = " ".join((PERSONAS / "scout.md").read_text().split())
