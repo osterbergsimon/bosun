@@ -14,7 +14,9 @@ what to ask the owner, is your coordinator persona.
 
 1. `bd search`, then one issue per lane. `bosun lane open` claims it.
 2. Write the brief from `templates/brief.md` to a file outside the repo; `templates/` and `docs/` are two
-   folders above this skill's real folder. How to fill and quote it is at the top of that template.
+   folders above this skill's real folder. How to fill and quote it is at the top of that template. For an
+   area that has bitten before, `bosun lessons search <words>...` first and put in only the notes that apply
+   (`bosun lessons read <id>`: one in full; `--project <name>`: another project's, when useful).
 3. `bosun lane open <issue> --role <role> --tier <tier> --brief <file>` prints `<lane> <address> <branch>`
    (a reviewer: the commit's sha in place of the branch; a scout: `-`).
    - Exit 3: a gate deferred it (it says when to retry). Exit 1: denied or failed. Tell the owner.
@@ -23,11 +25,9 @@ what to ask the owner, is your coordinator persona.
 ## Wait and talk
 
 - `bosun lane wait` returns the next event on one line: kind, lane, project, the report's result and
-  `report=<path>`. `--timeout <seconds>` exits 2 when nothing came. `bosun lane list` shows phase and
-  status; `bosun status` adds PRs and checks.
-- No `report=` on an event: ask where the lane stands with `bosun lane send` (persona, Waiting).
-- `bosun lane send` answers or instructs a lane. Always pass the text in a quoted heredoc: findings and
-  the owner's words hold backticks and `$(...)`, which double quotes would run as commands.
+  `report=<path>`. `--timeout <seconds>` exits 2 when nothing came.
+- `bosun lane send` answers or instructs a lane, and asks where it stands after an event with no `report=`.
+  Always quote the text in a heredoc: in double quotes, backticks and `$(...)` in it would run as commands.
   ```sh
   bosun lane send <lane> "$(cat <<'EOF'
   <the text, word for word>
@@ -37,28 +37,29 @@ what to ask the owner, is your coordinator persona.
 
 ## Take the report
 
-- `status: blocked`: your persona (Decide or ask) says who answers; answer with `bosun lane send`.
-- `status: needs-tier` or `failed`: your persona (Taking a report) says which lanes to park and replace and
-  when to ask the owner; Closing and parking covers the old PR.
-- `status: done`: check it yourself before you believe it (persona, Taking a report).
+- `status: done`: check it yourself before you believe it. `blocked`: answer with `bosun lane send`. Your
+  persona (Taking a report; Decide or ask) says who answers, which lanes to park and replace after
+  `needs-tier` or `failed`, and when to ask the owner; Closing and parking covers the old PR.
 
 ## Review and merge
 
 1. Review as your persona says (which reviewers, what tier), each opened with `--commit <the builder's
-   head, full sha>`. A later round's brief: `templates/brief.md`, For a review lane.
+   head, full sha>`. Fix rounds: your persona, Review (at most two rounds); `templates/brief.md`, For a review lane.
 2. Once a reviewer's report says `verdict: approve` or `block` (a `blocked` one stays open), copy it next to
    the brief file, outside the repo: closing removes it with the worktree. Then close the reviewer at once,
    always before `lane merge`: `bosun lane close <reviewer> --outcome abandoned`, never `merged`.
-3. Fix rounds: your persona, Review (at most two rounds).
-4. On the owner's yes, or a Standing yes: `bosun lane merge <builder lane> --head <sha>`, the commit the
-   review passed. If the base moved since the lane's checks, see your persona (Merging) first. It refuses
-   with one line when the PR is not ready; success closes the lane and the issue.
+3. On the owner's yes, or a Standing yes: `bosun lane merge <builder lane> --head <sha>`, the commit the
+   review passed (base moved since the lane's checks: persona, Merging, first). It refuses with one line when
+   the PR is not ready; success closes the lane and the issue.
    - Printed `merged` but exit 1: tell the owner the error; if the issue did not close, rerun
      `bosun lane close <lane> --outcome merged`.
 
 ## Close
 
 `bosun lane close <lane> --outcome <outcome> --reason "<why>"`. `lane merge` closes the lane itself.
+Before a close or a merge (the report goes with the worktree): if it holds something a later lane of this
+project would need, and a search finds no note saying it, record it: `bosun lessons add --title '<title>'`,
+the note on stdin in a quoted heredoc. Lanes never write lessons. If "lessons are off", skip every lesson step.
 
 | Outcome | Branch worktree | Issue |
 |---|---|---|

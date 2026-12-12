@@ -156,6 +156,39 @@ class RehomingTest(unittest.TestCase):
         self.assertIn("Closing and parking covers the old PR", skill)
 
 
+class LessonsDoctrineTest(unittest.TestCase):
+    """bosun-ero.6: coordinators search lessons where it helps and record them at a lane's end; lanes never write."""
+
+    @staticmethod
+    def flat(path):
+        return " ".join(path.read_text().split())
+
+    def test_search_before_a_brief_only_where_it_helps(self):
+        self.assertRegex(self.flat(SKILLS / "bosun-lanes" / "SKILL.md"),
+                         r"area that has bitten before, `bosun lessons search <words>\.\.\.`.{0,80}only the notes that apply"
+                         r".{0,120}`--project <name>`.*## Wait and talk")
+
+    def test_record_before_the_report_goes_with_the_worktree(self):
+        close = self.flat(SKILLS / "bosun-lanes" / "SKILL.md").split("## Close")[1]
+        self.assertRegex(close, r"Before a close or a merge.{0,200}later lane of this project.{0,120}search finds no note"
+                                r".{0,80}`bosun lessons add --title")
+        self.assertIn("lanes never write lessons", close.lower())
+        self.assertIn('"lessons are off"', close)
+
+    def test_one_place_and_only_the_coordinators(self):
+        said = [p.relative_to(ROOT).as_posix() for p in doctrine_files() if "bosun lessons" in p.read_text()]
+        self.assertEqual(said, ["skills/bosun-lanes/SKILL.md"])
+        self.assertIn("your memories and lessons", self.flat(PERSONAS / "coordinator.md"))
+
+    def test_the_brief_line_is_optional(self):
+        self.assertIn("- Lessons for this area: <short notes that apply; delete this line when none do>\n",
+                      (TEMPLATES / "brief.md").read_text())
+
+    def test_doctrine_names_no_lessons_store(self):
+        for path in doctrine_files():
+            self.assertNotRegex(path.read_text().lower(), r"basic.?memory", path.relative_to(ROOT).as_posix())
+
+
 class ReportTemplateReachTest(unittest.TestCase):
     def test_no_lane_is_sent_to_a_template_only_the_bosun_checkout_has(self):
         for path in [*PERSONAS.glob("*.md"), TEMPLATES / "brief.md"]:
