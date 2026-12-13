@@ -7,6 +7,9 @@ lists only with an issue that says why.
 
 - **Coordinator:** one per project. Plans from the tracker, writes briefs, opens and reviews lanes, merges
   on the owner's word, raises decisions to the owner (batched, each with a recommendation).
+- **Owner's queue:** tracker issues the owner marked (beads label `queued`), each with `on_done` merge or
+  stop-and-ask; shown by `bosun status` and `/lanes`, worked in order by the coordinator. No store or command of
+  its own.
 - **Lanes:** one issue → one branch, one worktree, one PR, one worker on a tier. Roles: `builder`,
   `frontend-builder`, `reviewer`, `design-reviewer`, `debugger` and `scout`.
 - **Role kits:** `[roles.<role>]` in config names the skills and tools a role's brief tells it to use
@@ -18,12 +21,13 @@ lists only with an issue that says why.
 - **Merge gate:** pinned to the head SHA; checks green; the issue is closed in the same step. A ratchet
   item merges into its away branch on the project's own local checks, which bosun runs itself; GitHub CI
   is shown, not required.
-- **Ratchet:** `bosun ratchet on|off|status|cycle|drained`, one `away/<date>` branch per project, a
-  scout → build → review → merge cycle, caps (`--max-items`, `--until`), a draft summary PR, and a drain
-  on off, and the away merge: `lane open --ratchet` and `lane merge` into the away branch as `away: <item>`,
-  gated on local checks, counted under the lock. It runs beside ordinary work: the owner's work and open
-  lanes first, one ratchet builder in a free slot, and `bosun ratchet sync` keeps the away branch up with
-  the integration branch between cycles (gated on the same checks, not an item, refused on a conflict).
+- **Ratchet:** `bosun ratchet on|off|status|cycle|drained`, one `away/<date>` branch per project, a scout →
+  build → review → merge cycle, caps (`--max-items`, `--until`), a draft summary PR, and a drain on off, and the
+  away merge: `lane open --ratchet` and `lane merge` into the away branch as `away: <item>`, gated on local
+  checks, counted under the lock. It runs beside ordinary work: the owner's work and open lanes first (no new
+  cycle while a queued item of lane work is ready or in a lane), one ratchet builder in a free slot, and `bosun
+  ratchet sync` keeps the away branch up with the integration branch between cycles (gated on the same checks,
+  not an item, refused on a conflict).
 - **Decide vs ask** and the "Standing yes" list ([tenets](tenets.md#the-owner-and-the-coordinator)).
 - **Ports:** Tracker, Gate, Workspace, Harness, Wrapper, Orchestrator, Hook and Lessons
   (`docs/architecture.md`).

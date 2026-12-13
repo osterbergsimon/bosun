@@ -159,8 +159,11 @@ class RatchetSkillsTest(unittest.TestCase):
 
     def test_the_owners_work_comes_first_and_the_away_branch_keeps_up(self):
         text = self.flat("bosun-ratchet")
-        self.assertRegex(text, r"Owner's work first: a ratchet lane takes a free slot no queued work waits for, one "
+        self.assertRegex(text, r"Owner's work first: no new cycle while a `queued` item \(no epic or decision\) is ready "
+                               r"or has an open lane")
+        self.assertRegex(text, r"A ratchet lane takes a free slot no queued or waiting work of the owner's needs, one "
                                r"working builder at most, never an issue claimed or with an open lane")
+        self.assertIn("Never merge into another branch for it, or merge, ready or close the summary PR", text)
         self.assertIn("checked before `--phase build`, one whose likely files an open lane changes", text)
         self.assertIn("each open lane's changed files", text.split("**Scout**")[1].split("**Build**")[0])
         self.assertRegex(text, r"Each new cycle needs `bosun ratchet sync` first.{0,120}a conflict or red check "
@@ -168,13 +171,22 @@ class RatchetSkillsTest(unittest.TestCase):
         self.assertIn("Your queued work and open lanes go first",
                       " ".join((PERSONAS / "coordinator.md").read_text().split()))
 
+    def test_the_coordinator_works_the_owners_queue_and_lanes_shows_it(self):
+        persona = (PERSONAS / "coordinator.md").read_text()
+        self.assertRegex(persona, r"owner's queue \(`bosun status`\) goes first, in order.{0,60}`on_done=merge`, set only "
+                                  r"on their word")
+        self.assertRegex(self.flat("lanes"), r"each project's `queue`.{0,100}`on_done`")
+        self.assertRegex(" ".join(persona.split()), r"Tell them of a queued epic or decision\. Parking a queued item for "
+                                                    r"them removes `queued`, with why in its notes")
+
     def test_the_change_check_compares_the_reviewed_commit_with_the_away_branch(self):
         self.assertIn("`git fetch origin`, then `git diff --name-only origin/<away branch>...<reviewed sha>`",
                       self.flat("bosun-ratchet"))
 
     def test_a_blocked_item_is_never_dropped_without_a_record(self):
         refused = self.flat("bosun-ratchet").split("## When the merge refuses")[1].split("## Stop and wrap up")[0]
-        self.assertRegex(refused, r"Park it if `status` says `draining` or fewer than two merges are left.*Else `--phase idle`")
+        self.assertRegex(refused, r"Park it if `status` says `draining` or fewer than two merges are left.*Else `--phase idle` "
+                                  r"with `--blocked`")
         self.assertIn("park the fix item, record the blocked one again, and park it", refused)
         self.assertRegex(refused, r"Recording it again refused.{0,60}close its lane `--outcome kept`.{0,80}summary")
         self.assertIn("Rounds already used still count, two in all: you count them", refused)

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Sequence
 
 from ..errors import PortError
-from ..model import Issue
+from ..model import Issue, Queue
 
 LANE_LABEL = "lane:"
+QUEUE_LABEL = "queued"
+UNCLOSED = "open,in_progress,blocked,deferred"  # `bd list --status open` alone leaves deferred issues out
 
 # runner(argv, cwd) -> (returncode, stdout, stderr)
 Runner = Callable[[Sequence[str], Path], "tuple[int, str, str]"]
@@ -29,6 +32,17 @@ def _summary(text: str, limit: int = 300) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
+def _lapsed(d: dict) -> bool:
+    """A deferral whose time has passed. bd keeps such an issue `deferred`, out of `ready` and unclaimable."""
+    if d.get("status") != "deferred" or not d.get("defer_until"):
+        return False  # deferred with no time: until someone undefers it
+    try:
+        until = datetime.fromisoformat(d["defer_until"])
+    except (TypeError, ValueError):
+        return False
+    return until.astimezone(timezone.utc) <= datetime.now(timezone.utc)
+
+
 def _issue(d: dict) -> Issue:
     return Issue(
         id=d["id"],
@@ -38,6 +52,7 @@ def _issue(d: dict) -> Issue:
         status=d.get("status", "open"),
         type=d.get("issue_type") or "",
         priority=d["priority"] if isinstance(d.get("priority"), int) else 2,
+        metadata=d["metadata"] if isinstance(d.get("metadata"), dict) else {},
     )
 
 
@@ -66,16 +81,55 @@ class BeadsTracker:
         data = self._json("ready", "--limit", "0")
         return [_issue(d) for d in data or []]
 
-    def get(self, issue_id: str) -> Issue:
+    def queue(self) -> Queue:
+        ready = self._json("ready", "--label", QUEUE_LABEL, "--limit", "0") or []
+        unclosed = self._json("list", "--label", QUEUE_LABEL, "--status", UNCLOSED, "--limit", "0") or []
+        seen = {d["id"] for d in ready}
+        lapsed = [d for d in unclosed if d["id"] not in seen and _lapsed(d)]
+        if lapsed:  # "not before" has passed: ready, unless a dependency or its parent still holds it
+            blocked = {d["id"] for d in self._json("blocked") or []}
+            lapsed = [d for d in lapsed if d["id"] not in blocked and not self._parent_holds(d)]
+            seen |= {d["id"] for d in lapsed}
+        by_priority = lambda issues: tuple(sorted(issues, key=lambda i: i.priority))  # stable: bd's order stays
+        rest = [_issue(d) for d in unclosed if d["id"] not in seen]
+        return Queue(
+            ready=by_priority([_issue(d) for d in [*ready, *lapsed]]),
+            in_progress=by_priority([i for i in rest if i.status == "in_progress"]),
+            waiting=by_priority([i for i in rest if i.status != "in_progress"]),
+        )
+
+    def _show(self, issue_id: str) -> dict:
         data = self._json("show", issue_id)
         if isinstance(data, list):
             if not data:
                 raise PortError(f"no such issue: {issue_id}")
             data = data[0]
-        return _issue(data)
+        return data
+
+    def _parent_holds(self, d: dict) -> bool:
+        """Is the parent deferred, its time not passed? bd keeps such a child out of `ready` (the direct
+        parent only)."""
+        if not d.get("parent"):
+            return False
+        parent = self._show(d["parent"])
+        return parent.get("status") == "deferred" and not _lapsed(parent)
+
+    def get(self, issue_id: str) -> Issue:
+        return _issue(self._show(issue_id))
 
     def claim(self, issue_id: str, lane_id: str) -> None:
-        self._call("update", issue_id, "--claim", "--add-label", f"{LANE_LABEL}{lane_id}")
+        args = ("update", issue_id, "--claim", "--add-label", f"{LANE_LABEL}{lane_id}")
+        try:
+            self._call(*args)
+        except PortError as e:
+            # bd checks the assignee first ("already claimed by ..."): this refusal means nobody else holds it
+            if "status deferred" not in e.reason:
+                raise
+            issue = self._show(issue_id)
+            if not _lapsed(issue) or self._parent_holds(issue):
+                raise
+            self._call("undefer", issue_id)
+            self._call(*args)
 
     def release(self, issue_id: str) -> None:
         stale = [l for l in self.get(issue_id).labels if l.startswith(LANE_LABEL)]

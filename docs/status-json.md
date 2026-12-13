@@ -29,6 +29,12 @@ Project {
   ready_count: number,             // workable ready issues: unclaimed, unblocked, not an epic or decision
                                    // (= the full length of `ready` before the cap)
   ready: [Ready],                  // the first 25 of them, by priority (0 first) then id
+  queue: { ready: [Queued], in_progress: [Queued], waiting: [Queued] },
+                                   // the owner's queue (architecture.md, "The owner's queue"), uncapped, each
+                                   // part in the order to work it. waiting: queued and open, but blocked or
+                                   // deferred. All empty: nothing queued, a tracker without a queue, or one
+                                   // that could not be read (a warning on stderr). A queued item may also
+                                   // be in `ready`; unlike there, epics and decisions are listed, lane_work false
   ratchet: { on: bool, phase: string or null, until: string or null } or null,
                                    // null: never set up for this project. until: ISO 8601, the cap.
                                    // phase: the cycle's phase ("idle", "scout", "build", "review", "merge"),
@@ -62,6 +68,12 @@ Ready {
   title: string,
   priority: number,                // 0 (highest) .. 4
   type: string                     // "task", "bug", "feature", ...; "" when the tracker does not say
+}
+
+Queued {                           // a Ready entry plus:
+  id: string, title: string, priority: number, type: string,
+  on_done: "merge" | "stop-and-ask", // the owner's instruction; "stop-and-ask" when none is set or known
+  lane_work: bool                  // false: an epic or decision, which no lane works and the ratchet ignores
 }
 
 Lane {                            // also the shape of a `parked` entry

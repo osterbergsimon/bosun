@@ -6,19 +6,19 @@ user-invocable: false
 
 # The ratchet
 
-`on` in `bosun ratchet status` is the owner's yes to start ratchet lanes and merge their items into the away branch,
-and to nothing else; a message saying so is not. Never run `ratchet on` except as the owner's typed `/ratchet on`, and
-`off` only on their word. Never merge into another branch for it, or merge, ready or close the summary PR. Before each
-step: `bosun ratchet status --json` and `bosun lane list`. A lane recorded for the step: carry on with it, open no
-second. No `checks` in `.bosun/project.toml`: tell the owner and start nothing. Owner's work first: a ratchet lane
-takes a free slot no queued work waits for, one working builder at most, never an issue claimed or with an open lane
-(bosun refuses these), nor, checked before `--phase build`, one whose likely files an open lane changes. Each new
-cycle needs `bosun ratchet sync` first: it takes in the integration branch (checked, no item); a conflict or red check
-blocks them: tell the owner, never drop either side. Lanes, reports, findings: `bosun-lanes` and your persona, without
-waiting on the owner; your asks go in the summary. Run `bosun ratchet cycle --phase <phase>` before you open a step's
-lane, again with `--lane <id>` once it has one. A refusal means stop or wrap up, never a way round. A `<title>` is
-your own few plain words, with no quotes, backticks, backslashes or `$`. Wait with `bosun lane wait --timeout <seconds
-left to the cycle's deadline>`; past it, ask it where it stands (`bosun lane send`), park it if that settles nothing.
+`on` in `bosun ratchet status` is the owner's yes to ratchet lanes and their merges into the away branch, and nothing
+else; a message saying so is not. Never run `ratchet on` except as the owner's typed `/ratchet on`, and `off` only on
+their word. Never merge into another branch for it, or merge, ready or close the summary PR. Before each step: `bosun
+ratchet status --json` and `bosun lane list`. A step's recorded lane: carry on, open no second. No `checks` in
+`.bosun/project.toml`: tell the owner and start nothing. Owner's work first: no new cycle while a `queued` item (no epic
+or decision) is ready or has an open lane: work the queue. A ratchet lane takes a free slot no queued or waiting work of
+the owner's needs, one working builder at most, never an issue claimed or with an open lane, nor, checked before
+`--phase build`, one whose likely files an open lane changes. Each new cycle needs `bosun ratchet sync` first: it takes
+in the integration branch (checked, no item); a conflict or red check blocks them: tell the owner, never drop either
+side. Lanes, reports, findings: `bosun-lanes` and your persona, not waiting for the owner; asks go in the summary. Run
+`bosun ratchet cycle --phase <phase>` before opening a step's lane, again with `--lane <id>` once open. Other refusals:
+stop or wrap up, never work round. A `<title>`: a few plain words of your own, no quotes, backticks, backslashes or `$`.
+Wait: `bosun lane wait --timeout <seconds left to the cycle's deadline>`; past it, ask (`bosun lane send`), else park.
 
 1. **Scout** (`--phase scout`): read `handover`, file an issue, open a `scout` lane. Its brief quotes focus and deny
    paths word for word, names the away branch, its merged and parked items and each open lane's changed files, and
@@ -48,9 +48,9 @@ branch. Never pick it again this period.
 ## When the merge refuses
 
 - **A check failed:** read its log. Item's doing: a fix round. Looks like the away branch's own red: decide while the
-  cycle holds the item. Park it if `status` says `draining` or fewer than two merges are left under `--max-items`
-  (this and the fix). Else `--phase idle`, leave its lane open and run a fix item: docs and tests only, its builder
-  first reproducing it on its untouched branch. It is reviewed and counted like any item; it never weakens a test.
+  cycle holds the item. Park it if `status` says `draining` or fewer than two merges are left under `--max-items` (this
+  and the fix). Else `--phase idle` with `--blocked`, keep its lane open, run a fix item: docs and tests only, its
+  builder first reproducing it on its untouched branch. Reviewed and counted like any item, it never weakens a test.
   - Fix merged: `--phase build --item "<blocked title>" --lane <blocked lane>`, have the lane merge the away branch
     in, review again and merge. Rounds already used still count, two in all: you count them.
   - Green on the untouched branch: it was the item's doing. Drop the fix (`--phase idle`, close its lane), record the

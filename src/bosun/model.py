@@ -24,6 +24,22 @@ class Issue:
     status: str = "open"
     type: str = ""  # tracker issue type ("task", "epic", ...); "" when the tracker does not say
     priority: int = 2  # 0 (highest) .. 4
+    # The tracker's own key/values on the issue; the core only reads them.
+    metadata: Mapping[str, object] = field(default_factory=dict, hash=False)
+
+    @property
+    def on_done(self) -> str:
+        """The owner's instruction for a queued item: only an exact `merge` is one; else ask."""
+        return "merge" if self.metadata.get("on_done") == "merge" else "stop-and-ask"
+
+
+@dataclass(frozen=True)
+class Queue:
+    """The owner's queue (docs/architecture.md), each part in the order to work it."""
+
+    ready: tuple[Issue, ...] = ()
+    in_progress: tuple[Issue, ...] = ()
+    waiting: tuple[Issue, ...] = ()  # queued and open, but blocked or deferred
 
 
 @dataclass(frozen=True)
