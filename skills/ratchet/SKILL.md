@@ -35,7 +35,8 @@ the running one still lands, and the coordinator wraps up.
    - **End** `--until HH:MM` or an ISO 8601 time: no new item after it. Left out: until `/ratchet off`.
    - **Items** `--max-items N`: at most N merges. Left out: no cap.
    - **Focus** `--focus`: what to prefer. Left out: none.
-   - **Deny paths** `--deny-paths`: comma-separated globs no item may touch (`*` also crosses `/`). Left
+   - **Deny paths** `--deny-paths`: comma-separated globs no item may touch (`*` also crosses `/`; a folder
+     name denies everything under it, and `**/` also matches no folder). Left
      out: none. Name the paths you think deserve it (CI, checks, secrets, releases); do not add them.
    Say what `on` does: it pushes `away/<date>` to origin and opens a draft PR that only they merge. Until
    then agents merge reviewed items into that branch without asking.
