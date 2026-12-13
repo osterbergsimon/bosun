@@ -120,6 +120,10 @@ class Orchestrator(Protocol):
     and has all its programs on PATH; one that declares nothing is never the default.
     With several usable, the first by name (alphabetical) wins; set `orchestrator` to choose.
 
+    Optional, found the same way: `workspaces() -> [name]`: the Workspace providers whose workspaces it
+    can run lanes in, the preferred first. With no `workspace` configured the first is used (git-worktree
+    when it declares nothing); `doctor` warns when the configured one is not among them.
+
     Optional on the registered factory: `never_default = True`: never the default, whatever is on PATH
     (an adapter that cannot run a lane yet); setting `orchestrator` still chooses it.
 

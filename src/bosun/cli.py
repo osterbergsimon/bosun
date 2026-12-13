@@ -172,14 +172,28 @@ def machine_defaults(reg: Registry | None = None) -> dict[str, Any]:
             "gates": ["clean-checkout", "lane-cap"], "hooks": ["ledger"]}
 
 
+def default_workspace(cfg: Config, orchestrator: str, reg: Registry) -> str:
+    """The workspace when none is configured: the first the orchestrator's optional `workspaces()` names,
+    else git-worktree."""
+    if orchestrator not in reg.names("Orchestrator"):
+        try:
+            build_registry(cfg, reg)  # it may come from a configured extension
+        except (ConfigError, ApiMismatch, ValueError):
+            pass  # make_registry reports it to the commands that build ports
+    if orchestrator not in reg.names("Orchestrator"):
+        return "git-worktree"
+    return next(iter(optional(reg.factory("Orchestrator", orchestrator), "workspaces")), "git-worktree")
+
+
 def load(repo: Path | None) -> Config:
     reg = adapter_registry()
     cfg = load_config(repo, defaults=machine_defaults(reg))
+    orchestrator = cfg.orchestrator or default_orchestrator(reg)
     return dataclasses.replace(
         cfg,
-        orchestrator=cfg.orchestrator or default_orchestrator(reg),
+        orchestrator=orchestrator,
         harness=cfg.harness or DEFAULT_HARNESS, tracker=cfg.tracker or "beads",
-        workspace=cfg.workspace or "git-worktree",
+        workspace=cfg.workspace or default_workspace(cfg, orchestrator, reg),
     )
 
 
@@ -534,6 +548,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     ok = True
     harnesses: dict[str, Any] = {}
     orch_requires: list[str] = []
+    orch_workspaces: list[str] = []
     cfg: Config | None = None
     reg: Registry | None = None
     projects: dict[str, Path] = {}
@@ -547,7 +562,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
               f"   hooks: {', '.join(cfg.hooks) or 'none'}")
         reg = make_registry(cfg)
         if cfg.orchestrator in reg.names("Orchestrator"):
-            orch_requires = optional(reg.factory("Orchestrator", cfg.orchestrator), "requires")
+            factory = reg.factory("Orchestrator", cfg.orchestrator)
+            orch_requires = optional(factory, "requires")
+            orch_workspaces = optional(factory, "workspaces")
+        if orch_workspaces and cfg.workspace not in orch_workspaces:
+            print(f"  warning: orchestrator {cfg.orchestrator} runs lanes in workspace "
+                  f"{' or '.join(orch_workspaces)}, not {cfg.workspace}: set workspace = "
+                  f'"{orch_workspaces[0]}" in {path}')
         harnesses, problems = harnesses_in_use(cfg, reg)
         print(f"harnesses in use: {', '.join(harnesses) or 'none'}")
         for problem in problems:

@@ -1660,6 +1660,24 @@ class ErrorTest(CliCase):
         with mock.patch.object(cli.shutil, "which", return_value=None):
             self.assertEqual(cli.machine_defaults()["orchestrator"], "")
 
+    def test_an_unset_workspace_follows_what_the_orchestrator_declares(self):
+        """Also for an orchestrator from a configured extension; a configured workspace wins."""
+        (self.tmp / "bosun_picky.py").write_text(
+            "class Picky:\n"
+            "    @staticmethod\n"
+            "    def workspaces():\n"
+            "        return ['elsewhere', 'git-worktree']\n\n"
+            "API = {'Orchestrator': 1}\n\n"
+            "def register(registry):\n"
+            "    registry.add('Orchestrator', 'picky', Picky)\n")
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        machine = ('orchestrator = "picky"\n{}[extensions]\n'
+                   f'picky = {{{{ module = "bosun_picky", path = "{self.tmp}" }}}}\n')
+        path.write_text(machine.format(""))
+        self.assertEqual(cli.load(self.repo).workspace, "elsewhere")
+        path.write_text(machine.format('workspace = "git-worktree"\n'))
+        self.assertEqual(cli.load(self.repo).workspace, "git-worktree")
+
     def test_internal_error_is_one_line_unless_debug(self):
         with mock.patch.object(cli, "read_projects", side_effect=RuntimeError("boom")):
             rc, _, err = self.run_cli("project", "list")

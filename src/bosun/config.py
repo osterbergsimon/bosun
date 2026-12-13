@@ -61,7 +61,7 @@ class Config:
     orchestrator: str = ""
     harness: str = ""
     tracker: str = ""  # "" means the CLI's default (beads)
-    workspace: str = ""  # "" means the CLI's default (git-worktree)
+    workspace: str = ""  # "" means the CLI's default (the orchestrator's, else git-worktree)
     gates: tuple[str, ...] = ()
     wrappers: tuple[str, ...] = ()
     hooks: tuple[str, ...] = ()

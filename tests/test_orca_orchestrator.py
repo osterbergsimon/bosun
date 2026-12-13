@@ -1,5 +1,7 @@
 """The Orca adapter. No test here runs the real `orca-ide`: a fake runner, or a stub in a temp dir on PATH."""
 
+import contextlib
+import io
 import json
 import os
 import shlex
@@ -139,18 +141,59 @@ class PortTest(Guarded):
         reg = Registry()
         register(reg)
 
-    def test_never_the_default_until_the_owner_has_checked_it_live(self):
-        reg = Registry()
-        register(reg)
-        with mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
-            self.assertEqual(cli.default_orchestrator(reg), "")
+    def test_the_default_where_orca_ide_is_the_only_orchestrator_program(self):
         with mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "orca-ide" else None):
-            self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "")
+            self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "orca")
 
     def test_herdr_stays_the_default_where_both_are_installed(self):
         with mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
             self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "herdr")
 
+
+class DoctorTest(Guarded):
+    """`bosun doctor` on a machine where orca-ide is the only orchestrator program."""
+
+    def doctor(self, config=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        if config is not None:
+            (root / "config" / "bosun").mkdir(parents=True)
+            (root / "config" / "bosun" / "config.toml").write_text(config)
+        env = {"HOME": str(root), "XDG_CONFIG_HOME": str(root / "config"), "XDG_STATE_HOME": str(root / "state")}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), \
+                mock.patch.object(cli.shutil, "which", side_effect=lambda p: None if p == "hc" else f"/bin/{p}"):
+            rc = cli.main(["doctor"])
+        return rc, out.getvalue()
+
+    def warnings(self, out):
+        return [line for line in out.splitlines() if "warning:" in line]
+
+    def test_an_unset_workspace_is_the_one_orca_runs_lanes_in(self):
+        for config in (None, 'orchestrator = "orca"\n'):
+            with self.subTest(config=config):
+                _, out = self.doctor(config)
+                self.assertIn("orchestrator: orca\n", out)
+                self.assertIn("workspace: orca-worktree\n", out)
+                self.assertEqual(self.warnings(out), [])
+
+    def test_orca_with_git_worktree_configured_is_warned_about(self):
+        rc, out = self.doctor('orchestrator = "orca"\nworkspace = "git-worktree"\n')
+        self.assertIn("workspace: git-worktree\n", out)  # the configured one is kept
+        [warning] = self.warnings(out)
+        self.assertIn('set workspace = "orca-worktree"', warning)
+        self.assertEqual(rc, 0, out)  # a warning, not a failed check
+
+    def test_orca_with_its_own_workspace_is_not_warned_about(self):
+        _, out = self.doctor('orchestrator = "orca"\nworkspace = "orca-worktree"\n')
+        self.assertEqual(self.warnings(out), [])
+
+    def test_an_orchestrator_that_names_no_workspace_is_not_warned_about(self):
+        _, out = self.doctor('orchestrator = "headless"\n')
+        self.assertIn("orchestrator: headless\n", out)
+        self.assertIn("workspace: git-worktree\n", out)
+        self.assertEqual(self.warnings(out), [])
 
 PERSONA = 'You are a "builder".\nDon\'t stop; say $HOME `x`.\n'
 TASK = "--- Read the brief's \"Goal\"\nthen do it."
