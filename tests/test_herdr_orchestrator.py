@@ -237,6 +237,7 @@ class HerdrTest(unittest.TestCase):
             self.assertEqual([c[1] for c in f.calls], ["run"])
             self.assertEqual(f.calls[0][f.calls[0].index("--") + 1:], tail)
 
+    @mock.patch.dict(os.environ, {}, clear=True)
     def test_spawn_template_takes_task_last(self):
         f = Fake()
         spec = LaunchSpec(("x",), Path("/w"), "n", labels={}, template="bosun-builder-deep", task="go")

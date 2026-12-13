@@ -127,6 +127,14 @@ These are frozen dataclasses in `src/bosun/model.py`. Ports take and return them
 | `Verdict` | `allow` · `defer(reason, retry_after)` · `deny(reason)` |
 | `Lesson` | `title`, `body`, `tags`, `id` (the store's own, one printable line; `""` before it is stored) |
 
+**The `bosun.prompt_flag` label** (`PROMPT_FLAG` in `bosun.ports`) is an instruction in `LaunchSpec.labels`, not
+a label to show. A harness sets it, to the flag that takes a first message in argv, when its program never
+reports that it is ready. An orchestrator may ignore it and send the task as for any launch. One that cannot
+see such a program ready honours it: it appends `<flag> <message>` to `argv`, after whatever a wrapper put in
+front, sends nothing afterwards and does not set it as a terminal label. The message is the task; with
+`persona_templates` it starts with the persona given to `install_persona`, since the harness was given none, and
+the program is started from `argv`, not from the template. With neither, nothing is appended.
+
 `LaunchSpec` is plain data on purpose. A wrapper changes a spec by returning a new one, for example
 `argv = ["srt", "--policy", p, "--", *argv]`, extra `env`, or a different `machine`. It never starts
 anything itself.
@@ -179,7 +187,9 @@ message. `mini` reports no status (no OSC 7501, and Herdr's status plugin does n
 a first message only to a program that has reported one. The harness therefore labels its launch
 `bosun.prompt_flag=--prompt`, and the Herdr adapter passes persona and task in argv after that flag instead of
 starting from its template: `mini` submits them as the session opens. An opencode lane still shows as working
-until it exits, so no `lane.asked` or `lane.stuck` comes from it; its report still raises `lane.reported`. Skills reach it through `~/.agents/skills`. A lane in a worktree on this machine has an
+until it exits, so no `lane.asked` or `lane.stuck` comes from it. For a lane on this machine its report still
+raises `lane.reported`; the report of an opencode lane on another machine is not picked up by `lane wait`,
+which reads it only after the orchestrator reports a turn end. Skills reach it through `~/.agents/skills`. A lane in a worktree on this machine has an
 inbox (below); the coordinator and a lane on another machine are typed to. Its argv carries `--session
 ses_bosun_<random>` (so an orchestrator with persona templates keeps one per launch), and `spec.files` places
 `.opencode/plugins/bosun-inbox-<lane>.js`, hidden from git by a line in the repo's `info/exclude`; where git

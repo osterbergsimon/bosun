@@ -26,6 +26,7 @@ from typing import Mapping, Sequence
 
 from ..errors import PortError
 from ..model import LaneHandle, LaneRequest, LaunchSpec, Workspace
+from ..ports import PROMPT_FLAG
 
 INBOX_PLUGIN = Path(__file__).with_name("opencode_inbox.js")
 EXCLUDE = ".opencode/plugins/bosun-inbox-*.js"
@@ -116,7 +117,7 @@ class OpencodeHarness:
                 INBOX_PLUGIN.read_text().replace("__BOSUN_CONFIG__", config))
         return LaunchSpec(argv=(*argv, *self._extra), cwd=workspace.path, name=request.lane_id, files=files,
                           machine=workspace.machine, task=first, parent=request.parent,
-                          labels={"bosun.prompt_flag": "--prompt"})
+                          labels={PROMPT_FLAG: "--prompt"})
 
     def resume(self, handle: LaneHandle) -> LaunchSpec | None:
         # Not supported: the session id made at launch is not in the handle, and bosun records it nowhere else.

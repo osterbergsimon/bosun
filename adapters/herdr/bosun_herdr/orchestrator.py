@@ -20,13 +20,10 @@ from urllib.parse import quote
 
 from bosun.errors import PortError
 from bosun.model import ROLES, TIERS, AgentStatus, CommandResult, Event, LaneHandle, LaneStatus, LaunchSpec
-from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT, UI
+from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, PROMPT_FLAG, REMOTE, REMOTE_REPORT, UI
 
 LANE_LABEL = "bosun.lane"
 LABEL_PREFIX = "bosun."
-# Set by a harness whose program never reports a status: the flag that takes its first message in argv.
-# hc sends a first message only once the program reports one, so spawn must not leave it to hc.
-PROMPT_FLAG = "bosun.prompt_flag"
 DEFAULT_TEMPLATES_DIR = Path("~/.config/herdr-core/templates")
 # Where hc on another machine looks for templates: from that machine's home, where `hc file --on` starts.
 REMOTE_TEMPLATES_DIR = ".config/herdr-core/templates"

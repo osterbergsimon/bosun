@@ -33,6 +33,10 @@ REMOTE_REPORT = "remote_report"  # a lane on another machine reaches the starter
 UI = "ui"
 CAPABILITIES = frozenset({PARENT_CHILD, LABELS, PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT, UI})
 
+# A LaunchSpec label: the flag that takes the first message in argv, set by a harness whose program never
+# reports that it is ready (docs/architecture.md, "The `bosun.prompt_flag` label").
+PROMPT_FLAG = "bosun.prompt_flag"
+
 
 @runtime_checkable
 class Tracker(Protocol):
