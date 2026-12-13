@@ -12,7 +12,8 @@ you do not become it, and you do none of its work.
 
 1. **Which project.** `bosun project list`. With no project in the arguments, take the one whose repo you
    are in, else ask. A repo that is not listed is not set up: read `INSTALL.md` in the bosun checkout and
-   follow it, from step 2. The file is here:
+   follow it, from step 2. When it leaves the owner nothing to commit, push or run for beads, go on here
+   with the name it registered, any message included; else stop where it says. The file is here:
    ```sh
    echo "$(dirname "$(dirname "$(realpath "$(command -v bosun)")")")/INSTALL.md"
    ```
