@@ -128,6 +128,8 @@ Other agents                                  3
   read the same. A leading "<project>-" is left off, and the tooltip has the full id. Five rows show; "N more"
   opens the rest. Click and right-click do what they do on the lane's own row, which stays in the tree. With
   nothing blocked the group is not there. The rail has none: it draws every dot.
+- A 1 px line in the theme's border color, with a little space around it, stands before every project after
+  the first and before "Other agents"; the rail has the same line between projects.
 - Each project shows its count of workable ready issues (epics and decisions are not counted); click
   "N ready" to fold open a Ready group above the coordinator: a priority chip (P0 red, P1 amber), the
   issue id and the title. Click an issue to read `bd show` for it in a dialog (Esc or ✕ closes it).
