@@ -658,6 +658,16 @@ class LaneFlowTest(CliCase):
         self.assertEqual(rc, 1)
         self.assertIn("already closed", err)
 
+    def test_the_ledger_line_says_what_ran_the_lane(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "close", "abc-1", "--outcome", "abandoned")
+        (line,) = (self.tmp / "state" / "bosun" / "orchard" / "ledger.jsonl").read_text().splitlines()
+        data = json.loads(line)["data"]
+        self.assertEqual((data.get("role"), data.get("tier"), data.get("model")),
+                         ("builder", "standard", "claude:sonnet"))
+        self.assertRegex(data.get("persona_sha", ""), "^[0-9a-f]{40}$")
+
     def test_wait_wakes_once_per_report(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")

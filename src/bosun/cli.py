@@ -312,6 +312,7 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
         gates=tuple(create(reg, "Gate", g, ctx, cfg.gate_options.get(g)) for g in cfg.gates),
         wrappers=tuple(create(reg, "Wrapper", w, ctx) for w in cfg.wrappers),
         hooks=tuple(create(reg, "Hook", h, ctx) for h in cfg.hooks),
+        model=ctx["tiers"].get(tier, "") if tier else "",
     )
 
 
