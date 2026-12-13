@@ -70,6 +70,11 @@ class OpencodeTest(unittest.TestCase):
         self.assertEqual(s.task, "be good\n\nRead /b.md and do what it says.")
         self.assertNotIn("be good\n", s.argv)
 
+    def test_it_names_the_flag_that_takes_a_first_message(self):
+        # mini reports no status, so an orchestrator that waits for one has to start it with the message.
+        s = OpencodeHarness(TIERS).launch(req(), "", "do it", self.ws)
+        self.assertEqual(s.labels["bosun.prompt_flag"], "--prompt")
+
     def test_a_tier_without_a_provider_and_model_is_refused(self):
         for tier in ("top", "standard", "swift"):
             with self.subTest(tier=tier), self.assertRaisesRegex(PortError, f"opencode: tier '{tier}'"):

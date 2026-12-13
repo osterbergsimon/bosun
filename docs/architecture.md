@@ -175,12 +175,16 @@ opencode's own permission config applies, and **its default runs shell commands 
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
 permissions. The model comes only from the tier table (no default tiers); a model not in
 `<provider>/<model>` form fails the open. It has no system prompt flag, so a persona leads the first
-message. Skills reach it through `~/.agents/skills`. A lane in a worktree on this machine has an
+message. `mini` reports no status (no OSC 7501, and Herdr's status plugin does not act under it), and hc sends
+a first message only to a program that has reported one. The harness therefore labels its launch
+`bosun.prompt_flag=--prompt`, and the Herdr adapter passes persona and task in argv after that flag instead of
+starting from its template: `mini` submits them as the session opens. An opencode lane still shows as working
+until it exits, so no `lane.asked` or `lane.stuck` comes from it; its report still raises `lane.reported`. Skills reach it through `~/.agents/skills`. A lane in a worktree on this machine has an
 inbox (below); the coordinator and a lane on another machine are typed to. Its argv carries `--session
 ses_bosun_<random>` (so an orchestrator with persona templates keeps one per launch), and `spec.files` places
 `.opencode/plugins/bosun-inbox-<lane>.js`, hidden from git by a line in the repo's `info/exclude`; where git
 would still show it, there is no inbox and no file. The plugin acts only in the program that reports events for
-that session, claims each message at once (during a turn too, so a long turn does not get it typed) and admits
+that session (a session with no message yet reports none, so a message sent to it is typed), claims each message at once (during a turn too, so a long turn does not get it typed) and admits
 it with delivery `queue`, so the agent sees it as its next user turn when the current one ends; "taken" here
 means queued in OpenCode, not yet seen by the agent. It does so under a message id made from the file's name, so
 a retried handover is admitted once. The harness has `inbox_queues`: when OpenCode hands a message to the agent
