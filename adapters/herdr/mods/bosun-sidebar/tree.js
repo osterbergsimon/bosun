@@ -395,6 +395,11 @@ export function urgent(nodes) {
 // `dim` fall under 4.5:1 on a light sidebar's hover and selected fills (tree.test.js states the colours).
 export const QUIET_SHARE = 0.3;
 
+// A quiet lane's title (idle, done, exited) is `muted`, which alone is under 4.5:1 on a light sidebar's
+// hover and selected fills; this share of the foreground is enough to reach it.
+export const TITLE_SHARE = 0.1;
+export const quietTitle = (n) => ["idle", "done", "exited"].includes(dotStatus(n));
+
 // The "Needs you" group: every coordinator and lane, of any project, whose dot is blocked, in tree
 // order. Folds don't matter here: that is the point. `node` is the tree's own node, so a click and the
 // menu act on the lane itself. Parked lanes carry no report, so they are never blocked.

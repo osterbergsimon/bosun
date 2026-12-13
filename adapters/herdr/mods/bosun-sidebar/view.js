@@ -8,7 +8,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { menuItems } from "./lane.js";
-import { WORD, dotStatus, markColor, prBadge, sharesPr, railLanes, priorityChip, capacityBadge, CAPACITY_SHARE, needsYou, needsShown, NEEDS_SHOWN, QUIET_SHARE, parkedSummary, railTip, ratchetBadge, ageText, LIVE, coordinatorLine, lineTwo, rowTip, rowTitle, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, sharesPr, railLanes, priorityChip, capacityBadge, CAPACITY_SHARE, needsYou, needsShown, NEEDS_SHOWN, QUIET_SHARE, TITLE_SHARE, quietTitle, parkedSummary, railTip, ratchetBadge, ageText, LIVE, coordinatorLine, lineTwo, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -124,6 +124,7 @@ function laneRows(t, p, l, ui, depth, parent = null, grp = "row") {
   const title = rowTitle(l, parent);
   const { mark, meta, age } = lineTwo(l, parent, ui.now); // The branch is only in the tooltip.
   const shownStatus = open ? null : urgent(kids);
+  const titleColor = quietTitle(l) ? markColor(t.muted, t.foreground, TITLE_SHARE) : t.foreground;
   const rowId = `bs-${grp}-${p.name}/${l.lane_id}`;
   const row = rowBase(t, rowId, l, ui, v_flex, false).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
     .tooltip(rowTip(l, !open, ui.now))
@@ -131,7 +132,7 @@ function laneRows(t, p, l, ui, depth, parent = null, grp = "row") {
     .child(h_flex().w_full().min_w(0).gap(6).items_center()
       .child(kids.length ? chevron(t, key, open, ui, false) : spacer())
       .child(dot(t, dotStatus(l)))
-      .child(div().flex_1().min_w(0).truncate().text_color(l.status === "exited" ? t.muted : t.foreground).child(title))
+      .child(div().flex_1().min_w(0).truncate().text_color(titleColor).child(title))
       .when(Boolean(shownStatus) && shownStatus !== "idle", (el) => el.child(dot(t, shownStatus, 6))))
     // Line 2: meta on the left (truncates), the PR on the right (never cut).
     .when(Boolean(meta) || Boolean(age) || Boolean(pr) || Boolean(mark), (el) => el.child(h_flex().w_full().min_w(0).gap(6).items_center()
