@@ -16,20 +16,19 @@ Status: **design and skeleton.** The successor to lane-control, rebuilt small.
 
 ## Get started
 
-```sh
-~/code/bosun/bin/bosun install            # links bosun into ~/.local/bin and the skills for agents
-bosun doctor                              # what is configured, what is missing
-cd ~/code/orchard && bosun project init --key ORC --check "python3 -m unittest discover -s tests"
-git add .bosun .gitignore && git commit -m "bosun" && git push
-bosun coordinator start orchard
-bosun status
+In your agent, in the repo you want to work on:
+
+```text
+Read https://raw.githubusercontent.com/osterbergsimon/bosun/main/INSTALL.md, then set bosun up for this repo.
 ```
 
-`--check` (repeatable) names your project's own test command; the ratchet merges nothing without one.
+It follows [INSTALL.md](INSTALL.md): installs bosun if it is missing, proposes a project key and your
+test commands, and writes nothing without your yes. You then make the commit and type
+`/coordinator <project>`.
 
-`bosun install` also links the skills into `~/.claude/skills` and `~/.agents/skills`: `/coordinator <project>`
-and `/lanes` for you, `bosun-lanes` for the coordinator. It replaces only links it made itself; when a file,
-folder or link of yours is in the way it changes nothing and names it.
+The skills it installs: `/coordinator <project>` and `/lanes` for you, `bosun-lanes` for the coordinator.
+`bosun install` replaces only links it made itself; when a file, folder or link of yours is in the way it
+changes nothing and names it.
 
 Commands: [the CLI](docs/architecture.md#the-cli).
 
