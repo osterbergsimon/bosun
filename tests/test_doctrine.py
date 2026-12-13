@@ -408,6 +408,11 @@ class LessonsDoctrineTest(unittest.TestCase):
         self.assertIn('If "lessons are off", skip every lesson step', close)
         self.assertIn("the note on stdin in a quoted heredoc", close)
 
+    def test_the_note_has_a_cue_a_lesson_and_its_evidence(self):
+        close = self.flat(SKILLS / "bosun-lanes" / "SKILL.md").split("## Close")[1]
+        self.assertIn("in three short parts: when it applies (the cue), the lesson, and the evidence "
+                      "(lane, PR or finding)", close)
+
     def test_the_merge_step_points_at_the_record_step(self):
         merge = self.flat(SKILLS / "bosun-lanes" / "SKILL.md").split("## Review and merge")[1].split("## Close")[0]
         self.assertRegex(merge, r"lesson first \(Close\).{0,40}`bosun lane merge <builder lane>")
