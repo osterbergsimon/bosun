@@ -154,12 +154,15 @@ class OrcaOrchestrator:
     Orca has no labels on terminals and no parent between them, so `list` gives every terminal of this
     Orca, with an empty lane id and no labels; the core matches them by address (the terminal handle)."""
 
-    never_default = True  # until the owner's first live check passes (LIVE-CHECK.md, bosun-ero.27)
-
     @staticmethod
     def requires() -> list[str]:
         """Programs that must be on PATH for this to be usable (read off the class, no instance)."""
         return [PROGRAM]
+
+    @staticmethod
+    def workspaces() -> list[str]:
+        """The Workspace providers that make worktrees Orca knows (`doctor` warns about any other)."""
+        return ["orca-worktree"]
 
     def __init__(self, runner: Runner | None = None, sleep: Callable[[float], None] = time.sleep,
                  store: StateStore | None = None, clock: Callable[[], float] = time.monotonic) -> None:

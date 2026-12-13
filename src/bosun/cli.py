@@ -534,6 +534,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     ok = True
     harnesses: dict[str, Any] = {}
     orch_requires: list[str] = []
+    orch_workspaces: list[str] = []
     cfg: Config | None = None
     reg: Registry | None = None
     projects: dict[str, Path] = {}
@@ -547,7 +548,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
               f"   hooks: {', '.join(cfg.hooks) or 'none'}")
         reg = make_registry(cfg)
         if cfg.orchestrator in reg.names("Orchestrator"):
-            orch_requires = optional(reg.factory("Orchestrator", cfg.orchestrator), "requires")
+            factory = reg.factory("Orchestrator", cfg.orchestrator)
+            orch_requires = optional(factory, "requires")
+            orch_workspaces = optional(factory, "workspaces")
+        if orch_workspaces and cfg.workspace not in orch_workspaces:
+            print(f"  warning: orchestrator {cfg.orchestrator} runs lanes in workspace "
+                  f"{' or '.join(orch_workspaces)}, not {cfg.workspace}: set workspace = "
+                  f'"{orch_workspaces[0]}" in {path}')
         harnesses, problems = harnesses_in_use(cfg, reg)
         print(f"harnesses in use: {', '.join(harnesses) or 'none'}")
         for problem in problems:

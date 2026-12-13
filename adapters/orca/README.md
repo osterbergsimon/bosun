@@ -1,14 +1,17 @@
 # bosun-orca
 
-The `Orchestrator` and `Workspace` ports over `orca-ide` (Orca IDE's CLI), written against Orca 1.4.308.
-The orchestrator starts, messages, watches, lists and stops lanes. It has no capability flags. It has not
-run against a live Orca yet: [LIVE-CHECK.md](LIVE-CHECK.md) is the first check.
+The `Orchestrator` and `Workspace` ports over `orca-ide` (Orca IDE's CLI). Tested floor: Orca 1.4.308.
+The orchestrator starts, messages, watches, lists and stops lanes. It has no capability flags.
+[LIVE-CHECK.md](LIVE-CHECK.md) first ran on 2026-12-13 against a live Orca, from a terminal outside Orca:
+steps 0-5, 7, 9 and 10 passed and 8 (an Orca restart) was skipped. In step 6 an exit was seen only within
+one `wait`, and closing a lane whose tab was already closed failed; that is fixed, but not rerun live.
 Lanes need the `orca-worktree` workspace (below).
 
-The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. bosun never picks
-this adapter by default (`never_default`, until its [first live check](LIVE-CHECK.md) passes); set
-`orchestrator = "orca"` in `~/.config/bosun/config.toml` to choose it, and `workspace = "orca-worktree"`
-with it (below): the default workspace stays git-worktree.
+The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. With no
+`orchestrator` configured, bosun picks this adapter when `orca-ide` is on PATH and no orchestrator earlier
+by name (`herdr`) is usable; `orchestrator = "orca"` in `~/.config/bosun/config.toml` always chooses it.
+Set `workspace = "orca-worktree"` there too (below): the default workspace stays git-worktree, and
+`bosun doctor` warns while it does.
 
 ## Command map
 
@@ -22,6 +25,7 @@ with it (below): the default workspace stays git-worktree.
 | `install_persona(...)` | none: gives None |
 | `capabilities()` | empty |
 | `requires()` | `orca-ide` |
+| `workspaces()` (optional) | `orca-worktree`: `doctor` warns about any other |
 | `undelivered(handle)` (optional) | why spawn's first message did not arrive |
 | `caller_address()` (optional) | `$ORCA_TERMINAL_HANDLE`, so a coordinator in an Orca terminal is its lanes' parent |
 
@@ -56,8 +60,9 @@ If `create` times out or gives no handle, bosun takes the one terminal of that w
 that was not there before it asked. If there is none or more than one, the open fails and says to check
 `orca-ide terminal list`: a terminal may be left running (also when the agent has already retitled it).
 
-Orca needs to see the agent: whether it lists a `claude` or `opencode` started this way without its agent
-hooks is not yet checked live. If it does not, every first message is reported undelivered.
+Orca needs to see the agent: it did in the live check, with agent hooks on. Whether it lists a `claude` or
+`opencode` started this way without them is not checked. If it does not, every first message is reported
+undelivered.
 
 **The terminal Orca opens itself.** Orca opens a first terminal in each worktree it makes. bosun leaves it
 idle and does not use it: the only way in would be typing the command into its shell, and a terminal list
@@ -179,7 +184,7 @@ Orca chooses where its worktrees go (its own settings), not bosun's worktree roo
   as git-worktree runs none).
 - A `create` that times out may still finish in Orca; see `orca-ide worktree list`.
 
-Not run against a live Orca yet.
+The live check above ran with this provider.
 
 ## Tests
 

@@ -120,6 +120,10 @@ class Orchestrator(Protocol):
     and has all its programs on PATH; one that declares nothing is never the default.
     With several usable, the first by name (alphabetical) wins; set `orchestrator` to choose.
 
+    Optional, found the same way: `workspaces() -> [name]`: the Workspace providers whose workspaces it
+    can run lanes in. `doctor` warns when another is configured; one that declares nothing runs any.
+    It does not choose the workspace: set `workspace` to that.
+
     Optional on the registered factory: `never_default = True`: never the default, whatever is on PATH
     (an adapter that cannot run a lane yet); setting `orchestrator` still chooses it.
 
