@@ -450,7 +450,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |
 | `bosun coordinator send <project> <text>` | a message to the project's coordinator |
 | `bosun coordinator stop <project>` | stops it and forgets it |
-| `bosun lane open <issue> --role R [--tier T] [--commit SHA] [--machine NAME] [--ratchet] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. `--machine` opens it on another machine that opted in (see "Lanes on another machine"). `--ratchet` (a role on a new branch only; refused while the ratchet is off or unreadable) cuts the branch from the period's away branch (`request.base`), so `lane merge` takes it into that branch (see "The ratchet"). `--commit` is required for a `commit` role (reviewer, design-reviewer) and refused for the others. Prints `<lane> <address> <branch>`, with the commit's full sha in place of the branch for a review checkout and `-` for a lane without a worktree; exit 3 when a gate defers, 1 when denied or failed. |
+| `bosun lane open <issue> --role R [--tier T] [--commit SHA] [--machine NAME] [--ratchet] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. `--machine` opens it on another machine that opted in (see "Lanes on another machine"). `--ratchet` (a role on a new branch only; refused while the ratchet is off or unreadable) cuts the branch from the period's away branch (`request.base`), so `lane merge` takes it into that branch (see "The ratchet"). It is also refused, before anything is claimed, when the issue has an open lane or the tracker says it is not `open` (claimed, or closed): the owner's work first. `--commit` is required for a `commit` role (reviewer, design-reviewer) and refused for the others. Prints `<lane> <address> <branch>`, with the commit's full sha in place of the branch for a review checkout and `-` for a lane without a worktree; exit 3 when a gate defers, 1 when denied or failed. |
 | `bosun lane wait [--timeout S] [--project P] [--json]` | the next lane event, one line (`<kind> <lane> <project> key=value...`); exit 2 on timeout |
 | `bosun lane send <lane> <text>` | a message to a lane, or to the coordinator by its lane id (`<project>-coord`) |
 | `bosun lane list [--project P] [--json]` | open lanes, each project's coordinator first (`role` `coordinator`, `issue` and `branch` null); `machine` names the machine a lane runs on, null for this one |
@@ -463,6 +463,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun ratchet on [--until T] [--max-items N] [--focus TEXT] [--deny-paths GLOBS] [--continue] [--project P]` | starts a period (see "The ratchet"): pushes `away/<date>` to origin, cut from `origin/<integration>` plus one empty commit `away: start <date>`, without touching the main checkout, opens the draft summary PR into the integration branch (if gh fails: a warning, and `drained` opens it), writes `ratchet.json`. Refused from a lane, while a period runs (`--continue` changes what it is given and keeps the rest), when origin already has that branch, and over an unreadable `ratchet.json` |
 | `bosun ratchet off [--project P]` | drains: no new cycle; the running one still lands. Already draining or off: says so, exit 0 |
 | `bosun ratchet cycle [--phase P] [--item T] [--lane ID] [--pr N] [--budget-min M] [--close merged\|parked] [--sha S] [--findings F] [--project P]` | records the cycle's next step, or closes it (`merged` at the merge phase with the merge commit's `--sha`; `parked` with `--findings`, at most 4000 characters). No flags: prints the cycle as JSON |
+| `bosun ratchet sync [--project P]` | takes the integration branch into the away branch, between cycles (see "The ratchet", Sync). Refused from a lane, while draining and while a cycle runs. Prints `synced <integration> <sha7> (<n> commit(s)) into <away branch> as <merge7> (checks passed; not counted: …)`, or that there is nothing to sync; exit 1 with one line when refused |
 | `bosun ratchet drained [--summary-file F] [--project P]` | closes the period once draining (or on at a cap) and the cycle is idle: opens the draft summary PR if it is missing (a `pr create` that fails or gives no url looks the branch's open PR up first, in `on` too) and records it, then posts the summary on it as a comment and removes `ratchet.json`. A failed comment leaves the period draining with its PR known; run it again |
 | `bosun ratchet status [--project P] [--json]` | one line per project (the one here, else every registered one): `off`, `unreadable: …` (exit 1) or the state; `--json` is a list of `{project, phase, …ratchet.json}` |
 
@@ -528,14 +529,16 @@ commands are `bosun ratchet` (see The CLI).
 - **Cycle:** `idle → scout → build → review → merge → idle`, plus `idle → build` (an owner-picked item),
   `review → build` (a fix round; at most two review rounds, then park) and any phase → `idle` (the lane
   was dropped). A scout, or a build not after its own review, is a new lane: refused while draining or at
-  a cap, and it gets `lane_started` now and `deadline` now plus `--budget-min` (default 240). A fix round
-  keeps both. `lane` is the scout's or builder's lane id; `reviewer` the current reviewer's.
+  a cap, while a sync is blocked, and (checked by `cycle` on origin before it writes) while the away
+  branch lacks commits of the integration branch: run `sync` first. A scout's pick (scout → build) is
+  not held back: it builds on the away branch as it is, and the sync runs before the next cycle. It gets `lane_started` now and
+  `deadline` now plus `--budget-min` (default 240). A fix round keeps both. `lane` is the scout's or builder's lane id; `reviewer` the current reviewer's.
 - **`ratchet.json`** (`~/.local/state/bosun/<project>/ratchet.json`), written atomically under an
   exclusive `flock` on `.ratchet.json.lock` beside it (`StateStore.update_ratchet`), so two bosun
   processes never lose each other's change:
   `{v: 1, phase: "on"|"draining", period: {started, end (null: until off), ended}, caps: {max_items},
   owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha}, merges: [{pr, item, sha, at}],
-  cycle: {phase, item, lane, reviewer, pr, round, lane_started, budget_min, deadline, updated,
+  syncs: [{from, sha, at}], blocked: null or {outcome: conflict|red, reason, from, at}, cycle: {phase, item, lane, reviewer, pr, round, lane_started, budget_min, deadline, updated,
   last_outcome}}`. Times are ISO 8601 with offset. A file that is not JSON, has another `v` or another
   shape is unreadable: it starts nothing, `status` says so, and `on` never overwrites it (it holds the
   record of what was merged).
@@ -543,7 +546,27 @@ commands are `bosun ratchet` (see The CLI).
   continued}; `ratchet.off` {branch, reason: `off`|`end`}; `ratchet.cycle` for each step {phase, item,
   lane, reviewer, pr, round, deadline} and for each close {outcome: `merged`|`parked`, item, pr, rounds,
   lane, lane_minutes, sha or findings} (the ledger); `ratchet.drained` {branch, pr, merged, items,
-  started}.
+  started}; `ratchet.sync` {outcome: `merged`|`current`|`conflict`|`red`, branch, integration, from, sha
+  or reason}; `current` only when a sync clears a block (one with nothing to take in otherwise records
+  nothing).
+- **Priority.** The owner's work and open lanes come first. A ratchet lane takes only a free lane slot
+  (the lane-cap gate counts it like any lane) that no queued work waits for, at most one working ratchet
+  builder at a time, never an issue that is claimed or has an open lane, and never one whose likely files overlap
+  what an open lane changes. `lane open --ratchet` refuses the exact ones (an open lane for the issue, an
+  issue not `open`); the free slot, the queue, one working ratchet builder (a blocked item's lane waits
+  open beside its fix item's) and the file overlap are the coordinator's to check (`bosun-ratchet`): the
+  scout's brief names each open lane's changed files, and the coordinator checks the pick against them
+  before `--phase build`.
+- **Sync** (`bosun ratchet sync`, between cycles: on, cycle idle). When the away branch on origin lacks
+  commits of the integration branch, bosun merges the integration tip into it lane-free, as the away
+  merge does: a `--no-ff` merge `away: sync <integration>` in a clean detached worktree, the project's
+  checks run there (log `<state>/<project>/checks/sync.log`), then under the ratchet lock a compare-and-swap
+  push to the away branch (refused if it moved: run it again; nothing recorded) and an entry in `syncs`. It
+  lands only in the away branch and never counts toward `--max-items`. A conflict or a red check pushes
+  nothing and records `blocked`: no new cycle starts until a sync lands (or finds the away branch already
+  has the integration branch, after the owner settled it there), which clears it. bosun never resolves a
+  conflict, and the coordinator never does by dropping either side: it tells the owner. No checks named:
+  refused, as for an away merge. Files written before this (no `syncs` or `blocked`) read as empty.
 - **Away merge** (`bosun lane merge <lane> --head <sha>` for a lane opened with `--ratchet`). The gate is
   the project's own local checks, not GitHub CI: CI belongs to the integration branch and gates only the
   summary PR, which the owner merges. A local red the item did not cause is fixed by a later item on the
@@ -579,7 +602,7 @@ commands are `bosun ratchet` (see The CLI).
 
 `lane.requested`, `lane.deferred`, `lane.denied`, `lane.started`, `lane.reported`, `lane.asked`,
 `lane.stuck`, `lane.exited`, `lane.merged`, `lane.closed`, `coordinator.started`, `coordinator.stopped`,
-`ratchet.on`, `ratchet.cycle`, `ratchet.off`, `ratchet.drained`.
+`ratchet.on`, `ratchet.cycle`, `ratchet.off`, `ratchet.drained`, `ratchet.sync`.
 
 ## The Herdr adapter
 

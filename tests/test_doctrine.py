@@ -157,6 +157,17 @@ class RatchetSkillsTest(unittest.TestCase):
         self.assertRegex(cycle, r"a test file or a check script is in it.{0,200}\[changes tests or checks\]")
         self.assertIn("items that change tests or checks, by name", cycle.split("## Stop and wrap up")[1])
 
+    def test_the_owners_work_comes_first_and_the_away_branch_keeps_up(self):
+        text = self.flat("bosun-ratchet")
+        self.assertRegex(text, r"Owner's work first: a ratchet lane takes a free slot no queued work waits for, one "
+                               r"working builder at most, never an issue claimed or with an open lane")
+        self.assertIn("checked before `--phase build`, one whose likely files an open lane changes", text)
+        self.assertIn("each open lane's changed files", text.split("**Scout**")[1].split("**Build**")[0])
+        self.assertRegex(text, r"Each new cycle needs `bosun ratchet sync` first.{0,120}a conflict or red check "
+                               r"blocks them: tell the owner, never drop either side")
+        self.assertIn("Your queued work and open lanes go first",
+                      " ".join((PERSONAS / "coordinator.md").read_text().split()))
+
     def test_the_change_check_compares_the_reviewed_commit_with_the_away_branch(self):
         self.assertIn("`git fetch origin`, then `git diff --name-only origin/<away branch>...<reviewed sha>`",
                       self.flat("bosun-ratchet"))

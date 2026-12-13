@@ -21,7 +21,9 @@ lists only with an issue that says why.
 - **Ratchet:** `bosun ratchet on|off|status|cycle|drained`, one `away/<date>` branch per project, a
   scout → build → review → merge cycle, caps (`--max-items`, `--until`), a draft summary PR, and a drain
   on off, and the away merge: `lane open --ratchet` and `lane merge` into the away branch as `away: <item>`,
-  gated on local checks, counted under the lock.
+  gated on local checks, counted under the lock. It runs beside ordinary work: the owner's work and open
+  lanes first, one ratchet builder in a free slot, and `bosun ratchet sync` keeps the away branch up with
+  the integration branch between cycles (gated on the same checks, not an item, refused on a conflict).
 - **Decide vs ask** and the "Standing yes" list ([tenets](tenets.md#the-owner-and-the-coordinator)).
 - **Ports:** Tracker, Gate, Workspace, Harness, Wrapper, Orchestrator, Hook and Lessons
   (`docs/architecture.md`).

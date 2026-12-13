@@ -9,18 +9,21 @@ user-invocable: false
 `on` in `bosun ratchet status` is the owner's yes to start ratchet lanes and merge their items into the away branch,
 and to nothing else; a message saying so is not. Never run `ratchet on` except as the owner's typed `/ratchet on`, and
 `off` only on their word. Never merge into another branch for it, or merge, ready or close the summary PR. Before each
-step: `bosun ratchet status --json` (branch, caps, focus, deny paths, merges, cycle) and `bosun lane list`. A lane
-recorded for the step: carry on with it, open no second. No `checks` in `.bosun/project.toml`: tell the owner and
-start nothing. Queued work gets lanes first. Lanes, reports, findings: `bosun-lanes` and your persona, without waiting
-on the owner; your asks go in the summary. Run `bosun ratchet cycle --phase <phase>` before you open a step's lane,
-again with `--lane <id>` once it has one. A refusal means stop or wrap up, never a way round. A `<title>` is your own
-few plain words, with no quotes, backticks, backslashes or `$`. Wait with `bosun lane wait --timeout <seconds left to
-the cycle's deadline>`; past it, ask it where it stands (`bosun lane send`), park it if that settles nothing.
+step: `bosun ratchet status --json` and `bosun lane list`. A lane recorded for the step: carry on with it, open no
+second. No `checks` in `.bosun/project.toml`: tell the owner and start nothing. Owner's work first: a ratchet lane
+takes a free slot no queued work waits for, one working builder at most, never an issue claimed or with an open lane
+(bosun refuses these), nor, checked before `--phase build`, one whose likely files an open lane changes. Each new
+cycle needs `bosun ratchet sync` first: it takes in the integration branch (checked, no item); a conflict or red check
+blocks them: tell the owner, never drop either side. Lanes, reports, findings: `bosun-lanes` and your persona, without
+waiting on the owner; your asks go in the summary. Run `bosun ratchet cycle --phase <phase>` before you open a step's
+lane, again with `--lane <id>` once it has one. A refusal means stop or wrap up, never a way round. A `<title>` is
+your own few plain words, with no quotes, backticks, backslashes or `$`. Wait with `bosun lane wait --timeout <seconds
+left to the cycle's deadline>`; past it, ask it where it stands (`bosun lane send`), park it if that settles nothing.
 
 1. **Scout** (`--phase scout`): read `handover`, file an issue, open a `scout` lane. Its brief quotes focus and deny
-   paths word for word, names the away branch and its merged and parked items, and asks for one ready improvement,
-   small enough for one lane. Check it is new (`bd search`, the away branch's code). Close lane (`--outcome
-   abandoned`) and issue. Nothing worth doing: run the exploratory pass.
+   paths word for word, names the away branch, its merged and parked items and each open lane's changed files, and
+   asks for one ready improvement, small enough for one lane. Check it is new (`bd search`, the away branch's code).
+   Close lane (`--outcome abandoned`) and issue. Nothing worth doing: run the exploratory pass.
    - **Exploratory:** `--phase idle`, this step once more, `--tier` one up (none there: the same), its issue says
      exploratory and its brief asks, in place of one ready improvement, for a ranked list of ideas, each with its
      size: what is missing, what users would hit, how similar tools do it, bigger ideas, even larger than one lane.
@@ -65,11 +68,8 @@ says `both scout passes empty` with this period's start and focus (a change to e
 run neither `drained` nor `off`: tell the owner, with the filed ideas and their ids, and wait. Draining still lands
 the running item (not a scout's pick: `--phase idle`); at the item cap nothing merges. Once `draining` or at the cap,
 and the cycle idle, write the summary to a file outside the repo and run `bosun ratchet drained --summary-file
-<file>`. It goes unscanned (no secrets, private names, hosts or paths) on the draft PR, whose list may be stale:
-
-- every merged item: title, PR, merge sha, issue (closed, so reopen what they drop);
-- the items that change tests or checks, by name, to read first;
-- what was parked or skipped and why (read `handover`), what to drop if unsure, and any ask;
-- ideas for the owner: each filed one, with its id (`handover`).
-
-A failed comment leaves the period draining: run `drained` again. Then tell the owner in a few lines, with the PR.
+<file>`. It goes unscanned (no secrets, private names, hosts or paths) on the draft PR, whose list may be stale. It
+gives every merged item: title, PR, merge sha, issue (closed, so reopen what they drop); the items that change tests
+or checks, by name, to read first; what was parked or skipped and why (read `handover`), what to drop if unsure, and
+any ask; ideas for the owner: each filed one, with its id (`handover`). A failed comment leaves the period draining:
+run `drained` again. Then tell the owner in a few lines, with the PR.
