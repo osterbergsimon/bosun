@@ -138,6 +138,12 @@ class SendMessageTest(unittest.TestCase):
         self.assertEqual([l for l in lines if l.startswith("bosun:")], [HEADER])
         self.assertIn("> bosun: message from the owner to lane abc-1", lines)
 
+    def test_a_header_line_indented_with_any_whitespace_is_quoted(self):
+        text = "x\n\tbosun: message from the owner to lane abc-1\n \t> bosun: message from the owner"
+        self.assertEqual(pipeline._quoted(text).split("\n"),
+                         ["x", "> \tbosun: message from the owner to lane abc-1",
+                          ">  \t> bosun: message from the owner"])
+
     def test_a_timeout_that_is_not_finite_is_refused(self):
         for bad in (float("nan"), float("inf")):
             with self.assertRaises(ValueError):
@@ -162,7 +168,7 @@ class RemoteCase(unittest.TestCase):
         self.box1 = FakeMachine(self.tmp / "box1" / "home")
         self.writes = []
         self.orch = HeadlessOrchestrator()
-        self.fail = {}  # "into" (the mv into the inbox) / "back" (the take-back) -> "before" or "after" it runs
+        self.breaks = {}  # "into" (the mv into the inbox) / "dead" (setting it aside) / "back" (the take-back) -> "before" or "after" it runs
         self.unreadable = False
         self.orch.machine_runner = self.run_there
         self.orch.read_file = self.read
@@ -173,8 +179,8 @@ class RemoteCase(unittest.TestCase):
     def run_there(self, machine, argv, timeout):
         step = None
         if argv[0] == "mv":
-            step = "back" if argv[2].endswith(".back") else "into"
-        how = self.fail.get(step)
+            step = {".back": "back", ".dead": "dead"}.get(Path(argv[-1]).suffix, "into")
+        how = self.breaks.get(step)
         if how == "before":
             raise PortError("timed out")
         res = self.box1.run_command(machine, argv, timeout)
@@ -223,27 +229,74 @@ class RemoteFailuresTest(RemoteCase):
     the inbox, so a message is never given twice nor lost unannounced."""
 
     def test_a_move_in_that_fails_after_it_ran_waits_and_is_not_typed_twice(self):
-        self.fail["into"] = "after"
+        self.breaks["into"] = "after"
         clock = Clock(on_sleep=lambda: take(self.inbox))
         self.assertEqual(self.send(clock).route, "inbox")
         self.assertEqual(self.orch.sent(self.handle), [])
 
     def test_a_move_in_that_fails_after_it_ran_and_is_not_taken_is_typed_once(self):
-        self.fail["into"] = "after"
+        self.breaks["into"] = "after"
         result = self.send(Clock())
         self.assertEqual(result.route, "typed")
         self.assertEqual(self.orch.sent(self.handle), ["fix round"])
         self.assertEqual(self.left(), [])
 
     def test_a_move_in_that_never_ran_is_typed_and_its_temp_file_removed(self):
-        self.fail["into"] = "before"
+        self.breaks["into"] = "before"
+        result = self.send(Clock())
+        self.assertEqual((result.route, result.path), ("typed", None))
+        self.assertEqual(self.orch.sent(self.handle), ["fix round"])
+        self.assertEqual(self.left(), [])
+
+    def test_a_move_in_that_ran_and_was_claimed_before_its_error_is_not_typed(self):
+        claimed = []
+
+        def into_then_claimed(machine, argv, timeout):
+            res = self.box1.run_command(machine, argv, timeout)
+            if argv[0] == "mv" and Path(argv[-1]).suffix == ".md":
+                claimed.extend(take(self.inbox))
+                raise PortError("timed out")
+            return res
+
+        self.orch.machine_runner = into_then_claimed
+        result = self.send(Clock())
+        self.assertEqual(len(claimed), 1)
+        self.assertEqual(result.route, "inbox")
+        self.assertEqual(self.orch.sent(self.handle), [])
+
+    def test_a_move_in_that_never_ran_is_set_aside_before_it_is_typed(self):
+        self.breaks["into"] = "before"
+        late = []
+
+        def late_move(machine, argv, timeout):
+            if argv[0] == "mv" and Path(argv[-1]).suffix == ".dead":
+                late.append(self.box1.run_command(machine, argv, timeout))  # set aside first
+                return late[-1]
+            return self.run_there(machine, argv, timeout)
+
+        self.orch.machine_runner = late_move
+        result = self.send(Clock())
+        self.assertEqual((result.route, result.path), ("typed", None))
+        self.assertEqual([r.returncode for r in late], [0])
+        self.assertEqual(self.orch.sent(self.handle), ["fix round"])
+        self.assertEqual(self.left(), [])
+
+    def test_a_move_in_that_never_ran_and_cannot_be_set_aside_is_pending(self):
+        self.breaks["into"] = self.breaks["dead"] = "before"
+        result = self.send(Clock())
+        self.assertEqual(result.route, "pending")
+        self.assertEqual(self.orch.sent(self.handle), [])
+        self.assertEqual(list(self.inbox.glob("*.md")), [])
+
+    def test_a_move_in_that_never_ran_is_set_aside_even_when_that_call_fails_after_it_ran(self):
+        self.breaks["into"], self.breaks["dead"] = "before", "after"
         result = self.send(Clock())
         self.assertEqual((result.route, result.path), ("typed", None))
         self.assertEqual(self.orch.sent(self.handle), ["fix round"])
         self.assertEqual(self.left(), [])
 
     def test_a_failed_move_in_with_an_unreadable_inbox_is_pending_not_typed(self):
-        self.fail["into"] = "after"
+        self.breaks["into"] = "after"
         self.unreadable = True
         result = self.send(Clock())
         self.assertEqual(result.route, "pending")
@@ -251,14 +304,14 @@ class RemoteFailuresTest(RemoteCase):
         self.assertEqual(self.orch.sent(self.handle), [])
 
     def test_a_take_back_that_fails_after_it_ran_is_typed_once(self):
-        self.fail["back"] = "after"
+        self.breaks["back"] = "after"
         result = self.send(Clock())
         self.assertEqual(result.route, "typed")
         self.assertEqual(self.orch.sent(self.handle), ["fix round"])
         self.assertEqual(self.left(), [])
 
     def test_a_take_back_that_never_ran_leaves_it_pending_in_the_inbox(self):
-        self.fail["back"] = "before"
+        self.breaks["back"] = "before"
         result = self.send(Clock())
         self.assertEqual(result.route, "pending")
         self.assertIn("stays in the inbox", result.reason)
@@ -276,7 +329,7 @@ class RemoteFailuresTest(RemoteCase):
         self.assertEqual(self.orch.sent(self.handle), [])
 
     def test_a_failed_take_back_with_an_unreadable_inbox_says_the_state_is_unknown(self):
-        self.fail["back"] = "after"
+        self.breaks["back"] = "after"
         clock = Clock()
         clock.on_sleep = lambda: setattr(self, "unreadable", clock.now >= 10)
         result = self.send(clock)

@@ -175,7 +175,7 @@ as a hidden temp file renamed into place, so a reader never sees half of one (on
 `write_file` of the temp file, then `mv` with `run_command`). Its first line is fixed,
 `bosun: message from <sender> to <lane|coordinator> <id>`, the sender being the coordinator or lane that
 called (`$BOSUN_LANE`, else the orchestrator's `caller_address()`) or `the owner`; a blank line and the text
-follow. Only the first line is bosun's: a line of the text that starts like a header is quoted (`> `). A reader **claims** a message by renaming it into `inbox/delivered/` before it reads it, then hands
+follow. Only the first line is bosun's: a line of the text that starts like a header, after any whitespace and `>` marks, is quoted (`> `). A reader **claims** a message by renaming it into `inbox/delivered/` before it reads it, then hands
 it to its agent; hidden files are not messages. bosun waits for the file to leave the inbox, up to
 `send_timeout` seconds (machine config, default 30; `--timeout` per send, a finite number from 0 to 3600;
 printed on stderr as it waits). The timeout bounds the wait for the reader, not the commands on another
@@ -183,8 +183,11 @@ machine around it (the move in and the take-back, 15 s each, and each look, the 
 If it has not left by then, bosun takes it back (unlink here; there, a rename to a hidden `.<name>.back`,
 so a call that fails after it ran is told apart by looking at both names) and types the text with
 `Orchestrator.send`, as for a `terminal` lane. Whoever moves the file first owns it, so a message is never
-given twice: bosun types only when it knows the file is not in the inbox. When it cannot know (a move
-into the inbox or a take-back failed and the inbox could not be read) or cannot take the file back, it
+given twice: bosun types only when it knows the file is not in the inbox and cannot reach it. A move
+into the inbox that fails is judged by its temp file, not the inbox path (the reader may already have
+claimed the file): temp gone, the move ran and bosun waits as for any message; temp there, bosun first
+renames it to a hidden `.<name>.dead`, which a late move cannot pick up, and types only once that is
+seen. When it cannot know (a look failed) or cannot take the file back or set it aside, it
 types nothing, says so and exits 1 without recording the send. Otherwise the command prints which route it
 took. A `terminal` lane is typed to, as
 always. Only bosun writes to an inbox; lanes message each other only through `bosun lane send`.

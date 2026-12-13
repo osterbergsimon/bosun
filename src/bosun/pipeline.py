@@ -324,7 +324,8 @@ def send_message(
     `Orchestrator.send`, as always. An `inbox` lane gets one file in `inbox`, opening with `header`
     (`machine` set: on that machine, where the lane's workspace is, through the orchestrator's
     `write_file`, `run_command` and `read_file`). bosun waits up to `timeout` seconds for the lane's
-    reader to take it (the file leaves the inbox). If it does not, bosun takes the file back (unlink or `rm`, which fails when the reader took it first, so
+    reader to take it (the file leaves the inbox). A remote move-in that fails is judged by the temp file:
+    gone, the move ran; there, it is set aside (`.<name>.dead`) before it is typed. If it is not taken, bosun takes the file back (unlink or `rm`, which fails when the reader took it first, so
     the message is never given twice) and types `text` instead. `notify` gets a line before the wait.
     `timeout` bounds the wait for the reader, not the commands on another machine around it (each at most
     REMOTE_STEP, or the adapter's own read timeout). Lines of `text` that could pass for a header are
@@ -361,15 +362,33 @@ def send_message(
         except PortError as exc:
             failed = exc.reason  # the mv may have run: only a look says whether the message is there
         if failed:
-            there = _look(orchestrator, machine, path)
-            if there is None:
-                return SendResult("pending", where, f"the move into the inbox failed ({failed}) and the inbox "
-                                                    f"could not be read: the message may be in it; not typed")
-            if not there:
-                _remove(orchestrator, machine, tmp)
-                orchestrator.send(handle, text)
-                return SendResult("typed", None, f"its inbox could not be written ({failed})")
-            # It is in the inbox after all: wait for the reader as for any written message.
+            # Decide by the temp file, not the inbox path: the reader may already have claimed a file that
+            # the mv put there. Temp file gone: the mv ran, so wait as for any written message.
+            unread = (f"the move into the inbox failed ({failed}) and the inbox could not be read: "
+                      f"the message may be in it; not typed")
+            staged = _look(orchestrator, machine, tmp)
+            if staged is None:
+                return SendResult("pending", where, unread)
+            if staged:
+                # The mv did not run (yet). Set the temp file aside under a name a late mv cannot pick up,
+                # and type only once that is known to have happened.
+                dead = inbox / f".{name}.dead"
+                try:
+                    run(machine, ["mv", "-f", str(tmp), str(dead)], REMOTE_STEP)
+                except PortError:
+                    pass  # it may have run: the looks below say
+                aside, staged = _look(orchestrator, machine, dead), _look(orchestrator, machine, tmp)
+                if aside is None or staged is None:
+                    return SendResult("pending", where, unread)
+                if aside:
+                    _remove(orchestrator, machine, dead)
+                    orchestrator.send(handle, text)
+                    return SendResult("typed", None, f"its inbox could not be written ({failed})")
+                if staged:
+                    return SendResult("pending", where, f"the move into the inbox failed ({failed}) and the "
+                                                        f"message could not be set aside: it may still reach "
+                                                        f"the inbox; not typed")
+                # The late mv took it after all: wait for the reader as for any written message.
 
     notify(f"bosun: wrote {where}; waiting up to {timeout:g}s for {handle.lane_id} to take it")
     deadline = clock() + max(timeout, 0.0)
@@ -420,8 +439,17 @@ HEADER_PREFIX = "bosun: message from"
 def _quoted(text: str) -> str:
     """The text with each line that could pass for a header quoted (`> `): only the first line of a
     message is bosun's."""
-    return "\n".join(f"> {line}" if line.lstrip(" >").startswith(HEADER_PREFIX) else line
+    return "\n".join(f"> {line}" if _unquoted(line).startswith(HEADER_PREFIX) else line
                      for line in text.split("\n"))
+
+
+def _unquoted(line: str) -> str:
+    """The line without any leading whitespace and `>` marks, in any mix."""
+    while True:
+        bare = line.lstrip().lstrip(">")
+        if bare == line:
+            return line
+        line = bare
 
 
 def _look(orchestrator: object, machine: str | None, path: Path) -> bool | None:
