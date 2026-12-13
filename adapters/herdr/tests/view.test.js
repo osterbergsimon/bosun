@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
+import { readFileSync } from "node:fs";
 
 const STUB = `
 const el = (tag) => {
@@ -20,7 +21,7 @@ const el = (tag) => {
   } });
   return self;
 };
-export const div = () => el("div"), svg = () => el("svg"), v_flex = () => el("v_flex"), h_flex = () => el("h_flex");
+export const div = () => el("div"), svg = (path) => el("svg").path(path), v_flex = () => el("v_flex"), h_flex = () => el("h_flex");
 export const Popover = { new: (id) => el("popover").id(id) };
 `;
 register(`data:text/javascript,${encodeURIComponent(`
@@ -29,7 +30,7 @@ export const resolve = (spec, ctx, next) => spec.startsWith("gpui-")
   : next(spec, ctx);
 `)}`);
 
-const { renderSidebar } = await import("../mods/bosun-sidebar/view.js");
+const { dot, renderSidebar } = await import("../mods/bosun-sidebar/view.js");
 const { buildTree, markColor, QUIET_SHARE, TITLE_SHARE } = await import("../mods/bosun-sidebar/tree.js");
 
 const theme = { blocked: "#c93c2c", foreground: "#1b1b1e", muted: "#69696b" };
@@ -296,4 +297,56 @@ test("a lane's two lines are 16 and 14 px high, and its PR badge fits the second
   assert.equal(call(first, "line_height")?.[1], "16px") // a bare number would be a multiplier;
   assert.equal(call(second, "line_height")?.[1], "14px");
   assert.equal(call(byId(row, "bs-pr-demo/a"), "h")[1], 14);
+});
+
+const dotTheme = { ...theme, working: "#a06800", done: "#2c6fd6", idle: "#888888", dim: "#999999" };
+// What the mark in dot()'s box was told, in order.
+const mark = (status, size) => {
+  const [m, ...rest] = dot(dotTheme, status, size).kids;
+  assert.equal(rest.length, 0);
+  return { tag: m.tag, calls: m.calls };
+};
+
+for (const size of [8, 6]) {
+  test(`a working mark at ${size} px is the mod's own arc, spinning once in 900 ms`, () => {
+    assert.deepEqual(mark("working", size), { tag: "svg", calls: [
+      ["path", "mods/bosun-sidebar/spinner.svg"], ["size", size], ["flex_none"], ["text_color", dotTheme.working], ["spin", 900],
+    ] });
+  });
+
+  test(`at ${size} px blocked and done stay dots, idle, exited and unseen stay rings, and none moves`, () => {
+    const shape = [["size", size], ["flex_none"], ["rounded", size]];
+    const div = (...more) => ({ tag: "div", calls: [...shape, ...more] });
+    assert.deepEqual(mark("blocked", size), div(["bg", dotTheme.blocked]));
+    assert.deepEqual(mark("done", size), div(["bg", dotTheme.done]));
+    assert.deepEqual(mark("idle", size), div(["border", 1.5], ["border_color", dotTheme.idle]));
+    const faint = div(["border", 1.5], ["border_color", dotTheme.dim], ["opacity", 0.6]);
+    assert.deepEqual(mark("exited", size), faint);
+    assert.deepEqual(mark("unknown", size), faint);
+  });
+}
+
+test("the arc is in the mod, drawn in the current color", () => {
+  const arc = readFileSync(new URL("../mods/bosun-sidebar/spinner.svg", import.meta.url), "utf8");
+  assert.match(arc, /stroke="currentColor"/);
+});
+
+test("rows and rail spin a working lane's mark, 6 px for a nested reviewer on the rail, and no other", () => {
+  const live = (lane_id, status, extra = {}) =>
+    ({ lane_id, issue: `demo-${lane_id}`, role: "builder", status, address: `t-${lane_id}`, ...extra });
+  const tree = treeOf([live("a", "working"), live("r", "working", { role: "reviewer", issue: "demo-a", parent: "demo-coord" }), live("b", "done"), live("c", "idle")]);
+  const spinning = (n) => all(n).filter((e) => call(e, "spin"));
+  const sizes = (n) => spinning(n).map((e) => call(e, "size")[1]);
+
+  const rows = draw(tree).root;
+  assert.deepEqual(sizes(byId(rows, "bs-row-demo/a")), [8]);
+  assert.deepEqual(sizes(byId(rows, "bs-row-demo/r")), [8]);
+  assert.deepEqual(sizes(byId(rows, "bs-row-demo/b")), []);
+  assert.deepEqual(sizes(byId(rows, "bs-row-demo/c")), []);
+
+  const rail = draw(tree, { narrow: true }).root;
+  assert.deepEqual(sizes(byId(rail, "bs-rl-demo/a")), [8]);
+  assert.deepEqual(sizes(byId(rail, "bs-rl-demo/r")), [6]);
+  assert.deepEqual(sizes(byId(rail, "bs-rl-demo/b")), []);
+  assert.deepEqual(sizes(byId(rail, "bs-rl-demo/c")), []);
 });

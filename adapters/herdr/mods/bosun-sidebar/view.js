@@ -20,12 +20,12 @@ const quietColor = (t) => markColor(t.muted, t.foreground, QUIET_SHARE);
 // A lane's or coordinator's title: quiet ones recede.
 const titleColor = (t, n) => (quietTitle(n) ? markColor(t.muted, t.foreground, TITLE_SHARE) : t.foreground);
 
-// The status mark, in a 14px box so nothing moves when it changes. Working breathes natively.
+// The status mark, in a 14px box so nothing moves when it changes. Working is an arc that spins natively.
 export function dot(t, status, size = 8) {
   const box = h_flex().size(14).flex_none().items_center().justify_center();
+  if (status === "working") return box.child(svg(ICON("spinner")).size(size).flex_none().text_color(t.working).spin(900));
   const d = div().size(size).flex_none().rounded(size);
   switch (status) {
-    case "working": return box.child(d.bg(t.working).loop("opacity", { from: 0.35, to: 1, period: 1200 }));
     case "blocked": return box.child(d.bg(t.blocked));
     case "done": return box.child(d.bg(t.done));
     case "idle": return box.child(d.border(1.5).border_color(t.idle ?? t.dim));
@@ -35,7 +35,7 @@ export function dot(t, status, size = 8) {
 
 // The Open PRs group's mark: the PR icon, in the color of its worst PR (red failing, amber pending,
 // blue passing, dim when none shows a status). A PR is not a lane, so it never takes a lane's dot
-// shape, and a closed lane's pending PR does not breathe like a live agent.
+// shape, and a closed lane's pending PR does not spin like a live agent.
 export function prMark(t, status, size = 12) {
   const color = status === "blocked" ? t.blocked : status === "done" ? t.done : status === "working" ? t.working : t.dim;
   return h_flex().size(14).flex_none().items_center().justify_center().child(svg(ICON("pr")).size(size).text_color(color));
