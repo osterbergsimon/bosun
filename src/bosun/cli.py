@@ -2727,6 +2727,8 @@ def cmd_ratchet_land(args: argparse.Namespace) -> int:
         raise CliError(f"the ratchet is {st['phase']} for {name}; wrap it up (`bosun ratchet drained`) first")
     number, pr = pr_of_branch(repo, str(args.pr))
     refusal = summary_refusal(store, name, repo, pr) or merge_refusal(pr, args.head)
+    if not refusal and not pr.get("statusCheckRollup"):  # the lane gate passes no checks; CI gates the summary PR
+        refusal = f"PR #{number} has no checks yet; wait for CI and run land again"
     if refusal:
         raise CliError(f"{name}: {refusal}")
     sha, branch, base = str(pr["headRefOid"]), str(pr["headRefName"]), str(pr["baseRefName"])

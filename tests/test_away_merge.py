@@ -16,7 +16,7 @@ TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS))
 
-from bosun import away, ratchet  # noqa: E402
+from bosun import away, cli, ratchet  # noqa: E402
 from bosun.config import ConfigError, load_config  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
@@ -41,6 +41,9 @@ class AwayMergeTest(CliCase):
             "case \"$1 $2\" in\n"
             "'pr create') echo https://github.com/example/orchard/pull/50;;\n"
             f"'pr view') cat '{b}/pr-view.json';;\n"
+            f"'pr ready') if [ -f '{b}/ready-fail' ]; then echo 'gh: ready failed' >&2; exit 1; fi;;\n"
+            f"'pr merge') if [ -f '{b}/merge-fail' ]; then echo 'gh: base branch policy prohibits the merge' >&2; "
+            "exit 1; fi;;\n"
             "*) echo '[]';;\nesac\n")
         patcher = mock.patch.object(ratchet, "now", lambda: T0)
         patcher.start()
@@ -644,6 +647,41 @@ class AwayMergeTest(CliCase):
         self.ok("ratchet", "drained")
         self.assertEqual(self.store.get_ratchet("orchard"), {})
 
+    def test_a_failed_ready_leaves_the_period_draining_and_a_rerun_edits_and_readies(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "off")
+        self.summary_pr(self.away_tip())
+        (self.fakebin / "ready-fail").write_text("")
+        rc, out, err = self.run_cli("ratchet", "drained")
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("marking PR #50 ready failed (gh: ready failed); still draining, run `drained` again", err)
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual((st["phase"], st["git"]["pr"]), ("draining", 50))
+        self.assertEqual(len(self.gh_calls("pr edit")), 1)
+        (self.fakebin / "ready-fail").unlink()
+        self.assertIn("PR #50 (away/2026-12-11 into main) ready for the owner", self.ok("ratchet", "drained"))
+        self.assertEqual(len(self.gh_calls("pr edit")), 2)
+        self.assertEqual(self.gh_calls("pr ready"), ["pr ready 50", "pr ready 50"])
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+
+    def test_a_failed_merge_prints_ghs_error_and_changes_nothing_else(self):
+        self.project()
+        sha = self.wrapped_up()
+        (self.fakebin / "merge-fail").write_text("")
+        with mock.patch.object(cli, "pull_base") as pull:
+            rc, out, err = self.run_cli("ratchet", "land", "--pr", "50", "--head", sha)
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("gh: base branch policy prohibits the merge; nothing else changed", err)
+        self.assertEqual(len(self.gh_calls("pr merge")), 1)
+        pull.assert_not_called()
+
+    def test_land_refuses_over_an_unreadable_ratchet_json(self):
+        self.project()
+        sha = self.wrapped_up()
+        (self.store.root / "orchard" / "ratchet.json").write_text("{not json")
+        self.assertIn("ratchet.json is unreadable", self.land_refused("--pr", "50", "--head", sha))
+
     def land_refused(self, *argv):
         rc, out, err = self.run_cli("ratchet", "land", *argv)
         self.assertEqual((rc, out), (1, ""), err)
@@ -669,7 +707,9 @@ class AwayMergeTest(CliCase):
                           ({"statusCheckRollup": [{"name": "unit", "status": "QUEUED"}]},
                            "checks not green: unit (pending)"),
                           ({"mergeStateStatus": "BEHIND"}, "PR #50 is behind main"),
-                          ({"mergeable": "CONFLICTING"}, "merge conflicts")):
+                          ({"mergeable": "CONFLICTING"}, "merge conflicts"),
+                          ({"statusCheckRollup": []}, "PR #50 has no checks yet; wait for CI and run land again"),
+                          ({"statusCheckRollup": None}, "PR #50 has no checks yet")):
             with self.subTest(why=why):
                 self.summary_pr(sha, **over)
                 self.assertIn(why, self.land_refused("--pr", "50", "--head", sha))
