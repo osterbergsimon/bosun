@@ -93,7 +93,7 @@ def record_to_dict(r: LaneRecord) -> dict:
             "project": q.project, "issue": q.issue, "role": q.role, "tier": q.tier,
             "lane_id": q.lane_id, "brief": None if q.brief is None else str(q.brief),
             "parent": _handle_to(q.parent), "workspace": q.workspace, "commit": q.commit,
-            "machine": q.machine, "base": q.base,
+            "machine": q.machine, "base": q.base, "model": q.model,
         },
         "workspace": None if w is None else {
             "path": str(w.path), "branch": w.branch, "base": w.base,
@@ -122,7 +122,7 @@ def record_from_dict(d: dict) -> LaneRecord:
             brief=None if q.get("brief") is None else Path(q["brief"]),
             parent=_handle_from(q.get("parent")),
             workspace=q.get("workspace", "branch"), commit=q.get("commit"), machine=q.get("machine"),
-            base=q.get("base"),
+            base=q.get("base"), model=q.get("model"),
         ),
         workspace=None if w is None else Workspace(
             Path(w["path"]), w["branch"], w["base"], w.get("machine"), w.get("created", False),

@@ -27,8 +27,8 @@ from typing import Any, Callable, Mapping, Sequence
 from .builtin import DEFAULT_HARNESS, register_builtins
 from .builtin.gates import LaneCap
 from .builtin.remote_worktree import MachineWorkspaces, RemoteWorktreeProvider
-from .config import (Config, ConfigError, RoleKit, _checks, build_registry, check_tiers, load_config,
-                     tier_harness)
+from .config import (Config, ConfigError, RoleKit, _checks, build_registry, check_model, check_tiers,
+                     load_config, tier_harness)
 from .errors import ApiMismatch, PortError
 from .lessons import private_data
 from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Lesson,
@@ -366,12 +366,16 @@ class Orchestrators:
         return self._live[name]
 
 
-def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str | None = None) -> Ports:
-    """The project's ports. The harness is the one `tier` runs on (its "harness:model" prefix); None
-    without a tier, or when the tier is "none"."""
+def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str | None = None,
+                model: str | None = None) -> Ports:
+    """The project's ports. The harness is the one `tier` runs on (its "harness:model" prefix), or the
+    `model` override's prefix when one is given; None without a tier, or when the tier is "none"."""
     reg = make_registry(cfg)
     ctx = context(name, repo, cfg, store, reg, lenient=tier is None)  # tier defaults matter only with a tier
-    harness = tier_harness(ctx["tiers"], tier) if tier else None
+    if model:
+        harness, _ = check_model(model, "--model")  # a bad form or unregistered harness is refused here
+    else:
+        harness = tier_harness(ctx["tiers"], tier) if tier else None
     orchestrator = create(reg, "Orchestrator", cfg.orchestrator, ctx)
     # A lane asked for on another machine (`lane open --machine`) gets its workspace there from the
     # built-in remote provider, through the orchestrator; every other lane from the configured one.
@@ -385,7 +389,7 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
         gates=tuple(create(reg, "Gate", g, ctx, cfg.gate_options.get(g)) for g in cfg.gates),
         wrappers=tuple(create(reg, "Wrapper", w, ctx) for w in cfg.wrappers),
         hooks=tuple(create(reg, "Hook", h, ctx) for h in cfg.hooks),
-        model=ctx["tiers"].get(tier, "") if tier else "",
+        model=model or (ctx["tiers"].get(tier, "") if tier else ""),
         orchestrator_name=cfg.orchestrator, workspace_name=cfg.workspace,
     )
 
@@ -817,7 +821,7 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
     store = StateStore()
     cfg = load(repo)
     tier = args.tier or persona_meta("coordinator").get("default_tier") or "deep"
-    ports = build_ports(name, repo, cfg, store, tier)
+    ports = build_ports(name, repo, cfg, store, tier, model=args.model)
     if ports.harness is None:
         raise CliError(f'tier {tier!r} is "none" in {name}: no agent runs on it; pass another --tier')
     orch = ports.orchestrator
@@ -835,7 +839,8 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
             raise CliError(f"{name} already has a coordinator ({old['lane_id']} at {old['address']}, "
                            f"{status.value}); `bosun coordinator stop {name}` first")
     lane_id = coordinator_id(name)
-    request = LaneRequest(project=name, issue="", role="coordinator", tier=tier, lane_id=lane_id)
+    request = LaneRequest(project=name, issue="", role="coordinator", tier=tier, lane_id=lane_id,
+                          model=args.model)
     branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], repo) or ""
     ws = Workspace(path=repo, branch=branch, base=default_base(repo), created=False)
     persona = persona_loader()("coordinator")
@@ -857,8 +862,8 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
     handle = orch.spawn(spec)
     # The terminal exists from here on: record it before anything else can fail.
     store.put_coordinator(name, {"lane_id": lane_id, "address": handle.address, "machine": handle.machine,
-                                 "tier": tier, "started_at": time.time(), "delivery": delivery,
-                                 "orchestrator": cfg.orchestrator})
+                                 "tier": tier, "model": args.model, "started_at": time.time(),
+                                 "delivery": delivery, "orchestrator": cfg.orchestrator})
     emit(store, ports.hooks, "coordinator.started", lane_id, project=name, address=handle.address)
     problem = undelivered(orch, handle)
     if problem:
@@ -1263,7 +1268,7 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     tier = args.tier or meta.get("default_tier") or "standard"
     if tier not in TIERS:
         raise CliError(f"tier {tier!r}: one of {', '.join(TIERS)}")
-    ports = build_ports(name, repo, cfg, store, tier)
+    ports = build_ports(name, repo, cfg, store, tier, model=args.model)
     if ports.harness is None:
         raise CliError(f'tier {tier!r} is "none" in {name}: no agent runs on it; pass another --tier')
     if args.ratchet:
@@ -1291,7 +1296,7 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     request = LaneRequest(project=name, issue=args.issue, role=args.role, tier=tier, lane_id=lane_id,
                           brief=LANE_DIR / lane_id / "brief.md", parent=parent, workspace=mode,
                           commit=args.commit if mode == "commit" else None, machine=args.machine or None,
-                          base=base)
+                          base=base, model=args.model)
     ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text, ports.orchestrator,
                                                              kit_line(cfg.roles.get(args.role))))
     result = open_lane(request, ports, store, persona_loader(), home=cfg.machine)
@@ -3181,6 +3186,9 @@ def parser() -> argparse.ArgumentParser:
     p = coord.add_parser("start", help="start the project's coordinator")
     p.add_argument("project")
     p.add_argument("--tier", choices=TIERS)
+    p.add_argument("--model", metavar="HARNESS:MODEL",
+                   help="run the coordinator on this harness and model instead of the tier's mapping "
+                        "(the tier is still recorded)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_coordinator_start)
     p = coord.add_parser("stop", help="stop the project's coordinator and forget it")
@@ -3198,6 +3206,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("issue")
     p.add_argument("--role", required=True, choices=LANE_ROLES)
     p.add_argument("--tier", choices=TIERS)
+    p.add_argument("--model", metavar="HARNESS:MODEL",
+                   help="run this lane on this harness and model instead of the tier's mapping, for this "
+                        "lane only (the tier is still recorded)")
     p.add_argument("--brief", help="brief file; copied into the lane with its report path filled in")
     p.add_argument("--project")
     p.add_argument("--lane", help="lane id (default: derived from the issue)")

@@ -80,6 +80,15 @@ class OpencodeTest(unittest.TestCase):
             with self.subTest(tier=tier), self.assertRaisesRegex(PortError, f"opencode: tier '{tier}'"):
                 OpencodeHarness(TIERS).launch(req(tier), "", "do it", self.ws)
 
+    def test_model_override(self):
+        h = OpencodeHarness(TIERS)
+        r = LaneRequest("demo", "D-1", "builder", "swift", "D-1", model="opencode:demo/big")
+        s = h.launch(r, "", "do it", self.ws)
+        self.assertEqual(s.argv[:5], ("opencode", "mini", "--standalone", "--model", "demo/big"))
+        for bad in ("opencode:big", "claude:opus"):
+            with self.subTest(model=bad), self.assertRaises(PortError):
+                h.launch(LaneRequest("demo", "D-1", "builder", "swift", "D-1", model=bad), "", "x", self.ws)
+
 
 class OpencodeInboxTest(unittest.TestCase):
     PLUGIN = ".opencode/plugins/bosun-inbox-D-1.js"

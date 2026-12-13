@@ -110,15 +110,22 @@ class ClaudeHarness:
         for the coordinator, whose start places none either, nor on this machine without python3 to run
         the script: their messages stay typed. On another machine python3 is not checked (see
         docs/architecture.md)."""
-        if request.tier not in self.tiers() or workspace.mode == "none" or request.role == "coordinator":
+        if workspace.mode == "none" or request.role == "coordinator":
+            return False
+        if request.model is None and request.tier not in self.tiers():
             return False
         return workspace.machine is not None or shutil.which("python3") is not None
 
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec:
-        entry = self._table.get(request.tier, "none")
-        model = self.tiers().get(request.tier)
-        if model is None:
-            raise PortError(f"claude: tier {request.tier!r} is mapped to {entry!r}, not a claude model")
+        if request.model is not None:
+            harness, _, model = request.model.partition(":")
+            if harness != "claude" or not model:
+                raise PortError(f"claude: {request.model!r} is not a claude model")
+        else:
+            entry = self._table.get(request.tier, "none")
+            model = self.tiers().get(request.tier)
+            if model is None:
+                raise PortError(f"claude: tier {request.tier!r} is mapped to {entry!r}, not a claude model")
         argv = ["claude", "--model", model, *self._extra]
         first = f"Read {request.brief} and do what it says." if request.brief else task
         files = {}

@@ -679,6 +679,43 @@ class LaneFlowTest(CliCase):
                          ("builder", "standard", "claude:sonnet"))
         self.assertRegex(data.get("persona_sha", ""), "^[0-9a-f]{40}$")
 
+    def test_model_override_runs_that_harness_and_records_it(self):
+        self.init_project()
+        out = self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--model", "claude:opus")
+        self.assertEqual(out.split()[0], "abc-1")
+        spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
+        self.assertEqual(spec.argv[1:3], ("--model", "opus"))
+        self.ok("lane", "close", "abc-1", "--outcome", "abandoned")
+        (line,) = (self.tmp / "state" / "bosun" / "orchard" / "ledger.jsonl").read_text().splitlines()
+        data = json.loads(line)["data"]
+        self.assertEqual((data.get("tier"), data.get("model")), ("standard", "claude:opus"))
+        rec = json.loads((self.tmp / "state" / "bosun" / "orchard" / "lanes" / "abc-1.json").read_text())
+        self.assertEqual(rec["request"]["model"], "claude:opus")
+
+    def test_model_override_on_a_none_tier_still_runs(self):
+        self.init_project()
+        out = self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "swift",
+                      "--model", "claude:opus")
+        self.assertEqual(out.split()[0], "abc-1")
+        spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
+        self.assertEqual(spec.argv[1:3], ("--model", "opus"))
+        self.assertEqual(spec.labels["bosun.tier"], "swift")  # the tier is still recorded
+
+    def test_model_override_with_an_unregistered_harness_is_refused(self):
+        self.init_project()
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--model", "codex:foo")
+        self.assertEqual(rc, 1)
+        self.assertIn("no Harness named 'codex'", err)
+        self.assertNotIn(("claim", "orchard-abc.1", "abc-1"), bosun_clifake.FakeTracker.log)
+
+    def test_model_override_with_a_model_the_harness_rejects_is_refused(self):
+        self.init_project()
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--model",
+                                  "opencode:big")
+        self.assertEqual(rc, 1)
+        self.assertIn("does not name a provider/model", err)
+        self.assertNotIn(("claim", "orchard-abc.1", "abc-1"), bosun_clifake.FakeTracker.log)
+
     def test_wait_wakes_once_per_report(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
@@ -1329,6 +1366,14 @@ class CoordinatorTest(CliCase):
         self.assertEqual(coord, {"lane_id": "orchard-coord", "address": "h1", "status": "blocked", "pending": None})
         rc, _, err = self.run_cli("coordinator", "start", "orchard")
         self.assertIn("already has a coordinator", err)  # known, so never started twice
+
+    def test_model_override_on_coordinator(self):
+        self.init_project()
+        self.ok("coordinator", "start", "orchard", "--model", "claude:opus")
+        spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
+        self.assertEqual(spec.argv[1:3], ("--model", "opus"))
+        coord = json.loads((self.tmp / "state" / "bosun" / "orchard" / "coordinator.json").read_text())
+        self.assertEqual((coord.get("tier"), coord.get("model")), ("deep", "claude:opus"))
 
     def test_send_and_list_know_the_coordinator(self):
         self.init_project()

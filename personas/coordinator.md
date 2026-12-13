@@ -89,7 +89,7 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
   CI run or bug report; `scout` to survey and propose; `reviewer` and `design-reviewer` to review (below).
 - Tier by risk, not by size. `swift` for docs and mechanical edits; `standard` for ordinary code;
   `deep` for auth, secrets, data loss, hostile input, concurrency or an open design question; `top`
-  when the owner asks for it. In doubt, one tier up.
+  when the owner asks for it. In doubt, one tier up. A model the owner names for a lane wins over its tier's, for that lane only.
 - Write the brief from `templates/brief.md`. Quote the owner's decisions; put in what the lane needs from AGENTS.md.
 - Two lanes that would touch the same files run one after the other.
 - Work spanning lanes is one issue per step, with dependencies. No lane branches from another lane's.

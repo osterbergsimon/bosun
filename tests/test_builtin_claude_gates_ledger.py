@@ -93,6 +93,15 @@ class ClaudeTest(unittest.TestCase):
             with self.assertRaises(PortError):
                 ClaudeHarness(TIERS).launch(req(t), "", "x", WS)
 
+    def test_model_override(self):
+        h = ClaudeHarness(TIERS)
+        r = LaneRequest("demo", "D-1", "builder", "swift", "D-1", model="claude:opus")
+        s = h.launch(r, "be good", "do it", WS)
+        self.assertEqual(s.argv[:3], ("claude", "--model", "opus"))
+        for bad in ("opencode:x", "claude", "claude:"):
+            with self.subTest(model=bad), self.assertRaises(PortError):
+                h.launch(LaneRequest("demo", "D-1", "builder", "swift", "D-1", model=bad), "", "x", WS)
+
     def test_resume_none(self):
         self.assertIsNone(ClaudeHarness(TIERS).resume(None))
 
