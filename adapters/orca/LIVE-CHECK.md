@@ -1,9 +1,9 @@
-# First live check of the Orca adapter
+# Live check of the Orca adapter
 
-Nothing in this adapter has run against a live Orca yet. This is the script for the first run: each step,
-and what it should show. It opens up to three real agents in your Orca (tier `standard`) on a scratch repo,
-and removes the lanes and the repo again; step 10 says what stays behind. Your own bosun config and state
-are not touched.
+This script first ran on 2026-12-13 against a live Orca (results in [README.md](README.md)) and is kept for
+reruns: each step, and what it should show. It opens up to three real agents in your Orca (tier
+`standard`) on a scratch repo, and removes the lanes and the repo again; step 10 says what stays behind.
+Your own bosun config and state are not touched.
 
 Run it in bash or zsh, all in one Orca terminal (so your own terminal's handle is checked too), with Orca
 running and agent hooks on (`orca-ide agent hooks --help`).
@@ -162,7 +162,10 @@ Close the reviewer's tab, and:
 
 ```bash
 bo lane wait --timeout 30         # lane.exited live-r orchard
+bo lane close live-r --outcome abandoned --reason "live check"; echo "exit $?"
 ```
+
+`close` prints `live-r closed (abandoned, workspace removed)` and exits 0: a closed tab counts as stopped.
 
 ## 7. A lane with a parent
 
@@ -195,20 +198,30 @@ quit Orca, start it again, and in an Orca terminal set `BOSUN_SRC`, `T`, `H` and
 (step 1) and `cd "$T/orchard"`.
 
 ```bash
-orca-ide terminal list            # is $H still listed, or did live-b get a new handle?
+orca-ide terminal list            # is $H still listed, or did live-b get a new handle? Is live-c's tab listed?
+bo lane close live-c --outcome abandoned --reason "live check" --force; echo "exit $?"
+ls -l /proc/[0-9]*/cwd 2>/dev/null | grep '(deleted)'    # Linux: processes left in a removed folder
 bo lane wait --timeout 30         # exit 2 is right; lane.exited live-b means the restart read as an exit
 bo lane send live-b 'Say ok and end your turn.'
 bo lane wait --timeout 600        # lane.reported live-b orchard
 ```
 
-Note what each shows. A new handle for your own terminal starts a new `seen-` file, which hides an exit:
-say if that happened.
+Do not open `live-c`'s tab before its `close`: the point is what `close` does with a tab Orca has not
+shown since the restart. It should print `live-c closed (abandoned, workspace removed)` and exit 0. **Note**
+the exit status and any error, whether `terminal list` showed `live-c`'s tab just before, whether Orca still
+shows the tab afterwards, and any process listed in `live-c`'s removed worktree. On a stale handle `close`
+takes "not in `terminal list`" as stopped, and that list is what Orca reports, not a check of processes. A
+`close` that fails to stop the terminal exits 1 but still closes the lane and tries to remove its worktree.
 
-## 9. Close them
+Note what each other command shows. A new handle for your own terminal starts a new `seen-` file, which
+hides an exit: say if that happened.
+
+## 9. Close the rest
+
+`live-r` was closed in step 6, and `live-c` in step 8. If you skipped step 8, close `live-c` here too.
 
 ```bash
-bo lane close live-c --outcome abandoned --reason "live check" --force
-bo lane close live-r --outcome abandoned --reason "live check"
+bo lane close live-c --outcome abandoned --reason "live check" --force    # only if you skipped step 8
 bo lane close live-b --outcome abandoned --reason "live check" --force
 bo lane list
 orca-ide worktree list --repo "path:$T/orchard"
@@ -263,5 +276,6 @@ Then do [step 10](#10-clean-up).
 - the `orca-ide --version` output;
 - whether `ORCA_TERMINAL_HANDLE` was set, in your terminal and in the lane's;
 - whether the persona arrived whole, `live-c` was nested, and what the restart did (or that you skipped it);
+- what `close` did after the closed tab (step 6) and after the restart (step 8);
 - any step that differed, with what you saw: above all the boot race, a timed-out send, and whether the
   extra idle tab per worktree bothers you.
