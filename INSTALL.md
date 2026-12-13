@@ -86,8 +86,8 @@ Run `bosun doctor` once more. Then tell the owner, in a few lines:
   git add .bosun/project.toml .gitignore && git commit -m "bosun" && git push
   ```
   Say so if `.gitignore` also holds other uncommitted changes of theirs.
-- if `bd where` found no database: run `bd init` in the repo first. It adds its own files; read what it
-  prints before committing them.
+- if `bd where` found no database: the beads setup line, `bd init`, for them to run in the repo. It adds
+  its own files (agent instructions and hooks among them) and commits them itself.
 - then type `/coordinator <name>`, with the name `bosun` registered. If their agent does not know the
   command, a new session will.
 
