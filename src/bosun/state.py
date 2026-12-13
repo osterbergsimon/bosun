@@ -64,6 +64,11 @@ class LaneRecord:
     # it seen (`inbox/delivered/.<name>.seen`). False for a reader that hands it over at once, and for a lane
     # recorded before this field.
     seen_marker: bool = False
+    # The orchestrator and workspace provider the lane was opened with (registry names). Every later command
+    # on the lane uses these, so a project that changes its settings never strands an open lane. "": a lane
+    # recorded before these fields, which means the machine's.
+    orchestrator: str = ""
+    workspace_provider: str = ""
 
     def __post_init__(self) -> None:
         if self.phase not in PHASES:
@@ -102,6 +107,8 @@ def record_to_dict(r: LaneRecord) -> dict:
             "digest": r.remote_report.get("digest"), "result": dict(r.remote_report.get("result") or {})},
         "delivery": r.delivery,
         "seen_marker": r.seen_marker,
+        "orchestrator": r.orchestrator,
+        "workspace_provider": r.workspace_provider,
     }
 
 
@@ -128,6 +135,8 @@ def record_from_dict(d: dict) -> LaneRecord:
         remote_report=d.get("remote_report"),
         delivery=d.get("delivery", "terminal"),
         seen_marker=d.get("seen_marker", False) is True,
+        orchestrator=str(d.get("orchestrator") or ""),
+        workspace_provider=str(d.get("workspace_provider") or ""),
     )
 
 

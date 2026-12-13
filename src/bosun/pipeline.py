@@ -44,6 +44,10 @@ class Ports:
     wrappers: tuple[Wrapper, ...] = ()
     hooks: tuple[Hook, ...] = ()
     model: str = ""  # the tier's "harness:model", for the record of what ran the lane; "" = not given
+    # The registry names of the orchestrator and workspace provider, kept on the lane record so later
+    # commands on the lane use the same ones; "" = not given (the machine's).
+    orchestrator_name: str = ""
+    workspace_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -744,7 +748,9 @@ def open_lane(
         now = time.time()
         state.write_lane(LaneRecord(request, ws, handle, "started", {"requested": now, "started": now},
                                     delivery=delivery,
-                                    seen_marker=delivery == "inbox" and queues_inbox(ports.harness)))
+                                    seen_marker=delivery == "inbox" and queues_inbox(ports.harness),
+                                    orchestrator=ports.orchestrator_name,
+                                    workspace_provider=ports.workspace_name))
         undo.append(("lane record", lambda: state.update_phase(request.project, request.lane_id, "failed")))
         undo.append(("claim", lambda: (claimed or others)
                      and _unclaim(ports, state, request.project, request.lane_id, request.issue)))

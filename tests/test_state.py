@@ -66,6 +66,14 @@ class LaneTest(Base):
         del d["remote_report"]  # a record from before it
         self.assertIsNone(record_from_dict(d).remote_report)
 
+    def test_round_trip_orchestrator_and_workspace_provider(self):
+        r = record(orchestrator="orca", workspace_provider="orca-worktree")
+        self.store.write_lane(r)
+        self.assertEqual(self.store.read_lane("demo", "DEMO-1"), r)
+        d = record_to_dict(r)
+        del d["orchestrator"], d["workspace_provider"]  # a record from before them: the machine's
+        self.assertEqual((record_from_dict(d).orchestrator, record_from_dict(d).workspace_provider), ("", ""))
+
     def test_record_from_before_workspace_modes_reads_as_branch(self):
         d = record_to_dict(record())
         del d["request"]["workspace"], d["request"]["commit"], d["workspace"]["mode"], d["workspace"]["commit"]

@@ -400,6 +400,8 @@ required = true
 ```toml
 # <repo>/.bosun/project.toml
 key = "BSN"
+orchestrator = "orca"                 # this project's own; unset: the machine's (see "Per-project orchestrator")
+workspace = "orca-worktree"           # unset: the machine's, or the project orchestrator's first `workspaces()`
 tiers = { swift = "none", standard = "claude:sonnet", deep = "opencode:demo/big", top = "claude:opus" }
 wrappers = ["+sandbox-srt"]           # + adds to the machine's list, - removes (not for required ones)
 lessons = "basic-memory:orchard-lessons"  # this project's own lessons store; unset: off (see "Lessons")
@@ -410,6 +412,25 @@ checks_timeout = 1800                 # seconds per check
 skills = ["-ui-ux-pro-max"]           # all +/-: edits the machine's list; plain names replace it
 tools = []                            # this project's UI is not a web page: no browser
 ```
+
+**Per-project orchestrator.** A project may set `orchestrator` and `workspace` in its own file, so one
+machine runs one project on one orchestrator and another on a second at once; the machine's values are
+the default. A project that names an orchestrator other than the machine's (as the machine resolves it,
+the PATH default when its file sets none) but no `workspace` gets that
+orchestrator's first `workspaces()` (else `git-worktree`), never the machine's `workspace`, which goes with the
+machine's orchestrator. Extensions stay machine-wide, so every orchestrator a project names is registered
+from the machine file. A lane record keeps the orchestrator and workspace provider it was opened with
+(`orchestrator`, `workspace_provider`), and `lane send`, `wait`, `close`, `merge`, `list` and `status`
+use those, so changing a project's setting never strands an open lane: new lanes get the new one. A record
+from before these fields means the machine's. The coordinator record keeps its orchestrator the same way
+(`coordinator start`, `send`, `stop`). An event names a lane only by id: `wait` takes one only for a lane
+on the orchestrator that gave it. A project never mixes its coordinator's orchestrator with its open
+lanes': an adapter remembers what it saw between `lane wait` processes only for a caller in a terminal of
+its own kind, so a coordinator's wait would miss some events (a terminal that exited, a turn that ended
+without a report) of a lane on another orchestrator. So `lane open` refuses while the project's coordinator
+record names another orchestrator than the project's current one (restart the coordinator, or set the
+project back), and `coordinator start` refuses while open lanes of the project run on another (finish and
+close them, or set the project back). Lanes opened with no coordinator recorded are not checked.
 
 **Roles.** `[roles.<role>]` names the `skills` and `tools` a lane role is told to use; only config names
 them, never a persona, skill or template (the one rule). Any lane role may have one (`coordinator` may not:
@@ -524,8 +545,8 @@ took a little longer.
 | `~/.config/bosun/projects.toml` | the machine's projects: `[projects]` `name = "/path/to/main/checkout"`. Written by `bosun project init`; `bosun status` lists exactly these. |
 | `<repo>/.bosun/project.toml` | the project's key (lane id prefix) and tier table; committed |
 | `<workspace>/.bosun/lanes/<lane>/` | the lane's `brief.md` (copied in by `bosun lane open`, report path filled in), `report-template.md` (a copy of `templates/report.md`), `report.md` (written by the lane) and, for an `inbox` lane, `inbox/` (messages; `inbox/delivered/` once its reader took them). Gitignored: `.bosun/lanes/` in the repo's `.gitignore`, and the folder ignores itself. |
-| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), times (`sent`, `delivered`, ...). Written atomically. |
-| `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier, delivery. Not a lane, so the lane cap does not count it. |
+| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), orchestrator and workspace_provider (the registry names it was opened with; `""` in a record from before them: the machine's), times (`sent`, `delivered`, ...). Written atomically. |
+| `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier, delivery, orchestrator (the one it was started on; absent: the machine's). Not a lane, so the lane cap does not count it. |
 | `~/.local/state/bosun/<project>/issues.json` | issue id → title, recorded at `lane open`, for `bosun status` |
 | `~/.local/state/bosun/pr-cache.json` | `gh pr list` results per repo and branch, reused for 60 s |
 | `~/.local/state/bosun/<project>/ratchet.json` | ratchet state (one file, not five) |
@@ -541,7 +562,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | Command | Does |
 |---|---|
 | `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there, and each `skills/<name>` into the `skill_dirs()` of the harnesses in use (those the registered projects' tiers name; with no project, the default tiers') and `~/.agents/skills` (idempotent; a project that starts using another harness needs `bosun install` again). It checks every target first and changes nothing when one is refused: a file or folder that is not a symlink, a link that bosun did not make (a skill link not pointing at `<a bosun checkout>/skills/<name>`, or a `bin/bosun` link not pointing at `<a bosun checkout>/bin/bosun`, a dangling one from a moved checkout included), or a skills folder that cannot be made |
-| `bosun doctor` | prints the configuration, the harnesses in use (as for `install`) and which of git, bd, gh, the configured orchestrator's and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); the skill folders (as for `install`), the bosun skills not installed in one of them, and per role (`[roles]`, then each project whose roles differ, as `[<project>] <role>`) its skills and tools, the skills found in no skill folder by folder name, and the skills a harness in use cannot see: each harness is checked against its own `skill_dirs()` (one without any: `~/.agents/skills`). A project's table also counts the same folders below its repo (e.g. `<repo>/.claude/skills`). Tools are listed, not checked. Missing skills never fail it: a harness may load skills from places bosun cannot see (a plugin). Per project, `lessons: <setting>` or `lessons: off`, and an error when no Lessons store has that name. Exit 1 if something needed is missing, a project is untrusted or its lessons setting is wrong |
+| `bosun doctor` | prints the configuration, each project's `orchestrator: <name>   workspace: <name>` (`(the project's own)` when it differs from the machine's, then an error for a name not registered and the workspace warning as for the machine's), the harnesses in use (as for `install`) and which of git, bd, gh, the programs every orchestrator in use (the machine's and the projects' own) `require()` and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); the skill folders (as for `install`), the bosun skills not installed in one of them, and per role (`[roles]`, then each project whose roles differ, as `[<project>] <role>`) its skills and tools, the skills found in no skill folder by folder name, and the skills a harness in use cannot see: each harness is checked against its own `skill_dirs()` (one without any: `~/.agents/skills`). A project's table also counts the same folders below its repo (e.g. `<repo>/.claude/skills`). Tools are listed, not checked. Missing skills never fail it: a harness may load skills from places bosun cannot see (a plugin). Per project, `lessons: <setting>` or `lessons: off`, and an error when no Lessons store has that name. Exit 1 if something needed is missing, a project is untrusted or its lessons setting is wrong |
 | `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--check CMD]... [--force]` | writes `.bosun/project.toml` (tiers the `--tiers` do not set come from the default harness's `default_tiers()`; for `claude`: `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`); each `--check` is a command line written to `checks` in the order given (none: no `checks` line), and one the config loader would refuse is refused before the file is written; adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |
 | `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |
@@ -593,7 +614,14 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 - **Wait:** scans every open lane's `report.md` on this machine (a lane on another machine: see "Lanes on
   another machine", Report); one newer than the last seen sets the phase to `reported`
   and gives `lane.reported` with the parsed `## Result` lines in `data.result`. Between scans it takes
-  `Orchestrator.next_event` for this project's open lanes; events of a coordinator are dropped. A
+  `Orchestrator.next_event` for this project's open lanes; events of a coordinator are dropped. When the
+  waited projects use several orchestrators (their settings and the ones their open lanes were opened
+  with, see "Per-project orchestrator"), each is asked in turn for an equal share of the 2 s slice, the
+  one after the last that gave an event first, with no order across orchestrators beyond that. An
+  adapter keeps what changed until it is asked within one `wait`; across `wait` processes only for a
+  caller of its own kind (see "Per-project orchestrator", why a project never mixes them). One that fails
+  (cannot be built, or its `next_event` raises) is warned about once and the others are still asked; the
+  wait fails only when all of them fail. With one, it is as before. A
   `lane.reported` from the orchestrator (a turn ended) is dropped when the lane's report is current
   (newer than the last `lane send`) and already taken, so one report wakes `wait` once, also when two
   waits overlap: taking a report is a check and a write of the lane record under one lock

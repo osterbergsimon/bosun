@@ -22,7 +22,7 @@ import time
 import tomllib
 import traceback
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .builtin import DEFAULT_HARNESS, register_builtins
 from .builtin.gates import LaneCap
@@ -187,8 +187,9 @@ def default_workspace(cfg: Config, orchestrator: str, reg: Registry) -> str:
 
 def load(repo: Path | None) -> Config:
     reg = adapter_registry()
-    cfg = load_config(repo, defaults=machine_defaults(reg))
-    orchestrator = cfg.orchestrator or default_orchestrator(reg)
+    fallback = default_orchestrator(reg)
+    cfg = load_config(repo, defaults=machine_defaults(reg), default_orchestrator=fallback)
+    orchestrator = cfg.orchestrator or fallback
     return dataclasses.replace(
         cfg,
         orchestrator=orchestrator,
@@ -310,6 +311,61 @@ def build_orchestrator(cfg: Config, store: StateStore, reg: Registry | None = No
     return create(reg, "Orchestrator", cfg.orchestrator, {"store": store})
 
 
+def lane_config(cfg: Config, rec: LaneRecord) -> Config:
+    """`cfg` (the lane's project's) with the orchestrator and workspace provider the lane was opened with, so
+    a project that changed its settings since still reaches it. A record from before they were kept: the
+    machine's."""
+    if rec.orchestrator and rec.workspace_provider:
+        return dataclasses.replace(cfg, orchestrator=rec.orchestrator, workspace=rec.workspace_provider)
+    machine = load(None)
+    return dataclasses.replace(cfg, orchestrator=rec.orchestrator or machine.orchestrator,
+                               workspace=rec.workspace_provider or machine.workspace)
+
+
+class Orchestrators:
+    """The orchestrators that lanes and coordinators were started with, each built once, by name. A lane
+    record (or coordinator record) names its own; one recorded before that was kept means the machine's.
+    Extensions are machine-wide, so the machine's config builds any of them."""
+
+    def __init__(self, store: StateStore):
+        self.store = store
+        self._machine: Config | None = None
+        self._built: dict[str, Any] = {}
+        self._live: dict[str | None, dict[str, AgentStatus]] = {}
+
+    def machine(self) -> Config:
+        if self._machine is None:
+            self._machine = load(None)
+        return self._machine
+
+    def name_of(self, rec: LaneRecord | Mapping[str, Any]) -> str:
+        own = rec.orchestrator if isinstance(rec, LaneRecord) else str(rec.get("orchestrator") or "")
+        return own or self.machine().orchestrator
+
+    def get(self, name: str) -> Any:
+        if name not in self._built:
+            self._built[name] = build_orchestrator(dataclasses.replace(self.machine(), orchestrator=name),
+                                                   self.store)
+        return self._built[name]
+
+    def of(self, rec: LaneRecord | Mapping[str, Any]) -> Any:
+        return self.get(self.name_of(rec))
+
+    def live(self, rec: LaneRecord | Mapping[str, Any]) -> Mapping[str, AgentStatus]:
+        """address -> status from the orchestrator `rec` runs on, asked once per orchestrator; {} (warned
+        once) when it cannot be built or cannot list."""
+        name = None  # the machine config could not be read: no orchestrator to ask
+        try:
+            name = self.name_of(rec)
+            if name not in self._live:
+                self._live[name] = live_status(self.get(name))
+        except (ConfigError, ApiMismatch, PortError) as e:
+            if name not in self._live:
+                warn(f"no live status: {e}")
+            self._live[name] = {}
+        return self._live[name]
+
+
 def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str | None = None) -> Ports:
     """The project's ports. The harness is the one `tier` runs on (its "harness:model" prefix); None
     without a tier, or when the tier is "none"."""
@@ -330,6 +386,7 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
         wrappers=tuple(create(reg, "Wrapper", w, ctx) for w in cfg.wrappers),
         hooks=tuple(create(reg, "Hook", h, ctx) for h in cfg.hooks),
         model=ctx["tiers"].get(tier, "") if tier else "",
+        orchestrator_name=cfg.orchestrator, workspace_name=cfg.workspace,
     )
 
 
@@ -548,7 +605,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     ok = True
     harnesses: dict[str, Any] = {}
     orch_requires: list[str] = []
-    orch_workspaces: list[str] = []
     cfg: Config | None = None
     reg: Registry | None = None
     projects: dict[str, Path] = {}
@@ -561,14 +617,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"gates: {', '.join(cfg.gates) or 'none'}   wrappers: {', '.join(cfg.wrappers) or 'none'}"
               f"   hooks: {', '.join(cfg.hooks) or 'none'}")
         reg = make_registry(cfg)
-        if cfg.orchestrator in reg.names("Orchestrator"):
-            factory = reg.factory("Orchestrator", cfg.orchestrator)
-            orch_requires = optional(factory, "requires")
-            orch_workspaces = optional(factory, "workspaces")
-        if orch_workspaces and cfg.workspace not in orch_workspaces:
-            print(f"  warning: orchestrator {cfg.orchestrator} runs lanes in workspace "
-                  f"{' or '.join(orch_workspaces)}, not {cfg.workspace}: set workspace = "
-                  f'"{orch_workspaces[0]}" in {path}')
+        orch_requires += orchestrator_check(reg, cfg, path)
         harnesses, problems = harnesses_in_use(cfg, reg)
         print(f"harnesses in use: {', '.join(harnesses) or 'none'}")
         for problem in problems:
@@ -583,7 +632,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         for n, repo in sorted(projects.items()):
             print(f"  {n}: {repo}" + ("" if (repo / '.bosun' / 'project.toml').exists() else "  (no .bosun/project.toml)"))
             try:
-                lessons = load(repo).lessons if repo.is_dir() else ""
+                pcfg = load(repo) if repo.is_dir() else None
+                lessons = pcfg.lessons if pcfg is not None else ""
                 print(f"    lessons: {lessons or 'off'}")
                 if lessons and lessons in stores:
                     print(f"    lessons error: {stores[lessons]} names the same store; each project needs "
@@ -594,6 +644,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     print(f"    lessons error: no Lessons store named {lessons.partition(':')[0]!r} "
                           f"(registered: {', '.join(reg.names('Lessons')) or 'none'})")
                     ok = False
+                if pcfg is not None and reg is not None and cfg is not None:
+                    ok &= doctor_project_orchestrator(reg, cfg, pcfg, repo, orch_requires)
             except ConfigError as e:
                 print(f"    lessons error: {e}")
                 ok = False
@@ -615,6 +667,38 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"  {tool:6s} {where or ('MISSING' if needed else 'missing (optional)')}")
         ok &= bool(where) or not needed
     return EXIT_OK if ok else EXIT_ERROR
+
+
+def doctor_project_orchestrator(reg: Registry, machine: Config, cfg: Config, repo: Path,
+                                requires: list[str]) -> bool:
+    """`doctor`'s lines for a project's orchestrator and workspace; adds the programs a project's own
+    orchestrator requires to `requires`. False: one is missing or not registered."""
+    own = (cfg.orchestrator, cfg.workspace) != (machine.orchestrator, machine.workspace)
+    print(f"    orchestrator: {cfg.orchestrator or 'MISSING'}   workspace: {cfg.workspace}"
+          + ("   (the project's own)" if own else ""))
+    ok = bool(cfg.orchestrator)
+    if own:
+        for port, value in (("Orchestrator", cfg.orchestrator), ("Workspace", cfg.workspace)):
+            if value and value not in reg.names(port):
+                print(f"    config error: no {port} named {value!r} "
+                      f"(registered: {', '.join(reg.names(port)) or 'none'})")
+                ok = False
+        requires += orchestrator_check(reg, cfg, repo / ".bosun" / "project.toml", "    ")
+    return ok
+
+
+def orchestrator_check(reg: Registry, cfg: Config, path: Path, indent: str = "") -> list[str]:
+    """The programs `cfg`'s orchestrator requires; prints a warning when its workspace is not one the
+    orchestrator runs lanes in, naming the file (`path`) to set it in."""
+    if cfg.orchestrator not in reg.names("Orchestrator"):
+        return []
+    factory = reg.factory("Orchestrator", cfg.orchestrator)
+    workspaces = optional(factory, "workspaces")
+    if workspaces and cfg.workspace not in workspaces:
+        print(f"{indent}  warning: orchestrator {cfg.orchestrator} runs lanes in workspace "
+              f"{' or '.join(workspaces)}, not {cfg.workspace}: set workspace = "
+              f'"{workspaces[0]}" in {path}')
+    return optional(factory, "requires")
 
 
 def parse_tiers(items: Sequence[str] | None, defaults: Mapping[str, str]) -> dict[str, str]:
@@ -737,9 +821,16 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
     if ports.harness is None:
         raise CliError(f'tier {tier!r} is "none" in {name}: no agent runs on it; pass another --tier')
     orch = ports.orchestrator
+    orchs = Orchestrators(store)
+    elsewhere = [r.request.lane_id for r in open_lanes(store, name) if orchs.name_of(r) != cfg.orchestrator]
+    if elsewhere:
+        # Its `lane wait` would not see every event of a lane on another orchestrator: refuse the mix.
+        raise CliError(f"{name} is on orchestrator {cfg.orchestrator}, but open lanes run on another "
+                       f"({', '.join(elsewhere)}): finish and close them first, or set the project's "
+                       "orchestrator back to theirs")
     old = store.get_coordinator(name)
     if old is not None:
-        status = live_status(orch).get(old.get("address"))
+        status = orchs.live(old).get(old.get("address"))
         if status is not None and status is not AgentStatus.EXITED:
             raise CliError(f"{name} already has a coordinator ({old['lane_id']} at {old['address']}, "
                            f"{status.value}); `bosun coordinator stop {name}` first")
@@ -766,7 +857,8 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
     handle = orch.spawn(spec)
     # The terminal exists from here on: record it before anything else can fail.
     store.put_coordinator(name, {"lane_id": lane_id, "address": handle.address, "machine": handle.machine,
-                                 "tier": tier, "started_at": time.time(), "delivery": delivery})
+                                 "tier": tier, "started_at": time.time(), "delivery": delivery,
+                                 "orchestrator": cfg.orchestrator})
     emit(store, ports.hooks, "coordinator.started", lane_id, project=name, address=handle.address)
     problem = undelivered(orch, handle)
     if problem:
@@ -818,7 +910,7 @@ def send_to(project: str, repo: Path, store: StateStore, rec: LaneRecord | None,
     machine the text of a report there that was written before the lane got the message, else None).
     PortError when it could not be typed."""
     cfg = load(repo)
-    orch = build_orchestrator(cfg, store)
+    orch = Orchestrators(store).of(rec if rec is not None else coord)
     if rec is not None:
         handle, delivery, target = rec.handle, rec.delivery, f"lane {rec.request.lane_id}"
         ws = rec.workspace
@@ -895,7 +987,7 @@ def cmd_coordinator_stop(args: argparse.Namespace) -> int:
     cfg = load(repo)
     reg = make_registry(cfg)
     ctx = context(name, repo, cfg, store, reg, lenient=True)
-    orch = create(reg, "Orchestrator", cfg.orchestrator, ctx)
+    orch = create(reg, "Orchestrator", Orchestrators(store).name_of(rec), ctx)  # the one it was started on
     hooks = [create(reg, "Hook", h, ctx) for h in cfg.hooks]
     try:
         orch.stop(LaneHandle(rec["lane_id"], rec["address"], rec.get("machine")))
@@ -1186,6 +1278,12 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
         raise CliError(str(e)) from None
     if lane_id in taken:
         raise CliError(f"lane {lane_id} already exists in {name}")
+    coord = store.get_coordinator(name)
+    if coord is not None and (on := Orchestrators(store).name_of(coord)) != cfg.orchestrator:
+        # Its `lane wait` would not see every event of a lane on another orchestrator: refuse the mix.
+        raise CliError(f"{name}'s coordinator runs on orchestrator {on}, the project is now on "
+                       f"{cfg.orchestrator}: restart the coordinator (`bosun coordinator stop {name}`, then "
+                       f"`bosun coordinator start {name}`), or set the project's orchestrator back to {on}")
     parent = caller_handle(name, store, ports.orchestrator)
     trust = trust_problem(ports.harness, repo)
     if trust:
@@ -1299,7 +1397,7 @@ def cmd_lane_close(args: argparse.Namespace) -> int:
     if rec.phase == "closed":
         raise CliError(f"lane {args.lane} is already closed")
     store = StateStore()
-    ports = build_ports(project, repo, load(repo), store)
+    ports = build_ports(project, repo, lane_config(load(repo), rec), store)
     result = close_lane(project, args.lane, args.outcome, ports, store, reason=args.reason or "",
                         force=args.force)
     if args.json:
@@ -1417,7 +1515,7 @@ def cmd_lane_merge(args: argparse.Namespace) -> int:
         detail = (m.stderr or m.stdout).strip()
         raise CliError(f"{args.lane}: gh pr merge failed: {detail}; lane left open")
     store = StateStore()
-    ports = build_ports(project, repo, load(repo), store)
+    ports = build_ports(project, repo, lane_config(load(repo), rec), store)
     record_merged(project, args.lane, ports, store, pr=number, sha=sha)
     result = close_lane(project, args.lane, "merged", ports, store,
                         reason=args.reason or f"PR #{number} merged")
@@ -1517,7 +1615,7 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         trial.close()
     rc, why = run_tool(["git", "push", "-q", "origin", "--delete", branch], repo)
     note = None if rc == 0 else f"could not delete {branch} on origin ({why})"
-    ports = build_ports(project, repo, cfg, store)
+    ports = build_ports(project, repo, lane_config(cfg, rec), store)
     record_merged(project, lane, ports, store, pr=number, sha=args.head, merge=trial.merge, target=target)
     result = close_lane(project, lane, "merged", ports, store,
                         reason=args.reason or f"PR #{number} merged into {target}")
@@ -1594,21 +1692,17 @@ def cmd_lane_list(args: argparse.Namespace) -> int:
         except CliError:
             names = sorted(projects)
     store = StateStore()
-    live: dict[str, AgentStatus] = {}
-    try:
-        live = live_status(build_orchestrator(load(None), store))
-    except (ConfigError, PortError) as e:
-        warn(f"no live status: {e}")
+    orchs = Orchestrators(store)  # each lane's live status from the orchestrator it runs on
     rows = []
     lanes = 0
     for n in names:
         titles = issue_titles(store, n)
         coord = store.get_coordinator(n)
         if coord is not None:  # first, so `lane send` targets are all in one list
-            rows.append({"project": n, **coordinator_json(projects[n], coord, live)})
+            rows.append({"project": n, **coordinator_json(projects[n], coord, orchs.live(coord))})
         recs = open_lanes(store, n)
         lanes += len(recs)
-        rows += [{"project": n, **lane_json(r, titles, live)} for r in recs]
+        rows += [{"project": n, **lane_json(r, titles, orchs.live(r))} for r in recs]
     if args.json:
         print_json(rows)
         return EXIT_OK
@@ -1937,7 +2031,7 @@ def adopt_remote(data: dict[str, Any], store: StateStore, project: str, rec: Lan
     return True
 
 
-def scan_remote(store: StateStore, projects: Sequence[str], orch: Any,
+def scan_remote(store: StateStore, projects: Sequence[str], orch_of: Callable[[LaneRecord], Any],
                 deadline: float | None = None) -> Event | None:
     """lane.reported for the first lane on another machine whose report read is pending (a turn end whose
     read failed or was cut off) and now succeeds. A read that fails again stays pending, with no event, and
@@ -1952,7 +2046,7 @@ def scan_remote(store: StateStore, projects: Sequence[str], orch: Any,
                 continue
             if deadline is not None and time.monotonic() > deadline:
                 return None
-            text, reason = read_remote(rec, orch)
+            text, reason = read_remote(rec, orch_of(rec))
             if reason is not None:
                 mark_failed(store, project, rec.request.lane_id)
                 continue
@@ -1969,11 +2063,13 @@ def scan_remote(store: StateStore, projects: Sequence[str], orch: Any,
     return None
 
 
-def adopt(event: Event, store: StateStore, projects: Sequence[str], orch: Any = None) -> Event | None:
+def adopt(event: Event, store: StateStore, projects: Sequence[str], orch: Any = None,
+          ours: Callable[[LaneRecord], bool] = lambda rec: True) -> Event | None:
     """An orchestrator event for one of our open lanes, with its project (and report, when one is there).
-    None: not ours (a coordinator is no lane: its own turns never wake it), or the end of a turn whose
-    report is current (newer than the last `lane send`) and already taken."""
-    index = {r.request.lane_id: (p, r) for p in projects for r in open_lanes(store, p)}
+    `ours` says which lanes run on the orchestrator `orch` that gave the event. None: not ours (a coordinator
+    is no lane: its own turns never wake it), or the end of a turn whose report is current (newer than the
+    last `lane send`) and already taken."""
+    index = {r.request.lane_id: (p, r) for p in projects for r in open_lanes(store, p) if ours(r)}
     if event.lane_id not in index:
         return None
     project, rec = index[event.lane_id]
@@ -2003,6 +2099,18 @@ def adopt(event: Event, store: StateStore, projects: Sequence[str], orch: Any = 
     return Event(event.kind, event.lane_id, event.at, data)
 
 
+def project_orchestrator(project: str, orchs: Orchestrators) -> str:
+    """The orchestrator a registered project's settings name (the machine's when the project names none)."""
+    repo = read_projects().get(project)
+    if repo is None or not repo.is_dir():
+        return orchs.machine().orchestrator
+    try:
+        return load(repo).orchestrator
+    except ConfigError as e:
+        warn(f"{project}: {e}; waiting on the machine's orchestrator for it")
+        return orchs.machine().orchestrator
+
+
 def format_event(e: Event) -> str:
     parts = [e.kind, e.lane_id or "-", str(e.data.get("project", "-"))]
     result = e.data.get("result")
@@ -2026,19 +2134,57 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
         except CliError:
             projects = sorted(read_projects())
     store = StateStore()
-    orch = build_orchestrator(load(None), store)
+    orchs = Orchestrators(store)
+    configured = [project_orchestrator(p, orchs) for p in projects] or [orchs.machine().orchestrator]
+    broken: set[str] = set()  # orchestrators warned about once already
+
+    def failed(name: str, e: Exception) -> None:
+        if name not in broken:
+            broken.add(name)
+            warn(f"orchestrator {name or '(none)'}: {e.reason if isinstance(e, PortError) else e}; "
+                 "waiting on the others")
+
+    errors: list[Exception] = []
+    for name in dict.fromkeys(configured):
+        try:
+            orchs.get(name)
+        except (ConfigError, ApiMismatch) as e:
+            errors.append(e)
+    if len(errors) == len(dict.fromkeys(configured)):
+        raise errors[0]  # none can be built: the wait fails now, as before
     deadline = None if args.timeout is None else time.monotonic() + max(0.0, args.timeout)
     first = True
+    turn = 0
     while True:
         # Retries of pending remote reads: the first scan always, later ones only before the deadline.
-        event = scan_reports(store, projects) or scan_remote(store, projects, orch, None if first else deadline)
+        event = scan_reports(store, projects) or scan_remote(store, projects, orchs.of, None if first else deadline)
         first = False
         if event is None:
             remaining = None if deadline is None else deadline - time.monotonic()
             slice_ = WAIT_SLICE if remaining is None else max(0.0, min(WAIT_SLICE, remaining))
             started = time.monotonic()
-            raw = orch.next_event(timeout=slice_)
-            event = adopt(raw, store, projects, orch) if raw is not None else None
+            # Every orchestrator the waited projects use (their settings and their open lanes, which keep the
+            # one they were opened with), each asked in turn for its share of the slice; the one after the
+            # last asked goes first next time. One that fails is warned about and the others still asked;
+            # the wait fails only when all of them do.
+            names = list(dict.fromkeys(configured + [orchs.name_of(r) for p in projects for r in open_lanes(store, p)]))
+            raw = None
+            errors = []
+            for i in range(len(names)):
+                name = names[(turn + i) % len(names)]
+                try:
+                    orch = orchs.get(name)
+                    raw = orch.next_event(timeout=slice_ / len(names))
+                except (ConfigError, ApiMismatch, PortError) as e:
+                    errors.append(e)
+                    failed(name, e)
+                    continue
+                if raw is not None:
+                    turn = (turn + i + 1) % len(names)
+                    event = adopt(raw, store, projects, orch, lambda rec, n=name: orchs.name_of(rec) == n)
+                    break
+            if len(errors) == len(names):
+                raise errors[0]
             if event is None and raw is None:
                 left = slice_ - (time.monotonic() - started)
                 if left > 0:
@@ -2251,7 +2397,7 @@ def branch_exists(repo: Path, branch: str | None) -> bool:
 
 
 def parked_lanes(store: StateStore, project: str, repo: Path, titles: Mapping[str, str],
-                 live: Mapping[str, AgentStatus], prs: PrLookup) -> list[dict[str, Any]]:
+                 prs: PrLookup) -> list[dict[str, Any]]:
     """Lanes closed as kept whose PR is still open: nobody's row shows the PR otherwise."""
     recs = [r for r in store.list_lanes(project)
             if r.phase == "closed" and r.outcome == "kept" and r.request.role in PARKED_ROLES and r.workspace]
@@ -2262,17 +2408,13 @@ def parked_lanes(store: StateStore, project: str, repo: Path, titles: Mapping[st
             continue
         pr = prs.get(repo, rec.workspace.branch, settled=True)
         if pr is not None and pr["state"] in ("open", "draft"):
-            rows.append({**lane_json(rec, titles, live, pr), "status": AgentStatus.EXITED, "report": None})
+            rows.append({**lane_json(rec, titles, {}, pr), "status": AgentStatus.EXITED, "report": None})
     return rows
 
 
 def build_status(store: StateStore) -> dict[str, Any]:
     projects = read_projects()
-    live: dict[str, AgentStatus] = {}
-    try:
-        live = live_status(build_orchestrator(load(None), store))
-    except (ConfigError, ApiMismatch, PortError) as e:
-        warn(f"no live status: {e}")
+    orchs = Orchestrators(store)  # each lane's live status from the orchestrator it runs on
     prs = PrLookup(store)
     out = []
     later: list[tuple[dict[str, Any], str, Path, Mapping[str, str]]] = []
@@ -2302,7 +2444,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
         lanes = []
         for rec in open_lanes(store, name):
             branch = rec.workspace.branch if rec.workspace else None
-            row = lane_json(rec, titles, live, prs.get(repo, branch))
+            row = lane_json(rec, titles, orchs.live(rec), prs.get(repo, branch))
             report = report_of(rec)
             if report is not None and resumed(store, name, rec, row["status"]):
                 # Answered by hand: the agent was seen waiting after it wrote this report, and works again.
@@ -2322,7 +2464,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
             "capacity": capacity_of(store, name, cap_gate),
             "coordinator": None if coord is None else {
                 "lane_id": coord["lane_id"], "address": coord.get("address"),
-                "status": live.get(coord.get("address"), AgentStatus.UNKNOWN),
+                "status": orchs.live(coord).get(coord.get("address"), AgentStatus.UNKNOWN),
                 "pending": coordinator_pending(repo, coord)},
             "lanes": lanes,
             "parked": [],
@@ -2330,7 +2472,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
         later.append((out[-1], name, repo, titles))
     # Parked lanes ask gh last, so they never use up the budget the open lanes of any project need.
     for entry, name, repo, titles in later:
-        entry["parked"] = parked_lanes(store, name, repo, titles, live, prs)
+        entry["parked"] = parked_lanes(store, name, repo, titles, prs)
     prs.save()
     return to_json({"version": 1, "generated_at": time.time(), "projects": out})
 
@@ -2407,12 +2549,15 @@ def lane_caller(project: str, cfg: Config, store: StateStore) -> str | None:
             path = Path(ws.path).resolve()
             if here == path or path in here.parents:
                 return f"this folder is lane {r.request.lane_id}'s workspace"
-    if cfg.orchestrator:
-        get = getattr(build_orchestrator(cfg, store), "caller_address", None)
+    orchs = Orchestrators(store)
+    # The project's orchestrator and every one an open lane runs on: a lane's terminal is known to its own.
+    used = ([cfg.orchestrator] if cfg.orchestrator else []) + [orchs.name_of(r) for r in lanes]
+    for name in dict.fromkeys(n for n in used if n):
+        get = getattr(orchs.get(name), "caller_address", None)
         address = get() if callable(get) else None
         if address:
             for r in lanes:
-                if r.handle is not None and r.handle.address == address:
+                if r.handle is not None and r.handle.address == address and orchs.name_of(r) == name:
                     return f"this terminal is lane {r.request.lane_id}"
     return None
 

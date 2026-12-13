@@ -33,6 +33,8 @@ lists only with an issue that says why.
   (`docs/architecture.md`).
 - **Lanes on another machine:** `bosun lane open --machine <name>` on a machine that opted in; the
   built-in remote worktree (a clone of origin there) reaches it through the orchestrator (bosun-t7h.13).
+- **Per-project orchestrator:** a project may choose its own orchestrator and workspace; open lanes keep theirs
+  (bosun-ero.45).
 - **Built-ins:** beads tracker, `git-worktree` workspace, `claude` and `opencode` harnesses, `clean-checkout` and
   `lane-cap` gates, `ledger` hook, `headless` orchestrator (tests).
 - **Herdr adapter:** orchestrator over `hc`, persona templates, and the nested sidebar mod with a layout.

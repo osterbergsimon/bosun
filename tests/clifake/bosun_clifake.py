@@ -2,11 +2,12 @@
 orchestrator, so state survives between cli.main() calls in one test process, and a second harness
 (`fakeagent`) for choosing the harness per tier."""
 
+import time
 from pathlib import Path
 
 from bosun.builtin.headless import HeadlessOrchestrator
 from bosun.errors import PortError
-from bosun.model import Issue, LaunchSpec
+from bosun.model import AgentStatus, Event, Issue, LaunchSpec
 
 API = {"Tracker": 1, "Orchestrator": 1, "Harness": 1}
 
@@ -127,11 +128,79 @@ class BadTiersHarness(BareHarness):
 
 
 ORCH = HeadlessOrchestrator()
+ORCH2 = HeadlessOrchestrator()
+
+
+class OtherOrchestrator:
+    """`headless-other`: a second shared orchestrator (ORCH2), for a project that chooses its own. Never a
+    machine's default; it needs `otherorch-bin` on PATH."""
+
+    never_default = True
+
+    @staticmethod
+    def requires():
+        return ["otherorch-bin"]
+
+    def __new__(cls):
+        return ORCH2
+
+
+class ForgetfulOrchestrator:
+    """`forgetful-a` and `forgetful-b`: terminals shared between builds (FORGETFUL[name], as a real
+    multiplexer's are), but each build, one per bosun process, remembers what it saw only in memory, as an
+    adapter does for a caller not in a terminal of its own kind. Its first look at a terminal is not news
+    (unless blocked), so
+    a terminal that exited between two `lane wait` processes gives no event."""
+
+    never_default = True
+
+    def __init__(self, base):
+        self._base = base
+        # A first look at a blocked terminal is news (as the adapters have it); at any other state it is not.
+        self._seen = {s.handle.address: s.status for s in base.list() if s.status is not AgentStatus.BLOCKED}
+
+    def __getattr__(self, name):
+        return getattr(self._base, name)
+
+    def capabilities(self):
+        return self._base.capabilities()
+
+    def spawn(self, spec):
+        handle = self._base.spawn(spec)
+        self._seen[handle.address] = AgentStatus.WORKING
+        return handle
+
+    def send(self, handle, text):
+        self._base.send(handle, text)
+
+    def list(self):
+        return self._base.list()
+
+    def stop(self, handle):
+        self._base.stop(handle)
+
+    def install_persona(self, role, tier, text, argv):
+        return self._base.install_persona(role, tier, text, argv)
+
+    def next_event(self, timeout=None):
+        kinds = {AgentStatus.EXITED: "lane.exited", AgentStatus.BLOCKED: "lane.asked"}
+        for s in self._base.list():
+            if self._seen.get(s.handle.address) != s.status:
+                self._seen[s.handle.address] = s.status
+                if s.status in kinds:
+                    return Event(kinds[s.status], s.handle.lane_id, time.time(), {})
+        return None
+
+
+FORGETFUL = {}
 
 
 def reset(issues):
-    global ORCH
+    global ORCH, ORCH2
     ORCH = HeadlessOrchestrator()
+    ORCH2 = HeadlessOrchestrator()
+    FORGETFUL.clear()
+    FORGETFUL.update({"forgetful-a": HeadlessOrchestrator(), "forgetful-b": HeadlessOrchestrator()})
     FakeTracker.issues = {i.id: i for i in issues}
     FakeTracker.log = []
 
@@ -139,6 +208,9 @@ def reset(issues):
 def register(registry):
     registry.add("Tracker", "fake", FakeTracker)
     registry.add("Orchestrator", "headless-shared", lambda: ORCH)
+    registry.add("Orchestrator", "headless-other", OtherOrchestrator)
+    for name in ("forgetful-a", "forgetful-b"):
+        registry.add("Orchestrator", name, lambda name=name: ForgetfulOrchestrator(FORGETFUL[name]))
     registry.add("Harness", "fakeagent", FakeAgentHarness)
     registry.add("Harness", "bareagent", BareHarness)
     registry.add("Harness", "inboxagent", InboxAgentHarness)

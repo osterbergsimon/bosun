@@ -8,6 +8,8 @@ or edits it when every entry is "+name" or "-name". `lessons` (a project's own l
 only in the project file: the machine file may leave it empty, never give it a value. `checks` (the
 project's own local checks, each a command line run without a shell) and `checks_timeout` (seconds per
 check) are project-only too: a ratchet item merges into the away branch only when every check passes.
+`orchestrator` and `workspace` may be set in either file; a project's value wins. A project that names its
+own orchestrator but no workspace gets the workspace that orchestrator declares, not the machine's.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wra
                 "extensions", "gate", "machine", "accept_lanes_from", "roles", "send_timeout"}
 # Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
 REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
-PROJECT_KEYS = {"key", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "checks_timeout"}
+PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "checks_timeout"}
 CHECKS_TIMEOUT = 1800.0  # seconds a project check may run before it counts as failed
 # Seconds `lane send` waits for an inbox lane to take a message before it types it instead. An idle agent
 # takes one in about a second and a busy one at its next step, seconds for most steps; 30 s covers those
@@ -243,10 +245,12 @@ def tier_harness(tiers: Mapping[str, str], tier: str) -> str | None:
 
 
 def load_config(repo: str | Path | None = None, machine_path: str | Path | None = None,
-                defaults: Mapping[str, Any] | None = None) -> Config:
+                defaults: Mapping[str, Any] | None = None, default_orchestrator: str = "") -> Config:
     """Load the machine file and, when `repo` is given, its .bosun/project.toml.
 
-    A missing machine file reads as `defaults` (machine-file keys; empty when not given)."""
+    A missing machine file reads as `defaults` (machine-file keys; empty when not given).
+    `default_orchestrator` is what a machine file without `orchestrator` resolves to: a project naming
+    that one keeps the machine's workspace, as one naming the machine's set orchestrator does."""
     mpath = Path(machine_path) if machine_path is not None else default_machine_path()
     mdata = _read(mpath)
     if not mdata and defaults and not mpath.exists():
@@ -288,6 +292,12 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         pdata = _read(ppath)
         _check_keys(pdata, PROJECT_KEYS, ppath)
         project_key = _str(pdata, "key", ppath)
+        own_orchestrator, own_workspace = _str(pdata, "orchestrator", ppath), _str(pdata, "workspace", ppath)
+        if own_orchestrator and own_orchestrator != (orchestrator or default_orchestrator):
+            # The machine's workspace goes with the machine's orchestrator: an unset one follows this one's.
+            orchestrator, workspace = own_orchestrator, own_workspace
+        elif own_workspace:
+            workspace = own_workspace
         tiers = _tiers(pdata, ppath)
         for f in LIST_FIELDS:
             lists[f] = _merge_list(f, lists[f], _names(pdata, f, ppath), frozenset(required), ppath)

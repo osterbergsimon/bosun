@@ -118,6 +118,32 @@ class ProjectMergeTest(ConfigCase):
         with self.assertRaisesRegex(ConfigError, "'ghost' is not in the machine list"):
             self.load(project='hooks = ["-ghost"]')
 
+    def test_a_project_chooses_its_own_orchestrator_and_workspace(self):
+        machine = 'workspace = "git-worktree"\n' + MACHINE
+        c = self.load(machine, project='orchestrator = "orca"\n')
+        # The machine's workspace goes with the machine's orchestrator: unset, it follows the project's.
+        self.assertEqual((c.orchestrator, c.workspace), ("orca", ""))
+        c = self.load(machine, project='orchestrator = "orca"\nworkspace = "orca-worktree"\n')
+        self.assertEqual((c.orchestrator, c.workspace), ("orca", "orca-worktree"))
+        c = self.load(machine, project='orchestrator = "herdr"\n')  # the machine's own: its workspace stays
+        self.assertEqual((c.orchestrator, c.workspace), ("herdr", "git-worktree"))
+        c = self.load(machine, project='workspace = "other"\n')
+        self.assertEqual((c.orchestrator, c.workspace), ("herdr", "other"))
+        c = self.load(machine, project='key = "BSN"\n')
+        self.assertEqual((c.orchestrator, c.workspace), ("herdr", "git-worktree"))
+        with self.assertRaisesRegex(ConfigError, "orchestrator must be a string"):
+            self.load(machine, project='orchestrator = 1\n')
+
+    def test_a_project_naming_the_machines_default_orchestrator_keeps_its_workspace(self):
+        machine = 'workspace = "custom-ws"\n' + MACHINE.replace('orchestrator = "herdr"\n', "")
+        project = 'orchestrator = "herdr"\n'
+        mpath, repo = self.dir / "machine.toml", self.dir / "repo"
+        self.load(machine, project)
+        c = load_config(repo, mpath, default_orchestrator="herdr")  # the machine's PATH default is herdr
+        self.assertEqual((c.orchestrator, c.workspace), ("", "custom-ws"))  # "": the machine's, resolved later
+        c = load_config(repo, mpath, default_orchestrator="orca")
+        self.assertEqual((c.orchestrator, c.workspace), ("herdr", ""))
+
     def test_unknown_project_key(self):
         with self.assertRaisesRegex(ConfigError, "unknown key 'extensions'"):
             self.load(project='[extensions]\nx = { module = "x" }')
