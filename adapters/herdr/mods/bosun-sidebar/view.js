@@ -8,7 +8,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { menuItems } from "./lane.js";
-import { WORD, dotStatus, markColor, prBadge, sharesPr, railLanes, priorityChip, capacityBadge, CAPACITY_SHARE, needsYou, QUIET_SHARE, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, sharesPr, railLanes, priorityChip, capacityBadge, CAPACITY_SHARE, needsYou, needsShown, NEEDS_SHOWN, QUIET_SHARE, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -146,20 +146,32 @@ function needsRows(t, tree, ui) {
   if (!blocked.length) return [];
   const red = markColor(t.blocked, t.foreground);
   const quiet = markColor(t.muted, t.foreground, QUIET_SHARE);
-  const header = h_flex().id("bs-nh").h(22).px(6).gap(6).items_center()
+  const header = h_flex().id("bs-nh").h(22).pl(6).pr(8).gap(6).items_center()
     .child(spacer())
     .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(red).child("Needs you"))
     .child(div().flex_none().text_size(11).text_color(quiet).child(String(blocked.length)));
-  const rows = blocked.map(({ key, project, node, label, mark }) => {
+  const moreKey = "bs-need-more";
+  const folded = ui.isFolded(moreKey, true);
+  const { shown, more } = needsShown(blocked, folded, ui.menuKey);
+  const rows = shown.map(({ key, project, node, label, mark }) => {
     const row = rowBase(t, key, node, ui, h_flex, false).h(26).pl(6).pr(8)
       .tooltip(`${project.name}\n${rowTip(node)}`)
       .child(spacer())
       .child(dot(t, "blocked"))
-      .child(div().flex_none().max_w(90).truncate().text_color(quiet).child(project.name))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(label))
+      // The project name gives way long before the label does.
+      .child(h_flex().flex_1().min_w(0).gap(6).items_center()
+        .child(div().min_w(0).flex_shrink(1000).truncate().text_color(quiet).child(project.name))
+        .child(div().min_w(0).truncate().text_color(t.foreground).child(label)))
       .child(div().flex_none().text_size(11).text_color(red).child(mark));
     return withMenu(t, key, project, node, ui, row, 0);
   });
+  if (more > 0 || (!folded && blocked.length > NEEDS_SHOWN)) {
+    rows.push(h_flex().id(moreKey).h(22).pl(6).pr(8).gap(6).items_center().rounded(7)
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { ui.toggle(moreKey, true); cx.notify(); })
+      .child(spacer()).child(div().w(14).flex_none())
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(quiet).child(more > 0 ? `${more} more` : "Show fewer")));
+  }
   return [header, ...rows, div().h(1).flex_none().mx(6).mt(4).bg(t.border ?? t.dim)];
 }
 

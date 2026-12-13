@@ -101,7 +101,7 @@ EOF
   env -i PATH="$PATH" LANG="${LANG:-C.UTF-8}" HOME="$tmp/home" herdr-app check "$tmp/$1" --print-spec 2>&1
 }
 folded=$(group folded 'status') || { printf '%s\n' "$folded"; exit 1; }
-for want in 'id[Str("bs-nh")]' 'id[Str("bs-n-bosun/eny-6")]' 'id[Str("bs-n-bosun/hka-3-r1")]' 'bs-n-bosun/eny-6-menu' 'text "Needs you"' 'text "bosun-eny.6"' 'text "needs you"' 'text "1 major"'; do
+for want in 'id[Str("bs-nh")]' 'id[Str("bs-n-bosun/eny-6")]' 'id[Str("bs-n-bosun/hka-3-r1")]' 'bs-n-bosun/eny-6-menu' 'text "Needs you"' 'text "eny.6"' 'text "hka-3-r1"' 'text "needs you"' 'text "1 major"'; do
   printf '%s' "$folded" | grep -qF "$want" || { printf 'missing with all projects folded: %s\n%s\n' "$want" "$folded"; exit 1; }
 done
 if printf '%s' "$folded" | grep -qF 'bs-row-bosun/eny-6'; then echo 'a folded project still draws its lane rows'; exit 1; fi

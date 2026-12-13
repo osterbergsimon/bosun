@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, CAPACITY_SHARE, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTitle, sharesPr, railLanes, rowTip, railTip, markColor, parkedSummary, needsYou, menuRowKeys, toggleFold, isFolded, QUIET_SHARE } from "../mods/bosun-sidebar/tree.js";
+import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, CAPACITY_SHARE, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTitle, sharesPr, railLanes, rowTip, railTip, markColor, parkedSummary, needsYou, menuRowKeys, toggleFold, isFolded, QUIET_SHARE, needsShown, NEEDS_SHOWN } from "../mods/bosun-sidebar/tree.js";
 
 const fixturePath = fileURLToPath(new URL("../mods/bosun-sidebar/fixture.json", import.meta.url));
 const fixture = () => parseStatus(readFileSync(fixturePath, "utf8"));
@@ -433,10 +433,10 @@ test("needs you: blocked coordinators and lanes of every project, nested and fol
   // In the tree's own order: projects by name, coordinator, then lanes with what nests under them.
   assert.deepEqual(needsYou(tree).map((r) => [r.project.name, r.label, r.mark]), [
     ["demo", "coordinator", "needs you"],
-    ["demo", "demo-1", "2 majors"],
+    ["demo", "dm-1-r1", "2 majors"], // a reviewer says which lane it is
     ["demo", "dm-2", "failed"],
-    ["demo", "demo-3", "needs you"],
-    ["orchard", "orchard-12", "needs you"], // orc-13 is at work again
+    ["demo", "3", "needs you"],
+    ["orchard", "12", "needs you"], // orc-13 is at work again
   ]);
   const [coord, rev] = needsYou(tree);
   assert.equal(coord.node, tree.projects[0].coordinator); // click and menu act on the tree's own node
@@ -469,4 +469,34 @@ test("the group's quiet text reads at 4.5:1 on each real theme's sidebar, hover 
     const quiet = markColor(th.muted, th.foreground, QUIET_SHARE);
     for (const bg of th.bgs) assert.ok(contrast(quiet, bg) >= 4.5, `${name}: ${quiet} on ${bg}`);
   }
+});
+
+const marked = (lane_id, issue, role = "builder", extra = {}) =>
+  ({ lane_id, issue, role, status: "done", report: { status: "blocked" }, ...extra });
+const labels = (name, lanes) => needsYou(buildTree({ projects: [{ name, lanes }] }, [], [])).map((r) => r.label);
+
+test("needs you labels: without the project's own prefix, so the part that differs is what shows", () => {
+  assert.deepEqual(labels("demo-tools", [marked("a", "demo-tools-4f2.13"), marked("b", "demo-tools-4f2.14")]), ["4f2.13", "4f2.14"]);
+  // Another prefix, or nothing left after it, stays whole.
+  assert.deepEqual(labels("demo", [marked("a", "orc-1"), marked("b", "demo-"), marked("c", "demonstration-2")]), ["orc-1", "demo-", "demonstration-2"]);
+});
+
+test("needs you labels: no two rows of a project read the same", () => {
+  assert.deepEqual(labels("demo", [
+    marked("dm-1", "demo-1"), marked("dm-1-r1", "demo-1", "reviewer"), marked("dm-1-r2", "demo-1", "design-reviewer"),
+  ]).sort(), ["1", "dm-1-r1", "dm-1-r2"]);
+  // Two lanes of one issue that are not reviewers (a builder and its debugger) go by lane id too.
+  assert.deepEqual(labels("demo", [marked("dm-1", "demo-1"), marked("demo-dbg", "demo-1", "debugger"), marked("dm-2", "demo-2")]), ["dm-1", "dbg", "2"]);
+});
+
+test("needs you cap: the first rows, then the count of the rest; open shows all", () => {
+  const rows = (n) => Array.from({ length: n }, (_, i) => ({ key: `k${i}` }));
+  const keys = (r) => r.shown.map((x) => x.key);
+  assert.equal(NEEDS_SHOWN, 5);
+  assert.deepEqual([keys(needsShown(rows(5), true, null)).length, needsShown(rows(5), true, null).more], [5, 0]);
+  assert.deepEqual([keys(needsShown(rows(30), true, null)), needsShown(rows(30), true, null).more], [["k0", "k1", "k2", "k3", "k4"], 25]);
+  assert.deepEqual([needsShown(rows(30), false, null).shown.length, needsShown(rows(30), false, null).more], [30, 0]);
+  // A row whose menu is open stays when newer blocked lanes push it past the cap.
+  const held = needsShown(rows(8), true, "k6");
+  assert.deepEqual([keys(held), held.more], [["k0", "k1", "k2", "k3", "k4", "k6"], 2]);
 });
