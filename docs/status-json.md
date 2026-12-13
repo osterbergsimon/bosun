@@ -44,7 +44,8 @@ Project {
                                    // lanes working or awaiting review, counted always: builders (builder,
                                    // frontend-builder, debugger, scout) and reviewers (reviewer, design-reviewer) apart; the
                                    // coordinator counts toward neither. cap comes from the lane-cap gate
-  coordinator: { lane_id: string, address: string or null, status: Status } or null,
+  coordinator: { lane_id: string, address: string or null, status: Status, pending: number or null } or null,
+                                   // pending: as on a Lane
                                    // null: no coordinator running or recorded
   lanes: [Lane],                   // every lane not yet closed, in the order they were opened
   parked: [Lane]                   // lanes closed with outcome "kept" (builder, frontend-builder,
@@ -101,13 +102,17 @@ Lane {                            // also the shape of a `parked` entry
   doc: { name: "report" | "brief", path: string } or null,
                                    // what a UI shows for the lane: its report.md when that is a plain file
                                    // (not a symlink, pipe or hard link, and no symlinked folder between the
-                                   // workspace and it) written after the last `bosun lane send`, else its
+                                   // workspace and it) written after the last `bosun lane send` and after the
+                                   // lane last claimed a message from its inbox, else its
                                    // brief.md under the same rule, else null. Checked when status runs, not
                                    // when the file is read
+  pending: number or null,         // messages in the lane's inbox that its reader has not claimed yet. null:
+                                   // the lane is typed to (no inbox), has no workspace, is on another machine,
+                                   // is closed, or the folder cannot be listed. A missing folder counts as 0
   report: Report or null           // what the lane's report says; for a lane on another machine, the report
                                    // `bosun lane wait` last read there at the lane's turn end (status itself
                                    // never reaches that machine). null: no report with a `## Result` (or none
-                                   // read yet there), `bosun lane send` since it was written, or the
+                                   // read yet there), `bosun lane send` or an inbox claim since it was written, or the
                                    // agent was seen waiting after it and works again (answered by hand;
                                    // the stored phase "reported" goes back to "started", so `lane list` says
                                    // so too). "Waiting" includes a permission prompt (status "blocked"): a
@@ -155,7 +160,7 @@ lanes it cannot see.
       ],
       "ratchet": null,
       "capacity": { "builders": { "used": 1, "cap": 3 }, "reviewers": { "used": 1, "cap": 2 } },
-      "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle" },
+      "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle", "pending": null },
       "parked": [],
       "lanes": [
         {
@@ -172,6 +177,7 @@ lanes it cannot see.
           "doc": { "name": "report", "path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3/.bosun/lanes/hka-3/report.md" },
           "parent": "bosun-coord",
           "status": "done",
+          "pending": null,
           "report": { "status": "done", "verdict": null, "counts": null, "summary": "PR open, checks pass" }
         },
         {
@@ -188,6 +194,7 @@ lanes it cannot see.
           "doc": { "name": "brief", "path": "/home/me/.local/share/bosun/worktrees/bosun/hka-3-r1/.bosun/lanes/hka-3-r1/brief.md" },
           "parent": "bosun-coord",
           "status": "working",
+          "pending": 0,
           "report": null
         }
       ]

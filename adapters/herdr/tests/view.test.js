@@ -181,3 +181,38 @@ for (const [status, quiet] of [["idle", true], ["done", true], ["exited", true],
     assert.equal(call(title, "text_color")[1], quiet ? markColor(theme.muted, theme.foreground, TITLE_SHARE) : theme.foreground);
   });
 }
+
+// The separators between projects: a 1 px line in the theme's border colour with space above it.
+const lineTheme = { ...theme, border: "#dddddd", dim: "#999999" };
+const twoProjects = (names = ["demo", "meadow", "orchard"], others = []) =>
+  buildTree({ projects: names.map((name) => ({ name, lanes: [] })) }, [], others);
+const agent = { address: "t40", status: "idle", space_name: "home", title: "shell" };
+const drawLines = (tree, narrow = false, listId = narrow ? "bs-rail" : "bs-list") => {
+  const ui = { narrow, focusedAddr: null, hint: null, sample: null, menuKey: null, isFolded: (_k, d) => d, toggle: () => {}, focus: () => {}, peek: () => {}, setMenu: () => {} };
+  return byId(renderSidebar(lineTheme, tree, ui), listId).kids;
+};
+const idOf = (n) => call(n, "id")?.[1];
+// What stands right before the element with this id.
+const before = (kids, id) => {
+  const i = kids.findIndex((n) => idOf(n) === id);
+  assert.ok(i >= 0, `${id} is drawn`);
+  return kids[i - 1];
+};
+const isLine = (n) => Boolean(n) && call(n, "h")?.[1] === 1 && call(n, "bg")?.[1] === lineTheme.border && call(n, "mt")?.[1] === 4;
+
+for (const [where, narrow, head] of [["sidebar", false, "bs-ph-"], ["rail", true, "bs-rp-"]]) {
+  test(`the ${where} draws a line before every project after the first, and none before the first`, () => {
+    const kids = drawLines(twoProjects(), narrow);
+    assert.equal(idOf(kids[0]), `${head}demo`);
+    assert.ok(isLine(before(kids, `${head}meadow`)));
+    assert.ok(isLine(before(kids, `${head}orchard`)));
+    assert.equal(kids.filter(isLine).length, 2);
+  });
+}
+
+test("a line stands before Other agents, only when there are projects above it", () => {
+  const kids = drawLines(twoProjects(["demo"], [agent]));
+  assert.ok(isLine(before(kids, "bs-oh")));
+  assert.equal(kids.filter(isLine).length, 1);
+  assert.equal(drawLines(twoProjects([], [agent])).filter(isLine).length, 0);
+});
