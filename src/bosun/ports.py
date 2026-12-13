@@ -80,7 +80,15 @@ class Harness(Protocol):
     machine's default harness and the project does not set them; `requires() -> [program]`: programs
     that must be on PATH (`bosun doctor`); `skill_dirs() -> [Path]`: where this agent program reads
     skills (`bosun install`); `trust_problem(repo) -> str | None`: an owner action when an agent there
-    would stop at a folder-trust prompt."""
+    would stop at a folder-trust prompt.
+
+    Optional, found with getattr: `inbox(request, workspace) -> bool`: True when the program `launch`
+    starts for this request reads its lane's inbox, `<workspace>/.bosun/lanes/<lane>/inbox/`. The core
+    then records the lane's delivery as `inbox` and `lane send` writes each message there as one file,
+    `<name>.md`, in place by rename (so a reader never sees half of one). The reader claims a message by
+    renaming it into `inbox/delivered/` before it reads it, and hands it to its agent; a message it cannot
+    rename is not its own (bosun took it back to type it). Hidden files (`.*`) are not messages.
+    Without it, or False, the lane's delivery is `terminal`: messages are typed (`Orchestrator.send`)."""
 
     def tiers(self) -> dict[str, str]: ...  # tier -> model this harness uses for it
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec: ...

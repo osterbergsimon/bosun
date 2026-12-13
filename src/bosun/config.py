@@ -24,11 +24,15 @@ from .registry import Registry
 
 LIST_FIELDS = ("gates", "wrappers", "hooks")
 MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wrappers", "hooks", "lessons",
-                "extensions", "gate", "machine", "accept_lanes_from", "roles"}
+                "extensions", "gate", "machine", "accept_lanes_from", "roles", "send_timeout"}
 # Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
 REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
 PROJECT_KEYS = {"key", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "checks_timeout"}
 CHECKS_TIMEOUT = 1800.0  # seconds a project check may run before it counts as failed
+# Seconds `lane send` waits for an inbox lane to take a message before it types it instead. An idle agent
+# takes one in about a second and a busy one at its next step, seconds for most steps; 30 s covers those
+# and still bounds the sender's wait. A lane inside a longer step gets the message typed, as before.
+SEND_TIMEOUT = 30.0
 LANE_ROLES = tuple(r for r in ROLES if r != "coordinator")  # the coordinator gets no brief to carry them
 ROLE_KEYS = ("skills", "tools")
 
@@ -72,6 +76,7 @@ class Config:
     roles: Mapping[str, RoleKit] = field(default_factory=dict)  # lane role -> its skills and tools
     checks: tuple[tuple[str, ...], ...] = ()  # the project's local checks, each an argv (no shell)
     checks_timeout: float = CHECKS_TIMEOUT  # seconds per check
+    send_timeout: float = SEND_TIMEOUT  # machine: seconds an inbox lane has to take a message before it is typed
 
 
 def default_machine_path() -> Path:
@@ -128,6 +133,13 @@ def _checks_timeout(data: Mapping[str, Any], path: Path) -> float:
     v = data.get("checks_timeout", CHECKS_TIMEOUT)
     if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
         raise ConfigError(f"{path}: checks_timeout must be a number of seconds above 0")
+    return float(v)
+
+
+def _send_timeout(data: Mapping[str, Any], path: Path) -> float:
+    v = data.get("send_timeout", SEND_TIMEOUT)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 3600:
+        raise ConfigError(f"{path}: send_timeout must be a number of seconds from 0 to 3600")
     return float(v)
 
 
@@ -300,7 +312,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         required_gates=frozenset(required), project_key=project_key, tiers=dict(tiers),
         roles={r: RoleKit(tuple(spec.get("skills", ())), tuple(spec.get("tools", ())))
                for r, spec in roles.items() if spec.get("skills") or spec.get("tools")},
-        checks=checks, checks_timeout=checks_timeout,
+        checks=checks, checks_timeout=checks_timeout, send_timeout=_send_timeout(mdata, mpath),
     )
 
 
