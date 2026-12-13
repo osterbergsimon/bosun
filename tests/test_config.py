@@ -134,6 +134,16 @@ class ProjectMergeTest(ConfigCase):
         with self.assertRaisesRegex(ConfigError, "orchestrator must be a string"):
             self.load(machine, project='orchestrator = 1\n')
 
+    def test_a_project_naming_the_machines_default_orchestrator_keeps_its_workspace(self):
+        machine = 'workspace = "custom-ws"\n' + MACHINE.replace('orchestrator = "herdr"\n', "")
+        project = 'orchestrator = "herdr"\n'
+        mpath, repo = self.dir / "machine.toml", self.dir / "repo"
+        self.load(machine, project)
+        c = load_config(repo, mpath, default_orchestrator="herdr")  # the machine's PATH default is herdr
+        self.assertEqual((c.orchestrator, c.workspace), ("", "custom-ws"))  # "": the machine's, resolved later
+        c = load_config(repo, mpath, default_orchestrator="orca")
+        self.assertEqual((c.orchestrator, c.workspace), ("herdr", ""))
+
     def test_unknown_project_key(self):
         with self.assertRaisesRegex(ConfigError, "unknown key 'extensions'"):
             self.load(project='[extensions]\nx = { module = "x" }')

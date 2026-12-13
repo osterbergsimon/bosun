@@ -245,10 +245,12 @@ def tier_harness(tiers: Mapping[str, str], tier: str) -> str | None:
 
 
 def load_config(repo: str | Path | None = None, machine_path: str | Path | None = None,
-                defaults: Mapping[str, Any] | None = None) -> Config:
+                defaults: Mapping[str, Any] | None = None, default_orchestrator: str = "") -> Config:
     """Load the machine file and, when `repo` is given, its .bosun/project.toml.
 
-    A missing machine file reads as `defaults` (machine-file keys; empty when not given)."""
+    A missing machine file reads as `defaults` (machine-file keys; empty when not given).
+    `default_orchestrator` is what a machine file without `orchestrator` resolves to: a project naming
+    that one keeps the machine's workspace, as one naming the machine's set orchestrator does."""
     mpath = Path(machine_path) if machine_path is not None else default_machine_path()
     mdata = _read(mpath)
     if not mdata and defaults and not mpath.exists():
@@ -291,7 +293,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         _check_keys(pdata, PROJECT_KEYS, ppath)
         project_key = _str(pdata, "key", ppath)
         own_orchestrator, own_workspace = _str(pdata, "orchestrator", ppath), _str(pdata, "workspace", ppath)
-        if own_orchestrator and own_orchestrator != orchestrator:
+        if own_orchestrator and own_orchestrator != (orchestrator or default_orchestrator):
             # The machine's workspace goes with the machine's orchestrator: an unset one follows this one's.
             orchestrator, workspace = own_orchestrator, own_workspace
         elif own_workspace:

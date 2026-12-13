@@ -1815,6 +1815,61 @@ class PerProjectOrchestratorTest(CliCase):
         self.ok("coordinator", "stop", "plum")
         self.assertEqual(bosun_clifake.ORCH2.list()[0].status, AgentStatus.EXITED)
 
+    def test_the_forgetful_fake_loses_an_exit_between_two_waits(self):
+        """Why a project never mixes orchestrators: a wait outside the adapter's own kind of terminal starts
+        afresh each time, and an exit it did not watch is no event."""
+        self.set_orchestrator(self.plum, "forgetful-b")
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder", "--project", "plum")
+        base = bosun_clifake.FORGETFUL["forgetful-b"]
+        base.set_status(base.list()[0].handle, AgentStatus.BLOCKED)
+        self.assertTrue(self.ok("lane", "wait", "--timeout", "0", "--project", "plum").startswith("lane.asked abc-2"))
+        base.set_status(base.list()[0].handle, AgentStatus.EXITED)  # while no wait runs
+        self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0", "--project", "plum")[:2], (2, ""))
+
+    def test_lane_open_refuses_while_the_coordinator_runs_on_another_orchestrator(self):
+        self.set_orchestrator(self.plum, "forgetful-a")
+        self.ok("coordinator", "start", "plum")
+        self.set_orchestrator(self.plum, "forgetful-b")
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder", "--project", "plum")
+        self.assertEqual(rc, 1)
+        self.assertIn("plum's coordinator runs on orchestrator forgetful-a, the project is now on forgetful-b", err)
+        self.assertIn("bosun coordinator stop plum", err)
+        self.assertEqual(bosun_clifake.FORGETFUL["forgetful-b"].list(), [])  # nothing started
+        self.assertEqual(bosun_clifake.FakeTracker.issues["orchard-abc.2"].status, "open")
+        self.ok("coordinator", "stop", "plum")
+        self.ok("coordinator", "start", "plum")  # now on forgetful-b, with the lanes it opens
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder", "--project", "plum")
+        self.assertEqual(self.lane("plum", "abc-2").orchestrator, "forgetful-b")
+
+    def test_coordinator_start_refuses_while_lanes_run_on_another_orchestrator(self):
+        self.set_orchestrator(self.plum, "forgetful-a")
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder", "--project", "plum")
+        self.set_orchestrator(self.plum, "forgetful-b")
+        rc, _, err = self.run_cli("coordinator", "start", "plum")
+        self.assertEqual(rc, 1)
+        self.assertIn("plum is on orchestrator forgetful-b, but open lanes run on another (abc-2)", err)
+        self.assertEqual(bosun_clifake.FORGETFUL["forgetful-b"].list(), [])
+        self.assertIsNone(cli.StateStore().get_coordinator("plum"))
+        self.ok("lane", "close", "abc-2", "--outcome", "abandoned", "--project", "plum")
+        self.ok("coordinator", "start", "plum")
+        self.assertEqual(len(bosun_clifake.FORGETFUL["forgetful-b"].list()), 1)
+
+    def test_wait_goes_on_when_one_orchestrator_fails(self):
+        self.open_both()
+        broken = mock.patch.object(bosun_clifake.ORCH2, "next_event", side_effect=cli.PortError("app closed"))
+        with broken:
+            bosun_clifake.ORCH.emit("lane.asked", "abc-1")
+            rc, out, err = self.run_cli("lane", "wait", "--timeout", "0", cwd=self.tmp)
+            self.assertEqual(rc, 0)
+            self.assertTrue(out.startswith("lane.asked abc-1 orchard"), out)
+            rc, out, err = self.run_cli("lane", "wait", "--timeout", "0", cwd=self.tmp)
+            self.assertEqual(rc, 2)  # nothing on the healthy one: a timeout, not a failure
+            self.assertEqual(err.count("orchestrator headless-other: app closed; waiting on the others"), 1)
+            with mock.patch.object(bosun_clifake.ORCH, "next_event", side_effect=cli.PortError("gone too")):
+                rc, _, err = self.run_cli("lane", "wait", "--timeout", "0", cwd=self.tmp)
+            self.assertEqual(rc, 1)  # every one failed
+            self.assertIn("app closed", err)
+
     def test_doctor_shows_each_projects_orchestrator_and_checks_its_programs(self):
         rc, out, _ = self.run_cli("doctor")
         self.assertEqual(rc, 1)

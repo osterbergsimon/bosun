@@ -187,8 +187,9 @@ def default_workspace(cfg: Config, orchestrator: str, reg: Registry) -> str:
 
 def load(repo: Path | None) -> Config:
     reg = adapter_registry()
-    cfg = load_config(repo, defaults=machine_defaults(reg))
-    orchestrator = cfg.orchestrator or default_orchestrator(reg)
+    fallback = default_orchestrator(reg)
+    cfg = load_config(repo, defaults=machine_defaults(reg), default_orchestrator=fallback)
+    orchestrator = cfg.orchestrator or fallback
     return dataclasses.replace(
         cfg,
         orchestrator=orchestrator,
@@ -820,9 +821,16 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
     if ports.harness is None:
         raise CliError(f'tier {tier!r} is "none" in {name}: no agent runs on it; pass another --tier')
     orch = ports.orchestrator
+    orchs = Orchestrators(store)
+    elsewhere = [r.request.lane_id for r in open_lanes(store, name) if orchs.name_of(r) != cfg.orchestrator]
+    if elsewhere:
+        # Its `lane wait` would not see every event of a lane on another orchestrator: refuse the mix.
+        raise CliError(f"{name} is on orchestrator {cfg.orchestrator}, but open lanes run on another "
+                       f"({', '.join(elsewhere)}): finish and close them first, or set the project's "
+                       "orchestrator back to theirs")
     old = store.get_coordinator(name)
     if old is not None:
-        status = Orchestrators(store).live(old).get(old.get("address"))
+        status = orchs.live(old).get(old.get("address"))
         if status is not None and status is not AgentStatus.EXITED:
             raise CliError(f"{name} already has a coordinator ({old['lane_id']} at {old['address']}, "
                            f"{status.value}); `bosun coordinator stop {name}` first")
@@ -1270,6 +1278,12 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
         raise CliError(str(e)) from None
     if lane_id in taken:
         raise CliError(f"lane {lane_id} already exists in {name}")
+    coord = store.get_coordinator(name)
+    if coord is not None and (on := Orchestrators(store).name_of(coord)) != cfg.orchestrator:
+        # Its `lane wait` would not see every event of a lane on another orchestrator: refuse the mix.
+        raise CliError(f"{name}'s coordinator runs on orchestrator {on}, the project is now on "
+                       f"{cfg.orchestrator}: restart the coordinator (`bosun coordinator stop {name}`, then "
+                       f"`bosun coordinator start {name}`), or set the project's orchestrator back to {on}")
     parent = caller_handle(name, store, ports.orchestrator)
     trust = trust_problem(ports.harness, repo)
     if trust:
@@ -2122,8 +2136,22 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
     store = StateStore()
     orchs = Orchestrators(store)
     configured = [project_orchestrator(p, orchs) for p in projects] or [orchs.machine().orchestrator]
+    broken: set[str] = set()  # orchestrators warned about once already
+
+    def failed(name: str, e: Exception) -> None:
+        if name not in broken:
+            broken.add(name)
+            warn(f"orchestrator {name or '(none)'}: {e.reason if isinstance(e, PortError) else e}; "
+                 "waiting on the others")
+
+    errors: list[Exception] = []
     for name in dict.fromkeys(configured):
-        orchs.get(name)  # a wait on an orchestrator that cannot be built fails now, as before
+        try:
+            orchs.get(name)
+        except (ConfigError, ApiMismatch) as e:
+            errors.append(e)
+    if len(errors) == len(dict.fromkeys(configured)):
+        raise errors[0]  # none can be built: the wait fails now, as before
     deadline = None if args.timeout is None else time.monotonic() + max(0.0, args.timeout)
     first = True
     turn = 0
@@ -2136,18 +2164,27 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
             slice_ = WAIT_SLICE if remaining is None else max(0.0, min(WAIT_SLICE, remaining))
             started = time.monotonic()
             # Every orchestrator the waited projects use (their settings and their open lanes, which keep the
-            # one they were opened with), each asked in turn for its share of the slice. Each keeps its own
-            # events until asked, so none is lost; the one after the last asked goes first next time.
+            # one they were opened with), each asked in turn for its share of the slice; the one after the
+            # last asked goes first next time. One that fails is warned about and the others still asked;
+            # the wait fails only when all of them do.
             names = list(dict.fromkeys(configured + [orchs.name_of(r) for p in projects for r in open_lanes(store, p)]))
             raw = None
+            errors = []
             for i in range(len(names)):
                 name = names[(turn + i) % len(names)]
-                orch = orchs.get(name)
-                raw = orch.next_event(timeout=slice_ / len(names))
+                try:
+                    orch = orchs.get(name)
+                    raw = orch.next_event(timeout=slice_ / len(names))
+                except (ConfigError, ApiMismatch, PortError) as e:
+                    errors.append(e)
+                    failed(name, e)
+                    continue
                 if raw is not None:
                     turn = (turn + i + 1) % len(names)
                     event = adopt(raw, store, projects, orch, lambda rec, n=name: orchs.name_of(rec) == n)
                     break
+            if len(errors) == len(names):
+                raise errors[0]
             if event is None and raw is None:
                 left = slice_ - (time.monotonic() - started)
                 if left > 0:

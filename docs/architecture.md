@@ -415,7 +415,8 @@ tools = []                            # this project's UI is not a web page: no 
 
 **Per-project orchestrator.** A project may set `orchestrator` and `workspace` in its own file, so one
 machine runs one project on one orchestrator and another on a second at once; the machine's values are
-the default. A project that names an orchestrator other than the machine's but no `workspace` gets that
+the default. A project that names an orchestrator other than the machine's (as the machine resolves it,
+the PATH default when its file sets none) but no `workspace` gets that
 orchestrator's first `workspaces()` (else `git-worktree`), never the machine's `workspace`, which goes with the
 machine's orchestrator. Extensions stay machine-wide, so every orchestrator a project names is registered
 from the machine file. A lane record keeps the orchestrator and workspace provider it was opened with
@@ -423,7 +424,13 @@ from the machine file. A lane record keeps the orchestrator and workspace provid
 use those, so changing a project's setting never strands an open lane: new lanes get the new one. A record
 from before these fields means the machine's. The coordinator record keeps its orchestrator the same way
 (`coordinator start`, `send`, `stop`). An event names a lane only by id: `wait` takes one only for a lane
-on the orchestrator that gave it.
+on the orchestrator that gave it. A project never mixes its coordinator's orchestrator with its open
+lanes': an adapter remembers what it saw between `lane wait` processes only for a caller in a terminal of
+its own kind, so a coordinator's wait would miss some events (a terminal that exited, a turn that ended
+without a report) of a lane on another orchestrator. So `lane open` refuses while the project's coordinator
+record names another orchestrator than the project's current one (restart the coordinator, or set the
+project back), and `coordinator start` refuses while open lanes of the project run on another (finish and
+close them, or set the project back). Lanes opened with no coordinator recorded are not checked.
 
 **Roles.** `[roles.<role>]` names the `skills` and `tools` a lane role is told to use; only config names
 them, never a persona, skill or template (the one rule). Any lane role may have one (`coordinator` may not:
@@ -610,8 +617,11 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   `Orchestrator.next_event` for this project's open lanes; events of a coordinator are dropped. When the
   waited projects use several orchestrators (their settings and the ones their open lanes were opened
   with, see "Per-project orchestrator"), each is asked in turn for an equal share of the 2 s slice, the
-  one after the last that gave an event first; an adapter keeps what changed until it is asked, so no
-  event is lost, and there is no order across orchestrators beyond that. With one, it is as before. A
+  one after the last that gave an event first, with no order across orchestrators beyond that. An
+  adapter keeps what changed until it is asked within one `wait`; across `wait` processes only for a
+  caller of its own kind (see "Per-project orchestrator", why a project never mixes them). One that fails
+  (cannot be built, or its `next_event` raises) is warned about once and the others are still asked; the
+  wait fails only when all of them fail. With one, it is as before. A
   `lane.reported` from the orchestrator (a turn ended) is dropped when the lane's report is current
   (newer than the last `lane send`) and already taken, so one report wakes `wait` once, also when two
   waits overlap: taking a report is a check and a write of the lane record under one lock
