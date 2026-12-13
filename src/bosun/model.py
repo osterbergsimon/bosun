@@ -55,6 +55,7 @@ class LaneRequest:
     commit: str | None = None  # the commit under review; set exactly when workspace is "commit"
     machine: str | None = None  # the machine to place the lane on, as the orchestrator names it; None: here
     base: str | None = None  # the branch a new branch is cut from (a ratchet lane: the away branch); None: the default
+    model: str | None = None  # the "harness:model" the owner named (wins over the tier's); None: the tier's mapping
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:

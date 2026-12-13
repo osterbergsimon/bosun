@@ -18,7 +18,7 @@ what to ask the owner, is your coordinator persona. A ratchet item's lanes also 
    area that has bitten before, `bosun lessons search <words>...` first and put in only the notes that apply
    (`bosun lessons read <id>`: one in full; `--project <name>`: another project's, when useful).
 3. `bosun lane open <issue> --role <role> --tier <tier> --brief <file>` prints `<lane> <address> <branch>`
-   (a reviewer: the commit's sha in place of the branch; a scout: `-`).
+   (a reviewer: the commit's sha in place of the branch; a scout: `-`). A model the owner names wins over the tier's, for that lane only.
    - Exit 3: a gate deferred it (it says when to retry). Exit 1: denied or failed. Tell the owner.
    - Brief not delivered (a warning): resend with `bosun lane send`; do not open a second lane.
 

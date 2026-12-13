@@ -244,6 +244,15 @@ def tier_harness(tiers: Mapping[str, str], tier: str) -> str | None:
     return None if entry == "none" else entry.partition(":")[0]
 
 
+def check_model(value: object, path: str) -> tuple[str, str]:
+    """The "harness:model" `bosun lane open --model` gives -> (harness, model); ConfigError names `path`
+    otherwise."""
+    harness, sep, model = value.partition(":") if isinstance(value, str) else ("", "", "")
+    if not (sep and harness and model):
+        raise ConfigError(f'{path}: {value!r} must be "harness:model"')
+    return harness, model
+
+
 def load_config(repo: str | Path | None = None, machine_path: str | Path | None = None,
                 defaults: Mapping[str, Any] | None = None, default_orchestrator: str = "") -> Config:
     """Load the machine file and, when `repo` is given, its .bosun/project.toml.

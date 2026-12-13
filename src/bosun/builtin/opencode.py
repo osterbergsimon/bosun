@@ -95,14 +95,22 @@ class OpencodeHarness:
         return _hide(workspace.path, request.lane_id)
 
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec:
-        entry = self._table.get(request.tier, "none")
-        model = self.tiers().get(request.tier)
-        if model is None:
-            raise PortError(f"opencode: tier {request.tier!r} is mapped to {entry!r}, not an opencode model")
-        provider, _, name = model.partition("/")
-        if not (provider and name):
-            raise PortError(f"opencode: tier {request.tier!r} is mapped to {entry!r}; "
-                            f'name the model as "opencode:<provider>/<model>"')
+        if request.model is not None:
+            harness, _, model = request.model.partition(":")
+            if harness != "opencode" or not model:
+                raise PortError(f"opencode: {request.model!r} is not an opencode model")
+            provider, _, name = model.partition("/")
+            if not (provider and name):
+                raise PortError(f"opencode: {request.model!r} does not name a provider/model")
+        else:
+            entry = self._table.get(request.tier, "none")
+            model = self.tiers().get(request.tier)
+            if model is None:
+                raise PortError(f"opencode: tier {request.tier!r} is mapped to {entry!r}, not an opencode model")
+            provider, _, name = model.partition("/")
+            if not (provider and name):
+                raise PortError(f"opencode: tier {request.tier!r} is mapped to {entry!r}; "
+                                f'name the model as "opencode:<provider>/<model>"')
         first = f"Read {request.brief} and do what it says." if request.brief else task
         if persona.strip():
             first = f"{persona.rstrip()}\n\n{first}"
