@@ -4,8 +4,9 @@ No port tells an adapter that a lane reported, merged or closed, so the lane rec
 `sync` brings Orca up to it whenever bosun calls the orchestrator.
 
 A field the owner changed is theirs. Per lane, `<state dir>/orca/meta/<project>/<lane>.json` keeps what
-the worktree held when bosun made it (`base`), what bosun last wrote (`written`) and what it sent without
-an answer (`tried`); a field is written only while it still holds one of these. No file, no write.
+the worktree held when bosun made it (`base`), what bosun last wrote (`written`) and every value it sent
+without an answer since (`tried`); a field is written only while it still holds one of these, and only then
+does its value count as bosun's. No file, no write.
 
 Best effort throughout: nothing here raises, and a failure is a warning, tried again a minute later at
 the earliest."""
@@ -38,6 +39,12 @@ RETRY_AFTER = 60.0
 def _warn(lane: str, e: Exception) -> None:
     why = e.reason if isinstance(e, PortError) else f"{type(e).__name__}: {e}"
     print(f"bosun: warning: orca sidebar: {lane}: {why}", file=sys.stderr)
+
+
+def _unanswered(e: PortError) -> bool:
+    """Whether Orca may have done what was asked."""
+    from .orchestrator import _unknown_outcome  # here: orchestrator.py imports this module
+    return _unknown_outcome(e)
 
 
 def _phase(phase: str, role: str, times: dict, pr: int | None) -> tuple[str, str] | None:
@@ -110,7 +117,7 @@ class Sidebar:
                     self._one(file)
             except Exception as e:  # noqa: BLE001
                 _warn(file.stem, e)
-                if isinstance(e, PortError) and not getattr(e, "code", None):
+                if isinstance(e, PortError) and _unanswered(e):
                     return  # Orca did not answer: don't wait out a timeout for every lane
 
     # -- internals ---------------------------------------------------------
@@ -155,26 +162,35 @@ class Sidebar:
             changes = {}
             for key, value in desired.items():
                 now = shown.get(key)
+                ours = [state["written"].get(key, state["base"].get(key)), *state["tried"].get(key, [])]
+                if (now or None) not in [v or None for v in ours]:  # unset and "" are the same
+                    continue  # the owner's, even when it is what bosun would write
                 if now == value:
                     state["written"][key] = value
-                    continue
-                ours = [state["written"].get(key, state["base"].get(key))]
-                if key in state["tried"]:
-                    ours.append(state["tried"][key])
-                if (now or None) in [v or None for v in ours]:  # unset and "" are the same
+                else:
                     changes[key] = value
             if changes:
-                state["tried"] = changes
-                self._save(file, state)  # before: Orca may apply it and never answer
-                flags = [word for key, value in changes.items() for word in (FIELDS[key], str(value))]
-                self._call(["worktree", "set", "--worktree", f"path:{state['path']}", *flags])
-                state["written"].update(changes)
-            state.update(done=desired, tried={}, failed=None)
+                self._set(file, state, changes)
+            state.update(done=desired, failed=None)
             self._save(file, state)
         except PortError:
             state.update(done=None, failed=desired, retry_at=time.time() + RETRY_AFTER)
             self._save(file, state)
             raise
+
+    def _set(self, file: Path, state: dict, changes: dict) -> None:
+        before = state["tried"]
+        state["tried"] = {**before, **{k: [*before.get(k, []), v] for k, v in changes.items()}}
+        self._save(file, state)  # before: Orca may apply it and never answer
+        flags = [word for key, value in changes.items() for word in (FIELDS[key], str(value))]
+        try:
+            self._call(["worktree", "set", "--worktree", f"path:{state['path']}", *flags])
+        except PortError as e:
+            if not _unanswered(e):
+                state["tried"] = before  # refused: Orca holds none of it
+            raise
+        state["written"].update(changes)
+        state["tried"] = {k: v for k, v in state["tried"].items() if k not in changes}
 
     def _save(self, file: Path, state: dict) -> None:
         tmp = file.with_name(f".{file.name}.tmp")  # the file's lock is held

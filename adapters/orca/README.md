@@ -215,9 +215,9 @@ plugin. A scout has no worktree of its own, so it shows nothing.
   and so does a kept lane's `closed`. No port tells an adapter about these changes (bosun gives hooks no
   `lane.reported`).
 - **Yours stays yours.** A field is written only while it holds what bosun last wrote there, or, before its
-  first write, what Orca gave the new worktree. Change one (or link a PR yourself) and bosun leaves that
-  field alone; the others still follow. This is per lane, in `<state dir>/orca/meta/<project>/<lane>.json`,
-  removed once a closed lane's worktree is gone. A worktree with no such file (opened by an earlier bosun,
+  first write, what Orca gave the new worktree (or a value bosun sent since and got no answer to). Change
+  one (or link a PR yourself), even to what bosun was about to write, and bosun leaves that field alone; the
+  others still follow. This is per lane, in `<state dir>/orca/meta/<project>/<lane>.json`, removed once a closed lane's worktree is gone. A worktree with no such file (opened by an earlier bosun,
   or Orca did not answer the first `show`) is never written.
 - **Best effort.** A failure prints `bosun: warning: orca sidebar: ...` and never fails the command. It is
   tried again on a later call, a minute on at the earliest (or at the next change). When Orca does not

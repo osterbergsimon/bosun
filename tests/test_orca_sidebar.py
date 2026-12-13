@@ -222,7 +222,73 @@ class OwnerTest(Case):
                                                      "--workspace-status", "completed")])
 
 
+    def test_an_owners_value_that_matches_bosuns_next_one_stays_the_owners(self):
+        self.open()
+        self.fields()["workspaceStatus"] = "in-review"  # moved before bosun got there
+        self.record("reported", {"reported": 2.0})
+        self.sync()
+        self.record("started", {"reported": 2.0, "sent": 3.0})
+        self.assertEqual(self.sync(), [self.set_argv("--comment", "bosun-hka.3 · standard · working")])
+        self.assertEqual(self.fields()["workspaceStatus"], "in-review")
+
+    def test_a_pr_the_owner_linked_first_stays_the_owners(self):
+        self.open()
+        self.fields()["linkedPR"] = 12
+        self.report()
+        self.record("reported", {"reported": 2.0})
+        self.sync()
+        self.report("13")
+        self.record("reported", {"reported": 4.0})
+        self.record("merged", {"reported": 4.0})
+        self.assertNotIn("--pr", self.sync()[0])
+        self.report("13")
+        self.record("reported", {"reported": 5.0})
+        self.assertNotIn("--pr", self.sync()[0])
+        self.assertEqual(self.fields()["linkedPR"], 12)
+
+
 class FailureTest(Case):
+    def retry_now(self):
+        path = self.store.root / "orca" / "meta" / "orchard" / "hka-3.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "retry_at": 0}))
+
+    def test_an_unanswered_write_is_remembered_past_a_later_failure(self):
+        for code in ("boom", "runtime_timeout"):  # the second write: refused, or unanswered too
+            with self.subTest(code):
+                lane = f"hka-{len(code)}"
+                self.open(lane=lane)
+                self.orca.lose = 1
+                self.record("reported", {"reported": 2.0})
+                self.sync()  # applied, never confirmed
+                self.orca.fail[("worktree", "set")] = (code, "no")
+                self.record("merged")
+                self.sync()
+                del self.orca.fail[("worktree", "set")]
+                path = self.store.root / "orca" / "meta" / "orchard" / f"{lane}.json"
+                path.write_text(json.dumps({**json.loads(path.read_text()), "retry_at": 0}))
+                self.sync()
+                self.assertEqual(self.fields()["comment"], "bosun-hka.3 · standard · merged")
+                self.assertEqual(self.fields()["workspaceStatus"], "completed")
+
+    def test_a_value_orca_refused_is_not_bosuns(self):
+        self.open()
+        self.orca.fail[("worktree", "set")] = ("boom", "no")
+        self.record("reported", {"reported": 2.0})
+        self.sync()
+        del self.orca.fail[("worktree", "set")]
+        self.fields()["comment"] = "bosun-hka.3 · standard · reported"  # the owner's own
+        self.record("merged")
+        self.assertEqual(self.sync(), [self.set_argv("--workspace-status", "completed")])
+
+    def test_a_timeout_orca_reports_itself_also_stops_the_loop(self):
+        for lane in ("hka-3", "hka-4"):
+            self.open(lane=lane)
+            self.record("merged")
+        self.orca.fail[("worktree", "show")] = ("runtime_timeout", "slow")
+        before = len(self.orca.commands("worktree", "show"))
+        self.orch.list()
+        self.assertEqual(len(self.orca.commands("worktree", "show")), before + 1)
+
     def test_a_failed_set_never_fails_the_open_and_is_tried_again_later(self):
         self.orca.fail[("worktree", "set")] = ("boom", "no")
         ws = self.open()
