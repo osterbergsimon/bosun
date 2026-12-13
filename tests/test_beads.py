@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from bosun.builtin.beads import BeadsTracker  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
-from bosun.model import Issue  # noqa: E402
+from bosun.model import Issue, Queue  # noqa: E402
 from bosun.ports import Tracker  # noqa: E402
 
 ISSUE = {"id": "x-1", "title": "T", "description": "body", "status": "open", "labels": ["a", "lane:old"]}
@@ -20,6 +20,82 @@ class Fake:
     def __call__(self, argv, cwd):
         self.calls.append((tuple(argv), cwd))
         return self.code, self.out, self.err
+
+
+class Script:
+    """A fake bd answering by subcommand: {name: rows}; `fail` names commands that fail once."""
+
+    def __init__(self, fail=(), **out):
+        self.calls, self.fail, self.out = [], list(fail), out
+
+    def __call__(self, argv, cwd):
+        self.calls.append(tuple(argv[2:]))
+        name = argv[2]
+        if name in self.fail:
+            self.fail.remove(name)
+            return 1, "", "issue not claimable: status deferred"
+        return 0, json.dumps(self.out.get(name, [])), ""
+
+
+def row(id, status="open", priority=2, **more):
+    return {"id": id, "title": id.upper(), "status": status, "priority": priority, "labels": ["queued"], **more}
+
+
+PAST, FUTURE = "2020-01-01T00:00:00Z", "2999-01-01T00:00:00Z"
+
+
+class QueueTest(unittest.TestCase):
+    def queue(self, **out):
+        self.bd = Script(**out)
+        return BeadsTracker("/repo", runner=self.bd).queue()
+
+    @staticmethod
+    def ids(part):
+        return [i.id for i in part]
+
+    def test_ready_in_progress_and_waiting(self):
+        q = self.queue(ready=[row("q-1", priority=1), row("q-2", priority=3)],
+                       list=[row("q-5", "deferred", defer_until=FUTURE), row("q-2", priority=3),
+                             row("q-4", priority=2), row("q-1", priority=1), row("q-3", "in_progress"),
+                             row("q-6", "blocked", 0), row("q-7", "deferred")])
+        self.assertEqual(self.ids(q.ready), ["q-1", "q-2"])
+        self.assertEqual(self.ids(q.in_progress), ["q-3"])
+        self.assertEqual(self.ids(q.waiting), ["q-6", "q-5", "q-4", "q-7"])  # by priority
+        self.assertEqual(self.bd.calls, [  # nothing lapsed: `blocked` is not asked
+            ("ready", "--label", "queued", "--limit", "0"),
+            ("list", "--label", "queued", "--status", "open,in_progress,blocked,deferred", "--limit", "0")])
+
+    def test_a_passed_not_before_is_ready_unless_blocked(self):
+        q = self.queue(ready=[row("q-1", priority=1), row("q-2", priority=3)],
+                       list=[row("q-3", "deferred", 2, defer_until=PAST), row("q-4", "deferred", 0, defer_until=PAST)],
+                       blocked=[{"id": "q-4"}])
+        self.assertEqual(self.ids(q.ready), ["q-1", "q-3", "q-2"])
+        self.assertEqual(self.ids(q.waiting), ["q-4"])
+
+    def test_on_done_is_read_and_defaults_to_stop_and_ask(self):
+        metadata = [{"on_done": "merge"}, {"on_done": "stop-and-ask"}, {"on_done": "Merge"}, {"on_done": True},
+                    {"other": "merge"}, None, "merge"]
+        q = self.queue(ready=[row(f"q-{n}", metadata=m) for n, m in enumerate(metadata)])
+        self.assertEqual([i.on_done for i in q.ready], ["merge"] + ["stop-and-ask"] * 6)
+        self.assertEqual(q.ready[0].metadata, {"on_done": "merge"})
+        self.assertEqual(q.ready[5].metadata, {})
+
+    def test_empty(self):
+        self.assertEqual(self.queue(ready=None, list=None), Queue())
+
+    def test_claim_lifts_a_passed_deferral(self):
+        bd = Script(fail=["update"], show=[row("q-1", "deferred", defer_until=PAST)])
+        BeadsTracker("/repo", runner=bd).claim("q-1", "L1")
+        claim = ("update", "q-1", "--claim", "--add-label", "lane:L1")
+        self.assertEqual(bd.calls, [claim, ("show", "q-1"), ("undefer", "q-1"), claim])
+
+    def test_claim_leaves_any_other_refusal_alone(self):
+        for issue in (row("q-1", "deferred", defer_until=FUTURE), row("q-1", "deferred"), row("q-1", "in_progress")):
+            with self.subTest(issue=issue):
+                bd = Script(fail=["update"], show=[issue])
+                with self.assertRaises(PortError):
+                    BeadsTracker("/repo", runner=bd).claim("q-1", "L1")
+                self.assertNotIn(("undefer", "q-1"), bd.calls)
 
 
 class BeadsTest(unittest.TestCase):

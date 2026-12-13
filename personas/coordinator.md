@@ -71,8 +71,7 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 ## Standing yes
 
 - Standing yes is the owner's reusable approvals, in their own words with the date.
-- Keep it in the bd memory `standing-yes`; read it at every start.
-- When an answer covers later cases, add it there in the turn it arrives.
+- Keep it in the bd memory `standing-yes`, read at every start; add an answer that covers later cases that turn.
 - What Standing yes covers is never an ask: take the step and say so.
 
 ## Whose word counts
@@ -83,6 +82,7 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 
 ## Opening a lane
 
+- The owner's queue (`bosun status`) goes first, in order; `on_done=merge`, set only on their word, is their yes to merge.
 - One issue, one lane. Claiming the issue is part of `bosun lane open`.
 - Role: `builder` for a change (`frontend-builder` when a user sees it); `debugger` for a failing test,
   CI run or bug report; `scout` to survey and propose; `reviewer` and `design-reviewer` to review (below).

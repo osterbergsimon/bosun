@@ -125,12 +125,18 @@ def check_status_contract(t, data):
     names = [p["name"] for p in data["projects"]]
     t.assertEqual(names, sorted(names))
     for p in data["projects"]:
-        t.assertEqual(set(p), {"name", "repo", "ready_count", "ready", "ratchet", "capacity", "coordinator", "lanes", "parked"})
+        t.assertEqual(set(p), {"name", "repo", "ready_count", "ready", "queue", "ratchet", "capacity", "coordinator",
+                                  "lanes", "parked"})
         t.assertTrue(Path(p["repo"]).is_absolute())
         t.assertIsInstance(p["ready_count"], int)
         t.assertLessEqual(len(p["ready"]), p["ready_count"])
         for r in p["ready"]:
             t.assertEqual(set(r), {"id", "title", "priority", "type"})
+        t.assertEqual(set(p["queue"]), {"ready", "in_progress", "waiting"})
+        for part in p["queue"].values():
+            for r in part:
+                t.assertEqual(set(r), {"id", "title", "priority", "type", "on_done"})
+                t.assertIn(r["on_done"], ("merge", "stop-and-ask"))
         t.assertEqual(set(p["capacity"]), {"builders", "reviewers"})
         for kind in p["capacity"].values():
             t.assertEqual(set(kind), {"used", "cap"})

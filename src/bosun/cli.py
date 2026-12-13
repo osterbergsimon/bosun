@@ -30,7 +30,7 @@ from .config import Config, ConfigError, RoleKit, build_registry, check_tiers, l
 from .errors import ApiMismatch, PortError
 from .lessons import private_data
 from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Lesson,
-                    Workspace)
+                    Queue, Workspace)
 from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane, record_merged, undelivered
 from .ports import PORTS
 from . import away, ratchet
@@ -1985,6 +1985,35 @@ def workable(issues: Any) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda r: (r["priority"], r["id"]))
 
 
+def queue_of(tracker: Any) -> Queue:
+    """The owner's queue; a tracker without one has an empty queue."""
+    read = getattr(tracker, "queue", None)
+    return read() if read else Queue()
+
+
+def queue_json(queue: Queue) -> dict[str, list[dict[str, Any]]]:
+    return {part: [{"id": i.id, "title": i.title, "priority": i.priority, "type": i.type, "on_done": i.on_done}
+                   for i in getattr(queue, part)]
+            for part in ("ready", "in_progress", "waiting")}
+
+
+def queue_hold(store: StateStore, project: str, tracker: Any) -> str | None:
+    """Why the owner's queue holds back a new ratchet cycle, or None: an item is ready, or has an open
+    lane. Unreadable: why too."""
+    try:
+        queue = queue_of(tracker)
+    except PortError as e:
+        return f"cannot read the owner's queue ({e.reason})"
+    if queue.ready:
+        return f"the owner's queue comes first: {queue.ready[0].id} is ready"
+    lanes = {r.request.issue: r.request.lane_id for r in store.list_lanes(project)
+             if r.phase not in ("closed", "failed")}
+    for issue in (*queue.in_progress, *queue.waiting):
+        if issue.id in lanes:
+            return f"the owner's queue comes first: {issue.id} has an open lane ({lanes[issue.id]})"
+    return None
+
+
 def capacity_of(store: StateStore, project: str, gate: Any) -> dict[str, Any]:
     """Lanes in use against the lane-cap gate's caps; a cap is null when no lane-cap gate applies."""
     used = getattr(gate, "used", None)
@@ -2038,6 +2067,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
     for name, repo in sorted(projects.items()):
         ready: list[dict[str, Any]] = []
         cap_gate = None
+        queue = Queue()
         try:
             cfg = load(repo)
             reg = make_registry(cfg)
@@ -2049,6 +2079,10 @@ def build_status(store: StateStore) -> dict[str, Any]:
                     warn(f"{name}: lane capacity: {e}")  # caps stay null; the ready list survives
             tracker = create(reg, "Tracker", cfg.tracker, ctx)
             ready = workable(tracker.ready())
+            try:
+                queue = queue_of(tracker)
+            except PortError as e:
+                warn(f"{name}: queue: {e}")
         except (ConfigError, ApiMismatch, PortError) as e:
             warn(f"{name}: ready count: {e}")
         coord = store.get_coordinator(name)
@@ -2071,6 +2105,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
             lanes.append({**row, "report": report})
         out.append({
             "name": name, "repo": str(repo), "ready_count": len(ready), "ready": ready[:READY_CAP],
+            "queue": queue_json(queue),
             "ratchet": ratchet_of(store, name),
             "capacity": capacity_of(store, name, cap_gate),
             "coordinator": None if coord is None else {
@@ -2097,6 +2132,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     for p in status["projects"]:
         badge = f"  [ratchet · {p['ratchet']['phase'] or 'on'}]" if p["ratchet"] else ""
         print(f"{p['name']}  {p['ready_count']} ready{badge}  {p['repo']}")
+        for part, items in p["queue"].items():
+            for i in items:
+                print(f"  queued  {i['id']}  {part}  on_done={i['on_done']}  {i['title']}")
         c = p["coordinator"]
         print(f"  coordinator: {c['lane_id']} {c['address']} {c['status']}" if c else "  coordinator: none")
         for l in p["lanes"]:
@@ -2352,6 +2390,12 @@ def settled(store: StateStore, hooks: Sequence[Any], name: str, change: Any) -> 
     return value
 
 
+def project_tracker(name: str, repo: Path, store: StateStore) -> Any:
+    cfg = load(repo)
+    reg = make_registry(cfg)
+    return create(reg, "Tracker", cfg.tracker, context(name, repo, cfg, store, reg, lenient=True))
+
+
 def cmd_ratchet_on(args: argparse.Namespace) -> int:
     name, repo, store, hooks = ratchet_project(args)
     if args.max_items is not None and args.max_items < 1:
@@ -2440,7 +2484,7 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
         from_scout = st is not None and st["cycle"]["phase"] == "scout" and args.phase == "build"
         if (st is not None and ratchet.starts_lane(st, args.phase) and not from_scout
                 and not ratchet.why_no_new_cycle(st)):
-            why = behind(repo, st)
+            why = queue_hold(store, name, project_tracker(name, repo, store)) or behind(repo, st)
             if why:
                 raise CliError(f"{name}: no new cycle: {why}")
 

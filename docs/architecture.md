@@ -139,7 +139,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 
 | Port | Methods | Built-in | Later / extensions |
 |---|---|---|---|
-| **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)`; optional `drop_claim(id, lane)` | `beads` (bd CLI) | — |
+| **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)`; optional `drop_claim(id, lane)`, `queue() → Queue` | `beads` (bd CLI) | — |
 | **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | budget, machine room (load, memory), working hours |
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()`; optional `requires() → [program]` (needed on the machine a lane is placed on) | `git-worktree`; for a request that names a machine, the remote worktree (below) | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?` | `claude`, `opencode` | codex, pi |
@@ -512,6 +512,26 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   record (`times.sent`); status reads each open lane's `report.md` and drops one that is not newer than it. It also writes the lane record (`times.idle`, and `reported` back to `started` once the agent works again), only through the locked `update_lane`. A broken tracker gives `ready_count` 0 and an empty `ready`
   and a warning on stderr.
 
+## The owner's queue
+
+What the owner lines up before leaving. A queued item is a tracker issue the owner marked; bosun keeps no store
+of its own and has no queue command.
+
+- **Port:** optional `Tracker.queue() → Queue`: `ready` (in the order to work them), `in_progress` and `waiting`
+  (queued and open, but blocked or deferred). A tracker without it has an empty queue.
+- **Per item:** `Issue.metadata` (read only) carries `on_done`: `merge` or `stop-and-ask`. `merge` is the owner's
+  yes to merge that item once the usual review and checks pass, and is set only on their word; a missing or unknown
+  value is `stop-and-ask`.
+- **Order:** priority, then dependencies. "Not before" and "after X" are the tracker's own deferral and dependency,
+  not keys of bosun's.
+- **beads:** the label `queued`; `bd update <id> --add-label queued --set-metadata on_done=merge`, `bd defer <id>
+  --until <absolute time>`, `bd dep add <id> <X>`. `queue()` reads `bd ready --label queued` and the unclosed
+  `bd list --label queued`. bd keeps a deferred issue `deferred` after its time has passed, so `queue()` counts
+  such an item, with no open blocker, as ready, and `claim` lifts the passed deferral (`bd undefer`) when bd
+  refuses it. A deferral without a time lasts until undeferred.
+- **Who works it:** the coordinator, in order, under its usual rules. `status` shows it
+  ([status-json.md](status-json.md)); the ratchet waits for it (below).
+
 ## The ratchet
 
 Unattended improvement while the owner is away, per project, on its own `away/<YYYY-MM-DD>` branch that
@@ -549,11 +569,13 @@ commands are `bosun ratchet` (see The CLI).
   started}; `ratchet.sync` {outcome: `merged`|`current`|`conflict`|`red`, branch, integration, from, sha
   or reason}; `current` only when a sync clears a block (one with nothing to take in otherwise records
   nothing).
-- **Priority.** The owner's work and open lanes come first. A ratchet lane takes only a free lane slot
-  (the lane-cap gate counts it like any lane) that no queued work waits for, at most one working ratchet
+- **Priority.** The owner's work and open lanes come first. `ratchet cycle` refuses to start a new cycle while an
+  item of the owner's queue is ready or has an open lane, or the queue cannot be read; a running cycle's own steps
+  are not held back. A ratchet lane takes only a free lane slot
+  (the lane-cap gate counts it like any lane), at most one working ratchet
   builder at a time, never an issue that is claimed or has an open lane, and never one whose likely files overlap
   what an open lane changes. `lane open --ratchet` refuses the exact ones (an open lane for the issue, an
-  issue not `open`); the free slot, the queue, one working ratchet builder (a blocked item's lane waits
+  issue not `open`); the free slot, one working ratchet builder (a blocked item's lane waits
   open beside its fix item's) and the file overlap are the coordinator's to check (`bosun-ratchet`): the
   scout's brief names each open lane's changed files, and the coordinator checks the pick against them
   before `--phase build`.

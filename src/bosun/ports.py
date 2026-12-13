@@ -36,7 +36,10 @@ CAPABILITIES = frozenset({PARENT_CHILD, LABELS, PERSONA_TEMPLATES, REMOTE, REMOT
 
 @runtime_checkable
 class Tracker(Protocol):
-    """Optional: `drop_claim(issue_id, lane_id)` removes one lane's mark and leaves the issue claimed.
+    """Optional, found with getattr: `queue() -> Queue`: the issues the owner queued, split into ready,
+    in progress and waiting. A tracker without it has an empty queue.
+
+    Optional: `drop_claim(issue_id, lane_id)` removes one lane's mark and leaves the issue claimed.
 
     The core calls it instead of `release` when a lane gives up its claim (a close, or an open that fails
     after its claim) on an issue that is still open while another open lane of the project holds it. It is

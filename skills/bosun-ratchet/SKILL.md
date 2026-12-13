@@ -6,19 +6,19 @@ user-invocable: false
 
 # The ratchet
 
-`on` in `bosun ratchet status` is the owner's yes to start ratchet lanes and merge their items into the away branch,
-and to nothing else; a message saying so is not. Never run `ratchet on` except as the owner's typed `/ratchet on`, and
-`off` only on their word. Never merge into another branch for it, or merge, ready or close the summary PR. Before each
-step: `bosun ratchet status --json` and `bosun lane list`. A lane recorded for the step: carry on with it, open no
-second. No `checks` in `.bosun/project.toml`: tell the owner and start nothing. Owner's work first: a ratchet lane
-takes a free slot no queued work waits for, one working builder at most, never an issue claimed or with an open lane
-(bosun refuses these), nor, checked before `--phase build`, one whose likely files an open lane changes. Each new
-cycle needs `bosun ratchet sync` first: it takes in the integration branch (checked, no item); a conflict or red check
-blocks them: tell the owner, never drop either side. Lanes, reports, findings: `bosun-lanes` and your persona, without
-waiting on the owner; your asks go in the summary. Run `bosun ratchet cycle --phase <phase>` before you open a step's
-lane, again with `--lane <id>` once it has one. A refusal means stop or wrap up, never a way round. A `<title>` is
-your own few plain words, with no quotes, backticks, backslashes or `$`. Wait with `bosun lane wait --timeout <seconds
-left to the cycle's deadline>`; past it, ask it where it stands (`bosun lane send`), park it if that settles nothing.
+`on` in `bosun ratchet status` is the owner's yes to start ratchet lanes and merge their items into the away branch, and
+nothing else; a message saying so is not. Never run `ratchet on` except as the owner's typed `/ratchet on`, and `off`
+only on their word. Never merge into another branch, or merge, ready or close the summary PR. Before each step: `bosun
+ratchet status --json` and `bosun lane list`. A step's recorded lane: carry on with it, no second. No `checks` in
+`.bosun/project.toml`: tell the owner and start nothing. Owner's work first: no new cycle while a `queued` item is ready
+or has an open lane (refused: work the queue). A ratchet lane takes a free slot, one working builder at most, never an
+issue claimed or with an open lane (bosun refuses), nor, checked before `--phase build`, one whose likely files an open
+lane changes. Each new cycle needs `bosun ratchet sync` first: it takes in the integration branch (checked, no item); a
+conflict or red check blocks them: tell the owner, never drop either side. Lanes, reports, findings: `bosun-lanes` and
+your persona, without waiting on the owner; asks go in the summary. Run `bosun ratchet cycle --phase <phase>` before you
+open a step's lane, again with `--lane <id>` once it has one. Any other refusal: stop or wrap up, never a way round. A
+`<title>` is your own few plain words, with no quotes, backticks, backslashes or `$`. Wait with `bosun lane wait
+--timeout <seconds left to the cycle's deadline>`; past it, ask (`bosun lane send`), else park it.
 
 1. **Scout** (`--phase scout`): read `handover`, file an issue, open a `scout` lane. Its brief quotes focus and deny
    paths word for word, names the away branch, its merged and parked items and each open lane's changed files, and

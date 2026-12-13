@@ -1,5 +1,6 @@
 """bosun ratchet on|off|status|cycle|drained, and the state machine under it (src/bosun/ratchet.py)."""
 
+import dataclasses
 import json
 import subprocess
 import sys
@@ -13,9 +14,12 @@ sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS))
 
 from bosun import ratchet  # noqa: E402
+from bosun.errors import PortError  # noqa: E402
+from bosun.model import Queue  # noqa: E402
 from bosun.ratchet import RatchetError  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
+import bosun_clifake  # noqa: E402  (test_cli puts it on the path)
 
 TZ = timezone(timedelta(hours=1))
 T0 = datetime(2026, 12, 11, 22, 0, tzinfo=TZ)
@@ -440,6 +444,98 @@ class RatchetCliTest(CliCase):
         self.assertIn("a cycle is at build (x)", self.refused("ratchet", "drained"))
         self.ok("ratchet", "cycle", "--close", "parked", "--findings", "ran out of time")
         self.ok("ratchet", "drained")
+
+
+class QueueCliTest(CliCase):
+    """bosun-7qc.15: the owner's queue in status, and ahead of the ratchet."""
+
+    def setUp(self):
+        super().setUp()
+        self.init_project()
+        self.queue = Queue()
+        self.store = StateStore()
+
+    def queueing(self, **parts):
+        """Give the fake tracker a queue() with these issue ids in each part."""
+        issues = bosun_clifake.FakeTracker.issues
+        self.queue = Queue(**{part: tuple(issues[i] for i in ids) for part, ids in parts.items()})
+        patcher = mock.patch.object(bosun_clifake.FakeTracker, "queue", lambda tracker: self.queue, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def refused(self, phase="scout", *more):
+        rc, out, err = self.run_cli("ratchet", "cycle", "--phase", phase, *more)
+        self.assertEqual(rc, 1, f"stdout: {out}\nstderr: {err}")
+        return err
+
+    def phase(self):
+        return self.store.get_ratchet("orchard")["cycle"]["phase"]
+
+    def test_status_shows_the_queue_with_on_done(self):
+        issues = bosun_clifake.FakeTracker.issues
+        issues["orchard-abc.2"] = dataclasses.replace(issues["orchard-abc.2"], metadata={"on_done": "merge"})
+        self.queueing(ready=["orchard-abc.2"], waiting=["orchard-abc.3"])
+        self.assertEqual(self.status()["projects"][0]["queue"], {
+            "ready": [{"id": "orchard-abc.2", "title": "Second thing", "priority": 2, "type": "task",
+                       "on_done": "merge"}],
+            "in_progress": [],
+            "waiting": [{"id": "orchard-abc.3", "title": "Crash on empty file", "priority": 0, "type": "bug",
+                         "on_done": "stop-and-ask"}]})
+        out = self.ok("status")
+        self.assertIn("  queued  orchard-abc.2  ready  on_done=merge  Second thing", out)
+        self.assertIn("  queued  orchard-abc.3  waiting  on_done=stop-and-ask  Crash on empty file", out)
+
+    def test_a_tracker_without_a_queue_has_an_empty_one(self):
+        self.assertFalse(hasattr(bosun_clifake.FakeTracker, "queue"))
+        self.assertEqual(self.status()["projects"][0]["queue"], {"ready": [], "in_progress": [], "waiting": []})
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "cycle", "--phase", "scout")
+
+    def test_an_unreadable_queue_keeps_the_ready_list_and_holds_the_ratchet(self):
+        def broken(tracker):
+            raise PortError("bd list failed")
+        patcher = mock.patch.object(bosun_clifake.FakeTracker, "queue", broken, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        rc, out, err = self.run_cli("status", "--json")
+        self.assertEqual(rc, 0)
+        self.assertIn("queue: bd list failed", err)
+        self.assertEqual(json.loads(out)["projects"][0]["ready_count"], 3)
+        self.ok("ratchet", "on")
+        self.assertIn("no new cycle: cannot read the owner's queue (bd list failed)", self.refused())
+        self.assertEqual(self.phase(), "idle")
+
+    def test_a_ready_item_holds_back_a_new_cycle(self):
+        self.queueing(ready=["orchard-abc.2"])
+        self.ok("ratchet", "on")
+        for phase in (["scout"], ["build", "--item", "x"]):
+            self.assertIn("no new cycle: the owner's queue comes first: orchard-abc.2 is ready",
+                          self.refused(*phase))
+        self.assertEqual(self.phase(), "idle")
+        self.queueing()
+        self.ok("ratchet", "cycle", "--phase", "scout")
+
+    def test_an_item_in_a_lane_holds_back_a_new_cycle_until_the_lane_closes(self):
+        self.ok("ratchet", "on")
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
+        for part in ("in_progress", "waiting"):
+            self.queueing(**{part: ["orchard-abc.2"]})
+            self.assertIn("orchard-abc.2 has an open lane (abc-2)", self.refused())
+        self.ok("lane", "close", "abc-2", "--outcome", "abandoned", "--force")
+        self.ok("ratchet", "cycle", "--phase", "scout")
+
+    def test_a_queued_item_without_a_lane_that_cannot_start_holds_nothing_back(self):
+        self.queueing(in_progress=["orchard-abc.2"], waiting=["orchard-abc.3"])
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "cycle", "--phase", "scout")
+
+    def test_the_queue_never_stops_a_running_cycle(self):
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "cycle", "--phase", "scout", "--lane", "s-1")
+        self.queueing(ready=["orchard-abc.2"])
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status")
+        self.ok("ratchet", "cycle", "--phase", "review", "--lane", "r-1", "--pr", "61")
+        self.ok("ratchet", "cycle", "--phase", "build")  # a fix round
 
 
 if __name__ == "__main__":
