@@ -1,6 +1,6 @@
 ---
 name: bosun-ratchet
-description: How a bosun coordinator runs one ratchet cycle - scout, build, review, merge into the away branch, record, stop and wrap up. Use when `bosun ratchet status` says your project's ratchet is on or draining.
+description: How a bosun coordinator runs one ratchet cycle - scout, build, review, merge into the away branch, record, stop and wrap up. Use when `bosun ratchet status` says your project's ratchet is on or draining, or while a wrapped-up period's summary PR (after `bosun ratchet drained`) is not yet landed, though status then says off.
 user-invocable: false
 ---
 
@@ -67,9 +67,9 @@ Start no new cycle once `status` says `draining` (`off`, or the end time), `--ma
 `both scout passes empty` with this period's start and focus (a change to either voids it). For the note alone run
 neither `drained` nor `off`: tell the owner, with the filed ideas and their ids, and wait. Draining still lands the
 running item (not a scout's pick: `--phase idle`); at the item cap nothing merges. Once `draining` or at the cap, and
-the cycle idle, write the summary to a file outside the repo and run `bosun ratchet drained --summary-file <file>`.
-Unscanned, it is the PR body: no secrets, private names, hosts or paths. It gives every merged item: title, PR, merge
-sha, issue (closed, so reopen what they drop); the items that change tests or checks, by name, to read first; what was
-parked or skipped and why (read `handover`), what to drop if unsure, and any ask; ideas for the owner: each filed one,
-with its id (`handover`). It syncs (conflict or red: tell the owner) and readies the PR. Give the owner its last line;
-only on their typed yes for that PR (no standing yes): `bosun ratchet land --pr <n> --head <its sha>`. Never close it.
+the cycle idle, write the summary outside the repo and run `bosun ratchet drained --summary-file <file>`. Unscanned, it
+is the PR body: no secrets, private names, hosts or paths. Per merged item: title, PR, merge sha, issue (closed, so
+reopen what they drop); items that change tests or checks, by name, to read first; what was parked or skipped and why
+(read `handover`), what to drop if unsure; asks; filed ideas for the owner, with ids (`handover`). It syncs (conflict or
+red: tell the owner) and readies the PR. Give the owner its last line; only on their typed yes for that PR (no standing
+yes): `bosun ratchet land --pr <n> --head <its sha>`. Never close it. It lands no other way.
