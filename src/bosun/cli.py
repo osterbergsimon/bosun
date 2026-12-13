@@ -1072,7 +1072,7 @@ def ratchet_open_refusal(store: StateStore, project: str, issue: str, tracker: A
     free slot, one working ratchet builder (a blocked item's lane waits open beside its fix item's) and the
     files open lanes change stay with the coordinator (skills/bosun-ratchet)."""
     for r in store.list_lanes(project):
-        if r.phase == "closed":
+        if r.phase in ("closed", "failed"):  # as the pipeline counts the lanes that hold an issue
             continue
         if r.request.issue == issue:
             return f"{issue} has an open lane ({r.request.lane_id})"
@@ -2436,7 +2436,10 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
 
     if args.phase:
         st = shown(store, name)
-        if st is not None and ratchet.starts_lane(st, args.phase) and not ratchet.why_no_new_cycle(st):
+        # A scout's pick builds on the away branch as it is; the sync runs before the next cycle.
+        from_scout = st is not None and st["cycle"]["phase"] == "scout" and args.phase == "build"
+        if (st is not None and ratchet.starts_lane(st, args.phase) and not from_scout
+                and not ratchet.why_no_new_cycle(st)):
             why = behind(repo, st)
             if why:
                 raise CliError(f"{name}: no new cycle: {why}")

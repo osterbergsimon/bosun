@@ -1,6 +1,7 @@
 """bosun lane merge for a ratchet lane: into the away branch, gated on the project's own local checks, counted
 under the ratchet lock; and ordinary lanes refused when their head carries away commits."""
 
+import dataclasses
 import fcntl
 import json
 import os
@@ -441,6 +442,20 @@ class AwayMergeTest(CliCase):
         self.ok("ratchet", "sync")
         self.ok("ratchet", "cycle", "--phase", "scout")
 
+    def test_a_scouts_pick_builds_when_main_moved_during_the_scout(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "cycle", "--phase", "scout", "--lane", "s-1")
+        self.main_moves()
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status")
+        self.assertEqual(self.store.get_ratchet("orchard")["cycle"]["phase"], "build")
+        self.ok("ratchet", "cycle", "--phase", "idle")  # the next cycle waits for the sync
+        rc, _, err = self.run_cli("ratchet", "cycle", "--phase", "scout")
+        self.assertEqual(rc, 1)
+        self.assertIn("run `bosun ratchet sync` first", err)
+        self.ok("ratchet", "sync")
+        self.ok("ratchet", "cycle", "--phase", "scout")
+
     def test_a_red_check_refuses_the_sync_and_blocks_new_cycles_until_one_lands(self):
         self.project()
         self.ok("ratchet", "on")
@@ -525,6 +540,15 @@ class AwayMergeTest(CliCase):
         self.assertEqual(rc, 1)
         self.assertIn("refused: orchard-abc.2 has an open lane (abc-2)", err)
         self.assertEqual(len(self.status()["projects"][0]["lanes"]), 1)
+
+    def test_a_failed_lane_record_does_not_hold_the_issue(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
+        self.store.update_lane("orchard", "abc-2", lambda r: dataclasses.replace(r, phase="failed"))
+        bosun_clifake.FakeTracker.release(bosun_clifake.FakeTracker(), "orchard-abc.2")
+        out = self.ok("lane", "open", "orchard-abc.2", "--role", "builder", "--ratchet")
+        self.assertEqual(self.store.read_lane("orchard", out.split()[0]).workspace.base, BRANCH)
 
     def test_a_ratchet_lane_never_takes_a_claimed_issue(self):
         self.project()

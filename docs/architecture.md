@@ -530,7 +530,8 @@ commands are `bosun ratchet` (see The CLI).
   `review → build` (a fix round; at most two review rounds, then park) and any phase → `idle` (the lane
   was dropped). A scout, or a build not after its own review, is a new lane: refused while draining or at
   a cap, while a sync is blocked, and (checked by `cycle` on origin before it writes) while the away
-  branch lacks commits of the integration branch: run `sync` first. It gets `lane_started` now and
+  branch lacks commits of the integration branch: run `sync` first. A scout's pick (scout → build) is
+  not held back: it builds on the away branch as it is, and the sync runs before the next cycle. It gets `lane_started` now and
   `deadline` now plus `--budget-min` (default 240). A fix round keeps both. `lane` is the scout's or builder's lane id; `reviewer` the current reviewer's.
 - **`ratchet.json`** (`~/.local/state/bosun/<project>/ratchet.json`), written atomically under an
   exclusive `flock` on `.ratchet.json.lock` beside it (`StateStore.update_ratchet`), so two bosun
@@ -546,7 +547,8 @@ commands are `bosun ratchet` (see The CLI).
   lane, reviewer, pr, round, deadline} and for each close {outcome: `merged`|`parked`, item, pr, rounds,
   lane, lane_minutes, sha or findings} (the ledger); `ratchet.drained` {branch, pr, merged, items,
   started}; `ratchet.sync` {outcome: `merged`|`current`|`conflict`|`red`, branch, integration, from, sha
-  or reason}.
+  or reason}; `current` only when a sync clears a block (one with nothing to take in otherwise records
+  nothing).
 - **Priority.** The owner's work and open lanes come first. A ratchet lane takes only a free lane slot
   (the lane-cap gate counts it like any lane) that no queued work waits for, at most one working ratchet
   builder at a time, never an issue that is claimed or has an open lane, and never one whose likely files overlap
