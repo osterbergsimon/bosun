@@ -51,15 +51,15 @@ what to ask the owner, is your coordinator persona. A ratchet item's lanes also 
 3. On the owner's yes, or a Standing yes, lesson first (Close): `bosun lane merge <builder lane> --head <sha>`,
    the commit the review passed (base moved since the lane's checks: persona, Merging, first). It refuses with
    one line when the PR is not ready; success closes the lane and the issue.
-   - Printed `merged` but exit 1: tell the owner the error; if the issue did not close, rerun
-     `bosun lane close <lane> --outcome merged`.
+   - Printed `merged`, exit 1: tell the owner the error; issue open: rerun `bosun lane close <lane> --outcome merged`.
 
 ## Close
 
 `bosun lane close <lane> --outcome <outcome> --reason "<why>"`. `lane merge` closes the lane itself.
 Before a close or a merge (the report goes with the worktree): if it holds something a later lane of this
 project would need, and a search finds no note saying it, record it: `bosun lessons add --title '<title>'`,
-the note on stdin in a quoted heredoc. Lanes never write lessons. If "lessons are off", skip every lesson step.
+the note on stdin in a quoted heredoc, in three short parts: when it applies (the cue), the lesson, and the
+evidence (lane, PR or finding). Lanes never write lessons. If "lessons are off", skip every lesson step.
 
 | Outcome | Branch worktree | Issue |
 |---|---|---|

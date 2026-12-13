@@ -19,11 +19,13 @@ Status: **design and skeleton.** The successor to lane-control, rebuilt small.
 ```sh
 ~/code/bosun/bin/bosun install            # links bosun into ~/.local/bin and the skills for agents
 bosun doctor                              # what is configured, what is missing
-cd ~/code/orchard && bosun project init --key ORC
+cd ~/code/orchard && bosun project init --key ORC --check "python3 -m unittest discover -s tests"
 git add .bosun .gitignore && git commit -m "bosun" && git push
 bosun coordinator start orchard
 bosun status
 ```
+
+`--check` (repeatable) names your project's own test command; the ratchet merges nothing without one.
 
 `bosun install` also links the skills into `~/.claude/skills` and `~/.agents/skills`: `/coordinator <project>`
 and `/lanes` for you, `bosun-lanes` for the coordinator. It replaces only links it made itself; when a file,
