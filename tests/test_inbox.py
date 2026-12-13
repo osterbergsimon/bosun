@@ -2,7 +2,9 @@
 file in `.bosun/lanes/<lane>/inbox/`, typed through `Orchestrator.send` only when it is not taken in time.
 The reader is played by the test: it claims a file by renaming it into `inbox/delivered/`."""
 
+import contextlib
 import dataclasses
+import io
 import json
 import os
 import shutil
@@ -22,7 +24,7 @@ from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
 from bosun.config import SEND_TIMEOUT, ConfigError, load_config  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import CommandResult, LaneHandle, LaneRequest  # noqa: E402
-from bosun import pipeline  # noqa: E402
+from bosun import cli, pipeline  # noqa: E402
 from bosun.pipeline import Ports, inbox_dir, message_header, open_lane, send_message  # noqa: E402
 from bosun.state import LaneRecord, StateStore, record_from_dict, record_to_dict  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402  (first: it puts tests/clifake on sys.path)
@@ -126,6 +128,21 @@ class SendMessageTest(unittest.TestCase):
         result = self.send(clock=clock)
         self.assertGreaterEqual(result.delivered, before)
         self.assertLessEqual(result.delivered, claimed[0])
+
+    def test_a_typed_message_is_delivered_just_before_it_is_typed(self):
+        order = []
+        real = self.orch.send
+
+        def send(handle, text):
+            order.append(("typed", time.time()))
+            time.sleep(0.02)
+            real(handle, text)
+
+        with mock.patch.object(self.orch, "send", send):
+            result = self.send(timeout=0, before_typing=lambda: order.append(("before", time.time())))
+        self.assertEqual([what for what, _ in order], ["before", "typed"])
+        self.assertLessEqual(order[0][1], result.delivered)
+        self.assertLessEqual(result.delivered, order[1][1])
 
     def test_a_terminal_lane_is_typed_as_before(self):
         result = self.send(delivery="terminal")
@@ -572,7 +589,8 @@ class InboxAckCli(InboxProject):
         self.assertLess(time.monotonic() - started, 30)
         self.assertTrue(out.startswith("sent to abc-1 through its inbox"), out)
         times = StateStore().read_lane("orchard", "abc-1").times
-        self.assertEqual(times["delivered"], (inbox / "delivered").stat().st_mtime)
+        (claimed,) = (inbox / "delivered").glob("*.md")
+        self.assertEqual(times["delivered"], claimed.stat().st_ctime)
         self.assertGreater(times["delivered"], times["sent"])
 
     def test_wait_gives_up_at_its_timeout_and_types(self):
@@ -580,7 +598,8 @@ class InboxAckCli(InboxProject):
         rc, out, err = self.run_cli("lane", "send", "abc-1", "carry on", "--wait", "0.2")
         self.assertEqual(rc, 0, err)
         self.assertEqual(out.strip(), "sent to abc-1 by typing: it was not taken from the inbox within 0.2s")
-        self.assertNotIn("delivered", StateStore().read_lane("orchard", "abc-1").times)
+        times = StateStore().read_lane("orchard", "abc-1").times
+        self.assertGreaterEqual(times["delivered"] - times["sent"], 0.2)  # when typed, after the wait
 
     def test_a_report_written_before_the_claim_does_not_answer_the_message(self):
         inbox = self.open()
@@ -606,6 +625,54 @@ class InboxAckCli(InboxProject):
         take(inbox)
         self.assertIsNone(self.lane()["report"])
         self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)
+
+    def test_a_report_written_during_the_wait_does_not_answer_a_typed_message(self):
+        inbox = self.open()
+        stop = threading.Event()
+
+        def write_during_the_wait():  # the earlier turn ends while the message is not yet claimed
+            while not stop.is_set() and not list(inbox.glob("*.md")):
+                time.sleep(0.02)
+            time.sleep(0.05)
+            self.report("the earlier turn")
+
+        t = threading.Thread(target=write_during_the_wait, daemon=True)
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(stop.set)
+        out = self.ok("lane", "send", "abc-1", "fix round", "--timeout", "1")
+        self.assertIn("by typing", out)
+        t.join()
+        self.assertIsNone(self.lane()["report"])
+        self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)
+        time.sleep(0.05)
+        self.report("the fix")
+        self.assertEqual(self.lane()["report"]["summary"], "the fix")
+
+    def test_only_a_claim_moves_the_claim_time(self):
+        inbox = self.open()
+        self.reader(inbox)
+        self.ok("lane", "send", "abc-1", "fix round", "--wait", "60")
+        time.sleep(0.05)
+        self.report("the answer")
+        time.sleep(0.05)
+        (inbox / "delivered/.x.md.handed").write_text("")  # a reader's own marker
+        self.assertEqual(self.lane()["report"]["summary"], "the answer")
+        (claimed,) = (inbox / "delivered").glob("*.md")
+        claimed.unlink()  # tidied away
+        self.assertEqual(self.lane()["report"]["summary"], "the answer")
+
+    def test_a_bad_wait_names_the_option_used_and_the_two_exclude_each_other(self):
+        self.open()
+        for argv in (("lane", "send", "abc-1"), ("coordinator", "send", "orchard")):
+            for flag in ("--wait", "--timeout"):
+                rc, _, err = self.run_cli(*argv, "x", flag, "-1")
+                self.assertEqual(rc, 1)
+                self.assertIn(f"bosun: {flag} must be a number of seconds", err)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):  # argparse's usage error
+                cli.main([*argv, "x", "--wait", "1", "--timeout", "2"])
+            self.assertIn("not allowed with argument", err.getvalue())
 
     def test_a_delivered_time_on_the_record_alone_counts(self):
         """As for a lane on another machine, whose inbox folder is never read from here."""

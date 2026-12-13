@@ -191,17 +191,25 @@ seen. When it cannot know (a look failed) or cannot take the file back or set it
 types nothing, says so and exits 1 without recording the send. Otherwise the command prints which route it
 took. A `terminal` lane is typed to, as
 always. Only bosun writes to an inbox; lanes message each other only through `bosun lane send`.
-`--wait S` on `lane send` is that timeout (the same as `--timeout`): it returns as soon as the message is
-claimed, else types it at the timeout.
+`--wait S` (on `lane send` and `coordinator send`; `--timeout S` is the same, and only one may be given) is
+that timeout: the send returns as soon as the message is claimed, else types it at the timeout.
 
-**Delivered time and report freshness.** A message claimed from an inbox was delivered when the reader
-renamed it, which is the mtime of `inbox/delivered/` (the file keeps the time it was written). `lane send`
-records it on the lane (`times.delivered`); for a lane on another machine, whose folder it cannot stat, it
-records the last time it knows the message was still unclaimed. A report answers the last message only when
-it is newer than the latest of the last send, the recorded delivery and, for a lane here, that mtime, so a
-message claimed after `lane send` had ended counts too. So a report written while a message waited in the
-inbox is not taken for its answer. A typed message has no delivery time: the send's counts. The messages
-not yet claimed are the `pending` count in `bosun status`.
+**Delivered time and report freshness.** `lane send` to an `inbox` lane records `times.delivered`. A claimed
+message was delivered when the reader renamed it: the newest ctime of the message files in
+`inbox/delivered/` (the rename sets it; their mtime stays the time of writing; hidden files a reader keeps
+there do not count). A typed message was delivered when it was typed: the time just before typing. A report
+answers the last message only when it is newer than the latest of the last send, the recorded delivery and,
+for a lane here, that ctime, so a message claimed after `lane send` had ended counts too, and a report
+written while a message waited in the inbox is not taken for its answer.
+
+For a lane on another machine the time a report was read says nothing about when it was written. So
+`lane send` looks at the report there when the message is delivered (before typing it, or once it is
+claimed, comparing the report's mtime with the claimed message's ctime by `find -newermc`, both that
+machine's times) and records one written earlier as already seen: `lane wait` takes only a different one.
+Not covered there: a message claimed after `lane send` had ended, and a report that cannot be read or
+compared, which `lane send` warns about.
+
+The messages not yet claimed are the `pending` count in `bosun status`.
 
 ### Orchestrator capabilities
 
@@ -489,11 +497,11 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--check CMD]... [--force]` | writes `.bosun/project.toml` (tiers the `--tiers` do not set come from the default harness's `default_tiers()`; for `claude`: `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`); each `--check` is a command line written to `checks` in the order given (none: no `checks` line), and one the config loader would refuse is refused before the file is written; adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |
 | `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |
-| `bosun coordinator send <project> <text> [--timeout S]` | a message to the project's coordinator, by its delivery (see "Messages to a lane") |
+| `bosun coordinator send <project> <text> [--wait S \| --timeout S]` | a message to the project's coordinator, by its delivery (see "Messages to a lane") |
 | `bosun coordinator stop <project>` | stops it and forgets it |
 | `bosun lane open <issue> --role R [--tier T] [--commit SHA] [--machine NAME] [--ratchet] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. `--machine` opens it on another machine that opted in (see "Lanes on another machine"). `--ratchet` (a role on a new branch only; refused while the ratchet is off or unreadable) cuts the branch from the period's away branch (`request.base`), so `lane merge` takes it into that branch (see "The ratchet"). It is also refused, before anything is claimed, when the issue has an open lane or the tracker says it is not `open` (claimed, or closed): the owner's work first. `--commit` is required for a `commit` role (reviewer, design-reviewer) and refused for the others. Prints `<lane> <address> <branch>`, with the commit's full sha in place of the branch for a review checkout and `-` for a lane without a worktree; exit 3 when a gate defers, 1 when denied or failed. |
 | `bosun lane wait [--timeout S] [--project P] [--json]` | the next lane event, one line (`<kind> <lane> <project> key=value...`); exit 2 on timeout |
-| `bosun lane send <lane> <text> [--wait S \| --timeout S] [--project P]` | a message to a lane, or to the coordinator by its lane id (`<project>-coord`): written to its inbox for an `inbox` lane, typed if not taken within the timeout (`--wait S` is the same option), else typed (see "Messages to a lane"). Prints `sent to <lane>`, `… through its inbox (<file>)` or `… by typing: <why>`; a message neither typed nor known taken is a warning and exit 1, and is not recorded as sent |
+| `bosun lane send <lane> <text> [--wait S \| --timeout S] [--project P]` | a message to a lane, or to the coordinator by its lane id (`<project>-coord`): written to its inbox for an `inbox` lane, typed if not taken within the timeout (`--wait S` is the same as `--timeout S`), else typed (see "Messages to a lane"). Prints `sent to <lane>`, `… through its inbox (<file>)` or `… by typing: <why>`; a message neither typed nor known taken is a warning and exit 1, and is not recorded as sent |
 | `bosun lane list [--project P] [--json]` | open lanes, each project's coordinator first (`role` `coordinator`, `issue` and `branch` null); `machine` names the machine a lane runs on, null for this one; `--json` rows carry `pending` as in `status --json` |
 | `bosun lane close <lane> --outcome merged\|abandoned\|kept [--force] [--reason R]` | the close pipeline (the outcome is kept on the lane record; a `kept` lane whose PR is open is listed under `parked` in `status --json`); exit 1 if a step failed (each is printed) |
 | `bosun lane merge <lane> --head <sha> [--project P] [--reason R] [--json]` | the merge gate: refuses a lane with no branch (a reviewer's or scout's detached or absent checkout; merge the builder's lane), finds the lane's PR (`gh pr view <branch>`) and refuses, one line and exit 1, unless it is open, not a draft, still at `<sha>` (the reviewed commit), every check success/skipped/neutral, and mergeable and not behind its base. Then squash-merges pinned to `<sha>` (`--match-head-commit`, no `--admin`) and deletes the branch; if gh fails its error is printed and the lane stays open. It also refuses a PR into an `away/*` branch, and a head that carries any commit of an away branch on origin (`rev-list`, against `origin/<base>`; one it cannot read refuses): ratchet work reaches the base only through the owner's summary PR. On success: `lane.merged`, then the close pipeline (`--outcome merged`), then a fast-forward pull of the main checkout when it is clean and on the base branch. Prints `merged <lane> PR #<n> <sha7>`. A ratchet lane (cut from an `away/*` branch) takes the away merge instead (see "The ratchet", Away merge) and prints `merged <lane> PR #<n> <sha7> into <away branch> as <merge7> (items <n>/<max>; checks passed; <CI as read>)` |

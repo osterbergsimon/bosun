@@ -108,7 +108,7 @@ Lane {                            // also the shape of a `parked` entry
                                    // when the file is read
   pending: number or null,         // messages in the lane's inbox that its reader has not claimed yet. null:
                                    // the lane is typed to (no inbox), has no workspace, is on another machine,
-                                   // is closed, or the folder cannot be listed
+                                   // is closed, or the folder cannot be listed. A missing folder counts as 0
   report: Report or null           // what the lane's report says; for a lane on another machine, the report
                                    // `bosun lane wait` last read there at the lane's turn end (status itself
                                    // never reaches that machine). null: no report with a `## Result` (or none
