@@ -69,6 +69,40 @@ def _status(terminal: dict, agent: dict | None, all_agents: bool) -> AgentStatus
     return AgentStatus.IDLE if connected and all_agents else AgentStatus.UNKNOWN
 
 
+def run_orca(runner: Runner, argv: list[str], timeout: float = TIMEOUT) -> dict:
+    """The one way the adapter calls Orca: run `orca-ide ARGV... --environment local --json` and give the
+    `result` of its `{ok, result, error}` answer. Anything else is a PortError (OrcaError, with
+    `error.code`, when Orca says why)."""
+    what = f"`{PROGRAM} {' '.join(argv[:2])}`"
+    res = runner([PROGRAM, *argv, "--environment", "local", "--json"], timeout)
+    try:
+        out = json.loads(res.stdout)
+    except ValueError:
+        out = None
+    if not isinstance(out, dict):
+        said = (res.stderr.strip() or res.stdout.strip())[:200]
+        raise PortError(f"orca: {what} gave no JSON (exit {res.returncode}): {said!r}")
+    if out.get("ok") is not True:
+        error = out.get("error")
+        error = error if isinstance(error, dict) else {}
+        code = str(error.get("code") or "") or None
+        message = error.get("message") or f"exit {res.returncode}"
+        raise OrcaError(f"orca: {what} failed: {code or 'unknown error'}: {message}", code)
+    if res.returncode != 0:
+        raise PortError(f"orca: {what} exited {res.returncode}")
+    result = out.get("result")
+    if not isinstance(result, dict):
+        raise PortError(f"orca: {what} gave no result")
+    return result
+
+
+def rows(result: dict, key: str) -> list[dict]:
+    found = result.get(key)
+    if not isinstance(found, list) or not all(isinstance(r, dict) for r in found):
+        raise PortError(f"orca: no {key!r} list in Orca's answer")
+    return found
+
+
 class OrcaOrchestrator:
     """The first slice: `list` and `stop`. `spawn`, `send` and `next_event` raise PortError.
 
@@ -133,33 +167,8 @@ class OrcaOrchestrator:
     # -- internals ---------------------------------------------------------
 
     def _run(self, argv: list[str]) -> dict:
-        """Run `orca-ide ARGV... --environment local --json` and give the `result` of its `{ok, result, error}` answer.
-        Anything else is a PortError (OrcaError, with `error.code`, when Orca says why)."""
-        what = f"`{PROGRAM} {' '.join(argv[:2])}`"
-        res = self._runner([PROGRAM, *argv, "--environment", "local", "--json"], TIMEOUT)
-        try:
-            out = json.loads(res.stdout)
-        except ValueError:
-            out = None
-        if not isinstance(out, dict):
-            said = (res.stderr.strip() or res.stdout.strip())[:200]
-            raise PortError(f"orca: {what} gave no JSON (exit {res.returncode}): {said!r}")
-        if out.get("ok") is not True:
-            error = out.get("error")
-            error = error if isinstance(error, dict) else {}
-            code = str(error.get("code") or "") or None
-            message = error.get("message") or f"exit {res.returncode}"
-            raise OrcaError(f"orca: {what} failed: {code or 'unknown error'}: {message}", code)
-        if res.returncode != 0:
-            raise PortError(f"orca: {what} exited {res.returncode}")
-        result = out.get("result")
-        if not isinstance(result, dict):
-            raise PortError(f"orca: {what} gave no result")
-        return result
+        return run_orca(self._runner, argv)
 
     @staticmethod
     def _rows(result: dict, key: str) -> list[dict]:
-        rows = result.get(key)
-        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
-            raise PortError(f"orca: no {key!r} list in Orca's answer")
-        return rows
+        return rows(result, key)
