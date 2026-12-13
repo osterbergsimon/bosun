@@ -1648,10 +1648,12 @@ def local_inbox(rec: LaneRecord) -> Path | None:
 def answers_after(rec: LaneRecord) -> float:
     """A report answers the last message only when it is newer than this: the time of the last `lane send`,
     or, later than that, when the lane's reader claimed a message (as the record has it, or, for a lane here,
-    as `inbox/delivered/` shows it, which covers a message claimed after `lane send` had ended). 0: neither."""
+    as `inbox/delivered/` shows it, which covers a message claimed after `lane send` had ended). For a lane
+    whose reader queues, the newest claimed message counts from when its agent saw it, and math.inf until
+    then (`inbox_claimed_at`): the report of the turn it was queued behind is no answer. 0: neither."""
     inbox = local_inbox(rec)
     return max(rec.times.get("sent", 0), rec.times.get("delivered", 0),
-               (inbox_claimed_at(inbox) if inbox else None) or 0)
+               (inbox_claimed_at(inbox, queued=rec.seen_marker) if inbox else None) or 0)
 
 
 def report_time(rec: LaneRecord) -> float | None:

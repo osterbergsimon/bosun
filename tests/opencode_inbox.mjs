@@ -28,8 +28,10 @@ const settle = () => sleep(150); // many polls: what has not happened by now wil
 const put = (name, text = name) => fs.writeFileSync(path.join(INBOX, name), text);
 const left = () => fs.readdirSync(INBOX).filter((n) => n.endsWith(".md")).sort();
 const taken = () => fs.readdirSync(DONE).filter((n) => n.endsWith(".md") && !n.startsWith(".")).sort();
+const marker = (name) => path.join(DONE, `.${name}.seen`);
 
-// A plugin context whose session events are `say(sessionID)`. Its turn never ends: there is no
+// A plugin context whose session events are `say(sessionID)`, and `reach(id)` when OpenCode hands the queued
+// input `id` to the agent (a turn starts with it). Its turn never ends: there is no
 // `session.wait`, since a message is admitted at once and OpenCode queues it until the turn is over.
 // `fail` handovers are rejected first; one whose text is `refuse` always is, and `hang` never answers.
 function fake({ fail = 0, refuse, hang } = {}) {
@@ -38,6 +40,10 @@ function fake({ fail = 0, refuse, hang } = {}) {
   let wake = () => {};
   f.say = (sessionID) => {
     events.push({ type: "session.execution.started", data: { sessionID } });
+    wake();
+  };
+  f.reach = (inboxID, sessionID = SESSION) => {
+    events.push({ type: "session.inbox.delivered", data: { sessionID, inboxID } });
     wake();
   };
   f.ctx = {
@@ -222,4 +228,72 @@ test("an unloaded plugin claims nothing more, the rest of a batch included", asy
   await settle();
   assert.equal(f.tries.length, 1);
   assert.deepEqual(left(), ["200-1.md"]);
+});
+
+test("a queued message is marked seen when OpenCode hands it to the agent, not before", async () => {
+  const f = await start();
+  f.say(SESSION); // a turn is running: the message waits behind it
+  put("100-1.md");
+  await until(() => f.prompts.length === 1, "the handover");
+  await settle();
+  assert.ok(!fs.existsSync(marker("100-1.md")));
+  const before = Date.now();
+  f.reach(f.prompts[0].id); // the turn ended and the queued message starts the next
+  await until(() => fs.existsSync(marker("100-1.md")), "the seen marker");
+  assert.ok(fs.statSync(marker("100-1.md")).mtimeMs >= before - 1000);
+  assert.deepEqual(taken(), ["100-1.md"]); // a marker is no message
+});
+
+test("the seen marker is written once, and only for this session's own messages", async () => {
+  const f = await start();
+  f.say(SESSION);
+  put("100-1.md");
+  await until(() => f.prompts.length === 1, "the handover");
+  const { id } = f.prompts[0];
+  f.reach(id, "ses_someone_else");
+  f.reach("msg_typed_by_the_owner");
+  f.reach(id.replace(/_[^_]{12}$/, "_aaaaaaaaaaaa")); // the same file in another session
+  await settle();
+  assert.ok(!fs.existsSync(marker("100-1.md")));
+  f.reach(id);
+  await until(() => fs.existsSync(marker("100-1.md")), "the seen marker");
+  const first = fs.statSync(marker("100-1.md")).mtimeMs;
+  await sleep(30);
+  f.reach(id);
+  await settle();
+  assert.equal(fs.statSync(marker("100-1.md")).mtimeMs, first);
+  assert.deepEqual(fs.readdirSync(DONE).filter((n) => n.endsWith(".seen")), [".100-1.md.seen"]);
+});
+
+test("a message OpenCode hands over after a reload is marked by the plugin loaded then", async () => {
+  const f = await start();
+  f.say(SESSION);
+  put("100-1.md");
+  await until(() => f.prompts.length === 1, "the handover");
+  const { id } = f.prompts[0];
+  f.stop();
+  const again = await start();
+  again.reach(id); // its first event: the queued message starts a turn
+  await until(() => fs.existsSync(marker("100-1.md")), "the seen marker");
+  assert.equal(again.tries.length, 0);
+});
+
+test("the pointer to a refused message marks that message seen", async () => {
+  const f = await start({ refuse: "bad" });
+  f.say(SESSION);
+  put("100-1.md", "bad");
+  await until(() => f.prompts.length === 1, "the pointer");
+  f.reach(f.prompts[0].id);
+  await until(() => fs.existsSync(marker("100-1.md")), "the seen marker");
+});
+
+test("an unloaded plugin marks nothing", async () => {
+  const f = await start();
+  f.say(SESSION);
+  put("100-1.md");
+  await until(() => f.prompts.length === 1, "the handover");
+  f.stop();
+  f.reach(f.prompts[0].id);
+  await settle();
+  assert.ok(!fs.existsSync(marker("100-1.md")));
 });

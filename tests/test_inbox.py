@@ -67,6 +67,10 @@ class InboxHarness(Harness):
         return True
 
 
+class QueueHarness(InboxHarness):
+    inbox_queues = True
+
+
 class SendMessageTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="bosun-inbox-"))
@@ -396,6 +400,16 @@ class OpenRecordsDeliveryTest(unittest.TestCase):
         self.assertEqual(self.open(Harness()).delivery, "terminal")
         self.assertFalse(inbox_dir(self.tmp / "ws", "abc-1").exists())
 
+    def test_a_queueing_reader_is_recorded_as_one_that_marks_what_its_agent_saw(self):
+        self.assertTrue(self.open(QueueHarness()).seen_marker)
+        self.assertFalse(self.open(InboxHarness()).seen_marker)
+
+    def test_a_record_from_before_the_seen_marker_has_none(self):
+        data = record_to_dict(self.open(QueueHarness()))
+        self.assertIs(data["seen_marker"], True)
+        del data["seen_marker"]
+        self.assertFalse(record_from_dict(data).seen_marker)
+
     def test_a_record_from_before_the_field_is_terminal(self):
         rec = self.open(InboxHarness())
         data = record_to_dict(rec)
@@ -683,6 +697,114 @@ class InboxAckCli(InboxProject):
         StateStore().update_lane("orchard", "abc-1", lambda r: dataclasses.replace(
             r, times={**r.times, "delivered": later}))
         self.assertIsNone(self.lane()["report"])
+
+
+class ClaimedAtTest(unittest.TestCase):
+    """`inbox_claimed_at`: when the agent got the newest claimed message."""
+
+    def setUp(self):
+        self.inbox = Path(tempfile.mkdtemp(prefix="bosun-inbox-seen-"))
+        self.addCleanup(shutil.rmtree, self.inbox, True)
+        (self.inbox / "delivered").mkdir()
+
+    def claim(self, name: str) -> float:
+        (self.inbox / name).write_text("x")
+        os.rename(self.inbox / name, self.inbox / "delivered" / name)
+        return os.lstat(self.inbox / "delivered" / name).st_ctime
+
+    def see(self, name: str, at: float) -> None:
+        marker = pipeline.seen_marker(self.inbox, name)
+        marker.write_text("")
+        os.utime(marker, (at, at))
+
+    def test_a_reader_that_hands_over_at_once_saw_it_when_it_claimed_it(self):
+        claimed = self.claim("100-1.md")
+        self.assertEqual(pipeline.inbox_claimed_at(self.inbox), claimed)
+        self.see("100-1.md", claimed + 50)  # a marker means nothing to such a reader
+        self.assertEqual(pipeline.inbox_claimed_at(self.inbox), claimed)
+
+    def test_a_queued_message_counts_from_its_marker_and_never_before(self):
+        claimed = self.claim("100-1.md")
+        self.assertEqual(pipeline.inbox_claimed_at(self.inbox, queued=True), float("inf"))
+        self.see("100-1.md", claimed + 50)
+        self.assertEqual(pipeline.inbox_claimed_at(self.inbox, queued=True), claimed + 50)
+
+    def test_only_the_newest_claimed_message_holds_it_back(self):
+        first = self.claim("100-1.md")  # its marker was never written
+        time.sleep(0.02)
+        second = self.claim("200-1.md")
+        self.assertGreater(second, first)
+        self.assertEqual(pipeline.inbox_claimed_at(self.inbox, queued=True), float("inf"))
+        self.see("200-1.md", second + 5)
+        self.assertEqual(pipeline.inbox_claimed_at(self.inbox, queued=True), second + 5)
+
+    def test_nothing_claimed_is_none(self):
+        self.assertIsNone(pipeline.inbox_claimed_at(self.inbox, queued=True))
+
+
+class InboxSeenCli(CliCase):
+    """bosun-ero.36: a reader that claims at once but queues the message until the agent's turn ends. The
+    report of the turn it was queued behind is no answer; one after the reader's seen marker is."""
+
+    def setUp(self):
+        super().setUp()
+        self.ok("project", "init", "--key", "ORC", "--tiers", "deep=queueagent:big,standard=inboxagent:small")
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "bosun", cwd=self.repo)
+        self.ws = self.tmp / "data/bosun/worktrees/orchard/abc-1"
+        self.inbox = self.ws / ".bosun/lanes/abc-1/inbox"
+
+    def send(self, tier: str) -> Path:
+        """Open the lane on `tier` and send it a message, which a reader claims at once."""
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", tier)
+        stop = threading.Event()
+
+        def loop():
+            while not stop.is_set():
+                if self.inbox.is_dir():
+                    take(self.inbox)
+                time.sleep(0.02)
+
+        t = threading.Thread(target=loop, daemon=True)
+        t.start()
+        out = self.ok("lane", "send", "abc-1", "fix round", "--wait", "30")
+        stop.set()
+        t.join()
+        self.assertTrue(out.startswith("sent to abc-1 through its inbox"), out)
+        (claimed,) = (self.inbox / "delivered").glob("*.md")
+        return claimed
+
+    def report(self, summary: str) -> None:
+        time.sleep(0.05)
+        (self.ws / ".bosun/lanes/abc-1/report.md").write_text(f"## Result\nstatus: done\nsummary: {summary}\n")
+
+    def lane(self) -> dict:
+        (lane,) = self.status()["projects"][0]["lanes"]
+        return lane
+
+    def test_the_turn_it_was_queued_behind_does_not_answer_it_until_the_agent_saw_it(self):
+        claimed = self.send("deep")
+        self.assertTrue(StateStore().read_lane("orchard", "abc-1").seen_marker)
+        self.report("EARLIER TURN, message still queued")
+        self.assertIsNone(self.lane()["report"])
+        self.assertEqual(self.lane()["doc"]["name"], "brief")
+        rc, out, _ = self.run_cli("lane", "wait", "--timeout", "0")
+        self.assertEqual(rc, 2, out)
+        time.sleep(0.05)
+        (claimed.parent / f".{claimed.name}.seen").write_text("")  # the queued message starts a turn
+        self.assertIsNone(self.lane()["report"])  # written before the agent got it: still no answer
+        self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)
+        self.report("the fix")
+        self.assertEqual(self.lane()["report"]["summary"], "the fix")
+        self.assertIn("lane.reported abc-1 orchard status=done summary=the fix",
+                      self.ok("lane", "wait", "--timeout", "0"))
+
+    def test_a_reader_that_hands_over_at_once_needs_no_marker(self):
+        self.send("standard")
+        self.assertFalse(StateStore().read_lane("orchard", "abc-1").seen_marker)
+        self.report("the answer")
+        self.assertEqual(self.lane()["report"]["summary"], "the answer")
+        self.assertIn("summary=the answer", self.ok("lane", "wait", "--timeout", "0"))
 
 
 class SendTimeoutConfigTest(unittest.TestCase):

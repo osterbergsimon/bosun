@@ -88,7 +88,12 @@ class Harness(Protocol):
     `<name>.md`, in place by rename (so a reader never sees half of one). The reader claims a message by
     renaming it into `inbox/delivered/` before it reads it, and hands it to its agent; a message it cannot
     rename is not its own (bosun took it back to type it). Hidden files (`.*`) are not messages.
-    Without it, or False, the lane's delivery is `terminal`: messages are typed (`Orchestrator.send`)."""
+    Without it, or False, the lane's delivery is `terminal`: messages are typed (`Orchestrator.send`).
+
+    Optional class attribute `inbox_queues = True`: the reader claims a message at once but its agent gets it
+    only when a turn starts (after the current one). The reader then writes the seen marker
+    `inbox/delivered/.<name>.seen`, and a report counts as the answer only when newer than that. A reader that
+    hands a message to its agent when it claims it needs no marker: its claim is the seen time."""
 
     def tiers(self) -> dict[str, str]: ...  # tier -> model this harness uses for it
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec: ...

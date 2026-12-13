@@ -142,7 +142,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)`; optional `drop_claim(id, lane)`, `queue() → Queue` | `beads` (bd CLI) | — |
 | **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | budget, machine room (load, memory), working hours |
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()`; optional `requires() → [program]` (needed on the machine a lane is placed on) | `git-worktree`; for a request that names a machine, the remote worktree (below) | remote box, container volume |
-| **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?`, `inbox(request, workspace) → bool` (its program reads the lane's inbox; see "Messages to a lane") | `claude`, `opencode` | codex, pi |
+| **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?`, `inbox(request, workspace) → bool` (its program reads the lane's inbox; see "Messages to a lane"), `inbox_queues = True` (a class attribute: its reader queues and writes seen markers; see "Delivered time and report freshness") | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
 | **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `never_default = True` (a class attribute: never that default), `read_file(machine, path) → str?` (a file on another machine, an absolute path or one from the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot; must not block indefinitely: time out and raise PortError) | `herdr` (`hc`); `orca` (`orca-ide`; `next_event` polls), never the default | `tmux`, `headless` (tests) |
 | **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | notifications, metrics |
@@ -171,7 +171,11 @@ would still show it, there is no inbox and no file. The plugin acts only in the 
 that session, claims each message at once (during a turn too, so a long turn does not get it typed) and admits
 it with delivery `queue`, so the agent sees it as its next user turn when the current one ends; "taken" here
 means queued in OpenCode, not yet seen by the agent. It does so under a message id made from the file's name, so
-a retried handover is admitted once. A claimed file it has not handed over has no `delivered/.<name>.handed`
+a retried handover is admitted once. The harness has `inbox_queues`: when OpenCode hands a message to the agent
+(its `session.inbox.delivered` event for that id, also when the message started an idle session's turn at
+once) the plugin writes the seen marker, `delivered/.<name>.seen`. It listens for that as long as it is
+loaded, so a message admitted before a reload is still marked; one handed over while no plugin was loaded
+never is. A claimed file it has not handed over has no `delivered/.<name>.handed`
 beside it and is tried again, holding back none of the others; after five refusals the agent is given the file's
 path instead of its text. After a restart or plugin reload nothing is claimed until the session next runs a
 turn: until then a new message is typed after `send_timeout`, and a claimed one waits.
@@ -212,6 +216,19 @@ there do not count). A typed message was delivered when it was typed: the time j
 answers the last message only when it is newer than the latest of the last send, the recorded delivery and,
 for a lane here, that ctime, so a message claimed after `lane send` had ended counts too, and a report
 written while a message waited in the inbox is not taken for its answer.
+
+**A reader that queues.** A reader may claim a message at once but give it to its agent only when a turn
+starts, after the current one ends; that turn's report is newer than the claim and is not the answer. Such a
+harness says so with the optional class attribute `inbox_queues = True`, and the pipeline records it on the
+lane (`seen_marker`; a lane recorded before the field has none). Its reader writes a **seen marker** when the
+agent gets a claimed message: an empty hidden file `inbox/delivered/.<name>.seen` beside it, written once. For
+such a lane here the newest claimed message counts from the marker's mtime instead of its ctime, and until the
+marker is there no report answers it (`status` shows none, `lane wait` takes none; an orchestrator turn end
+still comes, without `report`). Only the newest claimed message's marker counts: the agent gets queued
+messages in order, so it had the older ones too. A marker that is never written (the reader stopped as the
+agent got it) holds back every report until a later message is seen. A reader that hands a message to its
+agent when it claims it writes no marker: its claim is the seen time. Not covered: a queueing reader on
+another machine (no built-in reader queues there).
 
 For a lane on another machine the time a report was read says nothing about when it was written. So
 `lane send` looks at the report there when the message is delivered (before typing it, or once it is
@@ -487,7 +504,7 @@ took a little longer.
 | `~/.config/bosun/projects.toml` | the machine's projects: `[projects]` `name = "/path/to/main/checkout"`. Written by `bosun project init`; `bosun status` lists exactly these. |
 | `<repo>/.bosun/project.toml` | the project's key (lane id prefix) and tier table; committed |
 | `<workspace>/.bosun/lanes/<lane>/` | the lane's `brief.md` (copied in by `bosun lane open`, report path filled in), `report-template.md` (a copy of `templates/report.md`), `report.md` (written by the lane) and, for an `inbox` lane, `inbox/` (messages; `inbox/delivered/` once its reader took them). Gitignored: `.bosun/lanes/` in the repo's `.gitignore`, and the folder ignores itself. |
-| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase, delivery (`inbox` or `terminal`), times (`sent`, `delivered`, ...). Written atomically. |
+| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), times (`sent`, `delivered`, ...). Written atomically. |
 | `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier, delivery. Not a lane, so the lane cap does not count it. |
 | `~/.local/state/bosun/<project>/issues.json` | issue id → title, recorded at `lane open`, for `bosun status` |
 | `~/.local/state/bosun/pr-cache.json` | `gh pr list` results per repo and branch, reused for 60 s |
@@ -561,7 +578,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   (newer than the last `lane send`) and already taken, so one report wakes `wait` once, also when two
   waits overlap: taking a report is a check and a write of the lane record under one lock
   (`StateStore.update_lane`, `flock` on POSIX), as is `lane send` recording `times.sent`, so neither
-  loses the other's change. A state root on a mount without `flock` (ENOLCK, EOPNOTSUPP, ENOSYS) goes on unlocked, last writer wins. If a `lane send` lands while `wait` takes an orchestrator turn end, the turn end is still given, without `report` or `result`. Here and below, "the last `lane send`" means the last send or, when later, the last claim from the lane's inbox (see "Delivered time and report freshness"). Known gap: "current" is only the report file's mtime against that time.
+  loses the other's change. A state root on a mount without `flock` (ENOLCK, EOPNOTSUPP, ENOSYS) goes on unlocked, last writer wins. If a `lane send` lands while `wait` takes an orchestrator turn end, the turn end is still given, without `report` or `result`. Here and below, "the last `lane send`" means the last send or, when later, the last claim from the lane's inbox, or for a reader that queues the time its agent saw it (see "Delivered time and report freshness"). Known gap: "current" is only the report file's mtime against that time.
   A lane that writes the report for its earlier work after a `lane send`, and handles the message in a
   later turn, has that report counted as current, and a later silent stop of that lane is dropped (`wait`
   blocks until its timeout). A turn that ends

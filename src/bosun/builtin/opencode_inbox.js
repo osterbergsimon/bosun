@@ -1,7 +1,8 @@
 // Placed by bosun in a lane's .opencode/plugins/: hands the lane's inbox messages to its OpenCode session
 // (docs/architecture.md, "Messages to a lane"). It claims each file at once by renaming it into
 // inbox/delivered/, then reads it and admits it with delivery "queue": OpenCode shows it to the agent when
-// the current turn ends.
+// the current turn ends. When OpenCode says it handed the message to the agent (session.inbox.delivered), the
+// plugin writes its seen marker, delivered/.<name>.seen: bosun takes no report as the answer before then.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -22,6 +23,8 @@ const messages = (dir) => {
 // Marks a claimed file as handed over. A claimed file without it is still owed: the handover failed, or
 // the program stopped first.
 const mark = (name) => path.join(DONE, `.${name}.handed`);
+// Marks a claimed file as seen by the agent: its mtime is when the queued message started a turn.
+const seen = (name) => path.join(DONE, `.${name}.seen`);
 const waiting = () => [...messages(DONE).filter((n) => !fs.existsSync(mark(n))), ...messages(INBOX)];
 
 // False when the file is gone: bosun took it back to type it.
@@ -50,6 +53,17 @@ export default {
   id: `bosun.inbox.${CONFIG.lane}`,
   async setup(ctx) {
     const sessionID = CONFIG.session;
+    // The id a message is admitted under is made from its file's name, so a retried handover is admitted
+    // once, and the name can be read back from it.
+    const PREFIX = "msg_bosun_";
+    const TAIL = `_${sessionID.slice(-12)}`;
+    const idOf = (name, refused) => `${PREFIX}${name.slice(0, -3)}${TAIL}${refused ? "_ref" : ""}`;
+    const nameOf = (id) => {
+      if (typeof id !== "string" || !id.startsWith(PREFIX)) return undefined;
+      let rest = id.slice(PREFIX.length);
+      if (rest.endsWith("_ref")) rest = rest.slice(0, -4);
+      return rest.endsWith(TAIL) ? `${rest.slice(0, -TAIL.length)}.md` : undefined;
+    };
     // Any OpenCode started in this folder loads this file, and sessions are shared between them. Only the
     // one that runs the lane's session reports events for it, so nothing is claimed before one is seen.
     let armed = false;
@@ -69,14 +83,27 @@ export default {
       }
     };
 
+    // The queued message `id` has reached the agent: mark its claimed file seen, once.
+    const saw = (id) => {
+      const name = nameOf(id);
+      if (!name || !fs.existsSync(path.join(DONE, name)) || fs.existsSync(seen(name))) return;
+      try {
+        fs.writeFileSync(seen(name), "");
+      } catch (error) {
+        log(`${name}: seen marker: ${error?.message ?? error}`);
+      }
+    };
+
+    // Listens as long as the plugin is loaded: for the session's first event (until then nothing is
+    // claimed), and for each of our messages OpenCode hands to the agent.
     const listen = async () => {
       listening = true;
       try {
         for await (const event of ctx.event.subscribe()) {
-          if (event.data?.sessionID === sessionID) {
-            armed = true;
-            break;
-          }
+          if (stopped) break;
+          if (event.data?.sessionID !== sessionID) continue;
+          armed = true;
+          if (event.type === "session.inbox.delivered") saw(event.data.inboxID);
         }
       } catch {
         // subscribed again at the next look
@@ -93,7 +120,7 @@ export default {
         ? `bosun: a message to this lane could not be handed over. Read it in ${file}`
         : fs.readFileSync(file, "utf8");
       // The id is the file's: OpenCode admits it once, however often this is tried.
-      const id = `msg_bosun_${name.slice(0, -3)}_${sessionID.slice(-12)}${refused ? "_ref" : ""}`;
+      const id = idOf(name, refused);
       await within(CONFIG.patience, ctx.session.prompt({ sessionID, id, text, delivery: "queue" }));
       fs.writeFileSync(mark(name), "");
     };
@@ -113,11 +140,8 @@ export default {
     };
 
     const look = async () => {
-      if (!armed) {
-        if (!listening) listen();
-        return;
-      }
-      if (busy) return;
+      if (!listening) listen();
+      if (!armed || busy) return;
       busy = true;
       try {
         await deliver();
