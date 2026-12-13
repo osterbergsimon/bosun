@@ -133,11 +133,13 @@ Other agents                                  3
   issue id and the title. Click an issue to read `bd show` for it in a dialog (Esc or ✕ closes it).
 - Each project shows while the ratchet is on, a badge with its phase.
 - Each lane shows a status dot (working breathes, needs-you, done, idle ring, grey ring when exited or
-  not seen) and its title, muted while the dot is idle, done or grey and in the text color while working or
-  needs-you (a little darker than the theme's muted, to read at 4.5:1); on the second line its issue id, phase when not plain "started", tier, and its PR
+  not seen) and its title; on the second line its issue id, phase when not plain "started", tier, and its PR
   number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch and phase are in the
   row's tooltip, with the tier. A lane's reviewers nest under it and leave the issue id to the row above. A marked row with a PR leaves the tier
   off line 2 when the issue id is there.
+- A lane's title, and the word "coordinator", are muted while idle, done, exited or not seen, and in the text color
+  while working or needs-you. The muted color is the theme's with a little of the text color mixed in, to
+  read at 4.5:1.
 - **Another machine:** a lane that `bosun status --json` places on another machine (`machine`) names it on
   line 2 ("on <machine>", after the issue id), in its tooltip and rail tooltip, and on its "Needs you" row.
   A marked row with its own PR badge drops the issue id to make room; at narrow widths or with a long name the

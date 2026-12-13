@@ -16,6 +16,9 @@ const INDENT = 14;
 // Small words that still read at 4.5:1 on a hover or selected fill (tree.test.js states the colours).
 const quietColor = (t) => markColor(t.muted, t.foreground, QUIET_SHARE);
 
+// A lane's or coordinator's title: quiet ones recede.
+const titleColor = (t, n) => (quietTitle(n) ? markColor(t.muted, t.foreground, TITLE_SHARE) : t.foreground);
+
 // The status mark, in a 14px box so nothing moves when it changes. Working breathes natively.
 export function dot(t, status, size = 8) {
   const box = h_flex().size(14).flex_none().items_center().justify_center();
@@ -102,7 +105,7 @@ function coordinatorRow(t, p, ui, depth) {
     .tooltip([tip, c.tier && `tier ${c.tier}`].filter(Boolean).join("\n"))
     .child(spacer())
     .child(dot(t, c.status))
-    .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child("coordinator"))
+    .child(div().flex_1().min_w(0).truncate().text_color(titleColor(t, c)).child("coordinator"))
     .when(Boolean(end), (el) => el.child(div().flex_none().text_size(11)
       .text_color(end === c.tier ? t.dim : end.startsWith("needs you") ? markColor(t.blocked, t.foreground) : quietColor(t)).child(end)));
   return withMenu(t, cid, p, c, ui, row, depth);
@@ -124,7 +127,6 @@ function laneRows(t, p, l, ui, depth, parent = null, grp = "row") {
   const title = rowTitle(l, parent);
   const { mark, meta, age } = lineTwo(l, parent, ui.now); // The branch is only in the tooltip.
   const shownStatus = open ? null : urgent(kids);
-  const titleColor = quietTitle(l) ? markColor(t.muted, t.foreground, TITLE_SHARE) : t.foreground;
   const rowId = `bs-${grp}-${p.name}/${l.lane_id}`;
   const row = rowBase(t, rowId, l, ui, v_flex, false).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
     .tooltip(rowTip(l, !open, ui.now))
@@ -132,7 +134,7 @@ function laneRows(t, p, l, ui, depth, parent = null, grp = "row") {
     .child(h_flex().w_full().min_w(0).gap(6).items_center()
       .child(kids.length ? chevron(t, key, open, ui, false) : spacer())
       .child(dot(t, dotStatus(l)))
-      .child(div().flex_1().min_w(0).truncate().text_color(titleColor).child(title))
+      .child(div().flex_1().min_w(0).truncate().text_color(titleColor(t, l)).child(title))
       .when(Boolean(shownStatus) && shownStatus !== "idle", (el) => el.child(dot(t, shownStatus, 6))))
     // Line 2: meta on the left (truncates), the PR on the right (never cut).
     .when(Boolean(meta) || Boolean(age) || Boolean(pr) || Boolean(mark), (el) => el.child(h_flex().w_full().min_w(0).gap(6).items_center()
