@@ -180,6 +180,26 @@ class LedgerTest(unittest.TestCase):
             self.assertEqual([json.loads(x)["kind"] for x in lines], ["lane.merged", "lane.closed"])
             self.assertEqual(json.loads(lines[0])["data"], {"pr": 5})
 
+    def test_adds_what_ran_the_lane_and_its_ratchet_rounds(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = StateStore(d)
+            ran = {"role": "builder", "tier": "deep", "model": "claude:opus", "persona_sha": "ab12"}
+            store.append_event(Event("lane.started", "A", 1.0, {"project": "demo", "issue": "D-1", **ran}))
+            store.append_event(Event("lane.started", "A", 1.5, {"project": "other", "role": "scout"}))
+            for rounds, lane, project in ((1, "A", "demo"), (2, "A", "demo"), (7, "B", "demo"), (9, "A", "other")):
+                store.append_event(Event("ratchet.cycle", None, 2.0,
+                                         {"project": project, "lane": lane, "round": rounds}))
+            Ledger(store).on_event(Event("lane.merged", "A", 3.0, {"project": "demo", "pr": 5}))
+            line = json.loads((Path(d) / "demo" / "ledger.jsonl").read_text())
+            self.assertEqual(line["data"], {"project": "demo", "pr": 5, **ran, "review_rounds": 2})
+
+    def test_an_unreadable_event_log_still_leaves_a_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "events.jsonl").write_text("not json\n")
+            Ledger(StateStore(d), "demo").on_event(Event("lane.closed", "A", 1.0, {"outcome": "kept"}))
+            line = json.loads((Path(d) / "demo" / "ledger.jsonl").read_text())
+            self.assertEqual(line["data"], {"outcome": "kept"})
+
     def test_never_raises(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "demo").write_text("a file, not a dir")
