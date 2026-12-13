@@ -20,9 +20,9 @@ from bosun.model import LaneRequest, Workspace
 from bosun.state import StateStore
 
 from .orchestrator import LIMIT, OrcaError, Runner, rows, run_orca, subprocess_runner
+from .setup import HOLD, MARKER, warn
 from .sidebar import Sidebar
 
-MARKER = "bosun-lane.json"
 CREATE_TIMEOUT = 600.0  # a fetch and a checkout
 REMOVE_TIMEOUT = 300.0
 
@@ -88,6 +88,8 @@ class OrcaWorktreeProvider:
             marker = self._marker(path)
             if marker is None or (marker.get("mode"), marker.get("branch")) != (workspace.mode, workspace.branch):
                 raise PortError(f"{path} is not the Orca worktree bosun made for this lane; it stays")
+            if not force and (self._git_dir(path) / HOLD).exists():
+                raise PortError(f"{path} stays for you to look at: its setup did not succeed")
         checks.remove(workspace, force=force)
 
     def list(self) -> list[Workspace]:
@@ -155,9 +157,11 @@ class OrcaWorktreeProvider:
         branches, worktrees = self._branches(), self._worktrees()
         parent = self._parent(request)
         result = self._orca(["worktree", "create", "--repo", f"path:{self._repo}", "--name", branch,
-                             "--branch", branch, "--base-branch", start, "--setup", "skip",
+                             "--branch", branch, "--base-branch", start, "--setup", "run",
                              *(["--parent-worktree", f"id:{parent}"] if parent else ["--no-parent"])],
                             CREATE_TIMEOUT)
+        if result.get("warning"):  # e.g. Orca could not write or start the setup
+            warn(f"Orca: {result['warning']}")
         made = result.get("worktree")
         where = made.get("path") if isinstance(made, dict) else None
         path = Path(str(where or ""))
