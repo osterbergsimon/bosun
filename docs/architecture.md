@@ -175,13 +175,18 @@ as a hidden temp file renamed into place, so a reader never sees half of one (on
 `write_file` of the temp file, then `mv` with `run_command`). Its first line is fixed,
 `bosun: message from <sender> to <lane|coordinator> <id>`, the sender being the coordinator or lane that
 called (`$BOSUN_LANE`, else the orchestrator's `caller_address()`) or `the owner`; a blank line and the text
-follow. A reader **claims** a message by renaming it into `inbox/delivered/` before it reads it, then hands
+follow. Only the first line is bosun's: a line of the text that starts like a header is quoted (`> `). A reader **claims** a message by renaming it into `inbox/delivered/` before it reads it, then hands
 it to its agent; hidden files are not messages. bosun waits for the file to leave the inbox, up to
-`send_timeout` seconds (machine config, default 30; `--timeout` per send; printed on stderr as it waits).
-If it has not left by then, bosun takes it back (unlink, or `rm` there) and types the text with
+`send_timeout` seconds (machine config, default 30; `--timeout` per send, a finite number from 0 to 3600;
+printed on stderr as it waits). The timeout bounds the wait for the reader, not the commands on another
+machine around it (the move in and the take-back, 15 s each, and each look, the adapter's read timeout).
+If it has not left by then, bosun takes it back (unlink here; there, a rename to a hidden `.<name>.back`,
+so a call that fails after it ran is told apart by looking at both names) and types the text with
 `Orchestrator.send`, as for a `terminal` lane. Whoever moves the file first owns it, so a message is never
-given twice. A file that can be neither confirmed taken nor taken back stays in the inbox, untyped, and
-the send says so. Either way the command prints which route it took. A `terminal` lane is typed to, as
+given twice: bosun types only when it knows the file is not in the inbox. When it cannot know (a move
+into the inbox or a take-back failed and the inbox could not be read) or cannot take the file back, it
+types nothing, says so and exits 1 without recording the send. Otherwise the command prints which route it
+took. A `terminal` lane is typed to, as
 always. Only bosun writes to an inbox; lanes message each other only through `bosun lane send`.
 
 ### Orchestrator capabilities
@@ -474,7 +479,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun coordinator stop <project>` | stops it and forgets it |
 | `bosun lane open <issue> --role R [--tier T] [--commit SHA] [--machine NAME] [--ratchet] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. `--machine` opens it on another machine that opted in (see "Lanes on another machine"). `--ratchet` (a role on a new branch only; refused while the ratchet is off or unreadable) cuts the branch from the period's away branch (`request.base`), so `lane merge` takes it into that branch (see "The ratchet"). It is also refused, before anything is claimed, when the issue has an open lane or the tracker says it is not `open` (claimed, or closed): the owner's work first. `--commit` is required for a `commit` role (reviewer, design-reviewer) and refused for the others. Prints `<lane> <address> <branch>`, with the commit's full sha in place of the branch for a review checkout and `-` for a lane without a worktree; exit 3 when a gate defers, 1 when denied or failed. |
 | `bosun lane wait [--timeout S] [--project P] [--json]` | the next lane event, one line (`<kind> <lane> <project> key=value...`); exit 2 on timeout |
-| `bosun lane send <lane> <text> [--timeout S] [--project P]` | a message to a lane, or to the coordinator by its lane id (`<project>-coord`): written to its inbox for an `inbox` lane, typed if not taken within the timeout, else typed (see "Messages to a lane"). Prints `sent to <lane>`, `… through its inbox (<file>)`, `… by typing: <why>` or `left for <lane> in its inbox, not typed: <why>` |
+| `bosun lane send <lane> <text> [--timeout S] [--project P]` | a message to a lane, or to the coordinator by its lane id (`<project>-coord`): written to its inbox for an `inbox` lane, typed if not taken within the timeout, else typed (see "Messages to a lane"). Prints `sent to <lane>`, `… through its inbox (<file>)` or `… by typing: <why>`; a message neither typed nor known taken is a warning and exit 1, and is not recorded as sent |
 | `bosun lane list [--project P] [--json]` | open lanes, each project's coordinator first (`role` `coordinator`, `issue` and `branch` null); `machine` names the machine a lane runs on, null for this one |
 | `bosun lane close <lane> --outcome merged\|abandoned\|kept [--force] [--reason R]` | the close pipeline (the outcome is kept on the lane record; a `kept` lane whose PR is open is listed under `parked` in `status --json`); exit 1 if a step failed (each is printed) |
 | `bosun lane merge <lane> --head <sha> [--project P] [--reason R] [--json]` | the merge gate: refuses a lane with no branch (a reviewer's or scout's detached or absent checkout; merge the builder's lane), finds the lane's PR (`gh pr view <branch>`) and refuses, one line and exit 1, unless it is open, not a draft, still at `<sha>` (the reviewed commit), every check success/skipped/neutral, and mergeable and not behind its base. Then squash-merges pinned to `<sha>` (`--match-head-commit`, no `--admin`) and deletes the branch; if gh fails its error is printed and the lane stays open. It also refuses a PR into an `away/*` branch, and a head that carries any commit of an away branch on origin (`rev-list`, against `origin/<base>`; one it cannot read refuses): ratchet work reaches the base only through the owner's summary PR. On success: `lane.merged`, then the close pipeline (`--outcome merged`), then a fast-forward pull of the main checkout when it is clean and on the base branch. Prints `merged <lane> PR #<n> <sha7>`. A ratchet lane (cut from an `away/*` branch) takes the away merge instead (see "The ratchet", Away merge) and prints `merged <lane> PR #<n> <sha7> into <away branch> as <merge7> (items <n>/<max>; checks passed; <CI as read>)` |

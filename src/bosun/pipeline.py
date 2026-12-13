@@ -9,6 +9,7 @@ recorded in the result's `errors`.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import time
@@ -30,6 +31,7 @@ OUTCOMES = ("merged", "abandoned", "kept")  # kept: stop the lane, leave the wor
 LANE_DIR = Path(".bosun") / "lanes"  # inside a lane's workspace: brief.md, report.md and inbox/, gitignored
 SEND_POLL = 0.25  # seconds between looks at a message file here
 SEND_POLL_REMOTE = 2.0  # on another machine (each look is a read there)
+REMOTE_STEP = 15.0  # seconds for each command around a send on another machine (the move in, the take-back)
 
 
 @dataclass(frozen=True)
@@ -324,73 +326,120 @@ def send_message(
     `write_file`, `run_command` and `read_file`). bosun waits up to `timeout` seconds for the lane's
     reader to take it (the file leaves the inbox). If it does not, bosun takes the file back (unlink or `rm`, which fails when the reader took it first, so
     the message is never given twice) and types `text` instead. `notify` gets a line before the wait.
-    PortError only from `Orchestrator.send`."""
+    `timeout` bounds the wait for the reader, not the commands on another machine around it (each at most
+    REMOTE_STEP, or the adapter's own read timeout). Lines of `text` that could pass for a header are
+    quoted. PortError only from `Orchestrator.send`; ValueError for a timeout that is not finite."""
     if delivery != "inbox" or inbox is None:
         orchestrator.send(handle, text)
         return SendResult("terminal")
-    body = f"{header}\n\n{text.rstrip()}\n"
+    if not math.isfinite(timeout):
+        raise ValueError(f"send timeout must be a finite number of seconds, not {timeout!r}")
+    body = f"{header}\n\n{_quoted(text.rstrip())}\n"
     name = f"{time.time_ns()}-{os.getpid()}.md"  # sorts in sending order; unique per sender
     path = inbox / name
-    try:
-        if machine is None:
+    where = f"{machine}:{path}" if machine else str(path)
+    if machine is None:
+        try:
             _atomic_write(path, body)  # a hidden temp file in the same folder, then rename
-        else:
-            write = getattr(orchestrator, "write_file", None)
-            run = getattr(orchestrator, "run_command", None)
+        except OSError as exc:
+            orchestrator.send(handle, text)
+            return SendResult("typed", None, f"its inbox could not be written ({exc})")
+    else:
+        write = getattr(orchestrator, "write_file", None)
+        run = getattr(orchestrator, "run_command", None)
+        tmp = inbox / f".{name}.tmp"
+        try:
             if not (callable(write) and callable(run) and callable(getattr(orchestrator, "read_file", None))):
                 raise PortError(f"the orchestrator cannot write, move and read files on {machine}")
-            tmp = inbox / f".{name}.tmp"
             write(machine, str(tmp), body)
-            res = run(machine, ["mv", "-f", str(tmp), str(path)], 60.0)
-            if res.returncode != 0:
-                run(machine, ["rm", "-f", str(tmp)], 60.0)
-                raise PortError(f"mv into {inbox} on {machine}: exit {res.returncode}")
-    except (OSError, PortError) as exc:
-        orchestrator.send(handle, text)
-        return SendResult("typed", None, f"its inbox could not be written ({_why(exc)})")
+        except PortError as exc:  # nothing reached the inbox
+            orchestrator.send(handle, text)
+            return SendResult("typed", None, f"its inbox could not be written ({exc.reason})")
+        try:
+            res = run(machine, ["mv", "-f", str(tmp), str(path)], REMOTE_STEP)
+            failed = None if res.returncode == 0 else f"mv: exit {res.returncode}"
+        except PortError as exc:
+            failed = exc.reason  # the mv may have run: only a look says whether the message is there
+        if failed:
+            there = _look(orchestrator, machine, path)
+            if there is None:
+                return SendResult("pending", where, f"the move into the inbox failed ({failed}) and the inbox "
+                                                    f"could not be read: the message may be in it; not typed")
+            if not there:
+                _remove(orchestrator, machine, tmp)
+                orchestrator.send(handle, text)
+                return SendResult("typed", None, f"its inbox could not be written ({failed})")
+            # It is in the inbox after all: wait for the reader as for any written message.
 
-    where = f"{machine}:{path}" if machine else str(path)
     notify(f"bosun: wrote {where}; waiting up to {timeout:g}s for {handle.lane_id} to take it")
     deadline = clock() + max(timeout, 0.0)
     poll = SEND_POLL if machine is None else SEND_POLL_REMOTE
     while True:
-        if _taken(orchestrator, machine, path):
+        if _look(orchestrator, machine, path) is False:
             return SendResult("inbox", where)
         left = deadline - clock()
         if left <= 0:
             break
         sleep(min(poll, left))
     # Not taken in time: take it back, then type it. Whoever moves the file first owns the message.
-    try:
-        if machine is None:
-            path.unlink()
-        else:
-            res = orchestrator.run_command(machine, ["rm", str(path)], 60.0)  # type: ignore[attr-defined]
-            if res.returncode != 0:
-                if _taken(orchestrator, machine, path):
-                    return SendResult("inbox", where)
-                return SendResult("pending", where, f"could not take it back on {machine} "
-                                                    f"(rm: exit {res.returncode}); it stays in the inbox")
-    except FileNotFoundError:
-        return SendResult("inbox", where)  # the reader took it as the time ran out
-    except (OSError, PortError) as exc:
-        return SendResult("pending", where, f"could not take it back ({_why(exc)}); it stays in the inbox")
-    orchestrator.send(handle, text)
-    return SendResult("typed", where, f"it was not taken from the inbox within {timeout:g}s")
-
-
-def _why(exc: Exception) -> str:
-    return exc.reason if isinstance(exc, PortError) else str(exc)
-
-
-def _taken(orchestrator: object, machine: str | None, path: Path) -> bool:
-    """Whether the message file has left the inbox. On another machine a failed look counts as not yet."""
+    late = f"it was not taken from the inbox within {timeout:g}s"
     if machine is None:
-        return not os.path.lexists(path)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return SendResult("inbox", where)  # the reader took it as the time ran out
+        except OSError as exc:
+            return SendResult("pending", where, f"could not take it back ({exc}); it stays in the inbox")
+        orchestrator.send(handle, text)
+        return SendResult("typed", where, late)
+    # There: rename it to a hidden name (readers ignore those), so a call that fails after it ran can be
+    # told apart from one that never ran by looking at both names.
+    back = inbox / f".{name}.back"
     try:
-        return orchestrator.read_file(machine, str(path)) is None  # type: ignore[attr-defined]
+        res = orchestrator.run_command(machine, ["mv", str(path), str(back)], REMOTE_STEP)  # type: ignore[attr-defined]
+        moved = res.returncode == 0
     except PortError:
-        return False
+        moved = False
+    if not moved:
+        here, gone_back = _look(orchestrator, machine, path), _look(orchestrator, machine, back)
+        if here is None or gone_back is None:
+            return SendResult("pending", where, "could not take it back, and could not read the inbox to see "
+                                                "where it is: not typed; its state is unknown")
+        if here:
+            return SendResult("pending", where, "could not take it back; it stays in the inbox, not typed")
+        if not gone_back:
+            return SendResult("inbox", where)  # the reader took it first
+    _remove(orchestrator, machine, back)
+    orchestrator.send(handle, text)
+    return SendResult("typed", where, late)
+
+
+HEADER_PREFIX = "bosun: message from"
+
+
+def _quoted(text: str) -> str:
+    """The text with each line that could pass for a header quoted (`> `): only the first line of a
+    message is bosun's."""
+    return "\n".join(f"> {line}" if line.lstrip(" >").startswith(HEADER_PREFIX) else line
+                     for line in text.split("\n"))
+
+
+def _look(orchestrator: object, machine: str | None, path: Path) -> bool | None:
+    """Whether the file is there: True, False, or None when it could not be looked at (another machine)."""
+    if machine is None:
+        return os.path.lexists(path)
+    try:
+        return orchestrator.read_file(machine, str(path)) is not None  # type: ignore[attr-defined]
+    except PortError:
+        return None
+
+
+def _remove(orchestrator: object, machine: str, path: Path) -> None:
+    """Best effort: a leftover hidden file is not a message."""
+    try:
+        orchestrator.run_command(machine, ["rm", "-f", str(path)], REMOTE_STEP)  # type: ignore[attr-defined]
+    except PortError:
+        pass
 
 
 class _Run:

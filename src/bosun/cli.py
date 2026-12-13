@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import inspect
 import json
+import math
 import os
 import re
 import shutil
@@ -759,13 +760,21 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
 
 
 def cmd_coordinator_send(args: argparse.Namespace) -> int:
+    timeout = send_timeout(args.timeout)
     name, repo = resolve_project(args.project)
     store = StateStore()
     rec = store.get_coordinator(name)
     if rec is None:
         raise CliError(f"{name} has no coordinator recorded; `bosun coordinator start {name}`")
-    send_to(name, repo, store, None, rec, args.text, args.timeout)
-    return EXIT_OK
+    result = send_to(name, repo, store, None, rec, args.text, timeout)
+    return EXIT_ERROR if result.route == "pending" else EXIT_OK
+
+
+def send_timeout(value: float | None) -> float | None:
+    """`--timeout` checked as the config's `send_timeout` is: a finite number of seconds from 0 to 3600."""
+    if value is not None and not (math.isfinite(value) and 0 <= value <= 3600):
+        raise CliError(f"--timeout must be a number of seconds from 0 to 3600, not {value:g}")
+    return value
 
 
 def message_sender(project: str, store: StateStore, orch: Any) -> str:
@@ -807,7 +816,7 @@ def send_to(project: str, repo: Path, store: StateStore, rec: LaneRecord | None,
     elif result.route == "typed":
         print(f"sent to {lane} by typing: {result.reason}")
     else:
-        print(f"left for {lane} in its inbox, not typed: {result.reason}")
+        warn(f"not delivered to {lane}: {result.reason}")
     return result
 
 
@@ -1188,12 +1197,15 @@ def find_lane(lane_id: str, project: str | None) -> tuple[str, Path, LaneRecord 
 
 
 def cmd_lane_send(args: argparse.Namespace) -> int:
+    timeout = send_timeout(args.timeout)
     project, repo, rec, coord = find_lane(args.lane, args.project)
     if rec is not None and (rec.handle is None or rec.phase == "closed"):
         raise CliError(f"lane {args.lane} is {rec.phase}; nothing to send to")
     store = StateStore()
     at = time.time()  # before sending: a report written in answer is newer
-    send_to(project, repo, store, rec, coord, args.text, args.timeout)
+    result = send_to(project, repo, store, rec, coord, args.text, timeout)
+    if result.route == "pending":  # not typed and maybe never read: not a send the lane works on
+        return EXIT_ERROR
     if rec is not None:
         def sent(now: LaneRecord) -> LaneRecord:
             # A lane that reported is at work again: its phase says so until its next report.
