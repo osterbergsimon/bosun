@@ -90,6 +90,8 @@ bo lane wait --timeout 600
 ```
 
 Once the agent has written its report: `lane.reported live-b orchard status=done ... report=.../report.md`.
+If this shows `lane.reported live-b orchard` with no `status=`, the agent's shell timed out and its turn had
+ended: run the same `wait` again.
 
 ## 4. Send, and a turn end without a report
 
@@ -178,7 +180,7 @@ BOSUN_LANE=live-b bo lane open "$ISSUE2" --role builder --tier standard --lane l
 ```
 
 `live-c` belongs to `live-b`, not to you, so your `wait` shows only its report, never `lane.asked` or
-`lane.exited`. Watch the `live-c` tab and answer any menu there, then run:
+`lane.exited`. Watch the `live-c` tab until its agent ends its turn, answering any menu there, then run:
 
 ```bash
 bo lane wait --timeout 600        # lane.reported live-c orchard status=done
