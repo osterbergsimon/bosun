@@ -596,9 +596,10 @@ def parse_tiers(items: Sequence[str] | None, defaults: Mapping[str, str]) -> dic
             tier, sep, value = part.strip().partition("=")
             if not sep or tier not in TIERS:
                 raise CliError(f"--tiers {part!r}: want tier=harness:model or tier=none ({', '.join(TIERS)})")
-            if value != "none" and not re.fullmatch(r"[\w.-]+:[\w./:-]+", value):
-                raise CliError(f"--tiers {part!r}: want tier=harness:model or tier=none")
-            tiers[tier] = value
+            try:
+                tiers.update(check_tiers({tier: value}, "--tiers"))
+            except ConfigError:
+                raise CliError(f"--tiers {part!r}: want tier=harness:model or tier=none") from None
     return tiers
 
 

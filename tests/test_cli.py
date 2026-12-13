@@ -1480,6 +1480,10 @@ class HarnessPerTierTest(CliCase):
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "deep")
         self.assertEqual(self.argv_of(0), ("opencode", "mini", "--standalone", "--model", "demo/big"))
 
+    def test_init_tiers_takes_a_model_name_project_toml_takes(self):
+        self.init_tiers("deep=claude:opus[1m]")
+        self.assertIn('deep = "claude:opus[1m]"', (self.repo / ".bosun" / "project.toml").read_text())
+
     def test_opencode_without_a_model_is_a_clear_error(self):
         rc, _, err = self.run_cli("project", "init", "--key", "ORC", "--tiers", "deep=opencode")
         self.assertEqual(rc, 1)
