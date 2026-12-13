@@ -596,9 +596,11 @@ def parse_tiers(items: Sequence[str] | None, defaults: Mapping[str, str]) -> dic
             tier, sep, value = part.strip().partition("=")
             if not sep or tier not in TIERS:
                 raise CliError(f"--tiers {part!r}: want tier=harness:model or tier=none ({', '.join(TIERS)})")
-            if value != "none" and not re.fullmatch(r"[\w.-]+:[\w./:-]+", value):
-                raise CliError(f"--tiers {part!r}: want tier=harness:model or tier=none")
-            tiers[tier] = value
+            try:
+                value.encode()  # an undecodable argv byte is a lone surrogate, which no TOML file can hold
+                tiers.update(check_tiers({tier: value}, "--tiers"))
+            except (ConfigError, UnicodeEncodeError):
+                raise CliError(f"--tiers {part!r}: want tier=harness:model or tier=none") from None
     return tiers
 
 
@@ -626,8 +628,9 @@ def cmd_project_init(args: argparse.Namespace) -> int:
         cfg = load(None)
         tiers = parse_tiers(args.tiers, default_tiers(make_registry(cfg), cfg))
         toml.parent.mkdir(parents=True, exist_ok=True)
-        body = ", ".join(f"{t} = {json.dumps(tiers[t])}" for t in TIERS)
-        toml.write_text(f"key = {json.dumps(args.key)}\ntiers = {{ {body} }}\n")
+        # TOML rejects JSON's surrogate pairs, so write characters as they are; a raw DEL it rejects too.
+        body = ", ".join(f"{t} = {json.dumps(tiers[t], ensure_ascii=False)}" for t in TIERS).replace("\x7f", "\\u007f")
+        toml.write_text(f"key = {json.dumps(args.key)}\ntiers = {{ {body} }}\n", encoding="utf-8")
         print(f"bosun: wrote {toml}")
     load_config(repo)  # validate what is there now
 
