@@ -11,8 +11,12 @@ The owner wants the coordinator of the project in the arguments. You start it or
 you do not become it, and you do none of its work.
 
 1. **Which project.** `bosun project list`. With no project in the arguments, take the one whose repo you
-   are in, else ask. A repo that is not listed needs `bosun project init --key <KEY>`: ask the owner for
-   the key, then tell them to commit and push the files it names before any lane.
+   are in, else ask. A repo that is not listed is not set up: read `INSTALL.md` in the bosun checkout and
+   follow it, from step 2. When it leaves the owner nothing to commit, push or run for beads, go on here
+   with the name it registered, any message included; else stop where it says. The file is here:
+   ```sh
+   echo "$(dirname "$(dirname "$(realpath "$(command -v bosun)")")")/INSTALL.md"
+   ```
 2. **Is one running?** `bosun lane list --project <project>`. The row with role `coordinator` is it.
 3. **None listed, or its status is `exited`:** `bosun coordinator start <project>` (add `--tier` only when
    the owner names one). It resumes from the project's memories by itself.

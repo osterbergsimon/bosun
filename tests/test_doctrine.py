@@ -434,6 +434,35 @@ class LessonsDoctrineTest(unittest.TestCase):
             self.assertNotRegex(path.read_text().lower(), r"basic.?memory", path.relative_to(ROOT).as_posix())
 
 
+class InstallTest(unittest.TestCase):
+    """bosun-221: the agent-followed install names no orchestrator, and only commands and flags that exist."""
+
+    def test_the_readme_prompt_and_the_coordinator_skill_point_to_it(self):
+        self.assertRegex((ROOT / "README.md").read_text(), r"Read https://\S+/main/INSTALL\.md, then set bosun up")
+        self.assertIn("read `INSTALL.md`", (SKILLS / "coordinator" / "SKILL.md").read_text())
+
+    def test_it_names_no_orchestrator(self):
+        self.assertIsNone(FORBIDDEN.search((ROOT / "INSTALL.md").read_text()))
+
+    def test_every_command_and_flag_it_names_exists(self):
+        text = (ROOT / "INSTALL.md").read_text()
+        blocks = re.findall(r"(?ms)^ *```sh\n(.*?)^ *```", text)
+        prose = re.sub(r"(?ms)^ *```sh\n.*?^ *```", "", text)
+        spans = [" ".join(s.split()) for s in re.findall(r"`([^`]+)`", prose)]
+        spans += [line.strip() for block in blocks for line in block.splitlines()]
+        commands = [s for s in spans if re.match(r"(<their folder>/bin/)?bosun ", s)]
+        self.assertTrue(commands)
+        for command in commands:
+            with self.subTest(command=command):
+                words = shlex.split(command.replace("<their folder>/bin/", ""))[1:]
+                at = parser()
+                while words and (sub := RatchetSkillsTest.subcommands(at)) and words[0] in sub:
+                    at = sub[words.pop(0)]
+                self.assertIsNot(at.get_default("fn"), None, "not a command")
+                known = {o for a in at._actions for o in a.option_strings}
+                self.assertLessEqual({w for w in words if w.startswith("--")}, known)
+
+
 class ReportTemplateReachTest(unittest.TestCase):
     def test_no_lane_is_sent_to_a_template_only_the_bosun_checkout_has(self):
         for path in [*PERSONAS.glob("*.md"), TEMPLATES / "brief.md"]:
