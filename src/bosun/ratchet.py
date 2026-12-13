@@ -353,10 +353,27 @@ def merged(state: Mapping[str, Any], at: datetime, lane: str, sha: str, pr: int)
     return close(state, at, "merged", sha=sha, pr=pr)
 
 
+def _deny_variants(glob: str) -> list[str]:
+    """The glob as written, and as the owner may have meant it: no leading `./` or `/`, no trailing `/`,
+    and each `**/` segment also read as no folder at all."""
+    found = [glob]
+    bare = re.sub(r"^(\./|/)+", "", glob).rstrip("/")
+    if bare != glob:
+        found.append(bare)
+    for v in found:  # grows while we walk it: every combination of dropped `**/` segments
+        for m in re.finditer(r"(?<![^/])\*\*/", v):
+            w = v[:m.start()] + v[m.end():]
+            if w not in found:
+                found.append(w)
+    return found
+
+
 def deny_hits(paths: Iterable[str], globs: Iterable[str]) -> list[str]:
-    """The paths a deny glob matches (fnmatch: `*` also crosses `/`), in order, each once."""
-    globs = [g for g in globs if g]
-    return [p for p in dict.fromkeys(paths) if any(fnmatch.fnmatchcase(p, g) for g in globs)]
+    """The paths a deny glob matches, or that lie under a folder it matches (fnmatch: `*` also crosses
+    `/`), in order, each once."""
+    variants = [v for g in globs if g for v in _deny_variants(g)]
+    return [p for p in dict.fromkeys(paths)
+            if any(fnmatch.fnmatchcase(p, v) or fnmatch.fnmatchcase(p, v + "/*") for v in variants)]
 
 
 def may_drain(state: Mapping[str, Any]) -> None:

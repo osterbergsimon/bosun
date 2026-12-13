@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1479,6 +1480,29 @@ class HarnessPerTierTest(CliCase):
         self.doctor_line(out, "opencode")
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "deep")
         self.assertEqual(self.argv_of(0), ("opencode", "mini", "--standalone", "--model", "demo/big"))
+
+    def test_init_tiers_takes_a_model_name_project_toml_takes(self):
+        self.init_tiers("deep=claude:opus[1m]")
+        self.assertIn('deep = "claude:opus[1m]"', (self.repo / ".bosun" / "project.toml").read_text())
+
+    def test_init_tiers_writes_a_model_name_that_reads_back(self):
+        toml = self.repo / ".bosun" / "project.toml"
+        for model in ("\U0001F600", "a\x7fb"):
+            with self.subTest(model=model):
+                self.init_tiers(f"deep=claude:{model}")
+                self.assertEqual(tomllib.loads(toml.read_text(encoding="utf-8"))["tiers"]["deep"], f"claude:{model}")
+
+    def test_init_tiers_refuses_a_surrogate_before_writing(self):
+        toml = self.repo / ".bosun" / "project.toml"
+        argv = ("project", "init", "--key", "ORC", "--force", "--tiers", "deep=claude:\udcff")
+        rc, _, err = self.run_cli(*argv)
+        self.assertEqual(rc, 1)
+        self.assertIn("want tier=harness:model", err)
+        self.assertFalse(toml.exists())
+        self.init_tiers("deep=claude:big")
+        before = toml.read_bytes()
+        self.assertEqual(self.run_cli(*argv)[0], 1)
+        self.assertEqual(toml.read_bytes(), before)
 
     def test_opencode_without_a_model_is_a_clear_error(self):
         rc, _, err = self.run_cli("project", "init", "--key", "ORC", "--tiers", "deep=opencode")

@@ -606,7 +606,9 @@ commands are `bosun ratchet` (see The CLI).
   period at its cap is wrapped up: nothing more merges); the cycle is at `review` or `merge` with this
   lane as its build lane and an item; the project names its checks; the PR is open, not a draft, still at
   `<sha>` and into the away branch; `<sha>` merges cleanly onto the away branch's tip on origin; no path
-  the item changes (both sides of a rename) matches a `deny_paths` glob (fnmatch: `*` crosses `/`); and
+  the item changes (both sides of a rename) matches a `deny_paths` glob (fnmatch: `*` crosses `/`; a glob
+  also denies what is under a folder it matches, ignoring a leading `./` or `/` and a trailing `/`, and
+  `**/` also matches no folder); and
   every check passes. bosun runs the checks itself, in a clean detached worktree of that very merge (the
   reviewed head merged `--no-ff` onto the away tip as `away: <item>`, body `Pull request #<n>`), each an
   argv without a shell, in order, each with the project's timeout (the check and what it started are
