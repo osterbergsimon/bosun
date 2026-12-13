@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, CAPACITY_SHARE, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTitle, sharesPr, railLanes, rowTip, railTip, markColor, parkedSummary } from "../mods/bosun-sidebar/tree.js";
+import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, CAPACITY_SHARE, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTitle, sharesPr, railLanes, rowTip, railTip, markColor, parkedSummary, needsYou, menuRowKeys, toggleFold, isFolded, QUIET_SHARE } from "../mods/bosun-sidebar/tree.js";
 
 const fixturePath = fileURLToPath(new URL("../mods/bosun-sidebar/fixture.json", import.meta.url));
 const fixture = () => parseStatus(readFileSync(fixturePath, "utf8"));
@@ -409,4 +409,64 @@ test("the rail marks only lanes with a parent as nested, however many top-level 
   const b3 = lane1({ lane_id: "b3", children: [] });
   assert.deepEqual(railLanes([b1, b2, b3]).map((x) => [x.lane.lane_id, x.up?.lane_id ?? null]),
     [["b1", null], ["b1-r1", "b1"], ["b2", null], ["b3", null]]);
+});
+
+const blockedStatus = () => ({ projects: [
+  { name: "orchard", coordinator: { lane_id: "orchard-coord", address: "t1", status: "idle" }, lanes: [
+    { lane_id: "orc-12", issue: "orchard-12", role: "builder", address: "t2", status: "done", report: { status: "blocked" } },
+    { lane_id: "orc-13", issue: "orchard-13", role: "builder", address: "t3", status: "working", report: { status: "blocked" } },
+  ] },
+  { name: "demo", coordinator: { lane_id: "demo-coord", address: "t4", status: "blocked" }, lanes: [
+    { lane_id: "dm-1", issue: "demo-1", role: "builder", address: "t5", status: "idle", parent: "demo-coord" },
+    { lane_id: "dm-1-r1", issue: "demo-1", role: "reviewer", address: "t6", status: "done", parent: "demo-coord",
+      report: { status: "done", verdict: "block", counts: "blocker 0 · major 2" } },
+    { lane_id: "dm-2", role: "scout", phase: "failed", parent: "demo-coord" },
+    { lane_id: "dm-3", issue: "demo-3", role: "builder", address: "t7", status: "blocked", parent: "demo-coord" },
+  ], parked: [{ lane_id: "dm-0", issue: "demo-0", role: "builder", pr: { number: 1, state: "open", checks: "failing" } }] },
+] });
+
+test("needs you: blocked coordinators and lanes of every project, nested and folded ones too", () => {
+  const tree = buildTree(blockedStatus(), [], []);
+  const state = { folds: {} };
+  toggleFold(state, "bs-p-orchard", false);
+  assert.equal(isFolded(state.folds, "bs-p-orchard", false), true);
+  // In the tree's own order: projects by name, coordinator, then lanes with what nests under them.
+  assert.deepEqual(needsYou(tree).map((r) => [r.project.name, r.label, r.mark]), [
+    ["demo", "coordinator", "needs you"],
+    ["demo", "demo-1", "2 majors"],
+    ["demo", "dm-2", "failed"],
+    ["demo", "demo-3", "needs you"],
+    ["orchard", "orchard-12", "needs you"], // orc-13 is at work again
+  ]);
+  const [coord, rev] = needsYou(tree);
+  assert.equal(coord.node, tree.projects[0].coordinator); // click and menu act on the tree's own node
+  assert.equal(rev.node.lane_id, "dm-1-r1");
+});
+
+test("needs you: live status decides, and nothing blocked means no rows", () => {
+  const live = (status) => ["t1", "t2", "t3", "t4", "t5", "t6", "t7"].map((address) => ({ address, status }));
+  const calm = blockedStatus();
+  calm.projects[1].lanes = calm.projects[1].lanes.filter((l) => l.lane_id !== "dm-2");
+  assert.deepEqual(needsYou(buildTree(calm, [], live("working"))), []);
+  assert.deepEqual(needsYou(buildTree(null, [], [])), []);
+});
+
+test("a group row's menu stays open: menuRowKeys knows it", () => {
+  const keys = menuRowKeys(buildTree(blockedStatus(), [], []));
+  for (const r of needsYou(buildTree(blockedStatus(), [], []))) assert.ok(keys.has(r.key), r.key);
+  assert.ok(keys.has("bs-n-demo/demo-coord"));
+  assert.ok(keys.has("bs-n-orchard/orc-12"));
+  assert.ok(!keys.has("bs-n-orchard/orc-13"));
+});
+
+test("the group's quiet text reads at 4.5:1 on each real theme's sidebar, hover and selected fills", () => {
+  // `muted`, `foreground`, `chrome`, then `hover` and `selected` over chrome, from herdr-app's themes().
+  const themes = {
+    paper: { muted: "#69696b", foreground: "#1b1b1e", bgs: ["#f1f1ee", "#e6e6e3", "#e0e0dd"] },
+    graphite: { muted: "#98999b", foreground: "#eeeeef", bgs: ["#101114", "#1d1e21", "#252629"] },
+  };
+  for (const [name, th] of Object.entries(themes)) {
+    const quiet = markColor(th.muted, th.foreground, QUIET_SHARE);
+    for (const bg of th.bgs) assert.ok(contrast(quiet, bg) >= 4.5, `${name}: ${quiet} on ${bg}`);
+  }
 });

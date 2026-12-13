@@ -79,4 +79,34 @@ if printf '%s' "$head" | grep -qF 'rounded[Number(8.0)]'; then echo 'the folded 
 printf '%s' "$out" | grep -F 'id[Str("bs-ph-demo")]' | grep -qF '.items_center .cursor_pointer' || { echo 'a header with no cap is not centred'; exit 1; }
 printf '%s' "$out" | grep -F 'id[Str("bs-ph-orchard")]' | grep -qF '.items_start .cursor_pointer' || { echo 'a header with a cap is not top-aligned'; exit 1; }
 if printf '%s' "$out" | grep -E '^ *text ".*(hka-3-sidebar|eny-6-cli|away/)'; then echo 'a branch name is drawn in a row'; exit 1; fi
+# The "Needs you" group, in two more renders of their own: with every project folded it still lists the
+# blocked lanes and no project's rows are drawn; with nothing blocked there is no trace of it.
+group() { # <name> <status expression>
+  cp -rf "$tmp/mod" "$tmp/$1"
+  cat > "$tmp/$1/main.js" <<EOF
+import { View } from "gpui-kit";
+import { theme } from "herdr";
+import { buildTree } from "./tree.js";
+import { renderSidebar } from "./view.js";
+import status from "./fixture-data.js";
+
+export default class Harness extends View {
+  render() {
+    const ui = { narrow: false, focusedAddr: null, hint: null, sample: null, menuKey: null,
+      isFolded: (k, d) => (k.startsWith("bs-p-") ? true : d), toggle: () => {}, focus: () => {}, peek: () => {}, setMenu: () => {} };
+    return renderSidebar(theme(), buildTree($2, [], []), ui);
+  }
+}
+EOF
+  env -i PATH="$PATH" LANG="${LANG:-C.UTF-8}" HOME="$tmp/home" herdr-app check "$tmp/$1" --print-spec 2>&1
+}
+folded=$(group folded 'status') || { printf '%s\n' "$folded"; exit 1; }
+for want in 'id[Str("bs-nh")]' 'id[Str("bs-n-bosun/eny-6")]' 'id[Str("bs-n-bosun/hka-3-r1")]' 'bs-n-bosun/eny-6-menu' 'text "Needs you"' 'text "bosun-eny.6"' 'text "needs you"' 'text "1 major"'; do
+  printf '%s' "$folded" | grep -qF "$want" || { printf 'missing with all projects folded: %s\n%s\n' "$want" "$folded"; exit 1; }
+done
+if printf '%s' "$folded" | grep -qF 'bs-row-bosun/eny-6'; then echo 'a folded project still draws its lane rows'; exit 1; fi
+calm=$(group calm '{ projects: status.projects.map((p) => ({ ...p, lanes: p.lanes.map((l) => ({ ...l, report: null, status: "idle" })) })) }') \
+  || { printf '%s\n' "$calm"; exit 1; }
+printf '%s' "$calm" | grep -qF 'id[Str("bs-ph-bosun")]' || { printf 'the render with nothing blocked drew no projects\n%s\n' "$calm"; exit 1; }
+if printf '%s' "$calm" | grep -E 'bs-nh|bs-n-|text "Needs you"'; then echo 'the Needs you group is drawn with nothing blocked'; exit 1; fi
 [ "${PRINT:-}" ] && printf "%s\n" "$out"; printf "%s\n" "$out" | tail -n 1

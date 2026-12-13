@@ -8,7 +8,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { menuItems } from "./lane.js";
-import { WORD, dotStatus, markColor, prBadge, sharesPr, railLanes, priorityChip, capacityBadge, CAPACITY_SHARE, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, sharesPr, railLanes, priorityChip, capacityBadge, CAPACITY_SHARE, needsYou, QUIET_SHARE, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
@@ -136,6 +136,31 @@ function laneRows(t, p, l, ui, depth, parent = null, grp = "row") {
       .when(Boolean(pr), (e) => e.child(detailLink(t, `bs-pr-${p.name}/${l.lane_id}`, p, l, ui, pr.tip, t[pr.tone] ?? t.muted)
         .child(svg(ICON("pr")).size(11)).child(div().flex_none().child(pr.text))))));
   return [withMenu(t, rowId, p, l, ui, row, depth), ...(open ? kids.flatMap((k) => laneRows(t, p, k, ui, depth + 1, l, grp)) : [])];
+}
+
+// The "Needs you" group above the first project: one row per blocked coordinator or lane, so a folded or
+// scrolled-off one is not just a small dot. A row is a second way to the lane: same click, same menu.
+// With nothing blocked there is no group at all.
+function needsRows(t, tree, ui) {
+  const blocked = needsYou(tree);
+  if (!blocked.length) return [];
+  const red = markColor(t.blocked, t.foreground);
+  const quiet = markColor(t.muted, t.foreground, QUIET_SHARE);
+  const header = h_flex().id("bs-nh").h(22).px(6).gap(6).items_center()
+    .child(spacer())
+    .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(red).child("Needs you"))
+    .child(div().flex_none().text_size(11).text_color(quiet).child(String(blocked.length)));
+  const rows = blocked.map(({ key, project, node, label, mark }) => {
+    const row = rowBase(t, key, node, ui, h_flex, false).h(26).pl(6).pr(8)
+      .tooltip(`${project.name}\n${rowTip(node)}`)
+      .child(spacer())
+      .child(dot(t, "blocked"))
+      .child(div().flex_none().max_w(90).truncate().text_color(quiet).child(project.name))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(label))
+      .child(div().flex_none().text_size(11).text_color(red).child(mark));
+    return withMenu(t, key, project, node, ui, row, 0);
+  });
+  return [header, ...rows, div().h(1).flex_none().mx(6).mt(4).bg(t.border ?? t.dim)];
 }
 
 // The Ready group under a project: a dim subheader, then one row per workable issue.
@@ -294,5 +319,5 @@ export function renderSidebar(t, tree, ui) {
       .tooltip("A project shows up here once its coordinator or a lane starts.")
       .child("No bosun projects yet · run bosun project init in a repo")))
     .child(v_flex().id("bs-list").flex_1().min_h(0).px(8).pb(8).overflow_y_scrollbar().mode("hover")
-      .children([...rows, ...othersRows(t, tree.others, ui)]));
+      .children([...needsRows(t, tree, ui), ...rows, ...othersRows(t, tree.others, ui)]));
 }

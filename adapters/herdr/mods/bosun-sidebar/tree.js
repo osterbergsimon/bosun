@@ -317,6 +317,34 @@ export function urgent(nodes) {
   return top;
 }
 
+// Share of the foreground mixed into `muted` for the group's project names and count: plain `muted` and
+// `dim` fall under 4.5:1 on a light sidebar's hover and selected fills (tree.test.js states the colours).
+export const QUIET_SHARE = 0.3;
+
+// The "Needs you" group: every coordinator and lane, of any project, whose dot is blocked, in tree
+// order. Folds don't matter here: that is the point. `node` is the tree's own node, so a click and the
+// menu act on the lane itself. Parked lanes carry no report, so they are never blocked.
+export function needsYou(tree) {
+  const out = [];
+  for (const project of tree.projects) {
+    const walk = (node) => {
+      if (dotStatus(node) === "blocked") {
+        out.push({
+          key: `bs-n-${project.name}/${node.lane_id}`,
+          project,
+          node,
+          label: node.issue ?? (node === project.coordinator ? "coordinator" : node.lane_id),
+          mark: node.mark ?? (node.phase === "failed" ? "failed" : "needs you"),
+        });
+      }
+      node.children.forEach(walk);
+    };
+    if (project.coordinator) walk(project.coordinator);
+    project.lanes.forEach(walk);
+  }
+  return out;
+}
+
 // Every address in tree order (what the person sees top to bottom), for setAgentOrder.
 export function treeOrder(tree) {
   const out = [];
@@ -389,7 +417,8 @@ export function priorityChip(priority) {
   return { text: `P${priority}`, tone: priority === 0 ? "blocked" : priority === 1 ? "working" : "dim" };
 }
 
-// The ids view.js gives the rows that have a menu: lanes (and their reviewers), parked lanes, coordinators.
+// The ids view.js gives the rows that have a menu: lanes (and their reviewers), parked lanes, coordinators
+// and the "Needs you" rows.
 export function menuRowKeys(tree) {
   const keys = new Set();
   const walk = (p, l) => { keys.add(`bs-row-${p.name}/${l.lane_id}`); (l.children ?? []).forEach((k) => walk(p, k)); };
@@ -398,6 +427,7 @@ export function menuRowKeys(tree) {
     p.lanes.forEach((l) => walk(p, l));
     for (const l of p.parked) keys.add(`bs-pk-${p.name}/${l.lane_id}`);
   }
+  for (const r of needsYou(tree)) keys.add(r.key);
   return keys;
 }
 
