@@ -47,6 +47,13 @@ result says why.
 5. `terminal list`, to record the terminal's `ptyId`, `tabId` and `leafId` for [`stop`](#stop), in
    `<state dir>/orca/pane-<handle>.json`.
 
+**A program Orca cannot see ready.** With the `bosun.prompt_flag` label (a harness sets it when its program
+never reports a status, so `terminal wait --for tui-idle` may never be satisfied and `agent list` may never
+show it — OpenCode under `mini --standalone`), steps 2 to 4 are skipped: the task goes in argv after that flag,
+`<flag> <message>`, the program is started from argv, and nothing is waited for or sent afterwards. The
+`--prompt` flag makes `mini` submit the message as the session opens, which also starts the turn the inbox
+plugin waits for (below).
+
 **The command** is `sh -c '<argv>'`, with `env K=V...` before the argv when the spec has env (the CLI has no
 env flag). Orca types it into your login shell, so it is quoted to read the same in sh, bash, zsh and fish. A
 control character other than a newline (a tab, say) in an env value or argv word is refused before anything
@@ -136,6 +143,27 @@ A lane's address is its Orca terminal handle. An agent is matched to its termina
 
 Every terminal of this machine's Orca is listed, with no lane id, labels or parent: Orca keeps none on a
 terminal. A terminal list that Orca cut short is an error.
+
+## OpenCode lanes
+
+An `opencode` tier lane runs `opencode mini --standalone`, which may not report a status to Orca (its status
+plugin is the user's `~/.config/opencode/plugins/orca-opencode*-status.js`, read-only to bosun, and whether it
+acts under `mini --standalone` is what the live check confirms). What Orca can and cannot say about such a lane:
+
+| Orca says | What it means for an opencode lane |
+|---|---|
+| terminal not connected, with an `exitCause`, or gone from `terminal list` | `exited` — from the terminal, not the agent, so this still works |
+| agent `working` / `done` / `blocked` or `waiting` | only when Orca's status plugin reports the agent; under `mini --standalone` it may not, in which case the lane reads `idle` (connected, no agent row) instead of `working` |
+
+- **First message** does not depend on any of this: the `bosun.prompt_flag` path (above) puts persona and task
+  in argv, so `bosun lane open` reaches the agent without a manual send.
+- **`bosun lane send`** goes through the lane's inbox (the opencode harness places `.opencode/plugins/bosun-inbox-<lane>.js`
+  in the worktree), so it works whether or not Orca sees the agent. The plugin arms once the session reports its
+  first event, which the `--prompt` first message starts.
+- **Report.** `next_event` gives `lane.reported` only from a `done` agent; when the plugin does not report one,
+  `bosun lane wait` still finds the written `report.md` by its own scan (the report file is newer than the last
+  message), so `lane.reported status=...` arrives all the same. `lane.asked` (blocked) and `lane.stuck` do not
+  come from an opencode lane Orca does not see.
 
 ## stop
 

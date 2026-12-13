@@ -305,6 +305,30 @@ class SpawnTest(Guarded):
         self.assertEqual(fake.calls, [TITLED, create_call("sh -c 'sh'")])
         self.assertIsNone(o.undelivered(handle))
 
+    def test_a_program_orca_cannot_see_ready_gets_its_first_message_in_argv(self):
+        """Orca sends a first message only once `tui-idle` is satisfied and an agent is listed; a program
+        that names a prompt flag never reports either, so the task goes in argv after the flag and Orca is
+        asked neither to wait nor to send."""
+        fake = running()
+        o = orchestrator(fake)
+        handle = o.spawn(spec(labels={**LANE, "bosun.prompt_flag": "--prompt"}))
+        self.assertEqual(handle, LaneHandle("hka-3", "term_9"))
+        command = command_of(fake)
+        argv = shlex.split(shlex.split(command)[2])  # sh -c '<argv>'
+        self.assertEqual(argv[:-1], ["claude", "--append-system-prompt", PERSONA, "--prompt"])
+        self.assertEqual(argv[-1], TASK)
+        self.assertEqual(fake.calls, [TITLED, create_call(command)])  # no wait, no agent look, no send
+        self.assertIsNone(o.undelivered(handle))
+
+    def test_a_prompt_flag_without_a_task_appends_nothing_and_waits_for_nothing(self):
+        fake = running()
+        o = orchestrator(fake)
+        handle = o.spawn(spec(argv=("claude",), task="", labels={**LANE, "bosun.prompt_flag": "--prompt"}))
+        self.assertEqual(handle, LaneHandle("hka-3", "term_9"))
+        self.assertEqual(command_of(fake), "sh -c 'claude'")
+        self.assertEqual(fake.calls, [TITLED, create_call("sh -c 'claude'")])
+        self.assertIsNone(o.undelivered(handle))
+
     def test_no_agent_in_the_terminal_no_message(self):
         for fake in (Fake([terminal(9)], []), Fake([terminal(9)], [agent(1, "done")]),
                      Fake([], [agent(9, "done")])):

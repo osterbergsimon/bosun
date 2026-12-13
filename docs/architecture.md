@@ -186,11 +186,14 @@ opencode's own permission config applies, and **its default runs shell commands 
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
 permissions. The model comes only from the tier table (no default tiers); a model not in
 `<provider>/<model>` form fails the open. It has no system prompt flag, so a persona leads the first
-message. `mini` reports no status (no OSC 7501, and Herdr's status plugin does not act under it), and hc sends
-a first message only to a program that has reported one. The harness therefore labels its launch
-`bosun.prompt_flag=--prompt`, and the Herdr adapter passes persona and task in argv after that flag instead of
-starting from its template: `mini` submits them as the session opens. An opencode lane still shows as working
-until it exits, so no `lane.asked` or `lane.stuck` comes from it. For a lane on this machine its report still
+message. `mini` reports no status (no OSC 7501, and Herdr's status plugin does not act under it), and an
+orchestrator that waits for a status before it sends a first message never would. The harness therefore labels
+its launch `bosun.prompt_flag=--prompt`, and the Herdr and Orca adapters pass persona and task in argv after
+that flag instead of waiting then sending: `mini` submits them as the session opens. An opencode lane still
+shows as working until it exits on Herdr, so no `lane.asked` or `lane.stuck` comes from it there; on Orca, where
+`next_event` reads the agent's state from `agent list`, an opencode lane that Orca's status plugin does not
+report under `mini` shows as `idle` (no agent row) rather than `working`, and its report is found by
+`lane wait`'s own scan of the report file, not from a `done` agent. For a lane on this machine its report still
 raises `lane.reported`; the report of an opencode lane on another machine is not picked up by `lane wait`,
 which reads it only after the orchestrator reports a turn end. Skills reach it through `~/.agents/skills`. A lane in a worktree on this machine has an
 inbox (below); the coordinator and a lane on another machine are typed to. Its argv carries `--session
