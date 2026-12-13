@@ -102,7 +102,8 @@ Integration test: `BOSUN_HERDR_IT=1 python -m unittest tests.test_herdr_orchestr
 
 ## The sidebar: `mods/bosun-sidebar`
 
-A tree of every bosun project on this machine:
+A tree of every bosun project on this machine. Until the first `bosun status` returns, a sidebar with no project
+to draw says "Loading…"; after that, failed or not, it says how to start one (`bosun project init`).
 
 ```
 Needs you                           1

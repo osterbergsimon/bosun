@@ -30,7 +30,7 @@ export const resolve = (spec, ctx, next) => spec.startsWith("gpui-")
 `)}`);
 
 const { renderSidebar } = await import("../mods/bosun-sidebar/view.js");
-const { buildTree, markColor, TITLE_SHARE } = await import("../mods/bosun-sidebar/tree.js");
+const { buildTree, markColor, QUIET_SHARE, TITLE_SHARE } = await import("../mods/bosun-sidebar/tree.js");
 
 const theme = { blocked: "#c93c2c", foreground: "#1b1b1e", muted: "#69696b" };
 const cx = { notify: () => {}, stop_propagation: () => {} };
@@ -215,4 +215,34 @@ test("a line stands before Other agents, only when there are projects above it",
   assert.ok(isLine(before(kids, "bs-oh")));
   assert.equal(kids.filter(isLine).length, 1);
   assert.equal(drawLines(twoProjects([], [agent])).filter(isLine).length, 0);
+});
+
+// Before the first status, and the empty hint.
+const hintWords = "No bosun projects yet · run bosun project init in a repo";
+const empty = () => buildTree(null, [], []);
+const holding = (root, words) => all(root).find((n) => n.kids.includes(words));
+
+test("before the first status an empty sidebar says Loading, not that there are no projects", () => {
+  const { root } = draw(empty(), { loading: true });
+  assert.ok(holding(root, "Loading…"));
+  assert.equal(holding(root, hintWords), undefined);
+});
+
+test("after an empty status the sidebar shows the hint and no Loading", () => {
+  const { root } = draw(buildTree({ projects: [] }, [], []), { loading: false });
+  assert.ok(holding(root, hintWords));
+  assert.equal(holding(root, "Loading…"), undefined);
+});
+
+test("the empty hint wraps: nothing cuts it to one line", () => {
+  const hint = holding(draw(empty()).root, hintWords);
+  for (const cut of ["truncate", "text_ellipsis", "line_clamp", "whitespace_nowrap", "overflow_hidden", "h"]) {
+    assert.equal(call(hint, cut), undefined, cut);
+  }
+});
+
+test("Loading and the empty hint are in the colour that reads at 4.5:1", () => {
+  const quiet = markColor(theme.muted, theme.foreground, QUIET_SHARE);
+  assert.equal(call(holding(draw(empty()).root, hintWords), "text_color")[1], quiet);
+  assert.equal(call(holding(draw(empty(), { loading: true }).root, "Loading…"), "text_color")[1], quiet);
 });

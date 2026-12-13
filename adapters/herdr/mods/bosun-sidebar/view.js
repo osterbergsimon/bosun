@@ -1,6 +1,6 @@
 // Drawing the tree. Everything here is a function of (theme, tree, ui): no host data reads, so the
 // same code renders the live sidebar and the fixture.
-//   ui: { now (the clock ages are counted to; none shows no age), narrow, focusedAddr, hint, isFolded(key, dflt), toggle(key), focus(node), peek(addr),
+//   ui: { now (the clock ages are counted to; none shows no age), narrow, focusedAddr, loading (no status yet), hint, isFolded(key, dflt), toggle(key), focus(node), peek(addr),
 //         openIssue(project, issue), openLane(project, lane),
 //         menuKey (the row whose menu is open, or null), menuSnap (its frozen entries), setMenu(key | null, items),
 //         menuAct(item, project, lane, cx) }
@@ -349,9 +349,13 @@ export function renderSidebar(t, tree, ui) {
       .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Projects"))
       .when(Boolean(ui.sample), (el) => el.child(pill(t, "sample data", t.dim, ui.sample))))
     .when(Boolean(ui.hint), (el) => el.child(div().px(16).pb(4).truncate().text_size(11).text_color(t.dim).tooltip(ui.hint).child(ui.hint)))
-    .when(empty, (el) => el.child(div().px(16).pb(4).truncate().text_size(11).text_color(t.dim)
-      .tooltip("A project shows up here once its coordinator or a lane starts.")
-      .child("No bosun projects yet · run bosun project init in a repo")))
+    // Before the first status nothing is known to be missing. The hint wraps, so its command is never cut.
+    .when(empty, (el) => {
+      const line = div().flex_none().px(16).pb(4).text_size(11).text_color(quietColor(t));
+      return el.child(ui.loading ? line.child("Loading…") : line
+        .tooltip("A project shows up here once its coordinator or a lane starts.")
+        .child("No bosun projects yet · run bosun project init in a repo"));
+    })
     .child(v_flex().id("bs-list").flex_1().min_h(0).px(8).pb(8).overflow_y_scrollbar().mode("hover")
       .children([...needsRows(t, tree, ui), ...rows, ...othersRows(t, tree.others, ui, !empty)]));
 }
