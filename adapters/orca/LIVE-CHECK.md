@@ -10,7 +10,7 @@ running and agent hooks on (`orca-ide agent hooks --help`).
 
 - **A permission menu** can come up in any step, if your Claude settings ask before a command or a file
   write. `lane wait` then shows `lane.asked <lane> orchard` instead: answer the menu in that lane's tab and
-  run the same `wait` again.
+  run the same `wait` again. Step 7's lane `live-c` is the exception: `lane wait` never shows its menus.
 - **Anything else that differs:** stop, note what you saw, and go to
   [If you stop early](#if-you-stop-early). Do not delete the scratch folder before that.
 
@@ -53,10 +53,12 @@ bo doctor
 ## 2. One builder lane
 
 ```bash
-printf '%s\n' 'Live check. Run `sleep 180`, then write your report to <report path> with status done and end your turn. Change no tracked file.' > "$T/brief.md"
+printf 'Live check. Run `until [ -e "%s/go" ]; do sleep 2; done` in the foreground with the longest timeout your shell tool allows (if it times out, run it again), then write your report to <report path> with status done and end your turn. Change no tracked file.\n' "$T" > "$T/brief.md"
 bo lane open "$ISSUE" --role builder --tier standard --lane live-b --brief "$T/brief.md"
 bo lane wait --timeout 5          # exit 2: "bosun: timeout: no lane event"
 ```
+
+The lane's agent now waits for a file that step 3 creates, so it stays `working` while you look.
 
 Run all three at once: the `wait` lets bosun see the lane while it works (a lane first seen already
 finished is only recorded). `open` prints `live-b term_... <branch>` and no warning. In Orca: a new worktree
@@ -80,11 +82,14 @@ permission prompt, or did Orca not list the agent (no agent hooks)?
 
 ## 3. Wait wakes on the report
 
+When step 2's checks are done, let the agent go on:
+
 ```bash
+touch "$T/go"
 bo lane wait --timeout 600
 ```
 
-About three minutes later: `lane.reported live-b orchard status=done ... report=.../report.md`.
+Once the agent has written its report: `lane.reported live-b orchard status=done ... report=.../report.md`.
 
 ## 4. Send, and a turn end without a report
 
@@ -162,9 +167,20 @@ bo lane wait --timeout 30         # lane.exited live-r orchard
 `BOSUN_LANE` opens a lane as if `live-b` had started it:
 
 ```bash
-bd create --title "Say hello again" --description "Write the report; change nothing." --type task   # export ISSUE2=demo-...
+bd create --title "Say hello again" --description "Write the report; change nothing." --type task
+```
+
+`bd create` prints the issue id: `export ISSUE2=demo-...`. Then:
+
+```bash
 printf '%s\n' 'Live check. Write your report to <report path> with status done, then end your turn. Change nothing.' > "$T/child.md"
 BOSUN_LANE=live-b bo lane open "$ISSUE2" --role builder --tier standard --lane live-c --brief "$T/child.md"
+```
+
+`live-c` belongs to `live-b`, not to you, so your `wait` shows only its report, never `lane.asked` or
+`lane.exited`. Watch the `live-c` tab and answer any menu there, then run:
+
+```bash
 bo lane wait --timeout 600        # lane.reported live-c orchard status=done
 ```
 
