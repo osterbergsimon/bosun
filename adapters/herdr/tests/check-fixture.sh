@@ -138,4 +138,29 @@ for want in 'text "needs you · 12m"' 'text "eny.6"' 'text "hka.3 · reported"' 
   printf '%s' "$aged" | grep -qF "$want" || { printf 'missing with ages: %s\n%s\n' "$want" "$aged"; exit 1; }
 done
 if printf '%s' "$out" | grep -E 'text ".*· [0-9]+[smhd]"'; then echo 'an age is drawn with no time known'; exit 1; fi
+# A lane on another machine names it on line 2, in its tooltips and on its "Needs you" row.
+cp -rf "$tmp/mod" "$tmp/remote"
+cat > "$tmp/remote/main.js" <<'EOF'
+import { View } from "gpui-kit";
+import { theme } from "herdr";
+import { buildTree } from "./tree.js";
+import { renderSidebar } from "./view.js";
+
+const lane = (n, machine, status, report = null) => ({ lane_id: `orc-${n}`, issue: `orc-${n}`, issue_title: `Task ${n}`, role: "builder",
+  tier: "standard", phase: "started", address: `${machine}/t2`, machine, status, report });
+const status = { projects: [{ name: "orchard", lanes: [
+  lane(22, "orchard-box", "blocked", { status: "blocked" }), lane(23, "orchard-gpu", "unknown")] }] };
+
+export default class Harness extends View {
+  render() {
+    const ui = { narrow: false, focusedAddr: null, hint: null, sample: null, menuKey: null,
+      isFolded: (k, d) => d, toggle: () => {}, focus: () => {}, peek: () => {}, setMenu: () => {} };
+    return renderSidebar(theme(), buildTree(status, [], []), ui);
+  }
+}
+EOF
+remote=$(env -i PATH="$PATH" LANG="${LANG:-C.UTF-8}" HOME="$tmp/home" herdr-app check "$tmp/remote" --print-spec 2>&1) || { printf '%s\n' "$remote"; exit 1; }
+for want in 'text "orc-22 · orchard-box · standard"' 'text "orc-23 · orchard-gpu · standard"' 'text "orchard-box"' '\nmachine orchard-box\n' '\nmachine orchard-gpu · not connected\n'; do
+  printf '%s' "$remote" | grep -qF "$want" || { printf 'missing with remote lanes: %s\n%s\n' "$want" "$remote"; exit 1; }
+done
 [ "${PRINT:-}" ] && printf "%s\n" "$out"; printf "%s\n" "$out" | tail -n 1

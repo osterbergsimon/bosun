@@ -500,3 +500,35 @@ test("needs you cap: the first rows, then the count of the rest; open shows all"
   const held = needsShown(rows(8), true, "k6");
   assert.deepEqual([keys(held), held.more], [["k0", "k1", "k2", "k3", "k4", "k6"], 2]);
 });
+
+const remoteTree = (extra = {}) => buildTree({ projects: [{ name: "demo", lanes: [
+  { lane_id: "demo-1", issue: "demo-1", issue_title: "Faster import", role: "builder", tier: "standard", phase: "started", address: "box1/t2", machine: "box1", status: "working", ...extra },
+  { lane_id: "demo-2", issue: "demo-2", issue_title: "Rename a flag", role: "builder", tier: "standard", phase: "started", address: "t3", machine: null, status: "working" },
+] }] }, [], []).projects[0].lanes;
+
+test("a remote lane carries its machine, on line 2 and in its tooltips", () => {
+  const [remote] = remoteTree();
+  assert.equal(remote.machine, "box1");
+  assert.equal(rowMeta(remote, null), "demo-1 · box1 · standard");
+  assert.match(rowTip(remote), /^machine box1$/m);
+  assert.match(railTip(remote), /^machine box1$/m);
+});
+
+test("a local lane carries no machine and says nothing of one", () => {
+  const [, local] = remoteTree();
+  assert.equal(local.machine, null);
+  assert.equal(rowMeta(local, null), "demo-2 · standard");
+  assert.doesNotMatch(rowTip(local), /machine/);
+  assert.doesNotMatch(railTip(local), /machine/);
+});
+
+test("a remote lane in an unknown state says its machine is not connected", () => {
+  const [remote] = remoteTree({ status: "unknown" });
+  assert.match(rowTip(remote), /^machine box1 · not connected$/m);
+  assert.match(railTip(remote), /^machine box1 · not connected$/m);
+  // Not started yet: there is no terminal to be out of touch with.
+  const [requested] = remoteTree({ status: "unknown", phase: "requested", address: null });
+  assert.match(rowTip(requested), /^machine box1$/m);
+  const [, local] = remoteTree();
+  assert.doesNotMatch(rowTip({ ...local, status: "unknown" }), /not connected/);
+});

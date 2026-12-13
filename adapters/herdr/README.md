@@ -137,6 +137,10 @@ Other agents                                  3
   number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch and phase are in the
   row's tooltip, with the tier. A lane's reviewers nest under it and leave the issue id to the row above. A marked row with a PR leaves the tier
   off line 2 when the issue id is there.
+- **Another machine:** a lane that `bosun status --json` places on another machine (`machine`) names it on
+  line 2, after the issue id, in its tooltip and rail tooltip, and on its "Needs you" row. When its state is
+  unknown, the tooltip says "not connected" (not for a lane with no terminal yet). A local lane, the
+  coordinator, a closed lane under "Open PRs" and the view without the CLI say nothing about machines.
 - **Time in state:** how long a lane or coordinator has been as its terminal says, as "45s", "12m", "3h" or
   "2d". A working row's line 2 ends with it, never cut; a blocked one's starts "needs you · 12m", or the report's mark with
   the age (with a PR badge and no mark, the age alone). On such a line the tier is left off and the issue id

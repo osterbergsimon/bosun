@@ -131,3 +131,10 @@ test("the header's count ends where the marks under it end", () => {
   const right = (id) => call(byId(root, id), "pr")?.[1] ?? call(byId(root, id), "px")?.[1];
   assert.equal(right("bs-nh"), right("bs-n-demo/dm-1"));
 });
+
+test("a group row names the machine of a remote lane, and nothing for a local one", () => {
+  const tree = treeOf([blocked("dm-1", "demo-1", { machine: "box1" }), blocked("dm-2", "demo-2")]);
+  const { root } = draw(tree);
+  assert.ok(texts(byId(root, "bs-n-demo/dm-1")).includes("box1"));
+  assert.ok(!texts(byId(root, "bs-n-demo/dm-2")).includes("box1"));
+});

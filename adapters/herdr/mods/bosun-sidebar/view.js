@@ -171,7 +171,9 @@ function needsRows(t, tree, ui) {
       // The project name gives way long before the label does.
       .child(h_flex().flex_1().min_w(0).gap(6).items_center()
         .child(div().min_w(0).flex_shrink(1000).truncate().text_color(quiet).child(project.name))
-        .child(div().min_w(0).truncate().text_color(t.foreground).child(label)))
+        .child(div().min_w(0).truncate().text_color(t.foreground).child(label))
+        // A lane on another machine says which: it gives way before the label does.
+        .when(Boolean(node.machine), (el) => el.child(div().min_w(0).flex_shrink(100).truncate().text_size(11).text_color(quiet).child(node.machine))))
       .child(div().flex_none().text_size(11).text_color(red).child(mark));
     return withMenu(t, key, project, node, ui, row, 0);
   });
