@@ -30,7 +30,7 @@ export const resolve = (spec, ctx, next) => spec.startsWith("gpui-")
 `)}`);
 
 const { renderSidebar } = await import("../mods/bosun-sidebar/view.js");
-const { buildTree } = await import("../mods/bosun-sidebar/tree.js");
+const { buildTree, markColor, TITLE_SHARE } = await import("../mods/bosun-sidebar/tree.js");
 
 const theme = { blocked: "#c93c2c", foreground: "#1b1b1e", muted: "#69696b" };
 const cx = { notify: () => {}, stop_propagation: () => {} };
@@ -145,3 +145,39 @@ test("on a group row the machine gives way before the project name", () => {
   const shrink = (word) => call(all(byId(root, "bs-n-demo/dm-1")).find((n) => n.kids.some((k) => String(k).trim() === word)), "flex_shrink")[1];
   assert.ok(shrink("box1") >= 100 * shrink("demo"));
 });
+
+// The colour of a lane row's title, found by its words.
+const titleColor = (root, lane_id, issue) => {
+  const row = byId(root, `bs-row-demo/${lane_id}`);
+  return call(all(row).find((n) => n.kids.includes(issue)), "text_color")[1];
+};
+const lane = (status, extra = {}) =>
+  ({ lane_id: "a", issue: "demo-1", role: "builder", status, address: "t-a", branch: "b", ...extra });
+
+for (const status of ["idle", "done", "exited", "unknown"]) {
+  test(`the title of a lane that is ${status} is muted`, () => {
+    const { root } = draw(treeOf([lane(status)]));
+    assert.equal(titleColor(root, "a", "demo-1"), markColor(theme.muted, theme.foreground, TITLE_SHARE));
+  });
+}
+
+for (const [name, node] of [
+  ["working", lane("working")],
+  ["blocked", lane("blocked")],
+  ["marked and done", lane("done", { report: { status: "blocked" } })],
+  ["marked and exited", lane("exited", { report: { status: "failed" } })],
+]) {
+  test(`the title of a lane that is ${name} is in the foreground colour`, () => {
+    const { root } = draw(treeOf([node]));
+    assert.equal(titleColor(root, "a", "demo-1"), theme.foreground);
+  });
+}
+
+for (const [status, quiet] of [["idle", true], ["done", true], ["exited", true], ["working", false], ["blocked", false], ["unknown", true]]) {
+  test(`the title of a coordinator that is ${status} is ${quiet ? "muted" : "in the foreground colour"}`, () => {
+    const tree = buildTree({ projects: [{ name: "demo", coordinator: { lane_id: "demo-coord", address: "t-c", status }, lanes: [] }] }, [], []);
+    const { root } = draw(tree);
+    const title = all(byId(root, "bs-c-demo")).find((n) => n.kids.includes("coordinator"));
+    assert.equal(call(title, "text_color")[1], quiet ? markColor(theme.muted, theme.foreground, TITLE_SHARE) : theme.foreground);
+  });
+}

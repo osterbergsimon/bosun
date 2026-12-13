@@ -137,6 +137,9 @@ Other agents                                  3
   number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch and phase are in the
   row's tooltip, with the tier. A lane's reviewers nest under it and leave the issue id to the row above. A marked row with a PR leaves the tier
   off line 2 when the issue id is there.
+- A lane's title, and the word "coordinator", are muted while idle, done, exited or not seen, and in the text color
+  while working or needs-you. The muted color is the theme's with a little of the text color mixed in, to
+  read at 4.5:1.
 - **Another machine:** a lane that `bosun status --json` places on another machine (`machine`) names it on
   line 2 ("on <machine>", after the issue id), in its tooltip and rail tooltip, and on its "Needs you" row.
   A marked row with its own PR badge drops the issue id to make room; at narrow widths or with a long name the
