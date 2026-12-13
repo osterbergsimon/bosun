@@ -148,12 +148,13 @@ def check_status_contract(t, data):
         if p["ratchet"] is not None:
             t.assertEqual(set(p["ratchet"]), {"on", "phase", "until"})
         if p["coordinator"] is not None:
-            t.assertEqual(set(p["coordinator"]), {"lane_id", "address", "status"})
+            t.assertEqual(set(p["coordinator"]), {"lane_id", "address", "status", "pending"})
             t.assertIn(p["coordinator"]["status"], STATUSES)
         for lane in p["lanes"] + p["parked"]:
             t.assertEqual(set(lane), {"lane_id", "issue", "issue_title", "role", "tier", "branch", "pr",
                                       "phase", "address", "machine", "parent", "status", "report", "report_path",
-                                      "doc"})
+                                      "doc", "pending"})
+            t.assertTrue(lane["pending"] is None or isinstance(lane["pending"], int))
             t.assertTrue(lane["doc"] is None or (set(lane["doc"]) == {"name", "path"} and lane["doc"]["name"] in ("report", "brief")))
             t.assertTrue(lane["report_path"] is None or Path(lane["report_path"]).is_absolute())
             if lane["report"] is not None:
@@ -1298,7 +1299,7 @@ class CoordinatorTest(CliCase):
         self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
         del os.environ["BOSUN_LANE"]
         (proj,) = self.status()["projects"]
-        self.assertEqual(proj["coordinator"], {"lane_id": "orchard-coord", "address": "h1", "status": "working"})
+        self.assertEqual(proj["coordinator"], {"lane_id": "orchard-coord", "address": "h1", "status": "working", "pending": None})
         self.assertEqual(proj["lanes"][0]["parent"], "orchard-coord")
         spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[1].handle)
         self.assertEqual(spec.parent.address, "h1")
@@ -1315,7 +1316,7 @@ class CoordinatorTest(CliCase):
         self.assertIn("did not reach orchard-coord", err)
         self.assertIn("bosun coordinator send orchard", err)
         coord = self.status()["projects"][0]["coordinator"]
-        self.assertEqual(coord, {"lane_id": "orchard-coord", "address": "h1", "status": "blocked"})
+        self.assertEqual(coord, {"lane_id": "orchard-coord", "address": "h1", "status": "blocked", "pending": None})
         rc, _, err = self.run_cli("coordinator", "start", "orchard")
         self.assertIn("already has a coordinator", err)  # known, so never started twice
 

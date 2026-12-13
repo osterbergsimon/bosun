@@ -2,6 +2,8 @@
 file in `.bosun/lanes/<lane>/inbox/`, typed through `Orchestrator.send` only when it is not taken in time.
 The reader is played by the test: it claims a file by renaming it into `inbox/delivered/`."""
 
+import dataclasses
+import json
 import os
 import shutil
 import sys
@@ -109,6 +111,21 @@ class SendMessageTest(unittest.TestCase):
             result = self.send(timeout=0)
         self.assertEqual(result.route, "inbox")
         self.assertEqual(self.orch.sent(self.handle), [])
+
+    def test_the_delivered_time_is_never_later_than_the_claim(self):
+        claimed = []
+
+        def on_sleep():
+            if len(clock.slept) == 3:
+                time.sleep(0.02)
+                claimed.append(time.time())
+                take(self.inbox)
+
+        clock = Clock(on_sleep)
+        before = time.time()
+        result = self.send(clock=clock)
+        self.assertGreaterEqual(result.delivered, before)
+        self.assertLessEqual(result.delivered, claimed[0])
 
     def test_a_terminal_lane_is_typed_as_before(self):
         result = self.send(delivery="terminal")
@@ -372,8 +389,8 @@ class OpenRecordsDeliveryTest(unittest.TestCase):
             LaneRecord(rec.request, delivery="carrier-pigeon")
 
 
-class InboxCli(CliCase):
-    """`bosun lane send` and `bosun coordinator send` to lanes whose harness reads the inbox."""
+class InboxProject(CliCase):
+    """A project whose deep tier reads the inbox."""
 
     def setUp(self):
         super().setUp()
@@ -381,6 +398,10 @@ class InboxCli(CliCase):
         git("add", ".", cwd=self.repo)
         git("commit", "-q", "-m", "bosun", cwd=self.repo)
         self.ws = self.tmp / "data/bosun/worktrees/orchard/abc-1"
+
+
+class InboxCli(InboxProject):
+    """`bosun lane send` and `bosun coordinator send` to lanes whose harness reads the inbox."""
 
     def reader(self, inbox: Path):
         """A reader in the background that takes messages until the test ends."""
@@ -480,6 +501,121 @@ class InboxCli(CliCase):
         self.assertEqual(got, ["bosun: message from the owner to coordinator orchard-coord\n\nhello\n"])
         handle = bosun_clifake.ORCH.list()[0].handle
         self.assertEqual(bosun_clifake.ORCH.sent(handle), [])
+
+
+class InboxAckCli(InboxProject):
+    """bosun-ero.21: the delivered time, pending counts, `--wait` and report freshness."""
+
+    def open(self) -> Path:
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "deep")
+        return self.ws / ".bosun/lanes/abc-1/inbox"
+
+    def reader(self, inbox: Path, before=lambda: None):
+        """A background reader that runs `before` once a message is there, a moment ahead of claiming it."""
+        stop = threading.Event()
+
+        def loop():
+            while not stop.is_set():
+                if inbox.is_dir() and list(inbox.glob("*.md")):
+                    before()
+                    time.sleep(0.1)
+                    take(inbox)
+                time.sleep(0.02)
+
+        t = threading.Thread(target=loop, daemon=True)
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(stop.set)
+
+    def report(self, summary: str) -> None:
+        path = self.ws / ".bosun/lanes/abc-1/report.md"
+        path.write_text(f"## Result\nstatus: done\nsummary: {summary}\n")
+
+    def lane(self) -> dict:
+        (lane,) = self.status()["projects"][0]["lanes"]
+        return lane
+
+    def leave_pending(self, text: str = "carry on") -> None:
+        """A send that ends with the message still in the inbox (it could not be taken back)."""
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError("read-only")):
+            rc, _, err = self.run_cli("lane", "send", "abc-1", text, "--timeout", "0")
+        self.assertEqual(rc, 1, err)
+
+    def test_status_counts_pending_messages_until_they_are_claimed(self):
+        inbox = self.open()
+        self.assertEqual(self.lane()["pending"], 0)
+        self.assertNotIn("inbox:", self.ok("status"))
+        self.leave_pending("one")
+        self.leave_pending("two")
+        (inbox / ".hidden.md.tmp").write_text("not a message")
+        self.assertEqual(self.lane()["pending"], 2)
+        self.assertIn("inbox: 2 pending", self.ok("status"))
+        rows = json.loads(self.ok("lane", "list", "--json"))
+        self.assertEqual([r["pending"] for r in rows], [2])
+        take(inbox)
+        self.assertEqual(self.lane()["pending"], 0)
+
+    def test_the_coordinators_pending_count(self):
+        self.ok("coordinator", "start", "orchard", "--tier", "deep")
+        (self.repo / ".bosun/lanes/orchard-coord/inbox/1-2.md").write_text("x")
+        self.assertEqual(self.status()["projects"][0]["coordinator"]["pending"], 1)
+
+    def test_a_terminal_lane_has_no_pending_count(self):
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.assertIsNone(self.lane()["pending"])
+
+    def test_wait_returns_when_the_message_is_claimed_and_records_when(self):
+        inbox = self.open()
+        self.reader(inbox)
+        started = time.monotonic()
+        out = self.ok("lane", "send", "abc-1", "fix round", "--wait", "60")
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertTrue(out.startswith("sent to abc-1 through its inbox"), out)
+        times = StateStore().read_lane("orchard", "abc-1").times
+        self.assertEqual(times["delivered"], (inbox / "delivered").stat().st_mtime)
+        self.assertGreater(times["delivered"], times["sent"])
+
+    def test_wait_gives_up_at_its_timeout_and_types(self):
+        self.open()
+        rc, out, err = self.run_cli("lane", "send", "abc-1", "carry on", "--wait", "0.2")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.strip(), "sent to abc-1 by typing: it was not taken from the inbox within 0.2s")
+        self.assertNotIn("delivered", StateStore().read_lane("orchard", "abc-1").times)
+
+    def test_a_report_written_before_the_claim_does_not_answer_the_message(self):
+        inbox = self.open()
+        self.reader(inbox, before=lambda: self.report("the earlier turn"))
+        self.ok("lane", "send", "abc-1", "fix round", "--timeout", "60")
+        lane = self.lane()
+        self.assertIsNone(lane["report"])
+        self.assertEqual(lane["doc"]["name"], "brief")
+        rc, out, _ = self.run_cli("lane", "wait", "--timeout", "0")
+        self.assertEqual(rc, 2, out)
+        time.sleep(0.05)
+        self.report("the fix")
+        self.assertEqual(self.lane()["report"]["summary"], "the fix")
+        self.assertIn("summary=the fix", self.ok("lane", "wait", "--timeout", "0"))
+
+    def test_a_claim_after_send_ended_counts_too(self):
+        inbox = self.open()
+        self.leave_pending()
+        time.sleep(0.05)
+        self.report("the earlier turn")
+        self.assertEqual(self.lane()["report"]["summary"], "the earlier turn")  # not read yet: still current
+        time.sleep(0.05)
+        take(inbox)
+        self.assertIsNone(self.lane()["report"])
+        self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)
+
+    def test_a_delivered_time_on_the_record_alone_counts(self):
+        """As for a lane on another machine, whose inbox folder is never read from here."""
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.report("before")
+        self.assertEqual(self.lane()["report"]["summary"], "before")
+        later = time.time() + 60
+        StateStore().update_lane("orchard", "abc-1", lambda r: dataclasses.replace(
+            r, times={**r.times, "delivered": later}))
+        self.assertIsNone(self.lane()["report"])
 
 
 class SendTimeoutConfigTest(unittest.TestCase):

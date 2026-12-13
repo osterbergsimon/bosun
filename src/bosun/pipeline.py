@@ -264,6 +264,32 @@ def inbox_dir(workspace_path: Path, lane_id: str) -> Path:
     return Path(workspace_path) / LANE_DIR / lane_id / "inbox"
 
 
+def _messages(folder: Path) -> list[str]:
+    """The message files in an inbox folder: `*.md`, hidden files left out. OSError when it cannot be listed."""
+    with os.scandir(folder) as entries:
+        return [e.name for e in entries if e.name.endswith(".md") and not e.name.startswith(".")]
+
+
+def inbox_pending(inbox: Path) -> int | None:
+    """How many messages wait in `inbox` for the reader to claim them; None when it cannot be listed."""
+    try:
+        return len(_messages(inbox))
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+
+
+def inbox_claimed_at(inbox: Path) -> float | None:
+    """When a reader last claimed a message: the mtime of `inbox/delivered/`, which the claiming rename sets
+    (the message file keeps the time it was written). None: nothing claimed yet, or it cannot be read."""
+    folder = inbox / "delivered"
+    try:
+        return folder.stat().st_mtime if _messages(folder) else None
+    except OSError:
+        return None
+
+
 def delivery_of(harness: object, request: LaneRequest, workspace: Workspace) -> str:
     """"inbox" when the harness's optional `inbox(request, workspace)` says its program reads the lane's
     inbox, else "terminal". A harness that raises there counts as one without it."""
@@ -304,6 +330,9 @@ class SendResult:
     route: str
     path: str | None = None  # the message file, for an inbox lane whose file was written
     reason: str = ""  # why a message to an inbox lane was typed or left pending
+    # Route "inbox": a time the claim is known to be later than (epoch seconds: when the message was written,
+    # or when a look last still found it), so a report written in answer is always newer.
+    delivered: float | None = None
 
 
 def send_message(
@@ -339,6 +368,7 @@ def send_message(
     name = f"{time.time_ns()}-{os.getpid()}.md"  # sorts in sending order; unique per sender
     path = inbox / name
     where = f"{machine}:{path}" if machine else str(path)
+    there = time.time()  # the last moment the message is known not to have been claimed
     if machine is None:
         try:
             _atomic_write(path, body)  # a hidden temp file in the same folder, then rename
@@ -394,8 +424,12 @@ def send_message(
     deadline = clock() + max(timeout, 0.0)
     poll = SEND_POLL if machine is None else SEND_POLL_REMOTE
     while True:
-        if _look(orchestrator, machine, path) is False:
-            return SendResult("inbox", where)
+        looked = time.time()
+        found = _look(orchestrator, machine, path)
+        if found is False:
+            return SendResult("inbox", where, delivered=there)
+        if found:
+            there = looked
         left = deadline - clock()
         if left <= 0:
             break
@@ -406,7 +440,7 @@ def send_message(
         try:
             path.unlink()
         except FileNotFoundError:
-            return SendResult("inbox", where)  # the reader took it as the time ran out
+            return SendResult("inbox", where, delivered=there)  # the reader took it as the time ran out
         except OSError as exc:
             return SendResult("pending", where, f"could not take it back ({exc}); it stays in the inbox")
         orchestrator.send(handle, text)
@@ -427,7 +461,7 @@ def send_message(
         if here:
             return SendResult("pending", where, "could not take it back; it stays in the inbox, not typed")
         if not gone_back:
-            return SendResult("inbox", where)  # the reader took it first
+            return SendResult("inbox", where, delivered=there)  # the reader took it first
     _remove(orchestrator, machine, back)
     orchestrator.send(handle, text)
     return SendResult("typed", where, late)
