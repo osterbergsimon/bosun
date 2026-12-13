@@ -5,7 +5,8 @@
 //   status    the parsed `bosun status --json` (docs/status-json.md), or null when the CLI is
 //             missing or failed
 //   terms     Herdr's terminals(): {address, labels, parent, state, status, name, ...}
-//   agentList Herdr's agents(): {address, status, ...} (terminals with a pane that report a status)
+//   agentList Herdr's agents(): {address, status, since, ...} (terminals with a pane that report a status)
+//   times     address -> {status, since} for terminals agents() gives no time for (times.js)
 // Live status always beats the status file's; a lane the file doesn't know yet comes from the
 // terminal's bosun.* labels, so the tree works without the CLI too.
 
@@ -75,16 +76,56 @@ const MAIN = ["builder", "debugger", "scout"];
 export const rowTitle = (l, parent = null) => (MAIN.includes(l.role) ? (l.issue_title ?? l.issue ?? l.lane_id)
   : parent && REVIEWERS.includes(l.role) ? `${l.lane_id} · ${l.role}` : l.role);
 
+// How long ago `since` (epoch ms) was, in one unit rounded down: "45s", "12m", "3h", "2d". Null when
+// either time is unknown. A remote machine's clock may run ahead of ours: that reads as "0s".
+export function ageText(since, now) {
+  if (!Number.isFinite(since) || since <= 0 || !Number.isFinite(now)) return null;
+  const s = Math.floor(Math.max(0, now - since) / 1000);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  return s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
+}
+
+// A row's age while its state is a live one; exited and unseen rows are in no state to time.
+const age = (n, now) => (LIVE.includes(n.status) ? ageText(n.since, now) : null);
+// The age a row draws: only for the states that are waiting on something. Idle and done say it in the tooltip.
+const shownAge = (n, now) => (["working", "blocked"].includes(dotStatus(n)) ? age(n, now) : null);
+
+// An id without its own project's prefix: the row sits under the project's name already.
+const shortId = (project, id) => {
+  const prefix = `${project}-`;
+  return id.startsWith(prefix) && id.length > prefix.length ? id.slice(prefix.length) : id;
+};
+
 // Line 2 of a row. The issue id leads, unless it already is the title or the parent row above shows
 // it for this reviewer. Phase before tier: when the line truncates, the tier goes first. A report
 // mark says more than "reported", so it takes that phase's place (ahead of this text). With a mark
 // and a PR there is no room for both id and tier: the id stays, the tooltip has the tier.
-export function rowMeta(l, parent) {
+// With an age on the line, the tier goes and the id loses the project's prefix, so the line is not cut sooner.
+export function rowMeta(l, parent, aged = false) {
   const parentHasId = parent && REVIEWERS.includes(l.role) && parent.issue === l.issue;
   const id = parentHasId || rowTitle(l, parent) === l.issue ? null : l.issue;
   const phase = l.phase === "started" || (l.mark && l.phase === "reported") ? null : l.phase;
   const tier = l.mark && !sharesPr(l, parent) && l.pr && id ? null : l.tier;
-  return [id, phase, tier].filter(Boolean).join(" · ");
+  return (aged ? [id && shortId(l.project, id), phase] : [id, phase, tier]).filter(Boolean).join(" · ");
+}
+
+// The words of line 2: the mark (red), the rest, and a working row's age, which ends the line and is never
+// cut (its own words: it takes a stronger colour than the rest). A blocked row's age leads the line, after the report's mark or "needs you"; with a PR badge and no mark there is room for the age only.
+export function lineTwo(l, parent, now) {
+  const a = shownAge(l, now);
+  if (!a) return { mark: l.mark, meta: rowMeta(l, parent) };
+  const meta = rowMeta(l, parent, true);
+  if (dotStatus(l) === "working") return { mark: l.mark, meta, age: a };
+  const words = l.mark ?? (l.pr && !sharesPr(l, parent) ? null : "needs you");
+  return { mark: words ? `${words} · ${a}` : a, meta };
+}
+
+// The end of the coordinator's one line: the age while it works or waits, else its tier.
+export function coordinatorLine(c, now) {
+  const a = shownAge(c, now);
+  if (!a) return c.tier;
+  return dotStatus(c) === "blocked" ? `needs you · ${a}` : a;
 }
 
 // The theme's red is just under 4.5:1 as small text on a light sidebar. A little of the text color
@@ -114,7 +155,7 @@ const hiddenMarks = (l) => (l.children ?? []).flatMap((c) =>
 // What a parked lane is waiting on, in words: "PR #7 open, checks passing".
 const parkedLine = (l) => `PR #${l.pr.number} ${l.pr.state}${l.pr.checks && l.pr.checks !== "none" ? `, checks ${l.pr.checks}` : ""}`;
 
-export function rowTip(l, folded = false) {
+export function rowTip(l, folded = false, now) {
   if (l.parked) {
     return [l.issue, l.issue_title, `${l.role} · lane closed`, parkedLine(l), l.tier && `tier ${l.tier}`,
       l.branch && `branch ${l.branch}`].filter(Boolean).join("\n");
@@ -122,7 +163,7 @@ export function rowTip(l, folded = false) {
   const word = WORD[l.status] ?? l.status;
   // A mark stands in for "Done" and "Needs you"; exited or working still has to be said.
   const state = !l.mark ? word : ["done", "blocked"].includes(l.status) ? l.mark : `${l.mark} · ${word}`;
-  return [l.issue, l.issue_title, `${l.role} · ${state}`,
+  return [l.issue, l.issue_title, [`${l.role} · ${state}`, age(l, now)].filter(Boolean).join(" · "),
     l.phase && !(l.mark && l.phase === "reported") && `phase ${l.phase}`, l.tier && `tier ${l.tier}`,
     reportLine(l), ...(folded ? hiddenMarks(l) : []), l.branch && `branch ${l.branch}`, l.address]
     .filter(Boolean).join("\n");
@@ -161,6 +202,7 @@ function laneFromFile(project, l) {
     report: l.report ?? null,
     mark: reportMark(l.report),
     termParent: null,
+    since: null,
     children: [],
   };
 }
@@ -185,6 +227,7 @@ function laneFromLabels(project, t) {
     report: null,
     mark: null,
     termParent: str(t.parent),
+    since: null,
     children: [],
   };
 }
@@ -209,9 +252,21 @@ function readyList(list) {
   }));
 }
 
-export function buildTree(status, terms = [], agentList = []) {
+// Since when a lane has been in its state: Herdr's own word for a lane with a pane, else the time fetched
+// for its terminal (times.js), while that still is the terminal's status. Null when neither knows.
+function stateSince(address, agentSince, termMap, times) {
+  if (!address) return null;
+  const own = agentSince.get(address);
+  if (own) return own;
+  const t = termMap.get(address);
+  const known = times?.get(address);
+  return t && isLive(t) && known?.status === termStatus(t) ? known.since : null;
+}
+
+export function buildTree(status, terms = [], agentList = [], times = null) {
   const agentMap = new Map(agentList.map((a) => [a.address, a.status]));
   const termMap = new Map(terms.map((t) => [t.address, t]));
+  const agentSince = new Map(agentList.map((a) => [a.address, a.since]));
   const projects = new Map();
 
   const project = (name) => {
@@ -266,6 +321,7 @@ export function buildTree(status, terms = [], agentList = []) {
     const nodes = [...(P.coordinator ? [P.coordinator] : []), ...P.all];
     for (const n of nodes) {
       n.status = liveStatus(n, agentMap, termMap);
+      n.since = stateSince(n.address, agentSince, termMap, times);
       if (n.address) claimed.add(n.address);
     }
     const byId = new Map(P.all.map((l) => [l.lane_id, l]));
@@ -327,11 +383,10 @@ export const QUIET_SHARE = 0.3;
 // The label is the issue id, but a reviewer's is its lane id, as is that of any two rows that would
 // read the same. Both drop the project's own prefix: the row names the project already, and the part
 // that differs is what has to fit.
-export function needsYou(tree) {
+export function needsYou(tree, now) {
   const out = [];
   for (const project of tree.projects) {
-    const prefix = `${project.name}-`;
-    const short = (id) => (id.startsWith(prefix) && id.length > prefix.length ? id.slice(prefix.length) : id);
+    const short = (id) => shortId(project.name, id);
     const rows = [];
     const walk = (node) => {
       if (dotStatus(node) === "blocked") {
@@ -342,7 +397,7 @@ export function needsYou(tree) {
           node,
           id,
           label: node.issue && !REVIEWERS.includes(node.role) ? short(node.issue) : id,
-          mark: node.mark ?? (node.phase === "failed" ? "failed" : "needs you"),
+          mark: [node.mark ?? (node.phase === "failed" ? "failed" : "needs you"), age(node, now)].filter(Boolean).join(" · "),
         });
       }
       node.children.forEach(walk);
@@ -362,6 +417,17 @@ export const NEEDS_SHOWN = 5;
 export function needsShown(rows, folded, menuKey) {
   const shown = folded ? rows.filter((r, i) => i < NEEDS_SHOWN || r.key === menuKey) : rows;
   return { shown, more: rows.length - shown.length };
+}
+
+// Every age the sidebar shows or has in a tooltip, as one string: a redraw is due when it changes.
+export function agesKey(tree, now) {
+  const out = [];
+  const walk = (n) => { out.push(age(n, now)); n.children.forEach(walk); };
+  for (const p of tree.projects) {
+    if (p.coordinator) walk(p.coordinator);
+    p.lanes.forEach(walk);
+  }
+  return out.join(" ");
 }
 
 // Every address in tree order (what the person sees top to bottom), for setAgentOrder.
