@@ -23,6 +23,7 @@ const NARROW = 160;
 export default class BosunSidebar extends View {
   init(_props, cx) {
     this.status = null;
+    this.loaded = false; // true once the first status has come back, failed or not
     this.hint = null;
     this.sample = null;
     this.width = null;
@@ -109,6 +110,7 @@ export default class BosunSidebar extends View {
       do {
         this.again = false;
         await this.load();
+        this.loaded = true;
         cx.notify();
       } while (this.again);
     } finally {
@@ -211,6 +213,7 @@ export default class BosunSidebar extends View {
       now,
       narrow: this.width != null && this.width < NARROW,
       focusedAddr: f?.agent ?? f?.terminal ?? null,
+      loading: !this.loaded,
       hint: this.hint,
       sample: this.sample ?? null,
       isFolded: (k, d) => this.isFolded(k, d),
