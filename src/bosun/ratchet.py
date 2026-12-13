@@ -184,9 +184,15 @@ def starts_lane(state: Mapping[str, Any], phase: str) -> bool:
     return phase != old and (phase == "scout" or (phase == "build" and old != "review"))
 
 
-def why_no_sync(state: Mapping[str, Any]) -> str | None:
-    """Why the away branch may not take the integration branch in now, or None: only on, between cycles."""
-    if state["phase"] != "on":
+def why_no_sync(state: Mapping[str, Any], wrap_up: bool = False) -> str | None:
+    """Why the away branch may not take the integration branch in now, or None: only on, between cycles;
+    or, `wrap_up`, when the period may be drained (the summary PR is made ready to land)."""
+    if wrap_up:
+        try:
+            may_drain(state)
+        except RatchetError as e:
+            return str(e)
+    elif state["phase"] != "on":
         return "the ratchet is draining; no new cycle needs the integration branch"
     c = state["cycle"]
     if c["phase"] != "idle":
@@ -194,10 +200,11 @@ def why_no_sync(state: Mapping[str, Any]) -> str | None:
     return None
 
 
-def synced(state: Mapping[str, Any], at: datetime, integration_sha: str, sha: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+def synced(state: Mapping[str, Any], at: datetime, integration_sha: str, sha: str | None,
+           wrap_up: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """Record the integration branch at `integration_sha` taken into the away branch as merge commit `sha`
     (None: it already was), and clear a block. Never counts toward --max-items. Gives (new state, event data)."""
-    why = why_no_sync(state)
+    why = why_no_sync(state, wrap_up)
     if why:
         raise RatchetError(why)
     syncs = list(state.get("syncs", []))

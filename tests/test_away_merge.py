@@ -16,7 +16,7 @@ TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS))
 
-from bosun import away, ratchet  # noqa: E402
+from bosun import away, cli, ratchet  # noqa: E402
 from bosun.config import ConfigError, load_config  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
@@ -41,6 +41,9 @@ class AwayMergeTest(CliCase):
             "case \"$1 $2\" in\n"
             "'pr create') echo https://github.com/example/orchard/pull/50;;\n"
             f"'pr view') cat '{b}/pr-view.json';;\n"
+            f"'pr ready') if [ -f '{b}/ready-fail' ]; then echo 'gh: ready failed' >&2; exit 1; fi;;\n"
+            f"'pr merge') if [ -f '{b}/merge-fail' ]; then echo 'gh: base branch policy prohibits the merge' >&2; "
+            "exit 1; fi;;\n"
             "*) echo '[]';;\nesac\n")
         patcher = mock.patch.object(ratchet, "now", lambda: T0)
         patcher.start()
@@ -569,6 +572,171 @@ class AwayMergeTest(CliCase):
         self.assertEqual(rc, 1)
         self.assertIn("refused: orchard-abc.1 has an open lane (abc-1)", err)
         self.ok("lane", "open", "orchard-abc.2", "--role", "builder")  # ordinary work is not held back
+
+    # -- wrap-up readies the summary PR; `ratchet land` lands it on the owner's yes (bosun-7qc.16)
+    def summary_pr(self, sha, **over):
+        """The summary PR as gh shows it: #50 from the away branch into main, ready, green, at `sha`."""
+        self.set_pr(sha, base="main", **{"number": 50, "headRefName": BRANCH, **over})
+
+    def gh_calls(self, verb):
+        log = self.fakebin / "gh.log"
+        return [c for c in (log.read_text().splitlines() if log.exists() else []) if c.startswith(verb)]
+
+    def wrapped_up(self):
+        """A period wrapped up (drained): the away branch's tip, which the summary PR shows."""
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "off")
+        self.summary_pr(self.away_tip())
+        self.ok("ratchet", "drained")
+        return self.away_tip()
+
+    def test_wrap_up_syncs_writes_the_summary_in_the_body_and_readies_the_pr(self):
+        self.project()
+        self.ok("ratchet", "on")
+        before = self.away_tip()
+        main = self.main_moves()
+        self.ok("ratchet", "off")
+        self.summary_pr("0" * 40, statusCheckRollup=[{"name": "unit", "status": "IN_PROGRESS"}],
+                        mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")
+        summary = self.tmp / "summary.md"
+        summary.write_text("One sync, no items.\n")
+        out = self.ok("ratchet", "drained", "--summary-file", str(summary))
+        tip = self.away_tip()
+        git("fetch", "-q", "origin", cwd=self.repo)
+        self.assertEqual(out_of("log", "-1", "--format=%P", tip, cwd=self.repo).split(), [before, main])
+        self.assertEqual(self.events("ratchet.sync")[-1]["outcome"], "merged")
+        edit = self.gh_calls("pr edit")
+        self.assertEqual(len(edit), 1)
+        self.assertTrue(edit[0].startswith("pr edit 50 --body "), edit[0])
+        self.assertIn("One sync, no items.", (self.fakebin / "gh.log").read_text())
+        self.assertEqual(self.gh_calls("pr comment"), [])
+        self.assertEqual(self.gh_calls("pr ready"), ["pr ready 50"])
+        self.assertIn(f"PR #50 ({BRANCH} into main) ready for the owner at {'0' * 40}; CI pending: unit (pending); "
+                      "mergeable unknown", out)
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+
+    def test_a_wrap_up_conflict_leaves_the_period_draining_and_the_pr_a_draft(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.away_commit("README.md", "away side\n")
+        self.main_moves("README.md", "main side\n")
+        self.ok("ratchet", "off")
+        tip = self.away_tip()
+        rc, out, err = self.run_cli("ratchet", "drained")
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertEqual(err.count("\n"), 1, err)
+        self.assertIn(f"does not merge cleanly onto {BRANCH}", err)
+        self.assertIn("still draining", err)
+        self.assertIn("never resolve it by dropping either side", err)
+        self.assertEqual(self.away_tip(), tip)
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual((st["phase"], st["blocked"]["outcome"]), ("draining", "conflict"))
+        self.assertEqual((self.gh_calls("pr edit"), self.gh_calls("pr ready")), ([], []))
+
+    def test_a_wrap_up_red_check_leaves_the_period_draining(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.main_moves("red", "x\n")
+        self.ok("ratchet", "off")
+        rc, _, err = self.run_cli("ratchet", "drained")
+        self.assertEqual(rc, 1)
+        self.assertIn("failed (exit 1)", err)
+        self.assertEqual(self.store.get_ratchet("orchard")["blocked"]["outcome"], "red")
+        self.main_moves(None, remove=["red"])  # main is fixed: the next wrap-up takes it in
+        self.summary_pr(self.away_tip())
+        self.ok("ratchet", "drained")
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+
+    def test_a_failed_ready_leaves_the_period_draining_and_a_rerun_edits_and_readies(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "off")
+        self.summary_pr(self.away_tip())
+        (self.fakebin / "ready-fail").write_text("")
+        rc, out, err = self.run_cli("ratchet", "drained")
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("marking PR #50 ready failed (gh: ready failed); still draining, run `drained` again", err)
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual((st["phase"], st["git"]["pr"]), ("draining", 50))
+        self.assertEqual(len(self.gh_calls("pr edit")), 1)
+        (self.fakebin / "ready-fail").unlink()
+        self.assertIn("PR #50 (away/2026-12-11 into main) ready for the owner", self.ok("ratchet", "drained"))
+        self.assertEqual(len(self.gh_calls("pr edit")), 2)
+        self.assertEqual(self.gh_calls("pr ready"), ["pr ready 50", "pr ready 50"])
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+
+    def test_a_failed_merge_prints_ghs_error_and_changes_nothing_else(self):
+        self.project()
+        sha = self.wrapped_up()
+        (self.fakebin / "merge-fail").write_text("")
+        with mock.patch.object(cli, "pull_base") as pull:
+            rc, out, err = self.run_cli("ratchet", "land", "--pr", "50", "--head", sha)
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("gh: base branch policy prohibits the merge; nothing else changed", err)
+        self.assertEqual(len(self.gh_calls("pr merge")), 1)
+        pull.assert_not_called()
+
+    def test_land_refuses_over_an_unreadable_ratchet_json(self):
+        self.project()
+        sha = self.wrapped_up()
+        (self.store.root / "orchard" / "ratchet.json").write_text("{not json")
+        self.assertIn("ratchet.json is unreadable", self.land_refused("--pr", "50", "--head", sha))
+
+    def land_refused(self, *argv):
+        rc, out, err = self.run_cli("ratchet", "land", *argv)
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertEqual(err.count("\n"), 1, err)
+        self.assertEqual(self.gh_calls("pr merge"), [])
+        return err
+
+    def test_land_merges_the_summary_pr_with_a_merge_commit_pinned_to_the_head(self):
+        self.project()
+        sha = self.wrapped_up()
+        out = self.ok("ratchet", "land", "--pr", "50", "--head", sha)
+        self.assertEqual(self.gh_calls("pr merge"), [f"pr merge 50 --merge --match-head-commit {sha}"])
+        self.assertIn(f"landed PR #50 {sha[:7]} ({BRANCH}) into main", out)
+
+    def test_land_refuses_unless_the_pr_is_ready_at_the_head_green_and_up_to_date(self):
+        self.project()
+        sha = self.wrapped_up()
+        for over, why in (({"isDraft": True}, "PR #50 is a draft"),
+                          ({"headRefOid": "1" * 40}, "head moved"),
+                          ({"state": "MERGED"}, "PR #50 is merged, not open"),
+                          ({"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"}]},
+                           "checks not green: unit (failure)"),
+                          ({"statusCheckRollup": [{"name": "unit", "status": "QUEUED"}]},
+                           "checks not green: unit (pending)"),
+                          ({"mergeStateStatus": "BEHIND"}, "PR #50 is behind main"),
+                          ({"mergeable": "CONFLICTING"}, "merge conflicts"),
+                          ({"statusCheckRollup": []}, "PR #50 has no checks yet; wait for CI and run land again"),
+                          ({"statusCheckRollup": None}, "PR #50 has no checks yet")):
+            with self.subTest(why=why):
+                self.summary_pr(sha, **over)
+                self.assertIn(why, self.land_refused("--pr", "50", "--head", sha))
+
+    def test_land_refuses_a_pr_that_is_not_the_projects_summary_pr(self):
+        self.project()
+        sha = self.wrapped_up()
+        for over, why in (({"headRefName": "feature"}, "not from an away/* branch"),
+                          ({"baseRefName": "release"}, "targets release, not main"),
+                          ({"number": 51}, "not a summary PR wrapped up for orchard")):
+            with self.subTest(why=why):
+                self.summary_pr(sha, **over)
+                number = str(over.get("number", 50))
+                self.assertIn(why, self.land_refused("--pr", number, "--head", sha))
+
+    def test_land_refuses_while_the_period_is_on_or_draining_and_from_a_lane(self):
+        self.project()
+        self.ok("ratchet", "on")
+        sha = self.away_tip()
+        self.summary_pr(sha)
+        self.assertIn("the ratchet is on for orchard", self.land_refused("--pr", "50", "--head", sha))
+        self.ok("ratchet", "off")
+        self.assertIn("the ratchet is draining for orchard", self.land_refused("--pr", "50", "--head", sha))
+        self.ok("ratchet", "drained")
+        with mock.patch.dict("os.environ", {"BOSUN_LANE": "abc-1"}):
+            self.assertIn("lanes never run the ratchet", self.land_refused("--pr", "50", "--head", sha))
+        self.ok("ratchet", "land", "--pr", "50", "--head", sha)
 
 
 class ChecksConfigTest(unittest.TestCase):
