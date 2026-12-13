@@ -167,6 +167,7 @@ class Sidebar:
                     continue  # the owner's, even when it is what bosun would write
                 if now == value:
                     state["written"][key] = value
+                    state["tried"].pop(key, None)  # settled: an unanswered value is no longer bosun's
                 else:
                     changes[key] = value
             if changes:

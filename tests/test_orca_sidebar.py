@@ -246,6 +246,20 @@ class OwnerTest(Case):
         self.assertNotIn("--pr", self.sync()[0])
         self.assertEqual(self.fields()["linkedPR"], 12)
 
+    def test_an_unanswered_value_is_forgotten_once_show_settles_the_field(self):
+        self.open()
+        self.report("none")
+        self.orca.fail[("worktree", "set")] = ("runtime_timeout", "slow")
+        self.record("reported", {"reported": 2.0})
+        self.sync()  # `in-review` sent, never answered, not applied
+        del self.orca.fail[("worktree", "set")]
+        self.record("started", {"reported": 2.0, "sent": 3.0})
+        self.assertEqual(self.sync(), [self.set_argv("--comment", "bosun-hka.3 · standard · working")])
+        self.fields()["workspaceStatus"] = "in-review"  # the owner moves the card
+        self.record("merged", {"reported": 2.0, "sent": 3.0})
+        self.assertEqual(self.sync(), [self.set_argv("--comment", "bosun-hka.3 · standard · merged")])
+        self.assertEqual(self.fields()["workspaceStatus"], "in-review")
+
 
 class FailureTest(Case):
     def retry_now(self):
