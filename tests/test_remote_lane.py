@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -552,6 +554,106 @@ class RemotePipeline(unittest.TestCase):
         self.assertIn("asked for on box1", res.reason)
         self.assertIn("ws.remove", self.log)
         self.assertNotIn("spawn", self.log)
+
+
+class RemoteInboxFreshness(CliCase):
+    """A report written on the other machine before the lane got the message does not answer it, though it is
+    read there afterwards (bosun-ero.21)."""
+
+    def setUp(self):
+        super().setUp()
+        cfg = self.tmp / "config" / "bosun" / "config.toml"
+        cfg.write_text('machine = "hub"\n' + cfg.read_text())
+        self.box1 = FakeMachine(self.tmp / "box1" / "home", stubs=("bosun", "inboxagent"),
+                                tools=TOOLS + ("mkdir", "find"))
+        (self.box1.home / REMOTE_CONFIG_PATH).parent.mkdir(parents=True)
+        (self.box1.home / REMOTE_CONFIG_PATH).write_text(OPT_IN)
+        orch = bosun_clifake.ORCH
+        orch.machine_runner = self.box1.run_command
+        for name in ("write_file", "read_file"):
+            patcher = mock.patch.object(orch, name, getattr(self.box1, name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.ok("project", "init", "--key", "ORC", "--tiers", "deep=inboxagent:big")
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "bosun", cwd=self.repo)
+        git("push", "-q", "origin", "HEAD", cwd=self.repo)
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "deep", "--machine", "box1")
+        self.folder = self.box1.home / ".local/share/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1"
+        self.handle = bosun_clifake.ORCH.list()[0].handle
+
+    def report(self, summary):
+        (self.folder / "report.md").write_text(f"## Result\nstatus: done\nsummary: {summary}\n")
+
+    def agent(self, claim):
+        """The earlier turn ends while the message waits; then, with `claim`, the reader takes it."""
+        stop, inbox = threading.Event(), self.folder / "inbox"
+
+        def loop():
+            while not stop.is_set() and not list(inbox.glob("*.md")):
+                time.sleep(0.02)
+            if stop.is_set():
+                return
+            self.report("the earlier turn")
+            if claim:
+                time.sleep(0.2)
+                for f in inbox.glob("*.md"):
+                    os.rename(f, inbox / "delivered" / f.name)
+
+        t = threading.Thread(target=loop, daemon=True)
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(stop.set)
+
+    def turn_end(self):
+        bosun_clifake.ORCH.emit("lane.reported", "abc-1")
+        return self.ok("lane", "wait", "--timeout", "5")
+
+    def lane(self):
+        (lane,) = self.status()["projects"][0]["lanes"]
+        return lane
+
+    def check(self, route, *send_args):
+        out = self.ok("lane", "send", "abc-1", "fix round", *send_args)
+        self.assertIn(route, out)
+        self.assertNotIn("the earlier turn", self.turn_end())
+        self.assertIsNone(self.lane()["report"])
+        self.report("the fix")
+        self.assertIn("summary=the fix", self.turn_end())
+        self.assertEqual(self.lane()["report"]["summary"], "the fix")
+
+    def test_claimed_after_the_report_was_written(self):
+        self.agent(claim=True)
+        self.check("through its inbox", "--wait", "30")
+
+    def test_typed_after_the_report_was_written(self):
+        self.agent(claim=False)
+        self.check("by typing", "--wait", "1")
+
+    def test_a_report_written_after_the_claim_is_the_answer(self):
+        inbox = self.folder / "inbox"
+        real = self.box1.run_command
+
+        def run_command(machine, argv, timeout=60.0):
+            if argv[0] == "find":
+                self.assertTrue(list((inbox / "delivered").glob("*.md")))
+                time.sleep(0.05)
+                self.report("a quick answer")
+            return real(machine, argv, timeout)
+
+        def claim():
+            while not list(inbox.glob("*.md")):
+                time.sleep(0.02)
+            for f in inbox.glob("*.md"):
+                os.rename(f, inbox / "delivered" / f.name)
+
+        self.report("the earlier turn")
+        t = threading.Thread(target=claim, daemon=True)
+        t.start()
+        self.addCleanup(t.join)
+        bosun_clifake.ORCH.machine_runner = run_command
+        self.ok("lane", "send", "abc-1", "fix round", "--wait", "30")
+        self.assertIn("summary=a quick answer", self.turn_end())
 
 
 if __name__ == "__main__":
