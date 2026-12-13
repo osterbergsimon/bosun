@@ -17,8 +17,10 @@ from pathlib import Path
 from bosun.builtin.git_worktree import GitWorktreeProvider, branch_name
 from bosun.errors import PortError
 from bosun.model import LaneRequest, Workspace
+from bosun.state import StateStore
 
 from .orchestrator import LIMIT, OrcaError, Runner, rows, run_orca, subprocess_runner
+from .sidebar import Sidebar
 
 MARKER = "bosun-lane.json"
 CREATE_TIMEOUT = 600.0  # a fetch and a checkout
@@ -40,11 +42,13 @@ class _Checks(GitWorktreeProvider):
 
 
 class OrcaWorktreeProvider:
-    def __init__(self, repo: str | Path, base: str = "main", runner: Runner | None = None) -> None:
+    def __init__(self, repo: str | Path, base: str = "main", runner: Runner | None = None,
+                 store: StateStore | None = None) -> None:
         self._repo = Path(repo).expanduser()
         self._base = base
         self._runner = runner or subprocess_runner
         self._local = GitWorktreeProvider(self._repo, base=base)  # for its git helpers
+        self._sidebar = Sidebar(store, self._orca)
 
     # -- Workspace port ----------------------------------------------------
     def create(self, request: LaneRequest) -> Workspace:
@@ -73,6 +77,7 @@ class OrcaWorktreeProvider:
             self._mark(path, mode="branch", branch=branch, base=base)
 
         path = self._make(request, branch, f"origin/{base}", check)
+        self._sidebar.opened(request, path)
         return Workspace(path=path, branch=branch, base=base, created=True)
 
     def remove(self, workspace: Workspace, force: bool = False) -> None:
@@ -142,6 +147,7 @@ class OrcaWorktreeProvider:
             self._mark(path, mode="commit", branch="", base=self._base)
 
         path = self._make(request, branch, sha, check)
+        self._sidebar.opened(request, path)
         return Workspace(path=path, branch="", base=self._base, created=True, mode="commit", commit=sha)
 
     def _make(self, request: LaneRequest, branch: str, start: str, check) -> Path:

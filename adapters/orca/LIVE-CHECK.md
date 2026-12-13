@@ -191,6 +191,11 @@ bo lane wait --timeout 600        # lane.reported live-c orchard status=done
 
 In Orca's sidebar, `live-c`'s worktree is nested under `live-b`'s.
 
+**Orca's sidebar** (not yet run). `live-c`'s worktree shows the name `live-c · builder`, the comment
+`demo-... · standard · reported` and the board status in review. Note the comment and status `live-b` shows,
+then change `live-b`'s comment by hand in Orca, run `bo lane send live-b 'Say ok and end your turn.'`,
+`bo lane wait --timeout 600` and `bo status`: your comment stays.
+
 ## 8. Restart Orca with a lane open (optional)
 
 This stops whatever else runs in your Orca, so skip it if that matters now, and say so. Note `$T` and `$H`,
