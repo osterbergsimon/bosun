@@ -12,13 +12,14 @@ import shlex
 import subprocess
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable
 from urllib.parse import quote
 
 from bosun.errors import PortError
 from bosun.model import AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
+from bosun.ports import PROMPT_FLAG
 from bosun.state import StateStore
 
 from .events import Seen, caller_lanes, diff
@@ -188,10 +189,19 @@ class OrcaOrchestrator:
         satisfied and Orca lists an agent in the terminal: a task typed into a bare shell would be run by it.
         In a worktree bosun made, the project's setup has to succeed first (setup.py).
         `--keep-open` so a lane outlives an Orca worker that started it. Once Orca has given a terminal,
-        spawn returns its handle whatever happens next: the failure is kept for `undelivered(handle)`."""
+        spawn returns its handle whatever happens next: the failure is kept for `undelivered(handle)`.
+
+        With the `bosun.prompt_flag` label (a program that never reports it is ready, so Orca would wait on
+        a `tui-idle` it may never give and never send) the task goes in argv after that flag instead, the
+        program is started from argv, and nothing is waited for or sent afterwards."""
         if spec.machine is not None:
             raise PortError(f"orca: starts lanes on this machine only, not on {spec.machine}")
         self._sidebar.sync()  # lanes that reported or merged since (see sidebar.py)
+        prompt_flag = spec.labels.get(PROMPT_FLAG)
+        if prompt_flag and spec.task:
+            # Orca could not tell when the program is ready: the persona leads the task (the harness put it
+            # there) and the whole first message is one argv word the program submits as the session opens.
+            spec = replace(spec, argv=(*spec.argv, prompt_flag, spec.task), task="")
         command = _command(spec)  # first: a spec it refuses waits for nothing
         await_setup(spec.cwd, self._sleep, self._clock)
         address = self._create(spec, command)
