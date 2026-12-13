@@ -9,13 +9,15 @@
 
 import { View, div } from "gpui-kit";
 import { agents, checking, closeOverlay, exec, focused, hc, home, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, terminals, theme, watchFolder, window } from "herdr";
-import { buildTree, isFolded, menuRowKeys, parseStatus, toggleFold, treeOrder } from "./tree.js";
+import { agesKey, buildTree, isFolded, menuRowKeys, parseStatus, toggleFold, treeOrder } from "./tree.js";
 import { renderIssue, renderLane } from "./issue.js";
 import { loadLaneDoc, safeUrl } from "./lane.js";
 import { openTerminal } from "./open.js";
 import { renderSidebar } from "./view.js";
+import { refreshTimes } from "./times.js";
 
 const POLL_MS = 45000;
+const TICK_MS = 5000; // how late an age on screen may be
 const NARROW = 160;
 
 export default class BosunSidebar extends View {
@@ -30,6 +32,9 @@ export default class BosunSidebar extends View {
     this.clicks = 0;
     this.menuKey = null; // the row whose right-click menu is open, with its frozen entries
     this.menuSnap = null;
+    this.times = new Map(); // since when, for lanes agents() does not time (times.js)
+    this.timing = false;
+    this.shown = null; // the tree last drawn and the ages it had
     try { this.folds = JSON.parse(localStorage.getItem("folds") ?? "{}"); } catch { this.folds = {}; }
     if (!this.folds || typeof this.folds !== "object" || Array.isArray(this.folds)) this.folds = {};
     if (checking()) return;
@@ -53,13 +58,35 @@ export default class BosunSidebar extends View {
     cx.spawn(async (cx) => {
       this.dir = this.fixture ? parentDir(this.fixture) : (typeof p.stateDir === "string" && p.stateDir ? expand(p.stateDir) : await stateDir());
       await this.refresh(cx);
+      await this.retime(cx);
       this.watch(cx);
     });
     cx.timer.every(POLL_MS, (cx) => {
       // Paused while nobody can see the window; the folder watch still catches changes.
       if (window()?.visible === false) return;
-      cx.spawn(async (cx) => this.refresh(cx));
+      cx.spawn(async (cx) => { await this.refresh(cx); await this.retime(cx, true); });
     });
+    // Time passes with no event to redraw on: look now and then, and redraw only when an age reads differently.
+    cx.timer.every(TICK_MS, (cx) => {
+      if (window()?.visible === false) return;
+      cx.spawn(async (cx) => {
+        await this.retime(cx);
+        if (this.shown && agesKey(this.shown.tree, Date.now()) !== this.shown.ages) cx.notify();
+      });
+    });
+  }
+
+  async retime(cx, all = false) {
+    if (this.timing) return;
+    this.timing = true;
+    try {
+      const terms = terminals();
+      const list = agents();
+      const shown = treeOrder(buildTree(this.status, terms, list));
+      if (await refreshTimes(this.times, shown, terms, list, { hc }, all)) cx.notify();
+    } finally {
+      this.timing = false;
+    }
   }
 
   // Watches the state directory; a refresh per batch of changes. A missing directory or a
@@ -168,17 +195,20 @@ export default class BosunSidebar extends View {
     if (this.issue) return renderIssue(t, this.issue, { close: () => closeOverlay(props().overlay) });
     let tree;
     try {
-      tree = buildTree(this.status, terminals(), agents());
+      tree = buildTree(this.status, terminals(), agents(), this.times);
     } catch (e) {
       // Never crash the sidebar over odd data: drop the file and show live terminals.
-      tree = buildTree(null, terminals(), agents());
+      tree = buildTree(null, terminals(), agents(), this.times);
       this.hint = `Could not read bosun's status: ${firstLine(e?.message)}`;
     }
     setAgentOrder(treeOrder(tree));
     // A menu whose row is gone (lane closed, PR merged) must not wait to reopen on a later row with its id.
     if (this.menuKey && !menuRowKeys(tree).has(this.menuKey)) { this.menuKey = null; this.menuSnap = null; }
     const f = focused();
+    const now = Date.now();
+    this.shown = { tree, ages: agesKey(tree, now) };
     const ui = {
+      now,
       narrow: this.width != null && this.width < NARROW,
       focusedAddr: f?.agent ?? f?.terminal ?? null,
       hint: this.hint,

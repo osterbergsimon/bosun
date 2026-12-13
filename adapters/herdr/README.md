@@ -137,6 +137,15 @@ Other agents                                  3
   number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch and phase are in the
   row's tooltip, with the tier. A lane's reviewers nest under it and leave the issue id to the row above. A marked row with a PR leaves the tier
   off line 2 when the issue id is there.
+- **Time in state:** how long a lane or coordinator has been as its terminal says, as "45s", "12m", "3h" or
+  "2d". A working row's line 2 ends with it, never cut; a blocked one's starts "needs you · 12m", or the report's mark with
+  the age (with a PR badge and no mark, the age alone). On such a line the tier is left off and the issue id
+  drops the project's prefix, so the line is not cut sooner. The coordinator says it at the end of its one
+  line, in place of its tier. Idle and done rows say it in the tooltip only, "Needs you" rows next to their
+  mark. An exited or unseen lane, or one whose time nothing knows, shows none. The time is Herdr's
+  (`agents()`'s `since`); a lane with no pane yet is not there, so the sidebar asks `hc get` for its
+  `status_ms` when its status changes and every 45 s. A state that left and came back between two looks keeps
+  the older time until the next 45 s pass.
 - A lane whose report says `status: blocked`, `failed` or `needs-tier`, or `verdict: block`, starts its second
   line with "needs you", "failed", "needs tier" or, for a review, the count of its worst findings ("2 blockers",
   "1 major"), in a needs-you red mixed with the text color, in place of the phase "reported". Its dot turns needs-you unless
