@@ -8,13 +8,15 @@ lane's terminal, without its environment or any wrapper.
 There is no default model: it comes only from a tier's "opencode:<provider>/<model>". There is no
 system prompt flag, so a persona leads the first message.
 
-A lane in a worktree reads its inbox: the session gets an id made here, and `opencode_inbox.js`, placed in the
-worktree's `.opencode/plugins/`, queues each message in that session: the
-agent sees it when its current turn ends."""
+A lane in a worktree of this machine reads its inbox: the session gets an id made here, and
+`opencode_inbox.js`, placed in the worktree's `.opencode/plugins/`, queues each message in that session: the
+agent sees it when its current turn ends. git is told to ignore that file in the repo's `info/exclude`. The id
+is in argv, so an orchestrator with persona templates keeps one template per launch."""
 
 from __future__ import annotations
 
 import json
+import subprocess
 import uuid
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -23,6 +25,40 @@ from ..errors import PortError
 from ..model import LaneHandle, LaneRequest, LaunchSpec, Workspace
 
 INBOX_PLUGIN = Path(__file__).with_name("opencode_inbox.js")
+EXCLUDE = ".opencode/plugins/bosun-inbox-*.js"
+
+
+def _plugin_path(lane_id: str) -> str:
+    return EXCLUDE.replace("*", lane_id)
+
+
+def _git(cwd: Path, *args: str) -> str | None:
+    """git's output, or None when it cannot run there or says no."""
+    try:
+        done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+    except OSError:
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def _hide(worktree: Path, lane_id: str) -> bool:
+    """Make git ignore the lane's plugin, through the repo's own `info/exclude` (never committed, shared by
+    its worktrees): an untracked file would stop the close, or be committed. False when it would still show,
+    as under a `.gitignore` that re-includes it."""
+    found = _git(worktree, "rev-parse", "--git-path", "info/exclude")
+    if found is None:
+        return False
+    exclude = worktree / found
+    try:
+        text = exclude.read_bytes() if exclude.exists() else b""
+        if EXCLUDE.encode() not in text.splitlines():
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            gap = b"\n" if text and not text.endswith(b"\n") else b""
+            with exclude.open("ab") as out:
+                out.write(gap + EXCLUDE.encode() + b"\n")
+    except OSError:
+        return False
+    return _git(worktree, "check-ignore", "-q", _plugin_path(lane_id)) is not None
 
 
 class OpencodeHarness:
@@ -44,8 +80,11 @@ class OpencodeHarness:
 
     def inbox(self, request: LaneRequest, workspace: Workspace) -> bool:
         """Optional: whether the lane reads its inbox. The plugin that does is one of `launch`'s files, and
-        none are placed in a main checkout: not for a lane without a worktree, nor for the coordinator."""
-        return workspace.mode != "none" and request.role != "coordinator"
+        none are placed in a main checkout: not for a lane without a worktree, nor for the coordinator. Nor
+        where git could not be told to ignore it: on another machine, or see `_hide`."""
+        if workspace.mode == "none" or request.role == "coordinator" or workspace.machine is not None:
+            return False
+        return _hide(workspace.path, request.lane_id)
 
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec:
         entry = self._table.get(request.tier, "none")
@@ -64,8 +103,9 @@ class OpencodeHarness:
         if self.inbox(request, workspace):
             session = f"ses_bosun_{uuid.uuid4().hex}"
             argv += ["--session", session]  # created if it does not exist
-            config = json.dumps({"lane": request.lane_id, "session": session, "every": 1000})
-            files[f".opencode/plugins/bosun-inbox-{request.lane_id}.js"] = (
+            config = json.dumps({"lane": request.lane_id, "session": session, "every": 1000,
+                                 "patience": 30000})
+            files[_plugin_path(request.lane_id)] = (
                 INBOX_PLUGIN.read_text().replace("__BOSUN_CONFIG__", config))
         return LaunchSpec(argv=(*argv, *self._extra), cwd=workspace.path, name=request.lane_id, files=files,
                           machine=workspace.machine, task=first, parent=request.parent)

@@ -163,14 +163,18 @@ opencode's own permission config applies, and **its default runs shell commands 
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
 permissions. The model comes only from the tier table (no default tiers); a model not in
 `<provider>/<model>` form fails the open. It has no system prompt flag, so a persona leads the first
-message. Skills reach it through `~/.agents/skills`. A lane in a worktree has an inbox (below), not the
-coordinator: its argv carries `--session ses_bosun_<random>`, and `spec.files` places
-`.opencode/plugins/bosun-inbox-<lane>.js`, which hides itself from git. The plugin acts only in the program that
-reports events for that session, claims each message at once (during a turn too, so a long turn does not get
-it typed) and admits it with delivery `queue`, so the agent sees it as its next user turn when the current
-one ends. It does so under a message id made from the file's name, so a retried handover is admitted once. A
-claimed file it has not handed over has no `delivered/.<name>.handed` beside it and is tried again, also
-after a restart. For this harness "taken" therefore means queued in OpenCode, not yet seen by the agent.
+message. Skills reach it through `~/.agents/skills`. A lane in a worktree on this machine has an
+inbox (below); the coordinator and a lane on another machine are typed to. Its argv carries `--session
+ses_bosun_<random>` (so an orchestrator with persona templates keeps one per launch), and `spec.files` places
+`.opencode/plugins/bosun-inbox-<lane>.js`, hidden from git by a line in the repo's `info/exclude`; where git
+would still show it, there is no inbox and no file. The plugin acts only in the program that reports events for
+that session, claims each message at once (during a turn too, so a long turn does not get it typed) and admits
+it with delivery `queue`, so the agent sees it as its next user turn when the current one ends; "taken" here
+means queued in OpenCode, not yet seen by the agent. It does so under a message id made from the file's name, so
+a retried handover is admitted once. A claimed file it has not handed over has no `delivered/.<name>.handed`
+beside it and is tried again, holding back none of the others; after five refusals the agent is given the file's
+path instead of its text. After a restart or plugin reload nothing is claimed until the session next runs a
+turn: until then a new message is typed after `send_timeout`, and a claimed one waits.
 
 **Messages to a lane.** Each lane, and the coordinator (`<repo>/.bosun/lanes/<project>-coord/`), has an
 inbox folder, `<workspace>/.bosun/lanes/<lane>/inbox/`, gitignored like the rest of the lane folder. A

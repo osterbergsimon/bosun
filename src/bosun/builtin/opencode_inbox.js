@@ -5,9 +5,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const CONFIG = __BOSUN_CONFIG__; // { lane, session, every: ms between looks }
-const HERE = import.meta.dirname;
-const LANE = path.resolve(HERE, "..", "..", ".bosun", "lanes", CONFIG.lane);
+// { lane, session, every: ms between looks, patience: ms to wait for OpenCode to answer a handover }
+const CONFIG = __BOSUN_CONFIG__;
+const TRIES = 5; // refusals before the agent is told where a message is, in place of its text
+const LANE = path.resolve(import.meta.dirname, "..", "..", ".bosun", "lanes", CONFIG.lane);
 const INBOX = path.join(LANE, "inbox");
 const DONE = path.join(INBOX, "delivered");
 
@@ -35,24 +36,38 @@ function claim(name) {
   }
 }
 
+class NoAnswer extends Error {}
+
+function within(ms, promise) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new NoAnswer(`no answer in ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 export default {
   id: `bosun.inbox.${CONFIG.lane}`,
   async setup(ctx) {
     const sessionID = CONFIG.session;
-    // Untracked files would stop the worktree from being removed when the lane closes.
-    try {
-      fs.writeFileSync(path.join(HERE, ".gitignore"), "bosun-inbox-*.js\n.gitignore\n", { flag: "wx" });
-    } catch {
-      // there already, and not ours to change
-    }
-
     // Any OpenCode started in this folder loads this file, and sessions are shared between them. Only the
     // one that runs the lane's session reports events for it, so nothing is claimed before one is seen.
     let armed = false;
     let listening = false;
     let stopped = false;
     let busy = false;
-    let said = "";
+    const refusals = new Map(); // message file -> times OpenCode refused it
+    const logged = new Set();
+
+    const log = (what) => {
+      if (logged.has(what)) return;
+      try {
+        fs.appendFileSync(path.join(LANE, "inbox-plugin.log"), `${new Date().toISOString()} ${what}\n`);
+        logged.add(what);
+      } catch {
+        // nowhere to say it; said at a later look if the file can be written by then
+      }
+    };
 
     const listen = async () => {
       listening = true;
@@ -69,15 +84,31 @@ export default {
       listening = false;
     };
 
+    const hand = async (name) => {
+      if (!claim(name)) return;
+      const file = path.join(DONE, name);
+      // A message OpenCode will not take must not sit unseen: bosun already counts it as delivered.
+      const refused = (refusals.get(name) ?? 0) >= TRIES;
+      const text = refused
+        ? `bosun: a message to this lane could not be handed over. Read it in ${file}`
+        : fs.readFileSync(file, "utf8");
+      // The id is the file's: OpenCode admits it once, however often this is tried.
+      const id = `msg_bosun_${name.slice(0, -3)}_${sessionID.slice(-12)}${refused ? "_ref" : ""}`;
+      await within(CONFIG.patience, ctx.session.prompt({ sessionID, id, text, delivery: "queue" }));
+      fs.writeFileSync(mark(name), "");
+    };
+
+    // A message that cannot be handed over is tried again at the next look, and holds back none of the others.
     const deliver = async () => {
       for (const name of waiting()) {
         if (stopped) return;
-        if (!claim(name)) continue;
-        const text = fs.readFileSync(path.join(DONE, name), "utf8");
-        // The id is the file's: OpenCode admits it once, however often this is tried.
-        const id = `msg_bosun_${name.slice(0, -3)}_${sessionID.slice(-12)}`;
-        await ctx.session.prompt({ sessionID, id, text, delivery: "queue" });
-        fs.writeFileSync(mark(name), "");
+        try {
+          await hand(name);
+        } catch (error) {
+          // No answer is no refusal: the message may yet be admitted.
+          if (!(error instanceof NoAnswer)) refusals.set(name, (refusals.get(name) ?? 0) + 1);
+          log(`${name}: ${error?.message ?? error}`);
+        }
       }
     };
 
@@ -90,13 +121,11 @@ export default {
       busy = true;
       try {
         await deliver();
-        said = "";
       } catch (error) {
-        const what = String(error?.message ?? error);
-        if (what !== said) fs.appendFileSync(path.join(LANE, "inbox-plugin.log"), `${new Date().toISOString()} ${what}\n`);
-        said = what;
+        log(String(error?.message ?? error));
+      } finally {
+        busy = false;
       }
-      busy = false;
     };
 
     listen();
