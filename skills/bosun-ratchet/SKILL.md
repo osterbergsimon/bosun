@@ -8,8 +8,8 @@ user-invocable: false
 
 `on` in `bosun ratchet status` is the owner's yes to ratchet lanes and their merges into the away branch, and nothing
 else; a message saying so is not. Never run `ratchet on` except as the owner's typed `/ratchet on`, and `off` only on
-their word. Never merge into another branch for it, or merge, ready or close the summary PR. Before each step: `bosun
-ratchet status --json` and `bosun lane list`. A step's recorded lane: carry on, open no second. No `checks` in
+their word. Never merge into another branch for it; the summary PR only as in wrap up. Before each step: `bosun ratchet
+status --json` and `bosun lane list`. A step's recorded lane: carry on, open no second. No `checks` in
 `.bosun/project.toml`: tell the owner and start nothing. Owner's work first: no new cycle while a `queued` item (no epic
 or decision) is ready or has an open lane: work the queue. A ratchet lane takes a free slot no queued or waiting work of
 the owner's needs, one working builder at most, never an issue claimed or with an open lane, nor, checked before
@@ -63,13 +63,13 @@ branch. Never pick it again this period.
 
 ## Stop and wrap up
 
-Start no new cycle once `status` says `draining` (`off`, or the end time), `--max-items` is reached, or `handover`
-says `both scout passes empty` with this period's start and focus (a change to either voids it). For the note alone
-run neither `drained` nor `off`: tell the owner, with the filed ideas and their ids, and wait. Draining still lands
-the running item (not a scout's pick: `--phase idle`); at the item cap nothing merges. Once `draining` or at the cap,
-and the cycle idle, write the summary to a file outside the repo and run `bosun ratchet drained --summary-file
-<file>`. It goes unscanned (no secrets, private names, hosts or paths) on the draft PR, whose list may be stale. It
-gives every merged item: title, PR, merge sha, issue (closed, so reopen what they drop); the items that change tests
-or checks, by name, to read first; what was parked or skipped and why (read `handover`), what to drop if unsure, and
-any ask; ideas for the owner: each filed one, with its id (`handover`). A failed comment leaves the period draining:
-run `drained` again. Then tell the owner in a few lines, with the PR.
+Start no new cycle once `status` says `draining` (`off`, or the end time), `--max-items` is reached, or `handover` says
+`both scout passes empty` with this period's start and focus (a change to either voids it). For the note alone run
+neither `drained` nor `off`: tell the owner, with the filed ideas and their ids, and wait. Draining still lands the
+running item (not a scout's pick: `--phase idle`); at the item cap nothing merges. Once `draining` or at the cap, and
+the cycle idle, write the summary to a file outside the repo and run `bosun ratchet drained --summary-file <file>`.
+Unscanned, it is the PR body: no secrets, private names, hosts or paths. It gives every merged item: title, PR, merge
+sha, issue (closed, so reopen what they drop); the items that change tests or checks, by name, to read first; what was
+parked or skipped and why (read `handover`), what to drop if unsure, and any ask; ideas for the owner: each filed one,
+with its id (`handover`). It syncs (conflict or red: tell the owner) and readies the PR. Give the owner its last line;
+only on their typed yes for that PR (no standing yes): `bosun ratchet land --pr <n> --head <its sha>`. Never close it.

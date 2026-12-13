@@ -1196,7 +1196,8 @@ def pr_of_branch(repo: Path, branch: str) -> tuple[int, dict[str, Any]]:
     """The lane's PR, as `gh pr view <branch>` gives it: (number, fields)."""
     if shutil.which("gh") is None:
         raise CliError("gh is not installed; cannot merge")
-    fields = "number,state,headRefOid,isDraft,mergeable,mergeStateStatus,statusCheckRollup,baseRefName"
+    fields = ("number,state,headRefOid,isDraft,mergeable,mergeStateStatus,statusCheckRollup,baseRefName,"
+              "headRefName,isCrossRepository")
     try:
         p = subprocess.run(["gh", "pr", "view", branch, "--json", fields], cwd=repo,
                            capture_output=True, text=True, timeout=60)
@@ -1210,6 +1211,15 @@ def pr_of_branch(repo: Path, branch: str) -> tuple[int, dict[str, Any]]:
         return int(pr["number"]), pr
     except (ValueError, KeyError, TypeError):
         raise CliError(f"no PR for {branch} (unreadable gh output)") from None
+
+
+def pull_base(repo: Path, base: str) -> str | None:
+    """Fast-forward the main checkout after a merge into `base`, when it is clean and on `base`; else why not."""
+    if _git(["status", "--porcelain"], repo) != "" or _git(["rev-parse", "--abbrev-ref", "HEAD"], repo) != base:
+        return f"{repo} is not clean and on {base}; not updated"
+    if _git(["pull", "--ff-only"], repo) is None:
+        return f"{repo}: git pull --ff-only failed; update it yourself"
+    return None
 
 
 def cmd_lane_merge(args: argparse.Namespace) -> int:
@@ -1252,12 +1262,7 @@ def cmd_lane_merge(args: argparse.Namespace) -> int:
     record_merged(project, args.lane, ports, store, pr=number, sha=sha)
     result = close_lane(project, args.lane, "merged", ports, store,
                         reason=args.reason or f"PR #{number} merged")
-    base = str(pr.get("baseRefName") or default_base(repo))
-    note = None
-    if _git(["status", "--porcelain"], repo) != "" or _git(["rev-parse", "--abbrev-ref", "HEAD"], repo) != base:
-        note = f"{repo} is not clean and on {base}; not updated"
-    elif _git(["pull", "--ff-only"], repo) is None:
-        note = f"{repo}: git pull --ff-only failed; update it yourself"
+    note = pull_base(repo, str(pr.get("baseRefName") or default_base(repo)))
     if args.json:
         print_json({"lane": args.lane, "project": project, "pr": number, "sha": sha,
                     "workspace_removed": result.workspace_removed, "errors": list(result.errors), "note": note})
@@ -2289,11 +2294,14 @@ def run_tool(argv: Sequence[str], cwd: Path, timeout: float = 120) -> tuple[int,
     return p.returncode, lines[0] if lines else f"exit {p.returncode}"
 
 
-def summary_body(project: str, st: Mapping[str, Any]) -> str:
+def summary_body(project: str, st: Mapping[str, Any], summary: str | None = None) -> str:
+    """The summary PR's body: the coordinator's summary (at wrap-up), then the merged items."""
     g = st["git"]
     lines = [f"The ratchet's work on {project} since {st['period']['started']}, on `{g['branch']}`.", "",
-             "A draft for the owner: no agent merges, readies or closes it. Revert one item with "
-             "`git revert -m 1 <sha>`.", ""]
+             "For the owner: it lands only on their typed yes for this PR (`bosun ratchet land`), as a merge "
+             "commit; no agent closes it. Revert one item with `git revert -m 1 <sha>`.", ""]
+    if summary:
+        lines += [summary.strip(), "", "## Merged items", ""]
     lines += [f"- #{m['pr']} {m['item']} (`{m['sha'][:12]}`)" for m in st["merges"]] or ["- nothing merged yet"]
     return "\n".join(lines) + "\n"
 
@@ -2542,15 +2550,23 @@ def behind(repo: Path, st: Mapping[str, Any]) -> str | None:
 
 
 def cmd_ratchet_sync(args: argparse.Namespace) -> int:
-    """Take the integration branch into the away branch, lane-free: a trial merge in a clean worktree, the
-    project's checks run on it, then a compare-and-swap push, as the away merge does. A conflict or a red
-    check pushes nothing and blocks new cycles until a sync lands."""
+    """Take the integration branch into the away branch, lane-free, between cycles (`sync_in`)."""
     name, repo, store, hooks = ratchet_project(args)
-    cfg = load(repo)
     st = shown(store, name)
     if st is None:
         raise CliError(f"the ratchet is off for {name}")
-    why = ratchet.why_no_sync(st)
+    print(sync_in(name, repo, store, hooks, st))
+    return EXIT_OK
+
+
+def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: Mapping[str, Any],
+            wrap_up: bool = False) -> str:
+    """A trial merge of the integration branch onto the away branch in a clean worktree, the project's
+    checks run on it, then a compare-and-swap push, as the away merge does. A conflict or a red check pushes
+    nothing and records a block: no new cycle (or, `wrap_up`, no wrap-up) until a sync lands. Gives the line
+    to print."""
+    cfg = load(repo)
+    why = ratchet.why_no_sync(st, wrap_up)
     if why:
         raise CliError(f"{name}: {why}")
     branch, integration = st["git"]["branch"], st["git"]["integration"]
@@ -2559,7 +2575,7 @@ def cmd_ratchet_sync(args: argparse.Namespace) -> int:
         def change(st: dict[str, Any], at: Any) -> Any:
             if st["git"]["branch"] != branch:
                 raise CliError(f"{name}: the away branch is now {st['git']['branch']}, not {branch}; nothing pushed")
-            new, data = ratchet.synced(st, at, main, merge)  # refuses if a cycle started meanwhile
+            new, data = ratchet.synced(st, at, main, merge, wrap_up)  # refuses if a cycle started meanwhile
             if merge:
                 try:
                     away.push(repo, merge, branch, tip)  # under the lock, as the away merge
@@ -2568,12 +2584,14 @@ def cmd_ratchet_sync(args: argparse.Namespace) -> int:
             return new, new, [("ratchet.sync", {"project": name, **data})]
         return settled(store, hooks, name, change)
 
-    def block(main: str, outcome: str, reason: str) -> int:
+    def block(main: str, outcome: str, reason: str) -> str:
         def change(st: dict[str, Any], at: Any) -> Any:
             new, data = ratchet.sync_blocked(st, at, outcome, reason, main)
             return new, new, [("ratchet.sync", {"project": name, **data})]
         settled(store, hooks, name, change)
-        raise CliError(f"{name}: sync refused, nothing pushed: {reason}; no new cycle until a sync lands. "
+        held = ("still draining, the summary PR not made ready" if wrap_up
+                else "no new cycle until a sync lands")
+        raise CliError(f"{name}: sync refused, nothing pushed: {reason}; {held}. "
                        "Tell the owner; never resolve it by dropping either side")
 
     try:
@@ -2585,9 +2603,8 @@ def cmd_ratchet_sync(args: argparse.Namespace) -> int:
     if not lacking:
         if st.get("blocked"):
             record(main)
-        print(f"{name}: {branch} already has {integration} at {main[:7]}; nothing to sync"
-              + (" (block cleared)" if st.get("blocked") else ""))
-        return EXIT_OK
+        return (f"{name}: {branch} already has {integration} at {main[:7]}; nothing to sync"
+                + (" (block cleared)" if st.get("blocked") else ""))
     if not cfg.checks:
         raise CliError(f"{name} names no local checks, and a sync is gated on them: set "
                        'checks = ["<command>", ...] in .bosun/project.toml')
@@ -2606,9 +2623,8 @@ def cmd_ratchet_sync(args: argparse.Namespace) -> int:
         new = record(main, trial.merge, trial.tip)
     finally:
         trial.close()
-    print(f"{name}: synced {integration} {main[:7]} ({lacking} commit(s)) into {branch} as {trial.merge[:7]} "
-          f"(checks passed; not counted: {ratchet.describe(new)})")
-    return EXIT_OK
+    return (f"{name}: synced {integration} {main[:7]} ({lacking} commit(s)) into {branch} as {trial.merge[:7]} "
+            f"(checks passed; not counted: {ratchet.describe(new)})")
 
 
 def cmd_ratchet_drained(args: argparse.Namespace) -> int:
@@ -2633,25 +2649,99 @@ def cmd_ratchet_drained(args: argparse.Namespace) -> int:
         return {**st, "git": {**st["git"], "pr": pr}}, None, []
 
     settled(store, hooks, name, record_pr)
+    st = shown(store, name)
+    if st is None:
+        raise CliError(f"the ratchet is off for {name}")
+    synced_line = sync_in(name, repo, store, hooks, st, wrap_up=True)
 
     def change(st: dict[str, Any], at: Any) -> Any:
         ratchet.may_drain(st)
         g = st["git"]
         pr = g["pr"]
-        if summary is not None:
-            if shutil.which("gh") is None:
-                raise CliError("gh is not installed; cannot post the summary")
-            rc, why = run_tool(["gh", "pr", "comment", str(pr), "--body", summary], repo)
-            if rc:
-                raise CliError(f"{name}: posting the summary on PR #{pr} failed ({why}); still draining, "
-                               "run `drained` again")
-        data = {"project": name, "branch": g["branch"], "pr": pr, "merged": len(st["merges"]),
-                "items": [m["item"] for m in st["merges"]], "started": st["period"]["started"]}
+        if shutil.which("gh") is None:
+            raise CliError("gh is not installed; cannot ready the summary PR")
+        rc, why = run_tool(["gh", "pr", "edit", str(pr), "--body", summary_body(name, st, summary)], repo)
+        if rc:
+            raise CliError(f"{name}: writing the summary into PR #{pr} failed ({why}); still draining, "
+                           "run `drained` again")
+        rc, why = run_tool(["gh", "pr", "ready", str(pr)], repo)
+        if rc:
+            raise CliError(f"{name}: marking PR #{pr} ready failed ({why}); still draining, run `drained` again")
+        data = {"project": name, "branch": g["branch"], "integration": g["integration"], "pr": pr,
+                "merged": len(st["merges"]), "items": [m["item"] for m in st["merges"]],
+                "started": st["period"]["started"]}
         return DELETE, data, [("ratchet.drained", data)]
 
     data = settled(store, hooks, name, change)
-    print(f"{name}: drained; {data['branch']} with {data['merged']} item(s) waits in draft PR #{data['pr']} "
-          "for the owner")
+    if "nothing to sync" not in synced_line:
+        print(synced_line)
+    print(f"{name}: drained; {data['merged']} item(s); {ready_line(repo, data)}")
+    return EXIT_OK
+
+
+def ready_line(repo: Path, data: Mapping[str, Any]) -> str:
+    """The summary PR as the owner would see it: head sha, CI and mergeability, read from gh now."""
+    pr, branch, base = data["pr"], data["branch"], data["integration"]
+    rc, out = run_tool(["gh", "pr", "view", str(pr), "--json",
+                        "headRefOid,statusCheckRollup,mergeable,mergeStateStatus"], repo)
+    try:
+        view = json.loads(out) if rc == 0 else None
+    except ValueError:
+        view = None
+    if not isinstance(view, dict):
+        return f"PR #{pr} ({branch} into {base}) ready for the owner; head, CI and mergeability unread ({out})"
+    rollup = view.get("statusCheckRollup")
+    bad = check_problems(rollup)
+    ci = ("CI not run" if not rollup else "CI green" if not bad
+          else ("CI pending: " if all(b.endswith("(pending)") for b in bad) else "CI not green: ") + ", ".join(bad))
+    mergeable = {"MERGEABLE": "mergeable", "CONFLICTING": "conflicting"}.get(
+        str(view.get("mergeable") or "").upper(), "mergeable unknown")
+    if str(view.get("mergeStateStatus") or "").upper() == "BEHIND":
+        mergeable += f", behind {base}"
+    return f"PR #{pr} ({branch} into {base}) ready for the owner at {view.get('headRefOid')}; {ci}; {mergeable}"
+
+
+def summary_refusal(store: StateStore, name: str, repo: Path, pr: Mapping[str, Any]) -> str | None:
+    """Why `pr` is not the project's summary PR as `drained` left it, or None: from an away/* branch of this
+    repository, into the integration branch, and the PR of the project's last wrap-up of that branch."""
+    n, head, base = pr.get("number"), str(pr.get("headRefName") or ""), str(pr.get("baseRefName") or "")
+    if not head.startswith("away/") or pr.get("isCrossRepository"):
+        return f"PR #{n} is from {head or 'an unknown branch'}, not from an away/* branch; only a summary PR lands"
+    last = None
+    for e, _ in store.read_events():
+        if e.kind == "ratchet.drained" and e.data.get("project") == name and e.data.get("branch") == head:
+            last = e.data
+    if last is None or last.get("pr") != n:
+        return f"PR #{n} is not a summary PR wrapped up for {name} (`bosun ratchet drained`)"
+    want = str(last.get("integration") or default_base(repo))
+    if base != want:
+        return f"PR #{n} targets {base}, not {want}"
+    return None
+
+
+def cmd_ratchet_land(args: argparse.Namespace) -> int:
+    """On the owner's typed yes for this PR: merge the wrapped-up summary PR, pinned to the head they saw."""
+    name, repo, store, _ = ratchet_project(args)
+    st = shown(store, name)
+    if st is not None:
+        raise CliError(f"the ratchet is {st['phase']} for {name}; wrap it up (`bosun ratchet drained`) first")
+    number, pr = pr_of_branch(repo, str(args.pr))
+    refusal = summary_refusal(store, name, repo, pr) or merge_refusal(pr, args.head)
+    if refusal:
+        raise CliError(f"{name}: {refusal}")
+    sha, branch, base = str(pr["headRefOid"]), str(pr["headRefName"]), str(pr["baseRefName"])
+    # A merge commit, not a squash: each item is already its own reviewed --no-ff merge on the away branch.
+    try:
+        m = subprocess.run(["gh", "pr", "merge", str(number), "--merge", "--match-head-commit", sha],
+                           cwd=repo, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise CliError(f"{name}: gh pr merge failed: {e}; nothing else changed") from None
+    if m.returncode != 0:
+        raise CliError(f"{name}: gh pr merge failed: {(m.stderr or m.stdout).strip()}; nothing else changed")
+    print(f"landed PR #{number} {sha[:7]} ({branch}) into {base} with a merge commit")
+    note = pull_base(repo, base)
+    if note:
+        print(f"bosun: {note}", file=sys.stderr)
     return EXIT_OK
 
 
@@ -2835,10 +2925,16 @@ def parser() -> argparse.ArgumentParser:
                                     "gated on the project's checks")
     p.add_argument("--project")
     p.set_defaults(fn=cmd_ratchet_sync)
-    p = rat.add_parser("drained", help="close the period once nothing more lands; the draft PR waits for the owner")
-    p.add_argument("--summary-file", help="a summary for the owner, posted on the draft PR")
+    p = rat.add_parser("drained", help="close the period once nothing more lands: sync, summary in the PR body, "
+                                       "PR ready for the owner")
+    p.add_argument("--summary-file", help="a summary for the owner, put in the summary PR's body")
     p.add_argument("--project")
     p.set_defaults(fn=cmd_ratchet_drained)
+    p = rat.add_parser("land", help="merge the wrapped-up summary PR at the head the owner saw (their typed yes only)")
+    p.add_argument("--pr", type=int, required=True, help="the summary PR")
+    p.add_argument("--head", required=True, help="the head sha the owner said yes to")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_ratchet_land)
     p = rat.add_parser("status", help="the ratchet of this project, or of every project")
     p.add_argument("--project")
     p.add_argument("--json", action="store_true")

@@ -464,7 +464,8 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun ratchet off [--project P]` | drains: no new cycle; the running one still lands. Already draining or off: says so, exit 0 |
 | `bosun ratchet cycle [--phase P] [--item T] [--lane ID] [--pr N] [--budget-min M] [--blocked] [--close merged\|parked] [--sha S] [--findings F] [--project P]` | records the cycle's next step, or closes it (`merged` at the merge phase with the merge commit's `--sha`; `parked` with `--findings`, at most 4000 characters). No flags: prints the cycle as JSON |
 | `bosun ratchet sync [--project P]` | takes the integration branch into the away branch, between cycles (see "The ratchet", Sync). Refused from a lane, while draining and while a cycle runs. Prints `synced <integration> <sha7> (<n> commit(s)) into <away branch> as <merge7> (checks passed; not counted: …)`, or that there is nothing to sync; exit 1 with one line when refused |
-| `bosun ratchet drained [--summary-file F] [--project P]` | closes the period once draining (or on at a cap) and the cycle is idle: opens the draft summary PR if it is missing (a `pr create` that fails or gives no url looks the branch's open PR up first, in `on` too) and records it, then posts the summary on it as a comment and removes `ratchet.json`. A failed comment leaves the period draining with its PR known; run it again |
+| `bosun ratchet drained [--summary-file F] [--project P]` | the wrap-up: closes the period once draining (or on at a cap) and the cycle is idle, leaving the summary PR ready to land. Opens the draft summary PR if it is missing (a `pr create` that fails or gives no url looks the branch's open PR up first, in `on` too) and records it; takes the integration branch into the away branch exactly as `sync` does (checked, compare-and-swap push; a conflict or red check records `blocked`, pushes nothing and leaves the period draining, never dropping either side); writes the body (`gh pr edit --body`: the summary, then the merged items; no comment); marks it ready (`gh pr ready`); removes `ratchet.json`. A failed edit or ready leaves the period draining with its PR known; run it again. Prints the sync line when it merged, then `<project>: drained; <n> item(s); PR #<n> (<away branch> into <integration>) ready for the owner at <head sha>; <CI as read>; <mergeability>`, for the coordinator to give the owner |
+| `bosun ratchet land --pr <n> --head <sha> [--project P]` | lands the summary PR, and is run only on the owner's typed yes for that PR (a standing yes never covers it). Refused from a lane, while the period is on or draining or `ratchet.json` is unreadable, unless the PR is from an `away/*` branch of this repository into the integration branch and is the PR of the project's last `ratchet.drained` for that branch, and the lane merge gate's rules hold: open, not a draft, at `<sha>`, every check success/skipped/neutral, mergeable and not behind. Then `gh pr merge --merge` (a merge commit, not a squash: each item is already its own reviewed `--no-ff` merge on the away branch) pinned with `--match-head-commit`, no `--admin`, the branch kept. If gh fails its error is printed and nothing else changes. Then the main checkout is fast-forwarded when clean and on the base, as `lane merge` does. Prints `landed PR #<n> <sha7> (<away branch>) into <integration> with a merge commit` |
 | `bosun ratchet status [--project P] [--json]` | one line per project (the one here, else every registered one): `off`, `unreadable: …` (exit 1) or the state; `--json` is a list of `{project, phase, …ratchet.json}` |
 
 - **Project:** `--project`, else the registered project whose main checkout holds the current directory
@@ -539,8 +540,8 @@ of its own and has no queue command.
 ## The ratchet
 
 Unattended improvement while the owner is away, per project, on its own `away/<YYYY-MM-DD>` branch that
-only the owner merges (through the draft summary PR). Review of lane-control's ratchet and the plan:
-`docs/research/ratchet-port.md`. The state machine is `src/bosun/ratchet.py` (no git, no GitHub); the
+only the owner lands (through the summary PR, which the coordinator lands on their typed yes for it).
+Review of lane-control's ratchet and the plan: `docs/research/ratchet-port.md`. The state machine is `src/bosun/ratchet.py` (no git, no GitHub); the
 commands are `bosun ratchet` (see The CLI).
 
 - **Period:** `on` (cycles may start) → `draining` (`off`, or the first read after `--until` passed: the
@@ -569,7 +570,7 @@ commands are `bosun ratchet` (see The CLI).
 - **Events** (`lane_id` null; `data.project` always): `ratchet.on` {branch, pr, end, max_items,
   continued}; `ratchet.off` {branch, reason: `off`|`end`}; `ratchet.cycle` for each step {phase, item,
   lane, reviewer, pr, round, deadline} and for each close {outcome: `merged`|`parked`, item, pr, rounds,
-  lane, lane_minutes, sha or findings} (the ledger); `ratchet.drained` {branch, pr, merged, items,
+  lane, lane_minutes, sha or findings} (the ledger); `ratchet.drained` {branch, integration, pr, merged, items,
   started}; `ratchet.sync` {outcome: `merged`|`current`|`conflict`|`red`, branch, integration, from, sha
   or reason}; `current` only when a sync clears a block (one with nothing to take in otherwise records
   nothing).
@@ -585,7 +586,7 @@ commands are `bosun ratchet` (see The CLI).
   waits open beside its fix item's) and the file overlap are the coordinator's to check (`bosun-ratchet`): the
   scout's brief names each open lane's changed files, and the coordinator checks the pick against them before
   `--phase build`.
-- **Sync** (`bosun ratchet sync`, between cycles: on, cycle idle). When the away branch on origin lacks
+- **Sync** (`bosun ratchet sync`, between cycles: on, cycle idle; and `drained`, at wrap-up). When the away branch on origin lacks
   commits of the integration branch, bosun merges the integration tip into it lane-free, as the away
   merge does: a `--no-ff` merge `away: sync <integration>` in a clean detached worktree, the project's
   checks run there (log `<state>/<project>/checks/sync.log`), then under the ratchet lock a compare-and-swap
@@ -597,7 +598,7 @@ commands are `bosun ratchet` (see The CLI).
   refused, as for an away merge. Files written before this (no `syncs` or `blocked`) read as empty.
 - **Away merge** (`bosun lane merge <lane> --head <sha>` for a lane opened with `--ratchet`). The gate is
   the project's own local checks, not GitHub CI: CI belongs to the integration branch and gates only the
-  summary PR, which the owner merges. A local red the item did not cause is fixed by a later item on the
+  summary PR, which lands on the owner's yes. A local red the item did not cause is fixed by a later item on the
   away branch (bosun-7qc.7). One refusal line and exit 1, nothing merged, unless: the ratchet is on or
   draining (the running item still lands) with this lane's away branch; `--max-items` is not reached (a
   period at its cap is wrapped up: nothing more merges); the cycle is at `review` or `merge` with this
@@ -623,8 +624,12 @@ commands are `bosun ratchet` (see The CLI).
   tree: the item's own test files, check scripts and modules. An item that weakens or deletes tests, or
   shadows what a check runs, can make the checks pass. The review lane and the owner's `deny_paths` are
   what guard the tests; bosun adds no test-path refusal of its own.
-- **Not yet:** the summary PR's generated body and refresh is bosun-7qc.6, `ratchet tick` bosun-7qc.4 and
-  the skills bosun-7qc.3.
+- **Wrap-up and landing.** `drained` leaves the summary PR ready: synced, the summary in its body, out of
+  draft, its head, CI and mergeability printed. The coordinator gives the owner that line and runs `ratchet
+  land --pr <n> --head <sha>` only on the owner's typed yes for that PR; a standing yes never covers it.
+  No agent closes it. Dropping a single item before landing is not built.
+- **Not yet:** the summary PR's generated body regions and refresh on each merge is bosun-7qc.6,
+  `ratchet tick` bosun-7qc.4 and the skills bosun-7qc.3.
 
 ## Events
 
