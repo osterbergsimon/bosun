@@ -285,16 +285,27 @@ def seen_marker(inbox: Path, name: str) -> Path:
     return inbox / "delivered" / f".{name}.seen"
 
 
-def inbox_claimed_at(inbox: Path, queued: bool = False) -> float | None:
-    """When a reader last claimed a message: the newest ctime of the message files in `inbox/delivered/`,
-    which the claiming rename sets (their mtime stays the time of writing). Not the folder's mtime: a reader
-    may keep its own hidden files there. None: nothing claimed yet, or it cannot be read.
+def handed_marker(inbox: Path, name: str) -> Path:
+    """Where a queueing reader marks that it queued the claimed message `name` with its program: its mtime is
+    the message's place in the queue."""
+    return inbox / "delivered" / f".{name}.handed"
 
-    For a reader that queues (`queued`), claimed is not seen: the newest claimed message counts from the
-    mtime of its seen marker (`seen_marker`), and is math.inf until the reader writes one, so no report
-    answers it before its agent got it. An older message's marker does not matter: one turn sees them in
-    order, so the newest one seen means the agent had the others too."""
-    folder = inbox / "delivered"
+
+def cancelled_marker(inbox: Path, name: str) -> Path:
+    """Where a queueing reader marks that the claimed message `name` was taken out of its program's queue
+    before the agent got it: no answer is owed."""
+    return inbox / "delivered" / f".{name}.cancelled"
+
+
+def _mtime(path: Path) -> float | None:
+    try:
+        return os.lstat(path).st_mtime
+    except OSError:
+        return None
+
+
+def _claimed(folder: Path) -> list[tuple[float, str]] | None:
+    """(ctime, name) of the message files in a `delivered/` folder; None when it cannot be read."""
     claimed = []
     try:
         for name in _messages(folder):
@@ -304,15 +315,59 @@ def inbox_claimed_at(inbox: Path, queued: bool = False) -> float | None:
                 pass  # tidied away since the listing
     except OSError:
         return None
+    return claimed
+
+
+def _queue(inbox: Path, claimed: list[tuple[float, str]]) -> tuple[list[str], float | None]:
+    """For a reader that queues: the claimed messages its agent has not got yet, in queue order, and when
+    the last one it got (or that was cancelled) was settled (None: none was). The queue order is the
+    `.handed` marker's mtime, so a message retried after later ones were queued is behind them; one not
+    handed over yet is last. Every message behind the last settled one is unseen; one before it whose
+    marker was never written is not, as the agent got the queue in order."""
+    entries = []
+    for ctime, name in claimed:
+        settled = [t for t in (_mtime(seen_marker(inbox, name)), _mtime(cancelled_marker(inbox, name)))
+                   if t is not None]
+        at = min(settled) if settled else None
+        handed = _mtime(handed_marker(inbox, name))
+        place = handed if handed is not None else (at if at is not None else math.inf)
+        entries.append((place, ctime, name, at))
+    entries.sort()
+    last = max((i for i, e in enumerate(entries) if e[3] is not None), default=-1)
+    return [e[2] for e in entries[last + 1:]], (entries[last][3] if last >= 0 else None)
+
+
+def inbox_unseen(inbox: Path) -> int | None:
+    """How many claimed messages a queueing reader's agent has not got yet (`inbox_claimed_at`): while
+    there is one, no report is the answer. None when `inbox/delivered/` cannot be read."""
+    claimed = _claimed(inbox / "delivered")
+    if claimed is None:
+        try:
+            (inbox / "delivered").lstat()
+        except FileNotFoundError:
+            return 0
+        return None
+    return len(_queue(inbox, claimed)[0])
+
+
+def inbox_claimed_at(inbox: Path, queued: bool = False) -> float | None:
+    """When a reader last claimed a message: the newest ctime of the message files in `inbox/delivered/`,
+    which the claiming rename sets (their mtime stays the time of writing). Not the folder's mtime: a reader
+    may keep its own hidden files there. None: nothing claimed yet, or it cannot be read.
+
+    For a reader that queues (`queued`), claimed is not seen: it is when the agent got the last message
+    in its queue (`_queue`), from the mtime of that message's seen or cancelled marker, and math.inf while
+    any claimed message is unseen, so no report answers a message before its agent got it."""
+    claimed = _claimed(inbox / "delivered")
     if not claimed:
         return None
-    at, name = max(claimed)
+    at = max(claimed)[0]
     if not queued:
         return at
-    try:
-        return max(at, os.lstat(seen_marker(inbox, name)).st_mtime)
-    except OSError:  # not seen yet, or not to be told: no answer until it is
+    unseen, settled = _queue(inbox, claimed)
+    if unseen or settled is None:
         return math.inf
+    return max(at, settled)
 
 
 def delivery_of(harness: object, request: LaneRequest, workspace: Workspace) -> str:
