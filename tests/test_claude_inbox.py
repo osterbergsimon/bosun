@@ -60,7 +60,6 @@ class LaunchTest(unittest.TestCase):
         self.assertGreater(stop["timeout"], hook.WAIT_LIMIT)
         self.assertNotIn("\n", " ".join(spec.argv))  # a persona template command must fit on one line
         self.assertEqual(spec.argv[-2:], ("--append-system-prompt", "be good"))
-        self.assertIn("python3", h.requires())
 
     def test_paths_with_spaces_are_quoted(self):
         ws = Workspace(Path("/w/my lane"), "b", "main")

@@ -377,7 +377,7 @@ class InboxCli(CliCase):
 
     def setUp(self):
         super().setUp()
-        self.ok("project", "init", "--key", "ORC", "--tiers", "deep=inboxagent:big")
+        self.ok("project", "init", "--key", "ORC", "--tiers", "deep=inboxagent:big", "--tiers", "swift=fakeagent:small")
         git("add", ".", cwd=self.repo)
         git("commit", "-q", "-m", "bosun", cwd=self.repo)
         self.ws = self.tmp / "data/bosun/worktrees/orchard/abc-1"
@@ -461,7 +461,7 @@ class InboxCli(CliCase):
         self.assertIn("waiting up to 0s", err)
 
     def test_a_terminal_lane_is_typed_as_before(self):
-        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")  # standard: claude, no inbox here
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "swift")  # a harness without an inbox
         self.assertEqual(StateStore().read_lane("orchard", "abc-1").delivery, "terminal")
         rc, out, err = self.run_cli("lane", "send", "abc-1", "carry on")
         self.assertEqual((rc, out, err), (0, "sent to abc-1\n", ""))

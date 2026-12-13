@@ -86,8 +86,8 @@ class ClaudeHarness:
         return {"swift": "none", "standard": "claude:sonnet", "deep": "claude:opus", "top": "claude:opus"}
 
     def requires(self) -> list[str]:
-        """Optional: the programs `bosun doctor` checks for (python3 runs the inbox hook script)."""
-        return ["claude", "python3"]
+        """Optional: the programs `bosun doctor` checks for."""
+        return ["claude"]
 
     def skill_dirs(self) -> list[Path]:
         """Optional: where Claude Code reads skills (`bosun install` links them there)."""
