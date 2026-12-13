@@ -746,6 +746,85 @@ class StopTest(Guarded):
                 OrcaOrchestrator(Fake(close=failed(code, "why"))).stop(LaneHandle("a", "term_1"))
 
 
+class StaleStopTest(Guarded):
+    """A closed tab and a reissued handle both answer `terminal_handle_stale`: the pane spawn recorded
+    tells them apart."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = StateStore(tmp.name)
+        self.fake = running()
+
+    def orca(self):
+        """A new one each time: `lane open` and `lane close` are two processes."""
+        return OrcaOrchestrator(self.fake, sleep=lambda s: None, store=self.store)
+
+    def opened(self, **extra):
+        return self.orca().spawn(spec(**extra))
+
+    def stale(self, *terminals, truncated=False):
+        self.fake.answers[("terminal", "close")] = failed("terminal_handle_stale", "why")
+        self.fake.answers[("terminal", "list")] = ok({"terminals": list(terminals), "truncated": truncated})
+
+    def refused(self, handle):
+        with self.assertRaisesRegex(PortError, "terminal_handle_stale: why"):
+            self.orca().stop(handle)
+
+    def test_a_closed_tab_is_stopped(self):
+        for extra in (dict(), dict(task="")):
+            with self.subTest(extra):
+                self.setUp()
+                handle = self.opened(**extra)
+                self.stale(terminal(1), terminal(2))
+                self.orca().stop(handle)
+                self.orca().stop(handle)  # a close run again
+
+    def test_a_terminal_under_a_new_handle_is_not_stopped(self):
+        renamed = {**terminal(9), "handle": "term_new"}
+        for name, row in (("same pane and pty", renamed),
+                          ("same pty, pane not listed", {**renamed, "tabId": "pty:pty-9", "leafId": "pty:pty-9"}),
+                          ("same pane, new pty", {**renamed, "ptyId": "pty-new"}),
+                          ("pane asleep", {**renamed, "ptyId": None, "connected": False}),
+                          ("handle still listed", {**terminal(9), "ptyId": "p", "tabId": "t", "leafId": "l"})):
+            with self.subTest(name):
+                handle = self.opened()
+                self.stale(terminal(1), row)
+                self.refused(handle)
+                self.fake = running()
+
+    def test_without_a_whole_list_nothing_is_concluded(self):
+        handle = self.opened()
+        self.stale(truncated=True)
+        self.refused(handle)
+        self.fake.answers[("terminal", "list")] = failed("runtime_unavailable")
+        self.refused(handle)
+
+    def test_a_terminal_with_no_recorded_pane_is_not_stopped(self):
+        self.stale()
+        self.refused(LaneHandle("a", "term_9"))  # opened before bosun recorded panes
+
+    def test_a_pane_orca_could_not_tell_is_not_recorded(self):
+        orphan = {**terminal(9), "tabId": "pty:pty-9", "leafId": "pty:pty-9", "orphaned": True}
+        for name, answer in (("list failed", failed("runtime_unavailable")),
+                             ("not listed", listing(terminal(1))), ("no pane yet", listing(orphan)),
+                             ("no pty", listing({**terminal(9), "ptyId": None}))):
+            with self.subTest(name):
+                self.fake = running()
+                self.fake.answers[("terminal", "list")] = [listing(), answer]
+                handle = self.opened(task="")
+                self.assertEqual(handle.address, "term_9")
+                self.stale()
+                self.refused(handle)
+
+    def test_a_record_that_cannot_be_written_does_not_fail_the_spawn(self):
+        (self.store.root / "orca").write_text("a file where the folder goes")
+        handle = self.opened()
+        self.stale()
+        self.refused(handle)
+
+
 class RunTest(Guarded):
     def test_bad_answers_are_port_errors(self):
         for res, says in ((OrcaResult(1, "", "boom"), "no JSON.*boom"), (OrcaResult(0, "[1]"), "no JSON"),

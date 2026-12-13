@@ -15,7 +15,7 @@ with it (below): the default workspace stays git-worktree.
 | Port | Orca command |
 |---|---|
 | `list()` | `orca-ide terminal list --limit 10000` and `orca-ide agent list` |
-| `stop(handle)` | `orca-ide terminal close --terminal <handle> --tab` |
+| `stop(handle)` | `orca-ide terminal close --terminal <handle> --tab` (on a stale handle, `terminal list`: below) |
 | `spawn(spec)` | `terminal create`, `terminal wait`, `terminal send` (below) |
 | `send(handle, text)` | `orca-ide terminal send --terminal <handle> --text=<text> --enter --wait-submit 10` |
 | `next_event(timeout)` | polls `terminal list` and `agent list`; with one working lane, `terminal wait` (below) |
@@ -40,6 +40,8 @@ result says why.
    apart, and waits for idle again when the agent only appears later. An agent that never starts leaves a bare
    shell, which would run the task as commands.
 4. `terminal send` with the task (no task: steps 2 to 4 are skipped).
+5. `terminal list`, to record the terminal's `ptyId`, `tabId` and `leafId` for [`stop`](#stop), in
+   `<state dir>/orca/pane-<handle>.json`.
 
 **The command** is `sh -c '<argv>'`, with `env K=V...` before the argv when the spec has env (the CLI has no
 env flag). Orca types it into your login shell, so it is quoted to read the same in sh, bash, zsh and fish. A
@@ -130,8 +132,17 @@ terminal. A terminal list that Orca cut short is an error.
 
 ## stop
 
-`terminal_not_found` and `terminal_gone` count as stopped. Any other failure, `terminal_handle_stale`
-included (the terminal may run on under a new handle), is a `PortError`.
+`terminal_not_found` and `terminal_gone` count as stopped.
+
+Orca answers `terminal_handle_stale` both for a closed tab and for a terminal that runs on under a new handle
+(a reloaded window reissues handles). So bosun then looks at `terminal list` for what `spawn` recorded, and
+counts the terminal stopped only when a whole list shows none of: the handle, the `ptyId` (kept when a handle
+is reissued), the `tabId` and `leafId` pane (kept when the PTY is replaced, as a restart may). It stays a
+`PortError` when one of them is listed, the list fails or is cut short, or nothing was recorded: a lane opened
+by an earlier bosun, or a pane Orca could not tell at spawn. Which fields survive is read from Orca 1.4.308's
+code; only the closed tab's answer has been seen live.
+
+Any other failure is a `PortError`.
 
 ## Workspaces: `orca-worktree`
 
