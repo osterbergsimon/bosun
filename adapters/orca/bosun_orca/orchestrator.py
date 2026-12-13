@@ -22,6 +22,7 @@ from bosun.model import AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
 from bosun.state import StateStore
 
 from .events import Seen, caller_lanes, diff
+from .setup import await_setup
 from .sidebar import Sidebar
 
 PROGRAM = "orca-ide"
@@ -185,12 +186,15 @@ class OrcaOrchestrator:
         """`terminal create` in the Orca worktree at spec.cwd, running `sh -c` on `env K=V... argv` (the CLI
         has no env flag); then the task with `terminal send`, only once `terminal wait --for tui-idle` is
         satisfied and Orca lists an agent in the terminal: a task typed into a bare shell would be run by it.
+        In a worktree bosun made, the project's setup has to succeed first (setup.py).
         `--keep-open` so a lane outlives an Orca worker that started it. Once Orca has given a terminal,
         spawn returns its handle whatever happens next: the failure is kept for `undelivered(handle)`."""
         if spec.machine is not None:
             raise PortError(f"orca: starts lanes on this machine only, not on {spec.machine}")
         self._sidebar.sync()  # lanes that reported or merged since (see sidebar.py)
-        address = self._create(spec, _command(spec))
+        command = _command(spec)  # first: a spec it refuses waits for nothing
+        await_setup(spec.cwd, self._sleep, self._clock)
+        address = self._create(spec, command)
         handle = LaneHandle(lane_id=spec.labels.get("bosun.lane") or spec.name, address=address)
         if spec.task:
             try:

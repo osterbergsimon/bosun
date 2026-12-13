@@ -132,7 +132,7 @@ class CreateTest(Case):
                                        base="main", created=True))
         self.assertEqual(self.orca.commands("worktree", "create"),
                          [["worktree", "create", "--repo", f"path:{self.repo}", "--name", name, "--branch", name,
-                           "--base-branch", "origin/main", "--setup", "skip", "--no-parent"]])
+                           "--base-branch", "origin/main", "--setup", "run", "--no-parent"]])
         self.assertEqual(git(ws.path, "rev-parse", "HEAD"), self.first)
         self.assertEqual(git(ws.path, "status", "--porcelain"), "")
         self.assertEqual(self.orca.timeouts[-1], 600.0)

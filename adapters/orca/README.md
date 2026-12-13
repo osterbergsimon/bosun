@@ -52,6 +52,8 @@ env flag). Orca types it into your login shell, so it is quoted to read the same
 control character other than a newline (a tab, say) in an env value or argv word is refused before anything
 is made, since a shell acts on it instead of passing it on.
 
+In a worktree bosun made, `spawn` does none of this until the project's [setup](#setup) has succeeded.
+
 Once Orca has given a terminal, `spawn` returns its handle. If the agent does not get ready (a trust dialog,
 say), none is seen, or the send fails, nothing more is sent and `undelivered(handle)` says why. A lane on
 another machine is refused.
@@ -168,7 +170,7 @@ Orca chooses where its worktrees go (its own settings), not bosun's worktree roo
 
 | Lane | What happens |
 |---|---|
-| builder, debugger (`branch`) | `worktree create --repo path:<repo> --name B --branch B --base-branch origin/<base> --setup skip` |
+| builder, debugger (`branch`) | `worktree create --repo path:<repo> --name B --branch B --base-branch origin/<base> --setup run` |
 | reviewer (`commit`) | `worktree create` with `--base-branch <sha>`, then `git checkout --detach` and `git branch -D` in it: Orca always makes a branch |
 | scout (`none`) | the main checkout; nothing is made |
 | remove | `worktree rm --worktree path:<path> [--force]`, then bosun deletes the branch |
@@ -184,11 +186,44 @@ Orca chooses where its worktrees go (its own settings), not bosun's worktree roo
   (`bosun-lane.json` in the worktree's git dir) for that lane. Worktrees git-worktree made before a config
   change stay: close those lanes first.
 - **Orca's own behaviour.** `worktree rm` stops every terminal in the worktree, one you opened there
-  included. Orca opens a first terminal in each worktree it makes. No setup hooks are run (`--setup skip`,
-  as git-worktree runs none).
+  included. Orca opens a first terminal in each worktree it makes.
 - A `create` that times out may still finish in Orca; see `orca-ide worktree list`.
 
 The live check above ran with this provider.
+
+## Setup
+
+A lane's worktree gets the project's own Orca setup: `scripts.setup` in `orca.yaml`, which Orca runs in a
+`Setup` terminal there (`worktree create --setup run`). Orca's CLI does not say when it ends, so the script
+reports for itself. **Add this as its first line:**
+
+```yaml
+# orca.yaml
+scripts:
+  setup: |
+    trap 'echo $? > "$(git rev-parse --git-dir)/bosun-setup-status"' EXIT
+    npm ci
+```
+
+| The project | `bosun lane open` |
+|---|---|
+| no setup script | starts the agent at once, as before |
+| a script with the line, exit 0 | starts the agent when it has ended |
+| a script with the line, another status, or none within 10 minutes | fails, naming the setup; no agent is started |
+| a script without the line | starts the agent at once, with a warning: the setup may still be running |
+
+- **After a failure** the worktree and its branch stay, for you to read the `Setup` tab. Then remove them
+  yourself (`orca-ide worktree rm --worktree path:<path> --force`, `git branch -D <branch>`); until the
+  branch is gone, the lane cannot be opened again.
+- **The line** must not be replaced by a later `trap ... EXIT` of your own (put both in one), and the script
+  must end inside the worktree, or `git rev-parse` names another git dir. bosun only looks for
+  `bosun-setup-status` on a line that is not a comment.
+- **It takes as long as your setup.** Give `bosun lane open` more time than the setup needs: an open that is
+  killed while waiting records no lane and leaves the worktree behind.
+- **It runs without Orca's approval prompt.** `--setup run` runs the `orca.yaml` of the commit the worktree
+  is at; for a reviewer that is the commit under review.
+- Not yet run against a live Orca. That Orca starts the setup for a CLI `worktree create`, and keeps the
+  script's lines as written in its runner, is read from 1.4.308's code.
 
 ## Orca's sidebar
 
