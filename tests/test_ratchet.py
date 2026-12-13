@@ -291,7 +291,7 @@ class RatchetCliTest(CliCase):
         self.assertIn("could not open the draft summary PR", self.refused("ratchet", "drained"))
         self.assertNotEqual(self.store.get_ratchet("orchard"), {})  # nothing changed
         (self.fakebin / "gh-fail").unlink()
-        self.assertIn("waits in draft PR #50", self.ok("ratchet", "drained"))
+        self.assertIn("ready for the owner", self.ok("ratchet", "drained"))
 
     def test_on_is_refused_from_a_lane(self):
         with mock.patch.dict("os.environ", {"BOSUN_LANE": "abc-1"}):
@@ -340,8 +340,12 @@ class RatchetCliTest(CliCase):
         summary = self.tmp / "summary.md"
         summary.write_text("Two items landed.\n")
         out = self.ok("ratchet", "drained", "--summary-file", str(summary))
-        self.assertIn("orchard: drained; away/2026-12-11 with 0 item(s) waits in draft PR #50", out)
-        self.assertIn("pr comment 50 --body Two items landed.", "\n".join(self.gh_log()))
+        self.assertIn("orchard: drained; 0 item(s); PR #50 (away/2026-12-11 into main) ready for the owner", out)
+        log = "\n".join(self.gh_log())
+        self.assertIn("pr edit 50 --body The ratchet's work on orchard", log)
+        self.assertIn("Two items landed.", log)
+        self.assertIn("pr ready 50", log)
+        self.assertNotIn("pr comment", log)
         self.assertEqual(self.store.get_ratchet("orchard"), {})
         self.assertEqual(self.ok("ratchet", "status"), "orchard: off\n")
         self.assertEqual([k for k, _ in self.events()], ["ratchet.on", "ratchet.off", "ratchet.drained"])
@@ -365,7 +369,7 @@ class RatchetCliTest(CliCase):
                                    "rounds": 1, "lane": "orc-b1", "lane_minutes": 45, "sha": "abcdef1234"}])
         self.assertIn("max-items 1 reached", self.refused("ratchet", "cycle", "--phase", "scout"))
         self.assertEqual(self.store.get_ratchet("orchard")["cycle"]["phase"], "idle")
-        self.assertIn("with 1 item(s)", self.ok("ratchet", "drained"))  # at its cap: no `off` needed
+        self.assertIn("drained; 1 item(s); PR #50", self.ok("ratchet", "drained"))  # at its cap: no `off` needed
 
     def test_cycle_refusals_are_one_line_and_change_nothing(self):
         self.assertIn("the ratchet is off for orchard", self.refused("ratchet", "cycle", "--phase", "scout"))
@@ -378,7 +382,7 @@ class RatchetCliTest(CliCase):
 
     def stateful_gh(self):
         """gh as GitHub is: `pr create` makes PR #50 once ("already exists" after, or with no url when
-        create-no-url is there); `pr list` finds it; `pr comment` fails while comment-fail is there."""
+        create-no-url is there); `pr list` finds it; `pr edit` fails while edit-fail is there."""
         b = self.fakebin
         (b / "gh").write_text(
             f"#!/bin/sh\necho \"$@\" >> '{b}/gh.log'\n"
@@ -387,10 +391,10 @@ class RatchetCliTest(CliCase):
             f"  touch '{b}/made'; if [ -f '{b}/create-no-url' ]; then exit 1; fi\n"
             "  echo https://github.com/example/orchard/pull/50;;\n"
             f"'pr list') if [ -f '{b}/made' ]; then echo '[{{\"number\": 50}}]'; else echo '[]'; fi;;\n"
-            f"'pr comment') if [ -f '{b}/comment-fail' ]; then echo 'gh: comment failed' >&2; exit 1; fi;;\n"
+            f"'pr edit') if [ -f '{b}/edit-fail' ]; then echo 'gh: edit failed' >&2; exit 1; fi;;\n"
             "*) echo '[]';;\nesac\n")
 
-    def test_drained_keeps_the_pr_gh_made_when_the_comment_fails(self):
+    def test_drained_keeps_the_pr_gh_made_when_the_body_edit_fails(self):
         self.stateful_gh()
         (self.fakebin / "create-no-url").write_text("")
         self.ok("ratchet", "on")  # gh made PR #50 but said nothing useful: found by `pr list`
@@ -399,12 +403,15 @@ class RatchetCliTest(CliCase):
         self.ok("ratchet", "off")
         summary = self.tmp / "s.md"
         summary.write_text("done\n")
-        (self.fakebin / "comment-fail").write_text("")
+        (self.fakebin / "edit-fail").write_text("")
         err = self.refused("ratchet", "drained", "--summary-file", str(summary))
-        self.assertIn("posting the summary on PR #50 failed (gh: comment failed); still draining", err)
+        self.assertIn("writing the summary into PR #50 failed (gh: edit failed); still draining", err)
         self.assertEqual(self.store.get_ratchet("orchard")["git"]["pr"], 50)  # known now
-        (self.fakebin / "comment-fail").unlink()
-        self.assertIn("waits in draft PR #50", self.ok("ratchet", "drained", "--summary-file", str(summary)))
+        self.assertNotIn("pr ready 50", self.gh_log())
+        (self.fakebin / "edit-fail").unlink()
+        self.assertIn("PR #50 (away/2026-12-11 into main) ready for the owner",
+                      self.ok("ratchet", "drained", "--summary-file", str(summary)))
+        self.assertIn("pr ready 50", self.gh_log())
         self.assertEqual(self.store.get_ratchet("orchard"), {})
 
     def test_a_bad_time_in_the_state_is_unreadable_not_a_crash(self):

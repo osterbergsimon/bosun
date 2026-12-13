@@ -163,7 +163,10 @@ class RatchetSkillsTest(unittest.TestCase):
                                r"or has an open lane")
         self.assertRegex(text, r"A ratchet lane takes a free slot no queued or waiting work of the owner's needs, one "
                                r"working builder at most, never an issue claimed or with an open lane")
-        self.assertIn("Never merge into another branch for it, or merge, ready or close the summary PR", text)
+        self.assertIn("Never merge into another branch for it; the summary PR only as in wrap up", text)
+        wrap_up = text.split("## Stop and wrap up")[1]
+        self.assertRegex(wrap_up, r"readies the PR\..{0,80}only on their typed yes for that PR \(no standing yes\): "
+                                  r"`bosun ratchet land --pr <n> --head <its sha>`\. Never close it\.")
         self.assertIn("checked before `--phase build`, one whose likely files an open lane changes", text)
         self.assertIn("each open lane's changed files", text.split("**Scout**")[1].split("**Build**")[0])
         self.assertRegex(text, r"Each new cycle needs `bosun ratchet sync` first.{0,120}a conflict or red check "

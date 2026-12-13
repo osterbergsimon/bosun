@@ -22,7 +22,8 @@ Say what it prints: phase, away branch, draft PR, items, end, cycle. `unreadable
 ## off
 
 `bosun ratchet off --project <project>`, then tell the coordinator (below). It drains: no new item starts,
-the running one still lands, and the coordinator wraps up.
+the running one still lands, and the coordinator wraps up: the summary PR synced, its body written and
+made ready for the owner's yes.
 
 ## on
 
@@ -37,8 +38,9 @@ the running one still lands, and the coordinator wraps up.
    - **Focus** `--focus`: what to prefer. Left out: none.
    - **Deny paths** `--deny-paths`: comma-separated globs no item may touch (`*` also crosses `/`). Left
      out: none. Name the paths you think deserve it (CI, checks, secrets, releases); do not add them.
-   Say what `on` does: it pushes `away/<date>` to origin and opens a draft PR that only they merge. Until
-   then agents merge reviewed items into that branch without asking.
+   Say what `on` does: it pushes `away/<date>` to origin and opens a draft PR; at wrap-up it is made ready,
+   and lands only on their typed yes for it. Until then agents merge reviewed items into that branch
+   without asking.
 4. Run it with the confirmed values only, leaving the others out, focus word for word:
    ```sh
    bosun ratchet on --project <project> --until <time> --max-items <n> --deny-paths '<globs>' \
