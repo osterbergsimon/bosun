@@ -11,7 +11,8 @@ import { menuItems } from "./lane.js";
 import { WORD, dotStatus, markColor, prBadge, sharesPr, railLanes, priorityChip, capacityBadge, CAPACITY_SHARE, needsYou, needsShown, NEEDS_SHOWN, QUIET_SHARE, TITLE_SHARE, quietTitle, parkedSummary, railTip, ratchetBadge, ageText, LIVE, coordinatorLine, lineTwo, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
-const INDENT = 14;
+const INDENT = 10; // per level: project > coordinator > lane > reviewer
+const LINE_1 = 16, LINE_2 = 14; // px, the two lines of a lane row (a bare line_height number is a multiplier)
 
 // Small words that still read at 4.5:1 on a hover or selected fill (tree.test.js states the colours).
 const quietColor = (t) => markColor(t.muted, t.foreground, QUIET_SHARE);
@@ -117,7 +118,7 @@ function coordinatorRow(t, p, ui, depth) {
 // The lane's detail action, on the PR badge (and on the report mark of a lane with no PR). It sits inside
 // a row that focuses on click, so it stops the click; a right press goes through to the row's menu. No padding: the badge keeps its x.
 function detailLink(t, id, p, l, ui, tip, color) {
-  return h_flex().id(id).flex_none().gap(3).h(18).items_center().rounded(4).text_color(color).tooltip(tip)
+  return h_flex().id(id).flex_none().gap(3).h(LINE_2).items_center().rounded(4).text_color(color).tooltip(tip)
     .cursor_pointer().hover((s) => s.bg(t.hover))
     .on_click((_e, cx) => { cx.stop_propagation(); ui.openLane(p, l); });
 }
@@ -133,15 +134,19 @@ function laneRows(t, p, l, ui, depth, parent = null, grp = "row") {
   const rowId = `bs-${grp}-${p.name}/${l.lane_id}`;
   const row = rowBase(t, rowId, l, ui, v_flex, false).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
     .tooltip(rowTip(l, !open, ui.now))
+    // A nested row (a reviewer under its lane) draws the guide line under the lane's chevron (16 px wide).
+    // The rows touch, so the lines of siblings join.
+    .when(Boolean(parent), (el) => el.relative().child(div().absolute().left(6 + (depth - 1) * INDENT + 8)
+      .top(0).bottom(0).w(1).bg(t.border ?? t.dim)))
     // Line 1: fold gutter, dot, title. The gutter is the same width with or without children.
-    .child(h_flex().w_full().min_w(0).gap(6).items_center()
+    .child(h_flex().w_full().min_w(0).gap(6).items_center().line_height(`${LINE_1}px`)
       .child(kids.length ? chevron(t, key, open, ui, false) : spacer())
       .child(dot(t, dotStatus(l)))
       .child(div().flex_1().min_w(0).truncate().text_color(titleColor(t, l)).child(title))
       .when(Boolean(shownStatus) && shownStatus !== "idle", (el) => el.child(dot(t, shownStatus, 6))))
     // Line 2: meta on the left (truncates), the PR on the right (never cut).
     .when(Boolean(meta) || Boolean(age) || Boolean(pr) || Boolean(mark), (el) => el.child(h_flex().w_full().min_w(0).gap(6).items_center()
-      .pl(16 + 14 + 12).text_size(11).text_color(t.dim)
+      .pl(16 + 14 + 12).text_size(11).line_height(`${LINE_2}px`).text_color(t.dim)
       // Only a report's mark opens the report: "needs you" or an age alone is Herdr's word, not the report's.
       .when(Boolean(mark), (e) => e.child(l.mark && l.doc && !pr
         ? detailLink(t, `bs-rep-${p.name}/${l.lane_id}`, p, l, ui, `${l.mark} · click for details`, markColor(t.blocked, t.foreground)).child(mark)

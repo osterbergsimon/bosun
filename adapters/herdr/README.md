@@ -138,7 +138,8 @@ Other agents                                  3
 - Each lane shows a status dot (working breathes, needs-you, done, idle ring, grey ring when exited or
   not seen) and its title; on the second line its issue id, phase when not plain "started", tier, and its PR
   number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch and phase are in the
-  row's tooltip, with the tier. A lane's reviewers nest under it and leave the issue id to the row above. A marked row with a PR leaves the tier
+  row's tooltip, with the tier. A lane's reviewers nest under it, beside a 1 px guide line in the border color (each
+  level of project, coordinator, lane and reviewer is indented 10 px), and leave the issue id to the row above. A marked row with a PR leaves the tier
   off line 2 when the issue id is there.
 - A lane's title, and the word "coordinator", are muted while idle, done, exited or not seen, and in the text color
   while working or needs-you. The muted color is the theme's with a little of the text color mixed in, to

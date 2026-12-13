@@ -246,3 +246,54 @@ test("Loading and the empty hint are in the colour that reads at 4.5:1", () => {
   assert.equal(call(holding(draw(empty()).root, hintWords), "text_color")[1], quiet);
   assert.equal(call(holding(draw(empty(), { loading: true }).root, "Loading…"), "text_color")[1], quiet);
 });
+
+// Indent, row heights and the guide line beside nested reviewers. The tree is project > coordinator >
+// lane > reviewer: four levels, 10 px apart.
+const nested = () => buildTree({ projects: [{ name: "demo", coordinator: { lane_id: "demo-coord", address: "t-c", status: "idle" }, lanes: [
+  lane("working"),
+  { lane_id: "a-r1", issue: "demo-1", role: "reviewer", status: "done", address: "t-r", parent: "demo-coord" },
+] }] }, [], []);
+const drawNested = (more) => {
+  const ui = { narrow: false, focusedAddr: null, hint: null, sample: null, menuKey: null, menuSnap: null,
+    isFolded: (_k, d) => d, toggle: () => {}, focus: () => {}, peek: () => {}, setMenu: () => {}, ...more };
+  return renderSidebar(lineTheme, nested(), ui);
+};
+const isGuide = (n) => Boolean(call(n, "absolute")) && call(n, "w")?.[1] === 1;
+
+test("each level is indented 10 px past the one above", () => {
+  const root = drawNested();
+  const pl = (id) => call(byId(root, id), "pl")[1];
+  assert.deepEqual([pl("bs-c-demo"), pl("bs-row-demo/a"), pl("bs-row-demo/a-r1")], [16, 26, 36]);
+});
+
+for (const [id, pl] of [["bs-c-demo", 16], ["bs-row-demo/a", 26], ["bs-row-demo/a-r1", 36]]) {
+  test(`the menu of ${id} starts at that row's text edge`, () => {
+    const content = call(byId(drawNested(), `${id}-menu`), "content")[1];
+    assert.equal(call(content, "ml")[1], pl + 16);
+  });
+}
+
+test("a 1 px guide line runs beside a nested reviewer, under its lane's chevron, and beside no other row", () => {
+  const root = drawNested();
+  const guides = (id) => all(byId(root, id)).filter(isGuide);
+  const [guide, ...rest] = guides("bs-row-demo/a-r1");
+  assert.equal(rest.length, 0);
+  // The lane's chevron is 16 px wide from its row's indent of 26.
+  assert.equal(call(guide, "left")[1], 26 + 8);
+  assert.equal(call(guide, "top")[1], 0);
+  assert.equal(call(guide, "bottom")[1], 0);
+  assert.equal(call(guide, "bg")[1], lineTheme.border);
+  assert.ok(call(byId(root, "bs-row-demo/a-r1"), "relative"), "the line is placed against its own row");
+  assert.equal(guides("bs-row-demo/a").length, 0);
+  assert.equal(guides("bs-c-demo").length, 0);
+});
+
+test("a lane's two lines are 16 and 14 px high, and its PR badge fits the second", () => {
+  const tree = treeOf([lane("done", { pr: { number: 7, state: "open", checks: "passing" } })]);
+  const { root } = draw(tree);
+  const row = byId(root, "bs-row-demo/a");
+  const [first, second] = row.kids;
+  assert.equal(call(first, "line_height")?.[1], "16px") // a bare number would be a multiplier;
+  assert.equal(call(second, "line_height")?.[1], "14px");
+  assert.equal(call(byId(row, "bs-pr-demo/a"), "h")[1], 14);
+});
