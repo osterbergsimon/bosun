@@ -206,6 +206,38 @@ class HerdrTest(unittest.TestCase):
         self.assertIsNone(o.undelivered(h))
 
     @mock.patch.dict(os.environ, {}, clear=True)
+    def test_a_program_hc_cannot_see_ready_gets_its_first_message_in_argv(self):
+        """hc sends a first message once the program reports a status; one that names a prompt flag never
+        does, so persona and task are in its argv and hc is asked neither to wait nor to send."""
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Fake()
+            o = HerdrOrchestrator(f, templates_dir=tmp)
+            name = o.install_persona("builder", "standard", "# Builder\nReport as the template says.\n", ["x"])
+            del f.calls[:]
+            h = o.spawn(LaunchSpec(("x", "mini"), Path("/w"), "n", template=name, task="Read b.md.",
+                                   parent=LaneHandle("coord", "t1"), env={"A": "1"},
+                                   labels={"bosun.prompt_flag": "--prompt"}))
+            self.assertEqual([c[1] for c in f.calls], ["run"])
+            cmd = f.calls[0]
+            argv = cmd[cmd.index("--") + 1:]
+            self.assertEqual(argv[:-1], ["env", "A=1", "x", "mini", "--prompt"])
+            self.assertTrue(argv[-1].startswith("# Builder\nReport as the template says.\n\nRead b.md.\n\n"),
+                            argv[-1])
+            self.assertIn("Never run `hc send t1`", argv[-1])
+            self.assertNotIn("description:", argv[-1])  # the template's frontmatter is hc's, not the agent's
+            self.assertNotIn(name, cmd)
+            self.assertFalse([a for a in cmd if "prompt_flag" in a])
+            self.assertIsNone(o.undelivered(h))
+
+    def test_a_prompt_flag_without_a_template_carries_the_task_and_nothing_without_one(self):
+        labels = {"bosun.prompt_flag": "--prompt", "bosun.role": "coordinator"}
+        for task, tail in (("go", ["x", "--prompt", "go"]), (None, ["x"])):
+            f = Fake()
+            HerdrOrchestrator(f).spawn(LaunchSpec(("x",), Path("/w"), "n", task=task, labels=labels))
+            self.assertEqual([c[1] for c in f.calls], ["run"])
+            self.assertEqual(f.calls[0][f.calls[0].index("--") + 1:], tail)
+
+    @mock.patch.dict(os.environ, {}, clear=True)
     def test_spawn_template_takes_task_last(self):
         f = Fake()
         spec = LaunchSpec(("x",), Path("/w"), "n", labels={}, template="bosun-builder-deep", task="go")

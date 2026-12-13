@@ -6,7 +6,9 @@ session its own server: with the shared background service the agent's commands 
 lane's terminal, without its environment or any wrapper.
 
 There is no default model: it comes only from a tier's "opencode:<provider>/<model>". There is no
-system prompt flag, so a persona leads the first message.
+system prompt flag, so a persona leads the first message. `mini` reports no status, so an orchestrator
+that sends a first message only to an agent it sees ready never would: the launch's `bosun.prompt_flag`
+label names the flag that takes the message in argv instead, submitted as the session opens.
 
 A lane in a worktree of this machine reads its inbox: the session gets an id made here, and
 `opencode_inbox.js`, placed in the worktree's `.opencode/plugins/`, queues each message in that session: the
@@ -24,6 +26,7 @@ from typing import Mapping, Sequence
 
 from ..errors import PortError
 from ..model import LaneHandle, LaneRequest, LaunchSpec, Workspace
+from ..ports import PROMPT_FLAG
 
 INBOX_PLUGIN = Path(__file__).with_name("opencode_inbox.js")
 EXCLUDE = ".opencode/plugins/bosun-inbox-*.js"
@@ -113,7 +116,8 @@ class OpencodeHarness:
             files[_plugin_path(request.lane_id)] = (
                 INBOX_PLUGIN.read_text().replace("__BOSUN_CONFIG__", config))
         return LaunchSpec(argv=(*argv, *self._extra), cwd=workspace.path, name=request.lane_id, files=files,
-                          machine=workspace.machine, task=first, parent=request.parent)
+                          machine=workspace.machine, task=first, parent=request.parent,
+                          labels={PROMPT_FLAG: "--prompt"})
 
     def resume(self, handle: LaneHandle) -> LaunchSpec | None:
         # Not supported: the session id made at launch is not in the handle, and bosun records it nowhere else.

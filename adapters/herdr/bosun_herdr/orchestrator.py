@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 from bosun.errors import PortError
 from bosun.model import ROLES, TIERS, AgentStatus, CommandResult, Event, LaneHandle, LaneStatus, LaunchSpec
-from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT, UI
+from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, PROMPT_FLAG, REMOTE, REMOTE_REPORT, UI
 
 LANE_LABEL = "bosun.lane"
 LABEL_PREFIX = "bosun."
@@ -246,7 +246,9 @@ class HerdrOrchestrator:
         `hc wait <t>` for readiness (a send to a booting agent can be dropped). A template launch passes
         the task to `hc run` as the first message and never waits-then-sends. With spec.parent, or with none and a
         caller terminal ($HC_TERMINAL_ID) and not a coordinator, the task ends with NO_SEND naming that
-        terminal (a template launch with no task gets NO_SEND alone). `spec.files` is placed by
+        terminal (a template launch with no task gets NO_SEND alone). With the PROMPT_FLAG label hc could
+        not tell when the program is ready: the launch is a plain one even with a template, whose persona
+        leads the task in argv after that flag, and nothing is waited for or sent. `spec.files` is placed by
         the pipeline before spawn, not here. Once `hc run` has returned an address, spawn returns the
         handle even if the wait or the send fails (an agent stopped at a prompt, such as a folder-trust
         dialog, fails the send as blocked): the terminal exists and must be recorded, so the failure is
@@ -266,6 +268,7 @@ class HerdrOrchestrator:
         lane_id = spec.labels.get(LANE_LABEL) or spec.name
         labels = dict(spec.labels)
         labels.setdefault(LANE_LABEL, lane_id)
+        prompt_flag = labels.pop(PROMPT_FLAG, None)
         project = labels.get("bosun.project")
         if spec.parent is None and project:
             # A top-level terminal (a coordinator, or a lane the owner opened by hand) gets its own Herdr
@@ -306,17 +309,22 @@ class HerdrOrchestrator:
             cmd.append("--no-parent")
         if self._keep:
             cmd.append("--keep")
-        if spec.template:
+        template, argv = spec.template, list(spec.argv)
+        if prompt_flag:
+            message = "\n\n".join(filter(None, (self._persona(template) if template else None, task)))
+            if message:
+                argv += [prompt_flag, message]
+            template, task = None, None
+        if template:
             if spec.env:
                 raise PortError("herdr: hc cannot set env for a template launch (hc has no env flag for a template)")
-            if spec.machine and TEMPLATE_FILE.fullmatch(f"{spec.template}.md"):
-                self._copy_template(spec.template, spec.machine)
-            cmd.append(spec.template)
+            if spec.machine and TEMPLATE_FILE.fullmatch(f"{template}.md"):
+                self._copy_template(template, spec.machine)
+            cmd.append(template)
             if task:
                 cmd.append(task)
             send_after = None
         else:
-            argv = list(spec.argv)
             if spec.env:
                 argv = ["env", *(f"{k}={v}" for k, v in spec.env.items()), *argv]
             cmd += ["--", *argv]
@@ -336,6 +344,14 @@ class HerdrOrchestrator:
             except PortError as e:
                 self._undelivered[handle.address] = e.reason
         return handle
+
+    def _persona(self, name: str) -> str:
+        """The body of the local template <name>: the persona install_persona wrote there."""
+        try:
+            content = (self._templates / f"{name}.md").read_text()
+        except OSError:
+            raise PortError(f"herdr: template {name} is not in {self._templates}") from None
+        return content.split("\n---\n", 1)[-1].strip()
 
     def _copy_template(self, name: str, machine: str) -> None:
         """Write the local template <name> into the templates folder on machine, or raise PortError."""

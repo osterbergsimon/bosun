@@ -127,6 +127,14 @@ These are frozen dataclasses in `src/bosun/model.py`. Ports take and return them
 | `Verdict` | `allow` · `defer(reason, retry_after)` · `deny(reason)` |
 | `Lesson` | `title`, `body`, `tags`, `id` (the store's own, one printable line; `""` before it is stored) |
 
+**The `bosun.prompt_flag` label** (`PROMPT_FLAG` in `bosun.ports`) is an instruction in `LaunchSpec.labels`, not
+a label to show. A harness sets it, to the flag that takes a first message in argv, when its program never
+reports that it is ready. An orchestrator may ignore it and send the task as for any launch. One that cannot
+see such a program ready honours it: it appends `<flag> <message>` to `argv`, after whatever a wrapper put in
+front, sends nothing afterwards and does not set it as a terminal label. The message is the task; with
+`persona_templates` it starts with the persona given to `install_persona`, since the harness was given none, and
+the program is started from `argv`, not from the template. With neither, nothing is appended.
+
 `LaunchSpec` is plain data on purpose. A wrapper changes a spec by returning a new one, for example
 `argv = ["srt", "--policy", p, "--", *argv]`, extra `env`, or a different `machine`. It never starts
 anything itself.
@@ -175,12 +183,18 @@ opencode's own permission config applies, and **its default runs shell commands 
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
 permissions. The model comes only from the tier table (no default tiers); a model not in
 `<provider>/<model>` form fails the open. It has no system prompt flag, so a persona leads the first
-message. Skills reach it through `~/.agents/skills`. A lane in a worktree on this machine has an
+message. `mini` reports no status (no OSC 7501, and Herdr's status plugin does not act under it), and hc sends
+a first message only to a program that has reported one. The harness therefore labels its launch
+`bosun.prompt_flag=--prompt`, and the Herdr adapter passes persona and task in argv after that flag instead of
+starting from its template: `mini` submits them as the session opens. An opencode lane still shows as working
+until it exits, so no `lane.asked` or `lane.stuck` comes from it. For a lane on this machine its report still
+raises `lane.reported`; the report of an opencode lane on another machine is not picked up by `lane wait`,
+which reads it only after the orchestrator reports a turn end. Skills reach it through `~/.agents/skills`. A lane in a worktree on this machine has an
 inbox (below); the coordinator and a lane on another machine are typed to. Its argv carries `--session
 ses_bosun_<random>` (so an orchestrator with persona templates keeps one per launch), and `spec.files` places
 `.opencode/plugins/bosun-inbox-<lane>.js`, hidden from git by a line in the repo's `info/exclude`; where git
 would still show it, there is no inbox and no file. The plugin acts only in the program that reports events for
-that session, claims each message at once (during a turn too, so a long turn does not get it typed) and admits
+that session (a session with no message yet reports none, so a message sent to it is typed), claims each message at once (during a turn too, so a long turn does not get it typed) and admits
 it with delivery `queue`, so the agent sees it as its next user turn when the current one ends; "taken" here
 means queued in OpenCode, not yet seen by the agent. It does so under a message id made from the file's name, so
 a retried handover is admitted once. The harness has `inbox_queues`: when OpenCode hands a message to the agent
