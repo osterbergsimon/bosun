@@ -6,14 +6,22 @@ session its own server: with the shared background service the agent's commands 
 lane's terminal, without its environment or any wrapper.
 
 There is no default model: it comes only from a tier's "opencode:<provider>/<model>". There is no
-system prompt flag, so a persona leads the first message."""
+system prompt flag, so a persona leads the first message.
+
+A lane in a worktree reads its inbox: the session gets an id made here, and `opencode_inbox.js`, placed in the
+worktree's `.opencode/plugins/`, hands each message to that session when its turn ends."""
 
 from __future__ import annotations
 
+import json
+import uuid
+from pathlib import Path
 from typing import Mapping, Sequence
 
 from ..errors import PortError
 from ..model import LaneHandle, LaneRequest, LaunchSpec, Workspace
+
+INBOX_PLUGIN = Path(__file__).with_name("opencode_inbox.js")
 
 
 class OpencodeHarness:
@@ -33,6 +41,11 @@ class OpencodeHarness:
                 out[tier] = model
         return out
 
+    def inbox(self, request: LaneRequest, workspace: Workspace) -> bool:
+        """Optional: whether the lane reads its inbox. The plugin that does is one of `launch`'s files, and
+        none are placed in a main checkout: not for a lane without a worktree, nor for the coordinator."""
+        return workspace.mode != "none" and request.role != "coordinator"
+
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec:
         entry = self._table.get(request.tier, "none")
         model = self.tiers().get(request.tier)
@@ -45,10 +58,17 @@ class OpencodeHarness:
         first = f"Read {request.brief} and do what it says." if request.brief else task
         if persona.strip():
             first = f"{persona.rstrip()}\n\n{first}"
-        argv = ("opencode", "mini", "--standalone", "--model", model, *self._extra)
-        return LaunchSpec(argv=argv, cwd=workspace.path, name=request.lane_id,
+        argv = ["opencode", "mini", "--standalone", "--model", model]
+        files = {}
+        if self.inbox(request, workspace):
+            session = f"ses_bosun_{uuid.uuid4().hex}"
+            argv += ["--session", session]  # created if it does not exist
+            config = json.dumps({"lane": request.lane_id, "session": session, "every": 1000})
+            files[f".opencode/plugins/bosun-inbox-{request.lane_id}.js"] = (
+                INBOX_PLUGIN.read_text().replace("__BOSUN_CONFIG__", config))
+        return LaunchSpec(argv=(*argv, *self._extra), cwd=workspace.path, name=request.lane_id, files=files,
                           machine=workspace.machine, task=first, parent=request.parent)
 
     def resume(self, handle: LaneHandle) -> LaunchSpec | None:
-        # Not supported: `--session` needs the opencode session id, which bosun does not record.
+        # Not supported: the session id made at launch is not in the handle, and bosun records it nowhere else.
         return None

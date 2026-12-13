@@ -163,7 +163,13 @@ opencode's own permission config applies, and **its default runs shell commands 
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
 permissions. The model comes only from the tier table (no default tiers); a model not in
 `<provider>/<model>` form fails the open. It has no system prompt flag, so a persona leads the first
-message. Skills reach it through `~/.agents/skills`.
+message. Skills reach it through `~/.agents/skills`. A lane in a worktree has an inbox (below), not the
+coordinator: its argv carries `--session ses_bosun_<random>`, and `spec.files` places
+`.opencode/plugins/bosun-inbox-<lane>.js`, which hides itself from git. The plugin acts only in the program that
+reports events for that session, claims waiting messages when the current turn ends and admits each as the
+next user turn, under a message id made from the file's name, so a retried handover is admitted once. A
+claimed file it has not handed over has no `delivered/.<name>.handed` beside it and is tried again, also
+after a restart. A turn longer than `send_timeout` therefore gets the message typed.
 
 **Messages to a lane.** Each lane, and the coordinator (`<repo>/.bosun/lanes/<project>-coord/`), has an
 inbox folder, `<workspace>/.bosun/lanes/<lane>/inbox/`, gitignored like the rest of the lane folder. A
