@@ -64,7 +64,7 @@ def _hide(worktree: Path, lane_id: str) -> bool:
 
 class OpencodeHarness:
     # Its reader queues: a claimed message waits for the end of the agent's turn, and the plugin marks it
-    # seen when OpenCode hands it to the agent.
+    # handed when queued, seen when OpenCode hands it to the agent, cancelled when it is taken off the queue.
     inbox_queues = True
 
     def __init__(self, tiers: Mapping[str, str] | None = None, extra_args: Sequence[str] = ()) -> None:

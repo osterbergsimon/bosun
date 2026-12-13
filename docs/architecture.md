@@ -185,11 +185,13 @@ it with delivery `queue`, so the agent sees it as its next user turn when the cu
 means queued in OpenCode, not yet seen by the agent. It does so under a message id made from the file's name, so
 a retried handover is admitted once. The harness has `inbox_queues`: when OpenCode hands a message to the agent
 (its `session.inbox.delivered` event for that id, also when the message started an idle session's turn at
-once) the plugin writes the seen marker, `delivered/.<name>.seen`. It listens for that as long as it is
-loaded, so a message admitted before a reload is still marked; one handed over while no plugin was loaded
-never is. A claimed file it has not handed over has no `delivered/.<name>.handed`
-beside it and is tried again, holding back none of the others; after five refusals the agent is given the file's
-path instead of its text. After a restart or plugin reload nothing is claimed until the session next runs a
+once) the plugin writes the seen marker, `delivered/.<name>.seen`; when the message leaves OpenCode's queue
+without reaching the agent (its `session.inbox.cancelled` event: the owner removed it) it writes
+`delivered/.<name>.cancelled` instead. It listens for these as long as it is loaded, and closes the
+subscription when it is unloaded, so a message admitted before a reload is still marked; one handed over while
+no plugin was loaded never is. Once admitted it writes `delivered/.<name>.handed` beside the file. A claimed
+file without it (nor a seen or cancelled marker) is tried again, holding back none of the others; after five
+refusals the agent is given the file's path instead of its text. After a restart or plugin reload nothing is claimed until the session next runs a
 turn: until then a new message is typed after `send_timeout`, and a claimed one waits.
 
 **Messages to a lane.** Each lane, and the coordinator (`<repo>/.bosun/lanes/<project>-coord/`), has an
@@ -232,15 +234,20 @@ written while a message waited in the inbox is not taken for its answer.
 **A reader that queues.** A reader may claim a message at once but give it to its agent only when a turn
 starts, after the current one ends; that turn's report is newer than the claim and is not the answer. Such a
 harness says so with the optional class attribute `inbox_queues = True`, and the pipeline records it on the
-lane (`seen_marker`; a lane recorded before the field has none). Its reader writes a **seen marker** when the
-agent gets a claimed message: an empty hidden file `inbox/delivered/.<name>.seen` beside it, written once. For
-such a lane here the newest claimed message counts from the marker's mtime instead of its ctime, and until the
-marker is there no report answers it (`status` shows none, `lane wait` takes none; an orchestrator turn end
-still comes, without `report`). Only the newest claimed message's marker counts: the agent gets queued
-messages in order, so it had the older ones too. A marker that is never written (the reader stopped as the
-agent got it) holds back every report until a later message is seen. A reader that hands a message to its
-agent when it claims it writes no marker: its claim is the seen time. Not covered: a queueing reader on
-another machine (no built-in reader queues there).
+lane (`seen_marker`; a lane recorded before the field has none). Its reader writes empty hidden markers beside
+a claimed message in `inbox/delivered/`, each once: `.<name>.handed` when it queued the message with its
+program (its mtime is the message's place in the queue), `.<name>.seen` when the agent got it, and
+`.<name>.cancelled` when it left the queue without reaching the agent (no answer is owed). The program gives
+the agent its queue in order, so for such a lane here the claimed messages are ordered by their `.handed`
+mtime, one not queued yet last (a message refused and retried is queued behind later ones). Every message
+after the last seen or cancelled one is **unseen**; while there is one no report is the answer (`status`
+shows none and counts them as `unseen`, printing `inbox: <n> not seen (reports held back)`; `lane wait`
+takes none; an orchestrator turn end still comes, without `report`). Otherwise the last seen or cancelled
+message counts from its marker's mtime instead of the claim's ctime. A message before it whose marker was
+never written (the reader stopped as the agent got it) holds nothing back; a last one whose marker is never
+written holds back every report, with `unseen` saying so, until a later message is seen. A reader that hands
+a message to its agent when it claims it writes no marker: its claim is the seen time. Not covered: a
+queueing reader on another machine (no built-in reader queues there).
 
 For a lane on another machine the time a report was read says nothing about when it was written. So
 `lane send` looks at the report there when the message is delivered (before typing it, or once it is
@@ -542,7 +549,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun lane open <issue> --role R [--tier T] [--commit SHA] [--machine NAME] [--ratchet] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. `--machine` opens it on another machine that opted in (see "Lanes on another machine"). `--ratchet` (a role on a new branch only; refused while the ratchet is off or unreadable) cuts the branch from the period's away branch (`request.base`), so `lane merge` takes it into that branch (see "The ratchet"). It is also refused, before anything is claimed, when the issue has an open lane or the tracker says it is not `open` (claimed, or closed): the owner's work first. `--commit` is required for a `commit` role (reviewer, design-reviewer) and refused for the others. Prints `<lane> <address> <branch>`, with the commit's full sha in place of the branch for a review checkout and `-` for a lane without a worktree; exit 3 when a gate defers, 1 when denied or failed. |
 | `bosun lane wait [--timeout S] [--project P] [--json]` | the next lane event, one line (`<kind> <lane> <project> key=value...`); exit 2 on timeout |
 | `bosun lane send <lane> <text> [--wait S \| --timeout S] [--project P]` | a message to a lane, or to the coordinator by its lane id (`<project>-coord`): written to its inbox for an `inbox` lane, typed if not taken within the timeout (`--wait S` is the same as `--timeout S`), else typed (see "Messages to a lane"). Prints `sent to <lane>`, `… through its inbox (<file>)` or `… by typing: <why>`; a message neither typed nor known taken is a warning and exit 1, and is not recorded as sent |
-| `bosun lane list [--project P] [--json]` | open lanes, each project's coordinator first (`role` `coordinator`, `issue` and `branch` null); `machine` names the machine a lane runs on, null for this one; `--json` rows carry `pending` as in `status --json` |
+| `bosun lane list [--project P] [--json]` | open lanes, each project's coordinator first (`role` `coordinator`, `issue` and `branch` null); `machine` names the machine a lane runs on, null for this one; `--json` rows carry `pending` and `unseen` as in `status --json` |
 | `bosun lane close <lane> --outcome merged\|abandoned\|kept [--force] [--reason R]` | the close pipeline (the outcome is kept on the lane record; a `kept` lane whose PR is open is listed under `parked` in `status --json`); exit 1 if a step failed (each is printed) |
 | `bosun lane merge <lane> --head <sha> [--project P] [--reason R] [--json]` | the merge gate: refuses a lane with no branch (a reviewer's or scout's detached or absent checkout; merge the builder's lane), finds the lane's PR (`gh pr view <branch>`) and refuses, one line and exit 1, unless it is open, not a draft, still at `<sha>` (the reviewed commit), every check success/skipped/neutral, and mergeable and not behind its base. Then squash-merges pinned to `<sha>` (`--match-head-commit`, no `--admin`) and deletes the branch; if gh fails its error is printed and the lane stays open. It also refuses a PR into an `away/*` branch, and a head that carries any commit of an away branch on origin (`rev-list`, against `origin/<base>`; one it cannot read refuses): ratchet work reaches the base only through the owner's summary PR. On success: `lane.merged`, then the close pipeline (`--outcome merged`), then a fast-forward pull of the main checkout when it is clean and on the base branch. Prints `merged <lane> PR #<n> <sha7>`. A ratchet lane (cut from an `away/*` branch) takes the away merge instead (see "The ratchet", Away merge) and prints `merged <lane> PR #<n> <sha7> into <away branch> as <merge7> (items <n>/<max>; checks passed; <CI as read>)` |
 | `bosun status [--json]` | every project; `--json` is `docs/status-json.md` |

@@ -46,13 +46,30 @@ function fake({ fail = 0, refuse, hang } = {}) {
     events.push({ type: "session.inbox.delivered", data: { sessionID, inboxID } });
     wake();
   };
+  f.cancel = (inboxID, sessionID = SESSION) => {
+    events.push({ type: "session.inbox.cancelled", data: { sessionID, inboxID } });
+    wake();
+  };
+  f.closed = 0; // subscriptions closed by return()
   f.ctx = {
     event: {
-      async *subscribe() {
-        for (;;) {
-          while (events.length) yield events.shift();
-          await new Promise((r) => (wake = r));
-        }
+      subscribe() {
+        let done = false;
+        return {
+          [Symbol.asyncIterator]() {
+            return this;
+          },
+          async next() {
+            while (!done && !events.length) await new Promise((r) => (wake = r));
+            return done ? { done: true, value: undefined } : { done: false, value: events.shift() };
+          },
+          async return() {
+            if (!done) f.closed += 1;
+            done = true;
+            wake();
+            return { done: true, value: undefined };
+          },
+        };
       },
     },
     session: {
@@ -296,4 +313,44 @@ test("an unloaded plugin marks nothing", async () => {
   f.reach(f.prompts[0].id);
   await settle();
   assert.ok(!fs.existsSync(marker("100-1.md")));
+});
+
+test("a queued message taken out of OpenCode's queue is marked cancelled, not seen, and not handed over again", async () => {
+  const f = await start();
+  f.say(SESSION);
+  put("100-1.md");
+  await until(() => f.prompts.length === 1, "the handover");
+  const { id } = f.prompts[0];
+  f.cancel(id, "ses_someone_else");
+  await settle();
+  assert.ok(!fs.existsSync(path.join(DONE, ".100-1.md.cancelled")));
+  f.cancel(id); // the owner removed it from the queue
+  await until(() => fs.existsSync(path.join(DONE, ".100-1.md.cancelled")), "the cancelled marker");
+  assert.ok(!fs.existsSync(marker("100-1.md")));
+  f.reach(id); // never for a cancelled one, and too late to say it was seen
+  await settle();
+  assert.ok(!fs.existsSync(marker("100-1.md")));
+  assert.equal(f.tries.length, 1);
+});
+
+test("a claimed message marked cancelled or seen is not handed over again, even with no handover recorded", async () => {
+  for (const name of ["100-1.md", "200-1.md"]) fs.writeFileSync(path.join(DONE, name), name);
+  fs.writeFileSync(path.join(DONE, ".100-1.md.cancelled"), ""); // the program stopped before it wrote .handed
+  fs.writeFileSync(marker("200-1.md"), "");
+  put("300-1.md");
+  const f = await start();
+  f.say(SESSION);
+  await until(() => f.prompts.length === 1, "the handover");
+  await settle();
+  assert.deepEqual(f.tries.map((t) => t.text), ["300-1.md"]);
+});
+
+test("an unloaded plugin closes its subscription at once, with no event to wake it", async () => {
+  const f = await start();
+  f.say(SESSION);
+  await settle();
+  assert.equal(f.closed, 0);
+  f.stop();
+  await settle();
+  assert.equal(f.closed, 1);
 });

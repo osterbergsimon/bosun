@@ -718,10 +718,14 @@ class ClaimedAtTest(unittest.TestCase):
         os.rename(self.inbox / name, self.inbox / "delivered" / name)
         return os.lstat(self.inbox / "delivered" / name).st_ctime
 
-    def see(self, name: str, at: float) -> None:
-        marker = pipeline.seen_marker(self.inbox, name)
-        marker.write_text("")
-        os.utime(marker, (at, at))
+    def see(self, name: str, at: float, marker=pipeline.seen_marker) -> None:
+        path = marker(self.inbox, name)
+        path.write_text("")
+        os.utime(path, (at, at))
+
+    def hand(self, name: str, at: float) -> None:
+        """The reader queued `name` with its program at `at`: its place in the queue."""
+        self.see(name, at, pipeline.handed_marker)
 
     def test_a_reader_that_hands_over_at_once_saw_it_when_it_claimed_it(self):
         claimed = self.claim("100-1.md")
@@ -735,14 +739,48 @@ class ClaimedAtTest(unittest.TestCase):
         self.see("100-1.md", claimed + 50)
         self.assertEqual(pipeline.inbox_claimed_at(self.inbox, queued=True), claimed + 50)
 
-    def test_only_the_newest_claimed_message_holds_it_back(self):
-        first = self.claim("100-1.md")  # its marker was never written
+    def test_only_the_last_queued_message_holds_it_back(self):
+        first = self.claim("100-1.md")
+        self.hand("100-1.md", first + 1)  # its seen marker was never written
         time.sleep(0.02)
         second = self.claim("200-1.md")
+        self.hand("200-1.md", second + 1)
         self.assertGreater(second, first)
         self.assertEqual(pipeline.inbox_claimed_at(self.inbox, queued=True), float("inf"))
+        self.assertEqual(pipeline.inbox_unseen(self.inbox), 2)
         self.see("200-1.md", second + 5)
         self.assertEqual(pipeline.inbox_claimed_at(self.inbox, queued=True), second + 5)
+        self.assertEqual(pipeline.inbox_unseen(self.inbox), 0)
+
+    def test_a_message_retried_behind_a_newer_one_holds_it_back_until_it_is_seen(self):
+        """bosun-ero.39 m1: A is refused, B is queued and seen, A is queued after B: B's turn is no answer."""
+        first = self.claim("100-1.md")  # refused: not queued yet
+        time.sleep(0.02)
+        second = self.claim("200-1.md")
+        self.hand("200-1.md", second + 1)
+        self.see("200-1.md", second + 2)
+        self.assertEqual(pipeline.inbox_claimed_at(self.inbox, queued=True), float("inf"))
+        self.assertEqual(pipeline.inbox_unseen(self.inbox), 1)
+        self.hand("100-1.md", second + 3)  # queued at the next look, behind B
+        self.assertEqual(pipeline.inbox_claimed_at(self.inbox, queued=True), float("inf"))
+        self.see("100-1.md", second + 9)
+        self.assertEqual(pipeline.inbox_claimed_at(self.inbox, queued=True), second + 9)
+        self.assertGreater(second, first)
+
+    def test_a_cancelled_message_holds_nothing_back_from_when_it_was_cancelled(self):
+        """bosun-ero.39 m2: taken out of the program's queue, it is owed no answer."""
+        claimed = self.claim("100-1.md")
+        self.hand("100-1.md", claimed + 1)
+        self.assertEqual(pipeline.inbox_claimed_at(self.inbox, queued=True), float("inf"))
+        self.see("100-1.md", claimed + 7, pipeline.cancelled_marker)
+        self.assertEqual(pipeline.inbox_claimed_at(self.inbox, queued=True), claimed + 7)
+        self.assertEqual(pipeline.inbox_unseen(self.inbox), 0)
+
+    def test_unseen_without_a_delivered_folder_is_0_and_unreadable_is_none(self):
+        shutil.rmtree(self.inbox / "delivered")
+        self.assertEqual(pipeline.inbox_unseen(self.inbox), 0)
+        (self.inbox / "delivered").write_text("not a folder")
+        self.assertIsNone(pipeline.inbox_unseen(self.inbox))
 
     def test_nothing_claimed_is_none(self):
         self.assertIsNone(pipeline.inbox_claimed_at(self.inbox, queued=True))
@@ -805,9 +843,24 @@ class InboxSeenCli(CliCase):
         self.assertIn("lane.reported abc-1 orchard status=done summary=the fix",
                       self.ok("lane", "wait", "--timeout", "0"))
 
+    def test_status_shows_a_claimed_message_not_seen_and_a_cancel_lets_reports_through(self):
+        claimed = self.send("deep")
+        self.report("EARLIER TURN, message still queued")
+        self.assertEqual(self.lane()["unseen"], 1)
+        self.assertIsNone(self.lane()["report"])
+        self.assertIn("inbox: 1 not seen (reports held back)", self.ok("status"))
+        time.sleep(0.05)
+        (claimed.parent / f".{claimed.name}.cancelled").write_text("")  # the owner took it out of the queue
+        self.assertEqual(self.lane()["unseen"], 0)
+        self.assertNotIn("not seen", self.ok("status"))
+        self.report("the next turn")
+        self.assertEqual(self.lane()["report"]["summary"], "the next turn")
+        self.assertIn("summary=the next turn", self.ok("lane", "wait", "--timeout", "0"))
+
     def test_a_reader_that_hands_over_at_once_needs_no_marker(self):
         self.send("standard")
         self.assertFalse(StateStore().read_lane("orchard", "abc-1").seen_marker)
+        self.assertIsNone(self.lane()["unseen"])
         self.report("the answer")
         self.assertEqual(self.lane()["report"]["summary"], "the answer")
         self.assertIn("summary=the answer", self.ok("lane", "wait", "--timeout", "0"))

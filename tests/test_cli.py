@@ -153,8 +153,9 @@ def check_status_contract(t, data):
         for lane in p["lanes"] + p["parked"]:
             t.assertEqual(set(lane), {"lane_id", "issue", "issue_title", "role", "tier", "branch", "pr",
                                       "phase", "address", "machine", "parent", "status", "report", "report_path",
-                                      "doc", "pending"})
+                                      "doc", "pending", "unseen"})
             t.assertTrue(lane["pending"] is None or isinstance(lane["pending"], int))
+            t.assertTrue(lane["unseen"] is None or isinstance(lane["unseen"], int))
             t.assertTrue(lane["doc"] is None or (set(lane["doc"]) == {"name", "path"} and lane["doc"]["name"] in ("report", "brief")))
             t.assertTrue(lane["report_path"] is None or Path(lane["report_path"]).is_absolute())
             if lane["report"] is not None:

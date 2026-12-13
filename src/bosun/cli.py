@@ -34,7 +34,7 @@ from .lessons import private_data
 from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Lesson,
                     Queue, Workspace)
 from .pipeline import (LANE_DIR, OUTCOMES, Ports, SendResult, close_lane, delivery_of, file_persona_loader,
-                       inbox_claimed_at, inbox_dir, inbox_pending,
+                       inbox_claimed_at, inbox_dir, inbox_pending, inbox_unseen,
                        make_inbox, message_header, open_lane, record_merged, send_message,
                        undelivered)
 from .ports import PORTS
@@ -1529,6 +1529,7 @@ def lane_json(rec: LaneRecord, titles: Mapping[str, str], live: Mapping[str, Age
         "report_path": str(path) if (path := report_path(rec)) else None,
         "doc": doc_of(rec),
         "pending": inbox_pending(inbox) if rec.phase != "closed" and (inbox := local_inbox(rec)) else None,
+        "unseen": inbox_unseen(inbox) if rec.phase != "closed" and rec.seen_marker and inbox else None,
     }
 
 
@@ -1553,7 +1554,7 @@ def coordinator_json(repo: Path, coord: Mapping[str, Any], live: Mapping[str, Ag
         "tier": coord.get("tier"), "branch": None, "pr": None, "phase": "started", "address": address,
         "machine": coord.get("machine"),
         "parent": None, "status": live.get(address, AgentStatus.UNKNOWN) if address else AgentStatus.UNKNOWN,
-        "report_path": None, "doc": None, "pending": coordinator_pending(repo, coord),
+        "report_path": None, "doc": None, "pending": coordinator_pending(repo, coord), "unseen": None,
     }
 
 
@@ -2314,7 +2315,12 @@ def build_status(store: StateStore) -> dict[str, Any]:
 
 
 def pending_note(row: Mapping[str, Any]) -> str:
-    return f"  inbox: {row['pending']} pending" if row["pending"] else ""
+    """`  inbox: 2 pending` for messages not claimed yet; `, 1 not seen` (`unseen`) for claimed messages the
+    agent has not got yet, which hold back its reports."""
+    notes = [f"{row['pending']} pending"] if row["pending"] else []
+    if row.get("unseen"):
+        notes.append(f"{row['unseen']} not seen (reports held back)")
+    return f"  inbox: {', '.join(notes)}" if notes else ""
 
 
 def cmd_status(args: argparse.Namespace) -> int:

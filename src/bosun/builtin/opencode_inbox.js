@@ -3,6 +3,8 @@
 // inbox/delivered/, then reads it and admits it with delivery "queue": OpenCode shows it to the agent when
 // the current turn ends. When OpenCode says it handed the message to the agent (session.inbox.delivered), the
 // plugin writes its seen marker, delivered/.<name>.seen: bosun takes no report as the answer before then.
+// When the message is taken out of OpenCode's queue first (session.inbox.cancelled), it writes
+// delivered/.<name>.cancelled instead: no answer is owed, and later reports are not held back.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -25,7 +27,13 @@ const messages = (dir) => {
 const mark = (name) => path.join(DONE, `.${name}.handed`);
 // Marks a claimed file as seen by the agent: its mtime is when the queued message started a turn.
 const seen = (name) => path.join(DONE, `.${name}.seen`);
-const waiting = () => [...messages(DONE).filter((n) => !fs.existsSync(mark(n))), ...messages(INBOX)];
+// Marks a claimed file as cancelled in OpenCode before the agent got it.
+const cancelled = (name) => path.join(DONE, `.${name}.cancelled`);
+const settled = (name) => fs.existsSync(seen(name)) || fs.existsSync(cancelled(name));
+const waiting = () => [
+  ...messages(DONE).filter((n) => !fs.existsSync(mark(n)) && !settled(n)),
+  ...messages(INBOX),
+];
 
 // False when the file is gone: bosun took it back to type it.
 function claim(name) {
@@ -70,6 +78,7 @@ export default {
     let listening = false;
     let stopped = false;
     let busy = false;
+    let events; // the subscription, closed when the plugin is unloaded
     const refusals = new Map(); // message file -> times OpenCode refused it
     const logged = new Set();
 
@@ -83,27 +92,30 @@ export default {
       }
     };
 
-    // The queued message `id` has reached the agent: mark its claimed file seen, once.
-    const saw = (id) => {
+    // The queued message `id` has reached the agent (or, `how` cancelled, left the queue without reaching
+    // it): mark its claimed file, once.
+    const settle = (id, how) => {
       const name = nameOf(id);
-      if (!name || !fs.existsSync(path.join(DONE, name)) || fs.existsSync(seen(name))) return;
+      if (!name || !fs.existsSync(path.join(DONE, name)) || settled(name)) return;
       try {
-        fs.writeFileSync(seen(name), "");
+        fs.writeFileSync(how(name), "");
       } catch (error) {
-        log(`${name}: seen marker: ${error?.message ?? error}`);
+        log(`${name}: ${how === seen ? "seen" : "cancelled"} marker: ${error?.message ?? error}`);
       }
     };
 
     // Listens as long as the plugin is loaded: for the session's first event (until then nothing is
-    // claimed), and for each of our messages OpenCode hands to the agent.
+    // claimed), and for each of our messages OpenCode hands to the agent or takes out of its queue.
     const listen = async () => {
       listening = true;
       try {
-        for await (const event of ctx.event.subscribe()) {
+        events = ctx.event.subscribe();
+        for await (const event of events) {
           if (stopped) break;
           if (event.data?.sessionID !== sessionID) continue;
           armed = true;
-          if (event.type === "session.inbox.delivered") saw(event.data.inboxID);
+          if (event.type === "session.inbox.delivered") settle(event.data.inboxID, seen);
+          if (event.type === "session.inbox.cancelled") settle(event.data.inboxID, cancelled);
         }
       } catch {
         // subscribed again at the next look
@@ -157,6 +169,12 @@ export default {
     return () => {
       stopped = true;
       clearInterval(timer);
+      // Unsubscribe now, not at the next event on the bus.
+      try {
+        Promise.resolve(events?.return?.()).catch(() => {});
+      } catch {
+        // already closed
+      }
     };
   },
 };

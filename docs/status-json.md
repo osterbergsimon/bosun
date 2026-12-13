@@ -109,6 +109,11 @@ Lane {                            // also the shape of a `parked` entry
   pending: number or null,         // messages in the lane's inbox that its reader has not claimed yet. null:
                                    // the lane is typed to (no inbox), has no workspace, is on another machine,
                                    // is closed, or the folder cannot be listed. A missing folder counts as 0
+  unseen: number or null,          // claimed messages that the agent of a lane whose reader queues has not got
+                                   // yet (docs/architecture.md, "A reader that queues"): while it is above 0
+                                   // no report is the answer (`report` null, `doc` the brief) and `bosun
+                                   // status` says "inbox: <n> not seen (reports held back)". null: the reader
+                                   // does not queue, or as for `pending`
   report: Report or null           // what the lane's report says; for a lane on another machine, the report
                                    // `bosun lane wait` last read there at the lane's turn end (status itself
                                    // never reaches that machine). null: no report with a `## Result` (or none
