@@ -147,6 +147,14 @@ class RatchetSkillsTest(unittest.TestCase):
             if path.parent.name not in ("ratchet", "bosun-ratchet"):
                 self.assertNotIn("bosun ratchet on", path.read_text(), path.relative_to(ROOT).as_posix())
 
+    def test_a_wrapped_up_summary_pr_loads_the_skill_with_the_landing_rule(self):
+        """bosun-7qc.17: after `drained`, status says off; the description still has to bring the coordinator here."""
+        text = (SKILLS / "bosun-ratchet" / "SKILL.md").read_text()
+        description = frontmatter(text)["description"]
+        self.assertIn("summary PR", description)
+        self.assertIn("`bosun ratchet drained`", description)
+        self.assertRegex(self.flat("bosun-ratchet").split("## Stop and wrap up")[1], r"It lands no other way\.")
+
     def test_the_checks_rule(self):
         self.assertRegex(self.flat("ratchet"), r"must name `checks = \[\.\.\.\]`.{0,120}do not start")
         cycle = self.flat("bosun-ratchet")
