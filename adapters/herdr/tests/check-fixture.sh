@@ -160,7 +160,7 @@ export default class Harness extends View {
 }
 EOF
 remote=$(env -i PATH="$PATH" LANG="${LANG:-C.UTF-8}" HOME="$tmp/home" herdr-app check "$tmp/remote" --print-spec 2>&1) || { printf '%s\n' "$remote"; exit 1; }
-for want in 'text "orc-22 · orchard-box · standard"' 'text "orc-23 · orchard-gpu · standard"' 'text "orchard-box"' '\nmachine orchard-box\n' '\nmachine orchard-gpu · not connected\n'; do
+for want in 'text "orc-22 · on orchard-box · standard"' 'text "orc-23 · on orchard-gpu · standard"' 'orchard-box"' '\nmachine orchard-box\n' '\nmachine orchard-gpu · not connected\n'; do
   printf '%s' "$remote" | grep -qF "$want" || { printf 'missing with remote lanes: %s\n%s\n' "$want" "$remote"; exit 1; }
 done
 [ "${PRINT:-}" ] && printf "%s\n" "$out"; printf "%s\n" "$out" | tail -n 1

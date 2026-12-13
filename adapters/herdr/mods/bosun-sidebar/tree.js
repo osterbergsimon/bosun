@@ -91,9 +91,12 @@ const age = (n, now) => (LIVE.includes(n.status) ? ageText(n.since, now) : null)
 // The age a row draws: only for the states that are waiting on something. Idle and done say it in the tooltip.
 const shownAge = (n, now) => (["working", "blocked"].includes(dotStatus(n)) ? age(n, now) : null);
 
-// Where a lane on another machine runs; a local lane has no machine and says nothing. A lane that was
-// started and whose state nothing knows is one the machine is not answering for.
-const machineLine = (l) => l.machine && `machine ${l.machine}${l.status === "unknown" && l.address ? " · not connected" : ""}`;
+// Where a lane on another machine runs; a local lane has no machine and says nothing.
+const machineLine = (l) => l.machine && `machine ${l.machine}${l.offline ? " · not connected" : ""}`;
+
+// The machines seen to answer: those of the live terminals this window lists ("box1/t3" is on box1).
+const answering = (terms) => new Set(terms.filter((t) => isLive(t) && t.address?.includes("/"))
+  .map((t) => t.address.slice(0, t.address.lastIndexOf("/"))));
 
 // An id without its own project's prefix: the row sits under the project's name already.
 const shortId = (project, id) => {
@@ -105,14 +108,17 @@ const shortId = (project, id) => {
 // it for this reviewer. Phase before tier: when the line truncates, the tier goes first. A report
 // mark says more than "reported", so it takes that phase's place (ahead of this text). With a mark
 // and a PR there is no room for both id and tier: the id stays, the tooltip has the tier.
-// A lane on another machine names it after the id, so truncation takes the phase and tier first.
+// A lane on another machine says "on <machine>" after the id, so truncation takes the phase and tier first.
+// With a mark and its own PR badge there is no room for id and machine: the machine stays.
 // With an age on the line, the tier goes and the id loses the project's prefix, so the line is not cut sooner.
 export function rowMeta(l, parent, aged = false) {
   const parentHasId = parent && REVIEWERS.includes(l.role) && parent.issue === l.issue;
-  const id = parentHasId || rowTitle(l, parent) === l.issue ? null : l.issue;
+  const badged = l.mark && l.pr && !sharesPr(l, parent);
+  const id = parentHasId || rowTitle(l, parent) === l.issue || (l.machine && badged) ? null : l.issue;
+  const on = l.machine && `on ${l.machine}`;
   const phase = l.phase === "started" || (l.mark && l.phase === "reported") ? null : l.phase;
-  const tier = l.mark && !sharesPr(l, parent) && l.pr && id ? null : l.tier;
-  return (aged ? [id && shortId(l.project, id), l.machine, phase] : [id, l.machine, phase, tier]).filter(Boolean).join(" · ");
+  const tier = badged && (id || l.machine) ? null : l.tier;
+  return (aged ? [id && shortId(l.project, id), on, phase] : [id, on, phase, tier]).filter(Boolean).join(" · ");
 }
 
 // The words of line 2: the mark (red), the rest, and a working row's age, which ends the line and is never
@@ -274,6 +280,7 @@ export function buildTree(status, terms = [], agentList = [], times = null) {
   const agentMap = new Map(agentList.map((a) => [a.address, a.status]));
   const termMap = new Map(terms.map((t) => [t.address, t]));
   const agentSince = new Map(agentList.map((a) => [a.address, a.since]));
+  const machinesUp = answering(terms);
   const projects = new Map();
 
   const project = (name) => {
@@ -328,6 +335,10 @@ export function buildTree(status, terms = [], agentList = [], times = null) {
     const nodes = [...(P.coordinator ? [P.coordinator] : []), ...P.all];
     for (const n of nodes) {
       n.status = liveStatus(n, agentMap, termMap);
+      // A state nothing knows may be a lost link. It may also be a terminal that is gone, so a machine
+      // that answers for another terminal is not called disconnected. With the lost lane alone on its
+      // machine the two cannot be told apart: `bosun status` does not say whether a machine is connected.
+      n.offline = n.status === "unknown" && Boolean(n.machine && n.address) && !machinesUp.has(n.machine);
       n.since = stateSince(n.address, agentSince, termMap, times);
       if (n.address) claimed.add(n.address);
     }

@@ -135,6 +135,13 @@ test("the header's count ends where the marks under it end", () => {
 test("a group row names the machine of a remote lane, and nothing for a local one", () => {
   const tree = treeOf([blocked("dm-1", "demo-1", { machine: "box1" }), blocked("dm-2", "demo-2")]);
   const { root } = draw(tree);
-  assert.ok(texts(byId(root, "bs-n-demo/dm-1")).includes("box1"));
-  assert.ok(!texts(byId(root, "bs-n-demo/dm-2")).includes("box1"));
+  const words = (id) => texts(byId(root, id)).map((w) => w.trim());
+  assert.ok(words("bs-n-demo/dm-1").includes("box1"));
+  assert.ok(!words("bs-n-demo/dm-2").includes("box1"));
+});
+
+test("on a group row the machine gives way before the project name", () => {
+  const { root } = draw(treeOf([blocked("dm-1", "demo-1", { machine: "box1" })]));
+  const shrink = (word) => call(all(byId(root, "bs-n-demo/dm-1")).find((n) => n.kids.some((k) => String(k).trim() === word)), "flex_shrink")[1];
+  assert.ok(shrink("box1") >= 100 * shrink("demo"));
 });

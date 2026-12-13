@@ -509,7 +509,7 @@ const remoteTree = (extra = {}) => buildTree({ projects: [{ name: "demo", lanes:
 test("a remote lane carries its machine, on line 2 and in its tooltips", () => {
   const [remote] = remoteTree();
   assert.equal(remote.machine, "box1");
-  assert.equal(rowMeta(remote, null), "demo-1 · box1 · standard");
+  assert.equal(rowMeta(remote, null), "demo-1 · on box1 · standard");
   assert.match(rowTip(remote), /^machine box1$/m);
   assert.match(railTip(remote), /^machine box1$/m);
 });
@@ -531,4 +531,25 @@ test("a remote lane in an unknown state says its machine is not connected", () =
   assert.match(rowTip(requested), /^machine box1$/m);
   const [, local] = remoteTree();
   assert.doesNotMatch(rowTip({ ...local, status: "unknown" }), /not connected/);
+});
+
+test("a machine that answers for another terminal is not called disconnected", () => {
+  const status = { projects: [{ name: "demo", lanes: [
+    { lane_id: "demo-1", issue: "demo-1", role: "builder", address: "box1/t2", machine: "box1", status: "unknown" },
+    { lane_id: "demo-2", issue: "demo-2", role: "builder", address: "box2/t2", machine: "box2", status: "unknown" },
+  ] }] };
+  const term = (address, state = "live") => ({ address, labels: {}, state, status: "working" });
+  const [one, two] = buildTree(status, [term("box1/t3"), term("box2/t3", "finished")], []).projects[0].lanes;
+  assert.match(rowTip(one), /^machine box1$/m);
+  assert.match(railTip(one), /^machine box1$/m);
+  assert.match(rowTip(two), /^machine box2 · not connected$/m);
+});
+
+test("a marked remote row with its own PR badge leaves the id off for the machine", () => {
+  const lane = { lane_id: "demo-1", issue: "demo-1", issue_title: "Faster import", role: "builder", tier: "standard",
+    phase: "reported", machine: "box1", mark: "2 blockers", pr: { number: 5, state: "open", checks: "failing" } };
+  assert.equal(rowMeta(lane, null), "on box1");
+  assert.equal(rowMeta(lane, null, true), "on box1");
+  assert.equal(rowMeta({ ...lane, machine: null }, null), "demo-1");
+  assert.equal(rowMeta({ ...lane, pr: null }, null), "demo-1 · on box1 · standard");
 });

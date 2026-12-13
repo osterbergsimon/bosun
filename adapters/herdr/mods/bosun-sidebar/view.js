@@ -169,11 +169,12 @@ function needsRows(t, tree, ui) {
       .child(spacer())
       .child(dot(t, "blocked"))
       // The project name gives way long before the label does.
-      .child(h_flex().flex_1().min_w(0).gap(6).items_center()
-        .child(div().min_w(0).flex_shrink(1000).truncate().text_color(quiet).child(project.name))
+      // No gap: a machine shrunk to nothing must not take any width from the two names.
+      .child(h_flex().flex_1().min_w(0).items_center()
+        .child(div().mr(6).min_w(0).flex_shrink(1000).truncate().text_color(quiet).child(project.name))
         .child(div().min_w(0).truncate().text_color(t.foreground).child(label))
-        // A lane on another machine says which: it gives way before the label does.
-        .when(Boolean(node.machine), (el) => el.child(div().min_w(0).flex_shrink(100).truncate().text_size(11).text_color(quiet).child(node.machine))))
+        // A lane on another machine says which: it gives way first, before the project name and the label.
+        .when(Boolean(node.machine), (el) => el.child(div().min_w(0).flex_shrink(1000000).truncate().text_size(11).text_color(quiet).child(`\u00a0\u00a0${node.machine}`))))
       .child(div().flex_none().text_size(11).text_color(red).child(mark));
     return withMenu(t, key, project, node, ui, row, 0);
   });
