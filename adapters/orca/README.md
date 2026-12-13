@@ -32,14 +32,28 @@ result says why.
 ## spawn
 
 1. `terminal create --worktree path:<spec.cwd> --title <spec.name> --command <command> --keep-open`.
-   `<command>` is the argv, with `env K=V...` before it when the spec has env (the CLI has no env flag),
-   quoted for the shell. `--keep-open` keeps a lane alive after an Orca worker that started it closes.
+   `--keep-open` keeps a lane alive after an Orca worker that started it closes.
 2. `terminal wait --terminal <handle> --for tui-idle --timeout-ms 60000`.
-3. `terminal send` with the task (no task: steps 2 and 3 are skipped).
+3. An agent must be in the terminal: `agent list` has a row for its pane. bosun looks up to 30 times, a second
+   apart, and waits for idle again when the agent only appears later. An agent that never starts leaves a bare
+   shell, which would run the task as commands.
+4. `terminal send` with the task (no task: steps 2 to 4 are skipped).
 
-Once Orca has given a terminal, `spawn` returns its handle. If the agent does not get ready (a trust
-dialog, say) or the send fails, nothing more is sent and `undelivered(handle)` says why. A lane on another
-machine is refused.
+**The command** is `sh -c '<argv>'`, with `env K=V...` before the argv when the spec has env (the CLI has no
+env flag). Orca types it into your login shell, so it is quoted to read the same in sh, bash, zsh and fish. A
+control character other than a newline (a tab, say) in an env value or argv word is refused before anything
+is made, since a shell acts on it instead of passing it on.
+
+Once Orca has given a terminal, `spawn` returns its handle. If the agent does not get ready (a trust dialog,
+say), none is seen, or the send fails, nothing more is sent and `undelivered(handle)` says why. A lane on
+another machine is refused.
+
+If `create` times out or gives no handle, bosun takes the one terminal of that worktree titled `<spec.name>`
+that was not there before it asked. If there is none or more than one, the open fails and says to check
+`orca-ide terminal list`: a terminal may be left running (also when the agent has already retitled it).
+
+Orca needs to see the agent: whether it lists a `claude` or `opencode` started this way without its agent
+hooks is not yet checked live. If it does not, every first message is reported undelivered.
 
 **The terminal Orca opens itself.** Orca opens a first terminal in each worktree it makes. bosun leaves it
 idle and does not use it: the only way in would be typing the command into its shell, and a terminal list
@@ -51,7 +65,8 @@ closes the idle one with it.
 The text is typed into the lane's terminal (bracketed paste for an agent Orca recognises), so it can land in
 the middle of what you are typing there. At a permission or trust menu Orca refuses it
 (`agent_prompt_blocked`, a `PortError` naming it). Accepted input counts as sent even when Orca does not see
-the turn start within 10 s; `send` never resends.
+the turn start within 10 s; `send` never resends. When Orca gives no answer (a timeout), the error says to
+check the terminal before sending again.
 
 A lane has no parent in Orca: bosun records it itself, from `caller_address()`.
 
