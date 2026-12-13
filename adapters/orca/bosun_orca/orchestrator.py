@@ -6,7 +6,12 @@ those of Orca 1.4.308."""
 from __future__ import annotations
 
 import json
+import os
+import re
+import shlex
 import subprocess
+import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Callable, Iterable
 
@@ -19,6 +24,12 @@ LIMIT = 10000  # `terminal list` gives 200 rows unless asked for more
 # Orca's error codes for a terminal that no longer exists: stopping it is done. Not
 # terminal_handle_stale: the terminal may still run under a new handle.
 GONE = ("terminal_not_found", "terminal_gone")
+BLOCKED = "agent_prompt_blocked"  # Orca refuses a prompt while the agent shows a permission or trust menu
+READY_TIMEOUT = 60.0  # seconds `terminal wait` gives a starting agent
+SUBMIT_WAIT = 10  # seconds `terminal send` watches for the turn to start; it never resends
+AGENT_POLLS = 30  # looks, a second apart, for an agent in a new terminal
+# `terminal create` codes that mean Orca does not have the folder
+NO_WORKTREE = ("selector_not_found", "repo_not_found", "worktree_not_found_on_server")
 AGENT_STATES = {
     "working": AgentStatus.WORKING, "blocked": AgentStatus.BLOCKED, "waiting": AgentStatus.BLOCKED,
     "done": AgentStatus.DONE,
@@ -59,6 +70,33 @@ def _not_built(what: str, issue: str) -> PortError:
     return PortError(f"orca: {what} is not built yet ({issue})")
 
 
+def _unknown_outcome(e: PortError) -> bool:
+    """Whether Orca may have done what was asked: no answer from it, or one that only says it took too long."""
+    return not isinstance(e, OrcaError) or "timeout" in (e.code or "")
+
+
+def _quote(word: str) -> str:
+    """`word` for the login shell Orca types into: sh, bash, zsh or fish. They read `'...'` alike only
+    without a quote or a backslash in it (fish escapes both there), so those two go in double quotes."""
+    escaped = {"'": '"\'"', "\\": '"\\\\"'}
+    return "".join(escaped.get(part) or f"'{part}'" for part in re.split(r"(['\\])", word) if part) or "''"
+
+
+def _command(spec: LaunchSpec) -> str:
+    """`sh -c '<env K=V... argv>'`, so only the one quoted word is read by the login shell. A control
+    character other than a newline is refused: typed into a shell, a tab completes and others edit the line."""
+    named = [(f"env value {k}", f"{k}={v}") for k, v in spec.env.items()]
+    named += [(f"argv word {n}", word) for n, word in enumerate(spec.argv, 1)]
+    for what, word in named:
+        if any(c != "\n" and unicodedata.category(c) == "Cc" for c in word):
+            raise PortError(f"orca: cannot type {what} into a terminal: it has a control character other than "
+                            f"a newline (a tab, a carriage return, an escape)")
+    argv = list(spec.argv)
+    if spec.env:
+        argv = ["env", *(f"{k}={v}" for k, v in spec.env.items()), *argv]
+    return f"sh -c {_quote(shlex.join(argv))}"
+
+
 def _status(terminal: dict, agent: dict | None, all_agents: bool) -> AgentStatus:
     connected = terminal.get("connected") is True
     if not connected and terminal.get("exitCause"):
@@ -69,23 +107,60 @@ def _status(terminal: dict, agent: dict | None, all_agents: bool) -> AgentStatus
     return AgentStatus.IDLE if connected and all_agents else AgentStatus.UNKNOWN
 
 
+def run_orca(runner: Runner, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
+    """The one way the adapter calls Orca: run `orca-ide ARGV... --environment local --json` and give the
+    `result` of its `{ok, result, error}` answer. Anything else is a PortError (OrcaError, with
+    `error.code`, when Orca says why). `any_exit`: give the result of an `ok: true` answer whatever the
+    exit status, for `terminal wait` and `send`, which exit 1 to say no and put why in the result."""
+    what = f"`{PROGRAM} {' '.join(argv[:2])}`"
+    res = runner([PROGRAM, *argv, "--environment", "local", "--json"], timeout)
+    try:
+        out = json.loads(res.stdout)
+    except ValueError:
+        out = None
+    if not isinstance(out, dict):
+        said = (res.stderr.strip() or res.stdout.strip())[:200]
+        raise PortError(f"orca: {what} gave no JSON (exit {res.returncode}): {said!r}")
+    if out.get("ok") is not True:
+        error = out.get("error")
+        error = error if isinstance(error, dict) else {}
+        code = str(error.get("code") or "") or None
+        message = error.get("message") or f"exit {res.returncode}"
+        raise OrcaError(f"orca: {what} failed: {code or 'unknown error'}: {message}", code)
+    if res.returncode != 0 and not any_exit:
+        raise PortError(f"orca: {what} exited {res.returncode}")
+    result = out.get("result")
+    if not isinstance(result, dict):
+        raise PortError(f"orca: {what} gave no result")
+    return result
+
+
+def rows(result: dict, key: str) -> list[dict]:
+    found = result.get(key)
+    if not isinstance(found, list) or not all(isinstance(r, dict) for r in found):
+        raise PortError(f"orca: no {key!r} list in Orca's answer")
+    return found
+
+
 class OrcaOrchestrator:
-    """The first slice: `list` and `stop`. `spawn`, `send` and `next_event` raise PortError.
+    """`spawn`, `send`, `list` and `stop`. `next_event` raises PortError.
 
     Only this machine's own Orca: every call pins it, whatever ORCA_ENVIRONMENT or ORCA_PAIRING_CODE say.
 
     Orca has no labels on terminals and no parent between them, so `list` gives every terminal of this
     Orca, with an empty lane id and no labels; the core matches them by address (the terminal handle)."""
 
-    never_default = True  # until it can start, message and wait for a lane (bosun-ero.13, .14)
+    never_default = True  # until it can also wait for a lane (bosun-ero.14)
 
     @staticmethod
     def requires() -> list[str]:
         """Programs that must be on PATH for this to be usable (read off the class, no instance)."""
         return [PROGRAM]
 
-    def __init__(self, runner: Runner | None = None) -> None:
+    def __init__(self, runner: Runner | None = None, sleep: Callable[[float], None] = time.sleep) -> None:
         self._runner = runner or subprocess_runner
+        self._sleep = sleep
+        self._undelivered: dict[str, str] = {}  # address -> why spawn's first message did not arrive
 
     # -- Orchestrator port -------------------------------------------------
 
@@ -93,10 +168,59 @@ class OrcaOrchestrator:
         return frozenset()
 
     def spawn(self, spec: LaunchSpec) -> LaneHandle:
-        raise _not_built("starting a lane", "bosun-ero.13")
+        """`terminal create` in the Orca worktree at spec.cwd, running `sh -c` on `env K=V... argv` (the CLI
+        has no env flag); then the task with `terminal send`, only once `terminal wait --for tui-idle` is
+        satisfied and Orca lists an agent in the terminal: a task typed into a bare shell would be run by it.
+        `--keep-open` so a lane outlives an Orca worker that started it. Once Orca has given a terminal,
+        spawn returns its handle whatever happens next: the failure is kept for `undelivered(handle)`."""
+        if spec.machine is not None:
+            raise PortError(f"orca: starts lanes on this machine only, not on {spec.machine}")
+        address = self._create(spec, _command(spec))
+        handle = LaneHandle(lane_id=spec.labels.get("bosun.lane") or spec.name, address=address)
+        if spec.task:
+            try:
+                self._await_agent(handle)
+                self.send(handle, spec.task)
+            except PortError as e:
+                self._undelivered[handle.address] = e.reason
+        return handle
+
+    def undelivered(self, handle: LaneHandle) -> str | None:
+        """Why spawn's first message did not reach this terminal, or None (delivered, or there was
+        none). Optional; not part of the port: the caller records the handle first, then asks."""
+        return self._undelivered.get(handle.address)
 
     def send(self, handle: LaneHandle, text: str) -> None:
-        raise _not_built("sending to a lane", "bosun-ero.13")
+        """`terminal send --text=T --enter --wait-submit S`. Accepted input is sent: a turn Orca did not see
+        start is no error, since sending again could give the agent the message twice. `--text=` because
+        Orca reads a separate value that starts with `--` as another flag."""
+        blocked = (f"orca: {BLOCKED}: the agent at {handle.address} shows a permission or trust menu; answer "
+                   f"it in that terminal, check what arrived, then send again")
+        try:
+            result = self._run(["terminal", "send", "--terminal", handle.address, f"--text={text}", "--enter",
+                                "--wait-submit", str(SUBMIT_WAIT)], any_exit=True)
+        except OrcaError as e:
+            if BLOCKED in (e.code or "") or BLOCKED in e.reason:
+                raise PortError(blocked) from None
+            if not _unknown_outcome(e):
+                raise
+            raise self._unsure(e) from None
+        except PortError as e:
+            raise self._unsure(e) from None
+        got = result.get("send")
+        got = got if isinstance(got, dict) else {}
+        prompt = got.get("prompt")
+        # `observation: permission`: the menu came up after the text went in, so it was not submitted.
+        if got.get("refusedReason") == BLOCKED or (isinstance(prompt, dict)
+                                                   and prompt.get("observation") == "permission"):
+            raise PortError(blocked)
+        if got.get("accepted") is not True:
+            why = got.get("refusedReason") or "no reason given"
+            raise PortError(f"orca: {handle.address} did not accept the message: {why}")
+
+    def caller_address(self) -> str | None:
+        """The Orca terminal this process runs in, or None. Optional; not part of the port."""
+        return os.environ.get("ORCA_TERMINAL_HANDLE") or None
 
     def next_event(self, timeout: float | None = None) -> Event | None:
         raise _not_built("waiting for a lane", "bosun-ero.14")
@@ -132,34 +256,86 @@ class OrcaOrchestrator:
 
     # -- internals ---------------------------------------------------------
 
-    def _run(self, argv: list[str]) -> dict:
-        """Run `orca-ide ARGV... --environment local --json` and give the `result` of its `{ok, result, error}` answer.
-        Anything else is a PortError (OrcaError, with `error.code`, when Orca says why)."""
-        what = f"`{PROGRAM} {' '.join(argv[:2])}`"
-        res = self._runner([PROGRAM, *argv, "--environment", "local", "--json"], TIMEOUT)
+    def _run(self, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
+        return run_orca(self._runner, argv, timeout, any_exit)
+
+    @staticmethod
+    def _unsure(e: PortError) -> PortError:
+        return PortError(f"{e.reason}; the text may have arrived: check the terminal before sending again")
+
+    def _create(self, spec: LaunchSpec, command: str) -> str:
+        """`terminal create`, giving the new terminal's handle. When it may have made one without saying
+        which (a timeout, no handle), the terminal of this title that was not there before is taken."""
+        before = self._titled(spec)
         try:
-            out = json.loads(res.stdout)
-        except ValueError:
-            out = None
-        if not isinstance(out, dict):
-            said = (res.stderr.strip() or res.stdout.strip())[:200]
-            raise PortError(f"orca: {what} gave no JSON (exit {res.returncode}): {said!r}")
-        if out.get("ok") is not True:
-            error = out.get("error")
-            error = error if isinstance(error, dict) else {}
-            code = str(error.get("code") or "") or None
-            message = error.get("message") or f"exit {res.returncode}"
-            raise OrcaError(f"orca: {what} failed: {code or 'unknown error'}: {message}", code)
-        if res.returncode != 0:
-            raise PortError(f"orca: {what} exited {res.returncode}")
-        result = out.get("result")
-        if not isinstance(result, dict):
-            raise PortError(f"orca: {what} gave no result")
-        return result
+            result = self._run(["terminal", "create", "--worktree", f"path:{spec.cwd}", "--title", spec.name,
+                                "--command", command, "--keep-open"])
+            terminal = result.get("terminal")
+            address = terminal.get("handle") if isinstance(terminal, dict) else None
+            if address:
+                return str(address)
+            failure: PortError = PortError("orca: `terminal create` gave no terminal handle")
+        except PortError as e:
+            if isinstance(e, OrcaError) and e.code in NO_WORKTREE:
+                raise PortError(f"{e.reason}; Orca runs terminals only in worktrees it knows: set "
+                                f'`workspace = "orca-worktree"` and add the project with '
+                                f"`orca-ide repo add --path <main checkout>`") from None
+            if not _unknown_outcome(e):
+                raise
+            failure = e
+        after = self._titled(spec) if before is not None else None
+        new = sorted(set(after or ()) - set(before or ()))
+        if len(new) == 1:
+            return new[0]
+        left = f"these new terminals are titled {spec.name}: {', '.join(new)}" if new else "it may have left one"
+        raise PortError(f"{failure.reason}; {left}; check `orca-ide terminal list`")
+
+    def _titled(self, spec: LaunchSpec) -> set[str] | None:
+        """The handles of spec.cwd's terminals titled spec.name; None when Orca cannot list them all."""
+        try:
+            result = self._run(["terminal", "list", "--worktree", f"path:{spec.cwd}", "--limit", str(LIMIT)])
+            terminals = self._rows(result, "terminals")
+        except PortError:
+            return None
+        if result.get("truncated"):
+            return None
+        return {str(t["handle"]) for t in terminals
+                if t.get("handle") and spec.name in (t.get("title"), t.get("paneTitle"))}
+
+    def _await_agent(self, handle: LaneHandle) -> None:
+        """Return once the terminal is idle with an agent in it, or raise why not. An idle shell may satisfy
+        `tui-idle` before the agent has drawn anything, so an agent seen only later is waited for again."""
+        self._wait_ready(handle)
+        for look in range(AGENT_POLLS):
+            if look:
+                self._sleep(1.0)
+            if self._has_agent(handle):
+                if not look:
+                    return
+                self._wait_ready(handle)
+                if self._has_agent(handle):
+                    return
+                break
+        raise PortError(f"orca: no agent running in {handle.address} (it did not start, or Orca does not "
+                        f"see it); nothing was sent")
+
+    def _has_agent(self, handle: LaneHandle) -> bool:
+        terminals = self._rows(self._run(["terminal", "list", "--limit", str(LIMIT)]), "terminals")
+        pane = next((f"{t.get('tabId')}:{t.get('leafId')}" for t in terminals
+                     if t.get("handle") == handle.address), None)
+        return pane is not None and any(a.get("paneKey") == pane
+                                        for a in self._rows(self._run(["agent", "list"]), "agents"))
+
+    def _wait_ready(self, handle: LaneHandle) -> None:
+        """Wait until the agent's TUI is idle; a message sent to a booting agent can be dropped."""
+        result = self._run(["terminal", "wait", "--terminal", handle.address, "--for", "tui-idle",
+                            "--timeout-ms", str(int(READY_TIMEOUT * 1000))], READY_TIMEOUT + 10, any_exit=True)
+        wait = result.get("wait")
+        wait = wait if isinstance(wait, dict) else {}
+        if wait.get("satisfied") is not True:
+            why = wait.get("blockedReason") or wait.get("status") or "no reason given"
+            raise PortError(f"orca: the agent at {handle.address} did not get ready: {why}")
 
     @staticmethod
     def _rows(result: dict, key: str) -> list[dict]:
-        rows = result.get(key)
-        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
-            raise PortError(f"orca: no {key!r} list in Orca's answer")
-        return rows
+        return rows(result, key)

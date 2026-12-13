@@ -26,7 +26,8 @@ from typing import Any, Mapping, Sequence
 from .builtin import DEFAULT_HARNESS, register_builtins
 from .builtin.gates import LaneCap
 from .builtin.remote_worktree import MachineWorkspaces, RemoteWorktreeProvider
-from .config import Config, ConfigError, RoleKit, build_registry, check_tiers, load_config, tier_harness
+from .config import (Config, ConfigError, RoleKit, _checks, build_registry, check_tiers, load_config,
+                     tier_harness)
 from .errors import ApiMismatch, PortError
 from .lessons import private_data
 from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Lesson,
@@ -311,6 +312,7 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
         gates=tuple(create(reg, "Gate", g, ctx, cfg.gate_options.get(g)) for g in cfg.gates),
         wrappers=tuple(create(reg, "Wrapper", w, ctx) for w in cfg.wrappers),
         hooks=tuple(create(reg, "Hook", h, ctx) for h in cfg.hooks),
+        model=ctx["tiers"].get(tier, "") if tier else "",
     )
 
 
@@ -606,6 +608,22 @@ def parse_tiers(items: Sequence[str] | None, defaults: Mapping[str, str]) -> dic
     return tiers
 
 
+def parse_checks(items: Sequence[str] | None) -> list[str]:
+    checks = list(items or ())
+    for line in checks:
+        try:
+            line.encode()  # a lone surrogate, as in parse_tiers
+            _checks({"checks": [line]}, "--check")  # the loader's own rule
+        except (ConfigError, UnicodeEncodeError):
+            raise CliError(f"--check {line!r}: want a command line, quotes closed") from None
+    return checks
+
+
+def toml_str(value: str) -> str:
+    # TOML rejects JSON's surrogate pairs, so write characters as they are; a raw DEL it rejects too.
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
 def cmd_project_init(args: argparse.Namespace) -> int:
     start = Path(args.repo or ".").expanduser().resolve()
     top = _git(["rev-parse", "--show-toplevel"], start) if start.is_dir() else None
@@ -629,10 +647,13 @@ def cmd_project_init(args: argparse.Namespace) -> int:
     else:
         cfg = load(None)
         tiers = parse_tiers(args.tiers, default_tiers(make_registry(cfg), cfg))
+        checks = parse_checks(args.check)
         toml.parent.mkdir(parents=True, exist_ok=True)
-        # TOML rejects JSON's surrogate pairs, so write characters as they are; a raw DEL it rejects too.
-        body = ", ".join(f"{t} = {json.dumps(tiers[t], ensure_ascii=False)}" for t in TIERS).replace("\x7f", "\\u007f")
-        toml.write_text(f"key = {json.dumps(args.key)}\ntiers = {{ {body} }}\n", encoding="utf-8")
+        body = ", ".join(f"{t} = {toml_str(tiers[t])}" for t in TIERS)
+        text = f"key = {json.dumps(args.key)}\ntiers = {{ {body} }}\n"
+        if checks:
+            text += f"checks = [{', '.join(map(toml_str, checks))}]\n"
+        toml.write_text(text, encoding="utf-8")
         print(f"bosun: wrote {toml}")
     load_config(repo)  # validate what is there now
 
@@ -2818,6 +2839,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--tiers", action="append", metavar="TIER=HARNESS:MODEL",
                    help="set tiers, e.g. swift=none (repeatable, comma-separated); the rest come from "
                         "the machine's default harness")
+    p.add_argument("--check", action="append", metavar="COMMAND",
+                   help="a local check an away merge runs, without a shell (repeatable, kept in order)")
     p.add_argument("--force", action="store_true", help="rewrite an existing project.toml")
     p.set_defaults(fn=cmd_project_init)
     p = proj.add_parser("list", help="registered projects")

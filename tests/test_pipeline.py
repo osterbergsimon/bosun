@@ -1,3 +1,5 @@
+import hashlib
+import json
 import sys
 from dataclasses import replace
 import tempfile
@@ -6,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from bosun.builtin.ledger import Ledger  # noqa: E402
 from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Verdict, Workspace  # noqa: E402
@@ -311,6 +314,31 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual((rec.phase, rec.handle), ("started", res.handle))
         self.assertEqual(self.kinds(), ["lane.requested", "lane.started"])
         self.assertEqual(hook.events, ["lane.requested", "lane.started"])
+
+    def test_what_ran_the_lane_is_on_lane_started_and_the_ledger_line(self):
+        p = self.ports(model="claude:opus", hooks=(Ledger(self.state),))
+        self.assertTrue(open_lane(self.request(), p, self.state, self.persona).ok)
+        ran = {"role": "builder", "tier": "standard", "model": "claude:opus",
+               "persona_sha": hashlib.sha1(b"persona:builder").hexdigest()}
+        (started,) = [e for e, _ in self.state.read_events() if e.kind == "lane.started"]
+        self.assertEqual({k: started.data.get(k) for k in ran}, ran)
+
+        # A persona or tier table edited after the launch does not change what the ledger says ran.
+        record_merged("demo", "DEMO-1-b", p, self.state, pr=5)
+        close_lane("demo", "DEMO-1-b", "merged", replace(p, model="claude:haiku"), self.state)
+        lines = [json.loads(x) for x in
+                 (Path(self.tmp.name) / "demo" / "ledger.jsonl").read_text().splitlines()]
+        self.assertEqual([x["kind"] for x in lines], ["lane.merged", "lane.closed"])
+        for line in lines:
+            self.assertEqual({k: line["data"].get(k) for k in ran}, ran)
+
+    def test_persona_sha_follows_the_persona_text(self):
+        for lane, text in (("A", "be brief"), ("B", "be brief"), ("C", "be thorough")):
+            request = replace(self.request(), lane_id=lane)
+            self.assertTrue(open_lane(request, self.ports(), self.state, lambda role, t=text: t).ok)
+        shas = [e.data.get("persona_sha") for e, _ in self.state.read_events() if e.kind == "lane.started"]
+        self.assertEqual(shas[0], shas[1])
+        self.assertNotEqual(shas[0], shas[2])
 
     def test_defer_and_deny(self):
         for verdict, status, kind in ((Verdict.defer("busy", 30), "deferred", "lane.deferred"),

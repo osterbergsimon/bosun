@@ -1,10 +1,11 @@
 # bosun-orca
 
-The `Orchestrator` port over `orca-ide` (Orca IDE's CLI), written against Orca 1.4.308. A first slice:
-`list` and `stop` work; **no lane can be started, messaged or waited for yet.** It has no capability flags.
+The `Orchestrator` and `Workspace` ports over `orca-ide` (Orca IDE's CLI), written against Orca 1.4.308.
+The orchestrator starts, messages, lists and stops lanes; **it cannot wait for one yet** (`next_event`). It has no capability flags.
+Lanes need the `orca-worktree` workspace (below).
 
 The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. bosun never picks
-this adapter by default (`never_default`, until `bosun-ero.13` and `bosun-ero.14` are done); set
+this adapter by default (`never_default`, until `bosun-ero.14` is done); set
 `orchestrator = "orca"` in `~/.config/bosun/config.toml` to choose it.
 
 ## Command map
@@ -13,17 +14,61 @@ this adapter by default (`never_default`, until `bosun-ero.13` and `bosun-ero.14
 |---|---|
 | `list()` | `orca-ide terminal list --limit 10000` and `orca-ide agent list` |
 | `stop(handle)` | `orca-ide terminal close --terminal <handle> --tab` |
-| `spawn(spec)` | not built yet (`bosun-ero.13`): PortError |
-| `send(handle, text)` | not built yet (`bosun-ero.13`): PortError |
+| `spawn(spec)` | `terminal create`, `terminal wait`, `terminal send` (below) |
+| `send(handle, text)` | `orca-ide terminal send --terminal <handle> --text=<text> --enter --wait-submit 10` |
 | `next_event(timeout)` | not built yet (`bosun-ero.14`): PortError |
 | `install_persona(...)` | none: gives None |
 | `capabilities()` | empty |
 | `requires()` | `orca-ide` |
+| `undelivered(handle)` (optional) | why spawn's first message did not arrive |
+| `caller_address()` (optional) | `$ORCA_TERMINAL_HANDLE`, so a coordinator in an Orca terminal is its lanes' parent |
 
 Every call goes through one `_run(argv)`, which adds `--environment local --json` (this machine's own
 Orca, whatever `ORCA_ENVIRONMENT` or `ORCA_PAIRING_CODE` say), reads Orca's `{ok, result, error.code}`
-answer and raises `PortError` for `ok: false`, output that is not JSON, a timeout (30 s) or a missing
-program.
+answer and raises `PortError` for `ok: false`, output that is not JSON, a timeout (30 s; 70 s for
+`terminal wait`) or a missing program. `terminal wait` and `send` exit 1 with `ok: true` to say no; their
+result says why.
+
+## spawn
+
+1. `terminal create --worktree path:<spec.cwd> --title <spec.name> --command <command> --keep-open`.
+   `--keep-open` keeps a lane alive after an Orca worker that started it closes.
+2. `terminal wait --terminal <handle> --for tui-idle --timeout-ms 60000`.
+3. An agent must be in the terminal: `agent list` has a row for its pane. bosun looks up to 30 times, a second
+   apart, and waits for idle again when the agent only appears later. An agent that never starts leaves a bare
+   shell, which would run the task as commands.
+4. `terminal send` with the task (no task: steps 2 to 4 are skipped).
+
+**The command** is `sh -c '<argv>'`, with `env K=V...` before the argv when the spec has env (the CLI has no
+env flag). Orca types it into your login shell, so it is quoted to read the same in sh, bash, zsh and fish. A
+control character other than a newline (a tab, say) in an env value or argv word is refused before anything
+is made, since a shell acts on it instead of passing it on.
+
+Once Orca has given a terminal, `spawn` returns its handle. If the agent does not get ready (a trust dialog,
+say), none is seen, or the send fails, nothing more is sent and `undelivered(handle)` says why. A lane on
+another machine is refused.
+
+If `create` times out or gives no handle, bosun takes the one terminal of that worktree titled `<spec.name>`
+that was not there before it asked. If there is none or more than one, the open fails and says to check
+`orca-ide terminal list`: a terminal may be left running (also when the agent has already retitled it).
+
+Orca needs to see the agent: whether it lists a `claude` or `opencode` started this way without its agent
+hooks is not yet checked live. If it does not, every first message is reported undelivered.
+
+**The terminal Orca opens itself.** Orca opens a first terminal in each worktree it makes. bosun leaves it
+idle and does not use it: the only way in would be typing the command into its shell, and a terminal list
+does not tell it apart from one you opened. `stop` closes only the lane's own tab; removing the worktree
+closes the idle one with it.
+
+## send
+
+The text is typed into the lane's terminal (bracketed paste for an agent Orca recognises), so it can land in
+the middle of what you are typing there. At a permission or trust menu Orca refuses it
+(`agent_prompt_blocked`, a `PortError` naming it). Accepted input counts as sent even when Orca does not see
+the turn start within 10 s; `send` never resends. When Orca gives no answer (a timeout), the error says to
+check the terminal before sending again.
+
+A lane has no parent in Orca: bosun records it itself, from `caller_address()`.
 
 ## list
 
@@ -46,6 +91,43 @@ terminal. A terminal list that Orca cut short is an error.
 
 `terminal_not_found` and `terminal_gone` count as stopped. Any other failure, `terminal_handle_stale`
 included (the terminal may run on under a new handle), is a `PortError`.
+
+## Workspaces: `orca-worktree`
+
+Orca runs terminals only in worktrees it knows, so lanes on Orca use worktrees Orca makes:
+
+```toml
+# ~/.config/bosun/config.toml
+orchestrator = "orca"
+workspace = "orca-worktree"   # not implied by orchestrator; the default stays git-worktree
+```
+
+Once per project, add it to Orca yourself: `orca-ide repo add --path <main checkout>`. bosun never does.
+Orca chooses where its worktrees go (its own settings), not bosun's worktree root.
+
+| Lane | What happens |
+|---|---|
+| builder, debugger (`branch`) | `worktree create --repo path:<repo> --name B --branch B --base-branch origin/<base> --setup skip` |
+| reviewer (`commit`) | `worktree create` with `--base-branch <sha>`, then `git checkout --detach` and `git branch -D` in it: Orca always makes a branch |
+| scout (`none`) | the main checkout; nothing is made |
+| remove | `worktree rm --worktree path:<path> [--force]`, then bosun deletes the branch |
+| list | `worktree list --repo path:<repo>`, keeping the worktrees bosun made |
+
+- **Parent.** A lane is nested under the Orca worktree of its starter's terminal; with no starter, or one
+  Orca does not know, it gets `--no-parent`.
+- **Checked, not trusted.** Orca may reuse or suffix a taken branch name. Unless the new worktree has
+  exactly the lane's branch, cut from `origin/<base>` (a review: the commit), it is removed again and the
+  open fails.
+- **Removal rules** are git-worktree's (see `docs/architecture.md`, "Workspace by role"), with one
+  difference: instead of "under the worktree root", bosun removes only a worktree carrying its marker
+  (`bosun-lane.json` in the worktree's git dir) for that lane. Worktrees git-worktree made before a config
+  change stay: close those lanes first.
+- **Orca's own behaviour.** `worktree rm` stops every terminal in the worktree, one you opened there
+  included. Orca opens a first terminal in each worktree it makes. No setup hooks are run (`--setup skip`,
+  as git-worktree runs none).
+- A `create` that times out may still finish in Orca; see `orca-ide worktree list`.
+
+Not run against a live Orca yet.
 
 ## Tests
 
