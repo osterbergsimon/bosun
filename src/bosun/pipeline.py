@@ -280,21 +280,39 @@ def inbox_pending(inbox: Path) -> int | None:
         return None
 
 
-def inbox_claimed_at(inbox: Path) -> float | None:
+def seen_marker(inbox: Path, name: str) -> Path:
+    """Where a queueing reader marks that its agent saw the claimed message `name`: beside it, hidden."""
+    return inbox / "delivered" / f".{name}.seen"
+
+
+def inbox_claimed_at(inbox: Path, queued: bool = False) -> float | None:
     """When a reader last claimed a message: the newest ctime of the message files in `inbox/delivered/`,
     which the claiming rename sets (their mtime stays the time of writing). Not the folder's mtime: a reader
-    may keep its own hidden files there. None: nothing claimed yet, or it cannot be read."""
+    may keep its own hidden files there. None: nothing claimed yet, or it cannot be read.
+
+    For a reader that queues (`queued`), claimed is not seen: the newest claimed message counts from the
+    mtime of its seen marker (`seen_marker`), and is math.inf until the reader writes one, so no report
+    answers it before its agent got it. An older message's marker does not matter: one turn sees them in
+    order, so the newest one seen means the agent had the others too."""
     folder = inbox / "delivered"
     claimed = []
     try:
         for name in _messages(folder):
             try:
-                claimed.append(os.lstat(folder / name).st_ctime)
+                claimed.append((os.lstat(folder / name).st_ctime, name))
             except FileNotFoundError:
                 pass  # tidied away since the listing
     except OSError:
         return None
-    return max(claimed, default=None)
+    if not claimed:
+        return None
+    at, name = max(claimed)
+    if not queued:
+        return at
+    try:
+        return max(at, os.lstat(seen_marker(inbox, name)).st_mtime)
+    except OSError:  # not seen yet, or not to be told: no answer until it is
+        return math.inf
 
 
 def delivery_of(harness: object, request: LaneRequest, workspace: Workspace) -> str:
@@ -305,6 +323,12 @@ def delivery_of(harness: object, request: LaneRequest, workspace: Workspace) -> 
         return "inbox" if callable(get) and get(request, workspace) is True else "terminal"
     except Exception:  # noqa: BLE001 - an optional capability must not break the open
         return "terminal"
+
+
+def queues_inbox(harness: object) -> bool:
+    """The harness's optional `inbox_queues = True`: its reader claims a message at once but its agent gets
+    it only when a turn starts, and the reader then writes the message's seen marker (`seen_marker`)."""
+    return getattr(harness, "inbox_queues", False) is True
 
 
 def make_inbox(orchestrator: object, workspace_path: Path, lane_id: str, machine: str | None) -> None:
@@ -664,7 +688,8 @@ def open_lane(
         claimed = False
         now = time.time()
         state.write_lane(LaneRecord(request, ws, handle, "started", {"requested": now, "started": now},
-                                    delivery=delivery))
+                                    delivery=delivery,
+                                    seen_marker=delivery == "inbox" and queues_inbox(ports.harness)))
         undo.append(("lane record", lambda: state.update_phase(request.project, request.lane_id, "failed")))
         undo.append(("claim", lambda: (claimed or others)
                      and _unclaim(ports, state, request.project, request.lane_id, request.issue)))

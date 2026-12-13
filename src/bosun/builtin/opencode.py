@@ -10,7 +10,8 @@ system prompt flag, so a persona leads the first message.
 
 A lane in a worktree of this machine reads its inbox: the session gets an id made here, and
 `opencode_inbox.js`, placed in the worktree's `.opencode/plugins/`, queues each message in that session: the
-agent sees it when its current turn ends. git is told to ignore that file in the repo's `info/exclude`. The id
+agent sees it when its current turn ends, and the plugin then writes the message's seen marker
+(`inbox_queues`). git is told to ignore that file in the repo's `info/exclude`. The id
 is in argv, so an orchestrator with persona templates keeps one template per launch."""
 
 from __future__ import annotations
@@ -62,6 +63,10 @@ def _hide(worktree: Path, lane_id: str) -> bool:
 
 
 class OpencodeHarness:
+    # Its reader queues: a claimed message waits for the end of the agent's turn, and the plugin marks it
+    # seen when OpenCode hands it to the agent.
+    inbox_queues = True
+
     def __init__(self, tiers: Mapping[str, str] | None = None, extra_args: Sequence[str] = ()) -> None:
         self._table = dict(tiers or {})
         self._extra = tuple(extra_args)

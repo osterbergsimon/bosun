@@ -94,6 +94,15 @@ class InboxAgentHarness:
         return None
 
 
+class QueueAgentHarness(InboxAgentHarness):
+    """inboxagent whose reader queues a claimed message until a turn starts, then marks it seen."""
+
+    inbox_queues = True
+
+    def tiers(self):
+        return {t: e.partition(":")[2] for t, e in self.table.items() if e.partition(":")[0] == "queueagent"}
+
+
 class BareHarness:
     """Only the required methods: no default_tiers, requires or skill_dirs."""
 
@@ -133,4 +142,5 @@ def register(registry):
     registry.add("Harness", "fakeagent", FakeAgentHarness)
     registry.add("Harness", "bareagent", BareHarness)
     registry.add("Harness", "inboxagent", InboxAgentHarness)
+    registry.add("Harness", "queueagent", QueueAgentHarness)
     registry.add("Harness", "badtiers", BadTiersHarness)

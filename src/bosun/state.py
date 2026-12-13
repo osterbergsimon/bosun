@@ -60,6 +60,10 @@ class LaneRecord:
     # How `lane send` reaches the lane: "inbox" (its harness reads .bosun/lanes/<lane>/inbox/) or "terminal"
     # (typed through the orchestrator). A lane recorded before this field is "terminal".
     delivery: str = "terminal"
+    # An "inbox" lane whose reader queues: a claimed message counts as delivered only once the reader marks
+    # it seen (`inbox/delivered/.<name>.seen`). False for a reader that hands it over at once, and for a lane
+    # recorded before this field.
+    seen_marker: bool = False
 
     def __post_init__(self) -> None:
         if self.phase not in PHASES:
@@ -97,6 +101,7 @@ def record_to_dict(r: LaneRecord) -> dict:
         "remote_report": None if r.remote_report is None else {
             "digest": r.remote_report.get("digest"), "result": dict(r.remote_report.get("result") or {})},
         "delivery": r.delivery,
+        "seen_marker": r.seen_marker,
     }
 
 
@@ -122,6 +127,7 @@ def record_from_dict(d: dict) -> LaneRecord:
         outcome=d.get("outcome"),
         remote_report=d.get("remote_report"),
         delivery=d.get("delivery", "terminal"),
+        seen_marker=d.get("seen_marker", False) is True,
     )
 
 

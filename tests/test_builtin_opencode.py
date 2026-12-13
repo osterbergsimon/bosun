@@ -110,6 +110,11 @@ class OpencodeInboxTest(unittest.TestCase):
                 spec = h.launch(request, "", "do it", ws)
                 self.assertEqual((dict(spec.files), "--session" in spec.argv), ({}, False))
 
+    def test_its_reader_queues_so_a_lane_waits_for_the_seen_marker(self):
+        from bosun.pipeline import queues_inbox
+        self.assertTrue(queues_inbox(OpencodeHarness(TIERS)))
+        self.assertIn(".seen", OpencodeHarness(TIERS).launch(req(), "", "do it", self.ws).files[self.PLUGIN])
+
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_the_placed_plugin_claims_and_hands_over(self):
         tmp = temp_repo(self)
