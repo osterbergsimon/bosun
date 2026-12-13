@@ -135,8 +135,8 @@ Other agents                                  3
   "N ready" to fold open a Ready group above the coordinator: a priority chip (P0 red, P1 amber), the
   issue id and the title. Click an issue to read `bd show` for it in a dialog (Esc or ✕ closes it).
 - Each project shows while the ratchet is on, a badge with its phase.
-- Each lane shows a status dot (working breathes, needs-you, done, idle ring, grey ring when exited or
-  not seen) and its title; on the second line its issue id, phase when not plain "started", tier, and its PR
+- Each lane shows a status mark (working a spinning arc, needs-you and done a dot, idle a ring, a grey ring
+  when exited or not seen) and its title; on the second line its issue id, phase when not plain "started", tier, and its PR
   number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch and phase are in the
   row's tooltip, with the tier. A lane's reviewers nest under it, beside a 1 px guide line in the border color (each
   level of project, coordinator, lane and reviewer is indented 10 px), and leave the issue id to the row above. A marked row with a PR leaves the tier
@@ -168,7 +168,7 @@ Other agents                                  3
   to the lane clears the mark.
 - A lane closed with its PR still open moves to a folded "Open PRs · N" group under the project's lanes. Folded,
   the header ends with a PR icon in the color of its worst PR (red failing, amber pending, blue passing; none for
-  a draft or unchecked one, where the rail shows a dim icon); the rail shows the same icon, never a lane dot, and nothing breathes. Open it for
+  a draft or unchecked one, where the rail shows a dim icon); the rail shows the same icon, never a lane mark, and nothing spins. Open it for
   one row per PR, with the PR number and its checks. Right-click a row for its menu.
 - Click a row to focus that agent. A row with no terminal left (sample data, a merged lane, an ended terminal with no pane)
   gets an info toast instead, naming the lane, the cause and whether the menu has a report or PR.
@@ -182,7 +182,7 @@ Other agents                                  3
 - Chevrons fold projects and lanes; folds are kept across restarts. Agent navigation (`agent.next`,
   `agent.select`) follows the tree's order. Agents that aren't bosun lanes sit in a folded "Other agents"
   group.
-- Narrower than 160 px, it becomes a rail of status dots.
+- Narrower than 160 px, it becomes a rail of status marks.
 
 Data: live status comes from Herdr itself (`agents()`, `terminals()` and their `bosun.*` labels). PRs,
 the queue and the ratchet come from `bosun status --json` (shape: `docs/status-json.md`), run again when
