@@ -105,6 +105,9 @@ Integration test: `BOSUN_HERDR_IT=1 python -m unittest tests.test_herdr_orchestr
 A tree of every bosun project on this machine:
 
 ```
+Needs you                           1
+  ● bosun  eny.6          needs you
+─────────────────────────────────────
 bosun                         4 ready
   ● coordinator
     ● Herdr sidebar: nested projects > …
@@ -119,6 +122,12 @@ orchard      [ratchet · build]  2 ready
 Other agents                                  3
 ```
 
+- **Needs you**, above the first project: one row for each coordinator or lane, of any project, whose dot is
+  needs-you (a blocked agent, or a report mark), folded or not, with its project, label and mark. The label
+  is the issue id, or "coordinator"; a reviewer's is its lane id, as is that of rows that would otherwise
+  read the same. A leading "<project>-" is left off, and the tooltip has the full id. Five rows show; "N more"
+  opens the rest. Click and right-click do what they do on the lane's own row, which stays in the tree. With
+  nothing blocked the group is not there. The rail has none: it draws every dot.
 - Each project shows its count of workable ready issues (epics and decisions are not counted); click
   "N ready" to fold open a Ready group above the coordinator: a priority chip (P0 red, P1 amber), the
   issue id and the title. Click an issue to read `bd show` for it in a dialog (Esc or ✕ closes it).
