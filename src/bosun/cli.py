@@ -151,9 +151,11 @@ def adapter_registry() -> Registry:
 def default_orchestrator(reg: Registry) -> str:
     """The first registered Orchestrator that declares `requires()` and has all its programs on PATH
     ("" if none). The core names none: an adapter says what it needs to be usable here, and one that
-    declares nothing (headless, for tests) is never picked by default."""
+    declares nothing (headless, for tests), or sets `never_default`, is never picked by default."""
     for name in reg.names("Orchestrator"):
         factory = reg.factory("Orchestrator", name)
+        if getattr(factory, "never_default", False):
+            continue
         if callable(getattr(factory, "requires", None)) and all(shutil.which(p) for p in optional(factory, "requires")):
             return name
     return ""

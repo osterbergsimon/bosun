@@ -107,6 +107,9 @@ class Orchestrator(Protocol):
     and has all its programs on PATH; one that declares nothing is never the default.
     With several usable, the first by name (alphabetical) wins; set `orchestrator` to choose.
 
+    Optional on the registered factory: `never_default = True`: never the default, whatever is on PATH
+    (an adapter that cannot run a lane yet); setting `orchestrator` still chooses it.
+
     Optional on an instance: `read_file(machine, path) -> str | None`: the text of a file on another
     machine, `path` absolute or relative to the home folder there; None when there is no such file. The
     core reads that machine's bosun config with it before it places a lane there (its opt-in); without it
