@@ -5,10 +5,10 @@ The orchestrator starts, messages, watches, lists and stops lanes. It has no cap
 run against a live Orca yet: [LIVE-CHECK.md](LIVE-CHECK.md) is the first check.
 Lanes need the `orca-worktree` workspace (below).
 
-The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. With no
-`orchestrator` in `~/.config/bosun/config.toml`, bosun picks this adapter where `orca-ide` is on PATH and no
-adapter earlier by name is usable (Herdr is); set `orchestrator = "orca"` to choose it. Set
-`workspace = "orca-worktree"` with it (below): the default workspace stays git-worktree.
+The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. bosun never picks
+this adapter by default (`never_default`, until its [first live check](LIVE-CHECK.md) passes); set
+`orchestrator = "orca"` in `~/.config/bosun/config.toml` to choose it, and `workspace = "orca-worktree"`
+with it (below): the default workspace stays git-worktree.
 
 ## Command map
 

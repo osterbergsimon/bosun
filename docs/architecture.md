@@ -144,7 +144,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()`; optional `requires() → [program]` (needed on the machine a lane is placed on) | `git-worktree`; for a request that names a machine, the remote worktree (below) | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?` | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
-| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `never_default = True` (a class attribute: never that default), `read_file(machine, path) → str?` (a file on another machine, an absolute path or one from the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot; must not block indefinitely: time out and raise PortError) | `herdr` (`hc`); `orca` (`orca-ide`; `next_event` polls) | `tmux`, `headless` (tests) |
+| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `never_default = True` (a class attribute: never that default), `read_file(machine, path) → str?` (a file on another machine, an absolute path or one from the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot; must not block indefinitely: time out and raise PortError) | `herdr` (`hc`); `orca` (`orca-ide`; `next_event` polls), never the default | `tmux`, `headless` (tests) |
 | **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | notifications, metrics |
 | **Lessons** (API 2) | `search(query, limit=5) → [Lesson]` (a body may be an excerpt), `read(id) → Lesson?` (None: no such note), `record(lesson) → id` (PortError when the title is taken; never replaces a note) | none (off) | `basic-memory` (`extensions/basic-memory/`) |
 
@@ -172,7 +172,7 @@ branch on the orchestrator's name.
 
 | Flag | Meaning | Without it |
 |---|---|---|
-| `parent_child` | the orchestrator knows which lane a coordinator started and reports children's events to it | the core records parents itself; `next_event` polls `list()` |
+| `parent_child` | the orchestrator knows which lane a coordinator started and reports children's events to it | the core records parents itself and does not poll: each adapter without push events polls in its own `next_event` |
 | `labels` | key/value labels on terminals, visible to UIs | state lives only in `~/.local/state/bosun` |
 | `persona_templates` | personas can be installed as reusable templates (hc templates) | the persona is prepended to the first message |
 | `remote` | `spec.machine` can name another machine: the starter starts a lane there | a non-local spec is refused |
@@ -327,8 +327,9 @@ Skills are folder names in a skill folder (below); tools are free words (an MCP 
 core passes on unread.
 
 With no machine file at all, bosun uses the first installed orchestrator adapter that declares `requires()`
-with all its programs on PATH and does not set `never_default` (Herdr declares `hc`, the Orca adapter
-`orca-ide`; with several the first by name; with none to pick bosun stops with a hint; the core names none), `harness = "claude"` (the built-in default harness), `gates = ["clean-checkout", "lane-cap"]`
+with all its programs on PATH and does not set `never_default` (Herdr declares `hc`; the Orca adapter sets it
+until its first live check passes, so it is used only with `orchestrator = "orca"`; with none
+to pick bosun stops with a hint; the core names none), `harness = "claude"` (the built-in default harness), `gates = ["clean-checkout", "lane-cap"]`
 and `hooks = ["ledger"]`. A project's tiers are every tier `none`, then the default harness's
 `default_tiers()`, then the project's own `tiers`; each tier may name a different harness (above, `deep`
 runs on the `opencode` harness). A default harness that is not registered, or whose `default_tiers()` is invalid, fails the commands that need

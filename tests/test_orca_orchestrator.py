@@ -139,9 +139,13 @@ class PortTest(Guarded):
         reg = Registry()
         register(reg)
 
-    def test_the_default_where_only_orca_ide_is_installed(self):
+    def test_never_the_default_until_the_owner_has_checked_it_live(self):
+        reg = Registry()
+        register(reg)
+        with mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
+            self.assertEqual(cli.default_orchestrator(reg), "")
         with mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "orca-ide" else None):
-            self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "orca")
+            self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "")
 
     def test_herdr_stays_the_default_where_both_are_installed(self):
         with mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
