@@ -317,6 +317,53 @@ export function urgent(nodes) {
   return top;
 }
 
+// Share of the foreground mixed into `muted` for the group's project names and count: plain `muted` and
+// `dim` fall under 4.5:1 on a light sidebar's hover and selected fills (tree.test.js states the colours).
+export const QUIET_SHARE = 0.3;
+
+// The "Needs you" group: every coordinator and lane, of any project, whose dot is blocked, in tree
+// order. Folds don't matter here: that is the point. `node` is the tree's own node, so a click and the
+// menu act on the lane itself. Parked lanes carry no report, so they are never blocked.
+// The label is the issue id, but a reviewer's is its lane id, as is that of any two rows that would
+// read the same. Both drop the project's own prefix: the row names the project already, and the part
+// that differs is what has to fit.
+export function needsYou(tree) {
+  const out = [];
+  for (const project of tree.projects) {
+    const prefix = `${project.name}-`;
+    const short = (id) => (id.startsWith(prefix) && id.length > prefix.length ? id.slice(prefix.length) : id);
+    const rows = [];
+    const walk = (node) => {
+      if (dotStatus(node) === "blocked") {
+        const id = node === project.coordinator ? "coordinator" : short(node.lane_id);
+        rows.push({
+          key: `bs-n-${project.name}/${node.lane_id}`,
+          project,
+          node,
+          id,
+          label: node.issue && !REVIEWERS.includes(node.role) ? short(node.issue) : id,
+          mark: node.mark ?? (node.phase === "failed" ? "failed" : "needs you"),
+        });
+      }
+      node.children.forEach(walk);
+    };
+    if (project.coordinator) walk(project.coordinator);
+    project.lanes.forEach(walk);
+    const seen = new Map();
+    for (const r of rows) seen.set(r.label, (seen.get(r.label) ?? 0) + 1);
+    for (const { id, label, ...r } of rows) out.push({ ...r, label: seen.get(label) > 1 ? id : label });
+  }
+  return out;
+}
+
+// A long group would push the tree out of view: folded, it shows its first rows. A row whose menu is
+// open stays, or newer blocked lanes could hide it with the menu still open.
+export const NEEDS_SHOWN = 5;
+export function needsShown(rows, folded, menuKey) {
+  const shown = folded ? rows.filter((r, i) => i < NEEDS_SHOWN || r.key === menuKey) : rows;
+  return { shown, more: rows.length - shown.length };
+}
+
 // Every address in tree order (what the person sees top to bottom), for setAgentOrder.
 export function treeOrder(tree) {
   const out = [];
@@ -389,7 +436,8 @@ export function priorityChip(priority) {
   return { text: `P${priority}`, tone: priority === 0 ? "blocked" : priority === 1 ? "working" : "dim" };
 }
 
-// The ids view.js gives the rows that have a menu: lanes (and their reviewers), parked lanes, coordinators.
+// The ids view.js gives the rows that have a menu: lanes (and their reviewers), parked lanes, coordinators
+// and the "Needs you" rows.
 export function menuRowKeys(tree) {
   const keys = new Set();
   const walk = (p, l) => { keys.add(`bs-row-${p.name}/${l.lane_id}`); (l.children ?? []).forEach((k) => walk(p, k)); };
@@ -398,6 +446,7 @@ export function menuRowKeys(tree) {
     p.lanes.forEach((l) => walk(p, l));
     for (const l of p.parked) keys.add(`bs-pk-${p.name}/${l.lane_id}`);
   }
+  for (const r of needsYou(tree)) keys.add(r.key);
   return keys;
 }
 

@@ -1,0 +1,133 @@
+// view.js drawn with stand-ins for Herdr's UI modules: every element is a plain record of what was
+// called on it, so what a row does on click and in its menu can be tried without Herdr.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { register } from "node:module";
+
+const STUB = `
+const el = (tag) => {
+  const node = { tag, calls: [], kids: [] };
+  const self = new Proxy(node, { get(n, name) {
+    if (name in n) return n[name];
+    if (typeof name !== "string" || name === "then") return undefined;
+    return (...args) => {
+      if (name === "child") n.kids.push(args[0]);
+      else if (name === "children") n.kids.push(...args[0]);
+      else if (name === "when") { if (args[0]) args[1](self); }
+      else n.calls.push([name, ...args]);
+      return self;
+    };
+  } });
+  return self;
+};
+export const div = () => el("div"), svg = () => el("svg"), v_flex = () => el("v_flex"), h_flex = () => el("h_flex");
+export const Popover = { new: (id) => el("popover").id(id) };
+`;
+register(`data:text/javascript,${encodeURIComponent(`
+export const resolve = (spec, ctx, next) => spec.startsWith("gpui-")
+  ? { url: ${JSON.stringify(`data:text/javascript,${encodeURIComponent(STUB)}`)}, shortCircuit: true }
+  : next(spec, ctx);
+`)}`);
+
+const { renderSidebar } = await import("../mods/bosun-sidebar/view.js");
+const { buildTree } = await import("../mods/bosun-sidebar/tree.js");
+
+const theme = { blocked: "#c93c2c", foreground: "#1b1b1e", muted: "#69696b" };
+const cx = { notify: () => {}, stop_propagation: () => {} };
+
+// An element's parts are its children and whatever it was handed (a popover's trigger and content).
+const isEl = (x) => Boolean(x && typeof x === "object" && x.calls);
+const all = (n, out = []) => {
+  if (isEl(n)) { out.push(n); [...n.kids, ...n.calls.flatMap((c) => c.slice(1))].forEach((k) => all(k, out)); }
+  return out;
+};
+const call = (n, name) => n.calls.find((c) => c[0] === name);
+const byId = (root, id) => all(root).find((n) => call(n, "id")?.[1] === id);
+const texts = (n) => n.kids.flatMap((k) => (typeof k === "string" ? [k] : isEl(k) ? texts(k) : []));
+
+const blocked = (lane_id, issue, extra = {}) =>
+  ({ lane_id, issue, role: "builder", status: "done", address: `t-${lane_id}`, branch: `b-${lane_id}`, report: { status: "blocked" }, ...extra });
+const treeOf = (lanes, name = "demo") => buildTree({ projects: [{ name, lanes }] }, [], []);
+
+function draw(tree, more = {}) {
+  const log = [];
+  const ui = {
+    narrow: false, focusedAddr: null, hint: null, sample: null, menuKey: null, menuSnap: null,
+    isFolded: (_k, dflt) => dflt, toggle: (k, d) => log.push(["toggle", k, d]),
+    focus: (node) => log.push(["focus", node]), peek: () => {}, openLane: () => {}, openIssue: () => {},
+    setMenu: (key, items = null) => log.push(["setMenu", key, items]),
+    menuAct: (item, project, lane) => log.push(["menuAct", item, project, lane]),
+    ...more,
+  };
+  return { root: renderSidebar(theme, tree, ui), log };
+}
+
+test("a group row focuses its lane on click, with the tree's own node", () => {
+  const tree = treeOf([blocked("dm-1", "demo-1")]);
+  const { root, log } = draw(tree);
+  call(byId(root, "bs-n-demo/dm-1"), "on_click")[1]({}, cx);
+  assert.equal(log.length, 1);
+  assert.equal(log[0][0], "focus");
+  assert.equal(log[0][1], tree.projects[0].lanes[0]);
+});
+
+test("a group row has the lane's own menu, and its entries act on that lane and project", () => {
+  const tree = treeOf([blocked("dm-1", "demo-1")]);
+  const [project] = tree.projects;
+  const node = project.lanes[0];
+  const id = "bs-n-demo/dm-1";
+
+  const closed = draw(tree);
+  const popover = byId(closed.root, `${id}-menu`);
+  assert.ok(byId(call(popover, "trigger")[1], id), "the row is what the menu hangs from");
+  call(popover, "on_open_change")[1](true, cx);
+  const [, key, items] = closed.log[0];
+  assert.equal(key, id);
+  assert.deepEqual(items.map((i) => i.label), ["Peek", "Open in a tab", "Copy branch", "Copy lane id"]);
+
+  const open = draw(tree, { menuKey: id, menuSnap: items });
+  const content = call(byId(open.root, `${id}-menu`), "content")[1];
+  items.forEach((item, i) => {
+    open.log.length = 0;
+    call(byId(content, `${id}-i${i}`), "on_click")[1]({}, cx);
+    const act = open.log.find((e) => e[0] === "menuAct");
+    assert.equal(act[1], item);
+    assert.equal(act[2], project);
+    assert.equal(act[3], node);
+  });
+});
+
+test("the project name gives way before the label, which drops the project's own prefix", () => {
+  const { root } = draw(treeOf([blocked("a", "demo-tools-4f2.13")], "demo-tools"));
+  const row = byId(root, "bs-n-demo-tools/a");
+  assert.deepEqual(texts(row), ["demo-tools", "4f2.13", "needs you"]);
+  const part = (text) => all(row).find((n) => n.kids.includes(text));
+  assert.ok(call(part("demo-tools"), "flex_shrink")[1] >= 100);
+  assert.ok(!call(part("demo-tools"), "flex_shrink_0") && !call(part("demo-tools"), "flex_none"));
+  assert.ok(!call(part("4f2.13"), "flex_shrink"));
+  assert.match(call(row, "tooltip")[1], /^demo-tools\ndemo-tools-4f2\.13$/m); // the full id is still there
+});
+
+test("a long group shows its first rows and opens the rest on request", () => {
+  const tree = treeOf(Array.from({ length: 12 }, (_, i) => blocked(`dm-${i}`, `demo-${i}`)));
+  const rows = (root) => all(root).filter((n) => /^bs-n-demo\/dm-\d+$/.test(call(n, "id")?.[1] ?? "")).length;
+
+  const short = draw(tree);
+  assert.equal(rows(short.root), 5);
+  const more = byId(short.root, "bs-need-more");
+  assert.deepEqual(texts(more), ["7 more"]);
+  call(more, "on_click")[1]({}, cx);
+  assert.deepEqual(short.log, [["toggle", "bs-need-more", true]]);
+  assert.ok(texts(byId(short.root, "bs-nh")).includes("12"), "the header counts them all");
+
+  const full = draw(tree, { isFolded: (k, d) => (k === "bs-need-more" ? false : d) });
+  assert.equal(rows(full.root), 12);
+  assert.deepEqual(texts(byId(full.root, "bs-need-more")), ["Show fewer"]);
+  assert.equal(byId(draw(treeOf([blocked("dm-1", "demo-1")])).root, "bs-need-more"), undefined);
+});
+
+test("the header's count ends where the marks under it end", () => {
+  const { root } = draw(treeOf([blocked("dm-1", "demo-1")]));
+  const right = (id) => call(byId(root, id), "pr")?.[1] ?? call(byId(root, id), "px")?.[1];
+  assert.equal(right("bs-nh"), right("bs-n-demo/dm-1"));
+});
