@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import inspect
 import json
+import math
 import os
 import re
 import shutil
@@ -32,14 +33,15 @@ from .errors import ApiMismatch, PortError
 from .lessons import private_data
 from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Lesson,
                     Queue, Workspace)
-from .pipeline import OUTCOMES, Ports, close_lane, file_persona_loader, open_lane, record_merged, undelivered
+from .pipeline import (LANE_DIR, OUTCOMES, Ports, SendResult, close_lane, delivery_of, file_persona_loader,
+                       inbox_dir, make_inbox, message_header, open_lane, record_merged, send_message,
+                       undelivered)
 from .ports import PORTS
 from . import away, ratchet
 from .registry import Registry
 from .state import DELETE, LaneRecord, StateStore, check_name
 
 ROOT = Path(__file__).resolve().parents[2]  # the bosun checkout: personas/, templates/, adapters/, bin/
-LANE_DIR = Path(".bosun") / "lanes"  # inside a lane's workspace: brief.md and report.md, gitignored
 REPORT_TEMPLATE = "report-template.md"  # beside them: a lane in another repo has no templates/
 LANE_ROLES = tuple(r for r in ROLES if r != "coordinator")
 PR_CACHE_SECONDS = 60
@@ -732,10 +734,17 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
     trust = trust_problem(ports.harness, repo)
     if trust:
         warn(trust)
+    delivery = delivery_of(ports.harness, request, ws)
+    if delivery == "inbox":  # before the program starts, so its reader finds the folder
+        try:
+            make_inbox(orch, repo, lane_id, None)
+        except OSError as e:
+            warn(f"could not make {inbox_dir(repo, lane_id)} ({e}); messages to {lane_id} will be typed")
+            delivery = "terminal"
     handle = orch.spawn(spec)
     # The terminal exists from here on: record it before anything else can fail.
     store.put_coordinator(name, {"lane_id": lane_id, "address": handle.address, "machine": handle.machine,
-                                 "tier": tier, "started_at": time.time()})
+                                 "tier": tier, "started_at": time.time(), "delivery": delivery})
     emit(store, ports.hooks, "coordinator.started", lane_id, project=name, address=handle.address)
     problem = undelivered(orch, handle)
     if problem:
@@ -751,15 +760,64 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
 
 
 def cmd_coordinator_send(args: argparse.Namespace) -> int:
+    timeout = send_timeout(args.timeout)
     name, repo = resolve_project(args.project)
     store = StateStore()
     rec = store.get_coordinator(name)
     if rec is None:
         raise CliError(f"{name} has no coordinator recorded; `bosun coordinator start {name}`")
-    build_orchestrator(load(repo), store).send(LaneHandle(rec["lane_id"], rec["address"], rec.get("machine")),
-                                               args.text)
-    print(f"sent to {rec['lane_id']}")
-    return EXIT_OK
+    result = send_to(name, repo, store, None, rec, args.text, timeout)
+    return EXIT_ERROR if result.route == "pending" else EXIT_OK
+
+
+def send_timeout(value: float | None) -> float | None:
+    """`--timeout` checked as the config's `send_timeout` is: a finite number of seconds from 0 to 3600."""
+    if value is not None and not (math.isfinite(value) and 0 <= value <= 3600):
+        raise CliError(f"--timeout must be a number of seconds from 0 to 3600, not {value:g}")
+    return value
+
+
+def message_sender(project: str, store: StateStore, orch: Any) -> str:
+    """Who is sending, for an inbox message's header: the calling coordinator or lane, else the owner."""
+    try:
+        caller = caller_handle(project, store, orch)
+    except CliError:  # $BOSUN_LANE names no open lane of the project
+        return "an unknown sender"
+    if caller is None:
+        return "the owner"
+    return f"{'coordinator' if caller.lane_id == coordinator_id(project) else 'lane'} {caller.lane_id}"
+
+
+def send_to(project: str, repo: Path, store: StateStore, rec: LaneRecord | None, coord: Mapping[str, Any] | None,
+            text: str, timeout: float | None) -> SendResult:
+    """Send `text` to a lane (`rec`) or the project's coordinator (`coord`) by the route its record names
+    (pipeline.send_message) and say which route it took. PortError when it could not be typed."""
+    cfg = load(repo)
+    orch = build_orchestrator(cfg, store)
+    if rec is not None:
+        handle, delivery, target = rec.handle, rec.delivery, f"lane {rec.request.lane_id}"
+        ws = rec.workspace
+        inbox = inbox_dir(ws.path, rec.request.lane_id) if ws is not None else None
+        machine = ws.machine if ws is not None else None
+    else:
+        handle = LaneHandle(coord["lane_id"], coord["address"], coord.get("machine"))
+        delivery, target = coord.get("delivery", "terminal"), f"coordinator {coord['lane_id']}"
+        inbox, machine = inbox_dir(repo, coord["lane_id"]), None  # the coordinator works in the main checkout
+    sender = message_sender(project, store, orch) if delivery == "inbox" else ""
+    wait = cfg.send_timeout if timeout is None else timeout
+    result = send_message(orch, handle, text, delivery=delivery, inbox=inbox, machine=machine,
+                          header=message_header(sender, target), timeout=wait,
+                          notify=lambda line: print(line, file=sys.stderr, flush=True))
+    lane = handle.lane_id
+    if result.route == "terminal":
+        print(f"sent to {lane}")
+    elif result.route == "inbox":
+        print(f"sent to {lane} through its inbox ({result.path})")
+    elif result.route == "typed":
+        print(f"sent to {lane} by typing: {result.reason}")
+    else:
+        warn(f"not delivered to {lane}: {result.reason}")
+    return result
 
 
 def cmd_coordinator_stop(args: argparse.Namespace) -> int:
@@ -1139,23 +1197,21 @@ def find_lane(lane_id: str, project: str | None) -> tuple[str, Path, LaneRecord 
 
 
 def cmd_lane_send(args: argparse.Namespace) -> int:
+    timeout = send_timeout(args.timeout)
     project, repo, rec, coord = find_lane(args.lane, args.project)
-    if rec is not None:
-        if rec.handle is None or rec.phase == "closed":
-            raise CliError(f"lane {args.lane} is {rec.phase}; nothing to send to")
-        handle = rec.handle
-    else:
-        handle = LaneHandle(coord["lane_id"], coord["address"], coord.get("machine"))
+    if rec is not None and (rec.handle is None or rec.phase == "closed"):
+        raise CliError(f"lane {args.lane} is {rec.phase}; nothing to send to")
     store = StateStore()
     at = time.time()  # before sending: a report written in answer is newer
-    build_orchestrator(load(repo), store).send(handle, args.text)
+    result = send_to(project, repo, store, rec, coord, args.text, timeout)
+    if result.route == "pending":  # not typed and maybe never read: not a send the lane works on
+        return EXIT_ERROR
     if rec is not None:
         def sent(now: LaneRecord) -> LaneRecord:
             # A lane that reported is at work again: its phase says so until its next report.
             phase = "started" if now.phase == "reported" else now.phase
             return dataclasses.replace(now, phase=phase, times={**now.times, "sent": at})
         store.update_lane(project, args.lane, sent)
-    print(f"sent to {args.lane}")
     return EXIT_OK
 
 
@@ -2860,6 +2916,9 @@ def parser() -> argparse.ArgumentParser:
     p = coord.add_parser("send", help="send a message to the project's coordinator")
     p.add_argument("project")
     p.add_argument("text")
+    p.add_argument("--timeout", type=float, metavar="SECONDS",
+                   help="for a lane that reads an inbox: how long it has to take the message before it is "
+                        "typed instead (default: send_timeout in the machine config, else 30)")
     p.set_defaults(fn=cmd_coordinator_send)
 
     lane = sub.add_parser("lane", help="open, wait on, message, list and close lanes").add_subparsers(
@@ -2887,6 +2946,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("lane")
     p.add_argument("text")
     p.add_argument("--project")
+    p.add_argument("--timeout", type=float, metavar="SECONDS",
+                   help="for a lane that reads an inbox: how long it has to take the message before it is "
+                        "typed instead (default: send_timeout in the machine config, else 30)")
     p.set_defaults(fn=cmd_lane_send)
     p = lane.add_parser("list", help="open lanes")
     p.add_argument("--project")
