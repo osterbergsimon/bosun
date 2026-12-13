@@ -172,14 +172,28 @@ def machine_defaults(reg: Registry | None = None) -> dict[str, Any]:
             "gates": ["clean-checkout", "lane-cap"], "hooks": ["ledger"]}
 
 
+def default_workspace(cfg: Config, orchestrator: str, reg: Registry) -> str:
+    """The workspace when none is configured: the first the orchestrator's optional `workspaces()` names,
+    else git-worktree."""
+    if orchestrator not in reg.names("Orchestrator"):
+        try:
+            build_registry(cfg, reg)  # it may come from a configured extension
+        except (ConfigError, ApiMismatch, ValueError):
+            pass  # make_registry reports it to the commands that build ports
+    if orchestrator not in reg.names("Orchestrator"):
+        return "git-worktree"
+    return next(iter(optional(reg.factory("Orchestrator", orchestrator), "workspaces")), "git-worktree")
+
+
 def load(repo: Path | None) -> Config:
     reg = adapter_registry()
     cfg = load_config(repo, defaults=machine_defaults(reg))
+    orchestrator = cfg.orchestrator or default_orchestrator(reg)
     return dataclasses.replace(
         cfg,
-        orchestrator=cfg.orchestrator or default_orchestrator(reg),
+        orchestrator=orchestrator,
         harness=cfg.harness or DEFAULT_HARNESS, tracker=cfg.tracker or "beads",
-        workspace=cfg.workspace or "git-worktree",
+        workspace=cfg.workspace or default_workspace(cfg, orchestrator, reg),
     )
 
 

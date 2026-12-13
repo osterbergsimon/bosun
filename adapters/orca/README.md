@@ -10,8 +10,8 @@ Lanes need the `orca-worktree` workspace (below).
 The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. With no
 `orchestrator` configured, bosun picks this adapter when `orca-ide` is on PATH and no orchestrator earlier
 by name (`herdr`) is usable; `orchestrator = "orca"` in `~/.config/bosun/config.toml` always chooses it.
-Set `workspace = "orca-worktree"` there too (below): the default workspace stays git-worktree, and
-`bosun doctor` warns while it does.
+With no `workspace` configured it then uses `orca-worktree` (below); with another one configured,
+`bosun doctor` warns.
 
 ## Command map
 
@@ -25,7 +25,7 @@ Set `workspace = "orca-worktree"` there too (below): the default workspace stays
 | `install_persona(...)` | none: gives None |
 | `capabilities()` | empty |
 | `requires()` | `orca-ide` |
-| `workspaces()` (optional) | `orca-worktree`: `doctor` warns about any other |
+| `workspaces()` (optional) | `orca-worktree`: used when `workspace` is unset; `doctor` warns about any other |
 | `undelivered(handle)` (optional) | why spawn's first message did not arrive |
 | `caller_address()` (optional) | `$ORCA_TERMINAL_HANDLE`, so a coordinator in an Orca terminal is its lanes' parent |
 
@@ -156,7 +156,7 @@ Orca runs terminals only in worktrees it knows, so lanes on Orca use worktrees O
 ```toml
 # ~/.config/bosun/config.toml
 orchestrator = "orca"
-workspace = "orca-worktree"   # not implied by orchestrator; the default stays git-worktree
+# workspace = "orca-worktree" is what an unset workspace gives under this orchestrator
 ```
 
 Once per project, add it to Orca yourself: `orca-ide repo add --path <main checkout>`. bosun never does.
