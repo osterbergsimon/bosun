@@ -1,5 +1,6 @@
 key = "BSN"
-tiers = { swift = "none", standard = "claude:sonnet", deep = "claude:opus", top = "claude:opus" }
+# Owner 2026-12-13: standard and swift on OpenCode Go DeepSeek to save Claude usage; deep and top stay on Opus.
+tiers = { swift = "opencode:opencode-go/deepseek-v4.1-flash", standard = "opencode:opencode-go/deepseek-v4-pro", deep = "claude:opus", top = "claude:opus" }
 lessons = "basic-memory:bosun"
 # Local checks an away merge needs: the same two runs as .github/workflows/test.yml. Each is split into
 # argv without a shell, so node gets the quoted glob and expands it itself.
