@@ -73,6 +73,27 @@ class FakeAgentHarness:
         return None
 
 
+class InboxAgentHarness:
+    """Launches `inboxagent <model>` for the tiers mapped to inboxagent:<model>, a program that reads its
+    lane's inbox (the optional `inbox` capability)."""
+
+    def __init__(self, tiers=None):
+        self.table = dict(tiers or {})
+
+    def tiers(self):
+        return {t: e.partition(":")[2] for t, e in self.table.items() if e.partition(":")[0] == "inboxagent"}
+
+    def inbox(self, request, workspace):
+        return True
+
+    def launch(self, request, persona, task, workspace):
+        return LaunchSpec(argv=("inboxagent", self.tiers()[request.tier]), cwd=workspace.path,
+                          name=request.lane_id, task=task)
+
+    def resume(self, handle):
+        return None
+
+
 class BareHarness:
     """Only the required methods: no default_tiers, requires or skill_dirs."""
 
@@ -111,4 +132,5 @@ def register(registry):
     registry.add("Orchestrator", "headless-shared", lambda: ORCH)
     registry.add("Harness", "fakeagent", FakeAgentHarness)
     registry.add("Harness", "bareagent", BareHarness)
+    registry.add("Harness", "inboxagent", InboxAgentHarness)
     registry.add("Harness", "badtiers", BadTiersHarness)

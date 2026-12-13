@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
@@ -29,6 +29,7 @@ except ImportError:  # not POSIX: no lock, the old last-writer-wins
 from .model import Event, LaneHandle, LaneRequest, Workspace
 
 PHASES = ("requested", "started", "reported", "merged", "closed", "failed")
+DELIVERIES = ("terminal", "inbox")
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -56,10 +57,15 @@ class LaneRecord:
     # A lane on another machine: the last report `lane wait` read there, {"digest": sha256 of its text,
     # "result": its `## Result` lines}, taken at times["reported"]. None: none read yet (or a local lane).
     remote_report: Mapping[str, Any] | None = None
+    # How `lane send` reaches the lane: "inbox" (its harness reads .bosun/lanes/<lane>/inbox/) or "terminal"
+    # (typed through the orchestrator). A lane recorded before this field is "terminal".
+    delivery: str = "terminal"
 
     def __post_init__(self) -> None:
         if self.phase not in PHASES:
             raise ValueError(f"unknown phase {self.phase!r}; one of {', '.join(PHASES)}")
+        if self.delivery not in DELIVERIES:
+            raise ValueError(f"unknown delivery {self.delivery!r}; one of {', '.join(DELIVERIES)}")
 
 
 def _handle_to(h: LaneHandle | None) -> dict | None:
@@ -90,6 +96,7 @@ def record_to_dict(r: LaneRecord) -> dict:
         "outcome": r.outcome,
         "remote_report": None if r.remote_report is None else {
             "digest": r.remote_report.get("digest"), "result": dict(r.remote_report.get("result") or {})},
+        "delivery": r.delivery,
     }
 
 
@@ -114,6 +121,7 @@ def record_from_dict(d: dict) -> LaneRecord:
         times=dict(d.get("times", {})),
         outcome=d.get("outcome"),
         remote_report=d.get("remote_report"),
+        delivery=d.get("delivery", "terminal"),
     )
 
 
@@ -211,8 +219,8 @@ class StateStore:
         def change(old: LaneRecord) -> LaneRecord:
             times = dict(old.times)
             times[phase] = time.time() if at is None else at
-            return LaneRecord(old.request, old.workspace, old.handle, phase, times,  # validates phase
-                              old.outcome if outcome is None else outcome, old.remote_report)
+            return replace(old, phase=phase, times=times,  # validates phase
+                           outcome=old.outcome if outcome is None else outcome)
         return self.update_lane(project, lane_id, change)[0]
 
     # -- coordinator (one per project; not a lane, so the lane cap never counts it)

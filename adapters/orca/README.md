@@ -1,12 +1,14 @@
 # bosun-orca
 
 The `Orchestrator` and `Workspace` ports over `orca-ide` (Orca IDE's CLI), written against Orca 1.4.308.
-The orchestrator starts, messages, lists and stops lanes; **it cannot wait for one yet** (`next_event`). It has no capability flags.
+The orchestrator starts, messages, watches, lists and stops lanes. It has no capability flags. It has not
+run against a live Orca yet: [LIVE-CHECK.md](LIVE-CHECK.md) is the first check.
 Lanes need the `orca-worktree` workspace (below).
 
 The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. bosun never picks
-this adapter by default (`never_default`, until `bosun-ero.14` is done); set
-`orchestrator = "orca"` in `~/.config/bosun/config.toml` to choose it.
+this adapter by default (`never_default`, until its [first live check](LIVE-CHECK.md) passes); set
+`orchestrator = "orca"` in `~/.config/bosun/config.toml` to choose it, and `workspace = "orca-worktree"`
+with it (below): the default workspace stays git-worktree.
 
 ## Command map
 
@@ -16,7 +18,7 @@ this adapter by default (`never_default`, until `bosun-ero.14` is done); set
 | `stop(handle)` | `orca-ide terminal close --terminal <handle> --tab` |
 | `spawn(spec)` | `terminal create`, `terminal wait`, `terminal send` (below) |
 | `send(handle, text)` | `orca-ide terminal send --terminal <handle> --text=<text> --enter --wait-submit 10` |
-| `next_event(timeout)` | not built yet (`bosun-ero.14`): PortError |
+| `next_event(timeout)` | polls `terminal list` and `agent list`; with one working lane, `terminal wait` (below) |
 | `install_persona(...)` | none: gives None |
 | `capabilities()` | empty |
 | `requires()` | `orca-ide` |
@@ -69,6 +71,45 @@ the turn start within 10 s; `send` never resends. When Orca gives no answer (a t
 check the terminal before sending again.
 
 A lane has no parent in Orca: bosun records it itself, from `caller_address()`.
+
+## next_event
+
+Orca cannot wait for several terminals, so `next_event` (`bosun lane wait`) looks at them until the timeout.
+
+| The lane's terminal | Event |
+|---|---|
+| agent `done` | `lane.reported` |
+| agent `blocked` or `waiting` | `lane.asked` |
+| not connected with an `exitCause`, or gone from `terminal list` | `lane.exited` |
+
+- **Whose lanes.** Orca keeps no labels or parents on a terminal, so they come from bosun's own lane
+  records: open lanes on this machine opened by the caller's terminal or by the owner (no parent), and every
+  lane of a project whose coordinator the caller is. From a shell outside Orca: every open lane.
+- **Once.** What each lane was last seen as is kept in `<state dir>/orca/seen-<caller terminal>.json`
+  (written atomically, under a lock), so a new `lane wait` does not repeat an event. A terminal first seen
+  already `done` or exited is only recorded; first seen `blocked`, it is reported. No agent row, a cut
+  agent list or a state bosun does not know changes nothing.
+- **After a send.** `send` marks the lane in the sender's file, with the agent row's `updatedAt` from just
+  before it. A `done` or `blocked` row that still has that time belongs to the turn before and is ignored; a
+  turn that starts and ends before the next look shows a newer one, and is reported. This takes Orca to move
+  `updatedAt` only when the agent does (not yet checked live).
+- **Waiting.** When the caller has one lane and its agent is working, `terminal wait --for tui-idle` blocks
+  for it (once per call, 60 s at most). Otherwise the looks are 1 s apart, doubling to 5 s; an event resets
+  that. `bosun lane wait` calls with 2 s at a time, to scan the report files in between, so there it is one
+  look every 2 s.
+
+Gaps:
+
+- An agent that quits leaves its tab's shell running (`--keep-open`): no event until the tab is closed.
+- A turn that starts and ends between two looks, without a `bosun lane send` from the same terminal, is
+  missed, and so is a lane that finished or exited before the first look. A written report is still found by
+  `lane wait`'s own scan.
+- At most once: an event is recorded as taken before the CLI prints it.
+- A handle Orca reissues (`terminal_handle_stale`), or a terminal list without the terminal (Orca still
+  restoring its tabs), reads as an exit, and that lane gets no later events.
+- No caller terminal (a shell outside Orca, cron): memory only, so only changes during one call are seen.
+- One file per caller terminal, for every project: a terminal that waits with `--project A` and later
+  `--project B` loses B's events that the first call took.
 
 ## list
 

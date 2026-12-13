@@ -142,9 +142,9 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)`; optional `drop_claim(id, lane)`, `queue() → Queue` | `beads` (bd CLI) | — |
 | **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | budget, machine room (load, memory), working hours |
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()`; optional `requires() → [program]` (needed on the machine a lane is placed on) | `git-worktree`; for a request that names a machine, the remote worktree (below) | remote box, container volume |
-| **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?` | `claude`, `opencode` | codex, pi |
+| **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?`, `inbox(request, workspace) → bool` (its program reads the lane's inbox; see "Messages to a lane") | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
-| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `never_default = True` (a class attribute: never that default), `read_file(machine, path) → str?` (a file on another machine, an absolute path or one from the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot; must not block indefinitely: time out and raise PortError) | `herdr` (`hc`); `orca` (`orca-ide`), in part: `list` and `stop`, never the default | `tmux`, `headless` (tests) |
+| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `never_default = True` (a class attribute: never that default), `read_file(machine, path) → str?` (a file on another machine, an absolute path or one from the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot; must not block indefinitely: time out and raise PortError) | `herdr` (`hc`); `orca` (`orca-ide`; `next_event` polls), never the default | `tmux`, `headless` (tests) |
 | **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | notifications, metrics |
 | **Lessons** (API 2) | `search(query, limit=5) → [Lesson]` (a body may be an excerpt), `read(id) → Lesson?` (None: no such note), `record(lesson) → id` (PortError when the title is taken; never replaces a note) | none (off) | `basic-memory` (`extensions/basic-memory/`) |
 
@@ -165,6 +165,33 @@ permissions. The model comes only from the tier table (no default tiers); a mode
 `<provider>/<model>` form fails the open. It has no system prompt flag, so a persona leads the first
 message. Skills reach it through `~/.agents/skills`.
 
+**Messages to a lane.** Each lane, and the coordinator (`<repo>/.bosun/lanes/<project>-coord/`), has an
+inbox folder, `<workspace>/.bosun/lanes/<lane>/inbox/`, gitignored like the rest of the lane folder. A
+harness whose program reads it says so with the optional `inbox(request, workspace) → bool`; the pipeline
+then makes `inbox/delivered/` before spawn and records the lane's `delivery` as `inbox` (else, and for a
+lane recorded before the field, `terminal`; a folder that cannot be made leaves it `terminal`).
+`bosun lane send` and `bosun coordinator send` to an `inbox` lane write one file, `<epoch-ns>-<pid>.md`,
+as a hidden temp file renamed into place, so a reader never sees half of one (on another machine:
+`write_file` of the temp file, then `mv` with `run_command`). Its first line is fixed,
+`bosun: message from <sender> to <lane|coordinator> <id>`, the sender being the coordinator or lane that
+called (`$BOSUN_LANE`, else the orchestrator's `caller_address()`) or `the owner`; a blank line and the text
+follow. Only the first line is bosun's: a line of the text that starts like a header, after any whitespace and `>` marks, is quoted (`> `). A reader **claims** a message by renaming it into `inbox/delivered/` before it reads it, then hands
+it to its agent; hidden files are not messages. bosun waits for the file to leave the inbox, up to
+`send_timeout` seconds (machine config, default 30; `--timeout` per send, a finite number from 0 to 3600;
+printed on stderr as it waits). The timeout bounds the wait for the reader, not the commands on another
+machine around it (the move in and the take-back, 15 s each, and each look, the adapter's read timeout).
+If it has not left by then, bosun takes it back (unlink here; there, a rename to a hidden `.<name>.back`,
+so a call that fails after it ran is told apart by looking at both names) and types the text with
+`Orchestrator.send`, as for a `terminal` lane. Whoever moves the file first owns it, so a message is never
+given twice: bosun types only when it knows the file is not in the inbox and cannot reach it. A move
+into the inbox that fails is judged by its temp file, not the inbox path (the reader may already have
+claimed the file): temp gone, the move ran and bosun waits as for any message; temp there, bosun first
+renames it to a hidden `.<name>.dead`, which a late move cannot pick up, and types only once that is
+seen. When it cannot know (a look failed) or cannot take the file back or set it aside, it
+types nothing, says so and exits 1 without recording the send. Otherwise the command prints which route it
+took. A `terminal` lane is typed to, as
+always. Only bosun writes to an inbox; lanes message each other only through `bosun lane send`.
+
 ### Orchestrator capabilities
 
 `capabilities()` returns a set of flags. The core and the skills degrade when one is missing, and never
@@ -172,7 +199,7 @@ branch on the orchestrator's name.
 
 | Flag | Meaning | Without it |
 |---|---|---|
-| `parent_child` | the orchestrator knows which lane a coordinator started and reports children's events to it | the core records parents itself; `next_event` polls `list()` |
+| `parent_child` | the orchestrator knows which lane a coordinator started and reports children's events to it | the core records parents itself; it does not poll terminal states: each adapter without push events polls in its own `next_event` |
 | `labels` | key/value labels on terminals, visible to UIs | state lives only in `~/.local/state/bosun` |
 | `persona_templates` | personas can be installed as reusable templates (hc templates) | the persona is prepended to the first message |
 | `remote` | `spec.machine` can name another machine: the starter starts a lane there | a non-local spec is refused |
@@ -285,6 +312,7 @@ wrappers = []                         # e.g. ["sandbox-srt"]
 hooks = ["ledger"]
 machine = "box1"                      # this machine's name, as the machines it places lanes on know it; unset by default
 accept_lanes_from = ["hub"]           # remote homes whose coordinators may place lanes here; default [] (none)
+send_timeout = 30                     # seconds an inbox lane has to take a `lane send` before it is typed (0-3600)
 
 [roles.frontend-builder]              # what a lane role's brief tells it to use; default: nothing
 skills = ["frontend-design", "modern-web-guidance", "ui-ux-pro-max"]
@@ -328,7 +356,7 @@ core passes on unread.
 
 With no machine file at all, bosun uses the first installed orchestrator adapter that declares `requires()`
 with all its programs on PATH and does not set `never_default` (Herdr declares `hc`; the Orca adapter sets it
-until it can start, message and wait for a lane, so it is used only with `orchestrator = "orca"`; with none
+until its first live check passes, so it is used only with `orchestrator = "orca"`; with none
 to pick bosun stops with a hint; the core names none), `harness = "claude"` (the built-in default harness), `gates = ["clean-checkout", "lane-cap"]`
 and `hooks = ["ledger"]`. A project's tiers are every tier `none`, then the default harness's
 `default_tiers()`, then the project's own `tiers`; each tier may name a different harness (above, `deep`
@@ -428,9 +456,9 @@ took a little longer.
 | tracker (beads) | issues: the queue, what each lane is for |
 | `~/.config/bosun/projects.toml` | the machine's projects: `[projects]` `name = "/path/to/main/checkout"`. Written by `bosun project init`; `bosun status` lists exactly these. |
 | `<repo>/.bosun/project.toml` | the project's key (lane id prefix) and tier table; committed |
-| `<workspace>/.bosun/lanes/<lane>/` | the lane's `brief.md` (copied in by `bosun lane open`, report path filled in), `report-template.md` (a copy of `templates/report.md`) and `report.md` (written by the lane). Gitignored: `.bosun/lanes/` in the repo's `.gitignore`, and the folder ignores itself. |
-| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase. Written atomically. |
-| `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier. Not a lane, so the lane cap does not count it. |
+| `<workspace>/.bosun/lanes/<lane>/` | the lane's `brief.md` (copied in by `bosun lane open`, report path filled in), `report-template.md` (a copy of `templates/report.md`), `report.md` (written by the lane) and, for an `inbox` lane, `inbox/` (messages; `inbox/delivered/` once its reader took them). Gitignored: `.bosun/lanes/` in the repo's `.gitignore`, and the folder ignores itself. |
+| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase, delivery (`inbox` or `terminal`). Written atomically. |
+| `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier, delivery. Not a lane, so the lane cap does not count it. |
 | `~/.local/state/bosun/<project>/issues.json` | issue id → title, recorded at `lane open`, for `bosun status` |
 | `~/.local/state/bosun/pr-cache.json` | `gh pr list` results per repo and branch, reused for 60 s |
 | `~/.local/state/bosun/<project>/ratchet.json` | ratchet state (one file, not five) |
@@ -450,11 +478,11 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--check CMD]... [--force]` | writes `.bosun/project.toml` (tiers the `--tiers` do not set come from the default harness's `default_tiers()`; for `claude`: `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`); each `--check` is a command line written to `checks` in the order given (none: no `checks` line), and one the config loader would refuse is refused before the file is written; adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |
 | `bosun coordinator start <project> [--tier T]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |
-| `bosun coordinator send <project> <text>` | a message to the project's coordinator |
+| `bosun coordinator send <project> <text> [--timeout S]` | a message to the project's coordinator, by its delivery (see "Messages to a lane") |
 | `bosun coordinator stop <project>` | stops it and forgets it |
 | `bosun lane open <issue> --role R [--tier T] [--commit SHA] [--machine NAME] [--ratchet] [--brief FILE] [--project P] [--lane ID] [--json]` | the lane pipeline. `--machine` opens it on another machine that opted in (see "Lanes on another machine"). `--ratchet` (a role on a new branch only; refused while the ratchet is off or unreadable) cuts the branch from the period's away branch (`request.base`), so `lane merge` takes it into that branch (see "The ratchet"). It is also refused, before anything is claimed, when the issue has an open lane or the tracker says it is not `open` (claimed, or closed): the owner's work first. `--commit` is required for a `commit` role (reviewer, design-reviewer) and refused for the others. Prints `<lane> <address> <branch>`, with the commit's full sha in place of the branch for a review checkout and `-` for a lane without a worktree; exit 3 when a gate defers, 1 when denied or failed. |
 | `bosun lane wait [--timeout S] [--project P] [--json]` | the next lane event, one line (`<kind> <lane> <project> key=value...`); exit 2 on timeout |
-| `bosun lane send <lane> <text>` | a message to a lane, or to the coordinator by its lane id (`<project>-coord`) |
+| `bosun lane send <lane> <text> [--timeout S] [--project P]` | a message to a lane, or to the coordinator by its lane id (`<project>-coord`): written to its inbox for an `inbox` lane, typed if not taken within the timeout, else typed (see "Messages to a lane"). Prints `sent to <lane>`, `… through its inbox (<file>)` or `… by typing: <why>`; a message neither typed nor known taken is a warning and exit 1, and is not recorded as sent |
 | `bosun lane list [--project P] [--json]` | open lanes, each project's coordinator first (`role` `coordinator`, `issue` and `branch` null); `machine` names the machine a lane runs on, null for this one |
 | `bosun lane close <lane> --outcome merged\|abandoned\|kept [--force] [--reason R]` | the close pipeline (the outcome is kept on the lane record; a `kept` lane whose PR is open is listed under `parked` in `status --json`); exit 1 if a step failed (each is printed) |
 | `bosun lane merge <lane> --head <sha> [--project P] [--reason R] [--json]` | the merge gate: refuses a lane with no branch (a reviewer's or scout's detached or absent checkout; merge the builder's lane), finds the lane's PR (`gh pr view <branch>`) and refuses, one line and exit 1, unless it is open, not a draft, still at `<sha>` (the reviewed commit), every check success/skipped/neutral, and mergeable and not behind its base. Then squash-merges pinned to `<sha>` (`--match-head-commit`, no `--admin`) and deletes the branch; if gh fails its error is printed and the lane stays open. It also refuses a PR into an `away/*` branch, and a head that carries any commit of an away branch on origin (`rev-list`, against `origin/<base>`; one it cannot read refuses): ratchet work reaches the base only through the owner's summary PR. On success: `lane.merged`, then the close pipeline (`--outcome merged`), then a fast-forward pull of the main checkout when it is clean and on the base branch. Prints `merged <lane> PR #<n> <sha7>`. A ratchet lane (cut from an `away/*` branch) takes the away merge instead (see "The ratchet", Away merge) and prints `merged <lane> PR #<n> <sha7> into <away branch> as <merge7> (items <n>/<max>; checks passed; <CI as read>)` |

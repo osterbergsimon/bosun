@@ -9,23 +9,29 @@ recorded in the result's `errors`.
 from __future__ import annotations
 
 import hashlib
+import math
+import os
 import re
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from .config import REMOTE_CONFIG_PATH, ConfigError, accepted_homes
+from .config import REMOTE_CONFIG_PATH, SEND_TIMEOUT, ConfigError, accepted_homes
 from .errors import PortError
 from .model import (
     Decision, Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Workspace,
 )
 from .ports import PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT, Gate, Harness, Hook, Orchestrator, Tracker, Wrapper, WorkspaceProvider
-from .state import LaneRecord, StateStore
+from .state import LaneRecord, StateStore, _atomic_write
 
 PersonaLoader = Callable[[str], str]  # role -> persona text
 
 OUTCOMES = ("merged", "abandoned", "kept")  # kept: stop the lane, leave the workspace in place
+LANE_DIR = Path(".bosun") / "lanes"  # inside a lane's workspace: brief.md, report.md and inbox/, gitignored
+SEND_POLL = 0.25  # seconds between looks at a message file here
+SEND_POLL_REMOTE = 2.0  # on another machine (each look is a read there)
+REMOTE_STEP = 15.0  # seconds for each command around a send on another machine (the move in, the take-back)
 
 
 @dataclass(frozen=True)
@@ -253,6 +259,217 @@ def _place_remote_files(orchestrator: Orchestrator, machine: str, files: Mapping
     return targets
 
 
+def inbox_dir(workspace_path: Path, lane_id: str) -> Path:
+    """A lane's (or the coordinator's) inbox: `<workspace>/.bosun/lanes/<lane>/inbox/`."""
+    return Path(workspace_path) / LANE_DIR / lane_id / "inbox"
+
+
+def delivery_of(harness: object, request: LaneRequest, workspace: Workspace) -> str:
+    """"inbox" when the harness's optional `inbox(request, workspace)` says its program reads the lane's
+    inbox, else "terminal". A harness that raises there counts as one without it."""
+    get = getattr(harness, "inbox", None)
+    try:
+        return "inbox" if callable(get) and get(request, workspace) is True else "terminal"
+    except Exception:  # noqa: BLE001 - an optional capability must not break the open
+        return "terminal"
+
+
+def make_inbox(orchestrator: object, workspace_path: Path, lane_id: str, machine: str | None) -> None:
+    """Make the inbox and its `delivered/` folder, here or (through `run_command`) on `machine`."""
+    folder = inbox_dir(workspace_path, lane_id) / "delivered"
+    if machine is None:
+        folder.mkdir(parents=True, exist_ok=True)
+        return
+    run = getattr(orchestrator, "run_command", None)
+    if not callable(run):
+        raise PortError(f"the orchestrator cannot make folders on {machine}")
+    res = run(machine, ["mkdir", "-p", str(folder)], 60.0)
+    if res.returncode != 0:
+        raise PortError(f"mkdir {folder} on {machine}: exit {res.returncode}")
+
+
+def message_header(sender: str, target: str) -> str:
+    """The fixed first line of an inbox message, e.g. `bosun: message from coordinator orchard-coord to
+    lane abc-1`, so the agent knows the text comes from bosun and who sent it."""
+    return f"bosun: message from {sender} to {target}"
+
+
+@dataclass(frozen=True)
+class SendResult:
+    """How `send_message` reached the lane. route: "terminal" (a terminal lane: typed, as always),
+    "inbox" (the lane's reader took the file in time), "typed" (an inbox lane that did not take it in
+    time, or whose inbox could not be written: typed instead) or "pending" (the file could be neither
+    confirmed taken nor taken back, so it was left in the inbox and not typed)."""
+
+    route: str
+    path: str | None = None  # the message file, for an inbox lane whose file was written
+    reason: str = ""  # why a message to an inbox lane was typed or left pending
+
+
+def send_message(
+    orchestrator: Orchestrator,
+    handle: LaneHandle,
+    text: str,
+    *,
+    delivery: str,
+    inbox: Path | None,
+    machine: str | None = None,
+    header: str,
+    timeout: float = SEND_TIMEOUT,
+    notify: Callable[[str], None] = lambda line: None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> SendResult:
+    """Send `text` to a lane. A `terminal` lane (or one without an inbox folder) gets it typed through
+    `Orchestrator.send`, as always. An `inbox` lane gets one file in `inbox`, opening with `header`
+    (`machine` set: on that machine, where the lane's workspace is, through the orchestrator's
+    `write_file`, `run_command` and `read_file`). bosun waits up to `timeout` seconds for the lane's
+    reader to take it (the file leaves the inbox). A remote move-in that fails is judged by the temp file:
+    gone, the move ran; there, it is set aside (`.<name>.dead`) before it is typed. If it is not taken, bosun takes the file back (unlink or `rm`, which fails when the reader took it first, so
+    the message is never given twice) and types `text` instead. `notify` gets a line before the wait.
+    `timeout` bounds the wait for the reader, not the commands on another machine around it (each at most
+    REMOTE_STEP, or the adapter's own read timeout). Lines of `text` that could pass for a header are
+    quoted. PortError only from `Orchestrator.send`; ValueError for a timeout that is not finite."""
+    if delivery != "inbox" or inbox is None:
+        orchestrator.send(handle, text)
+        return SendResult("terminal")
+    if not math.isfinite(timeout):
+        raise ValueError(f"send timeout must be a finite number of seconds, not {timeout!r}")
+    body = f"{header}\n\n{_quoted(text.rstrip())}\n"
+    name = f"{time.time_ns()}-{os.getpid()}.md"  # sorts in sending order; unique per sender
+    path = inbox / name
+    where = f"{machine}:{path}" if machine else str(path)
+    if machine is None:
+        try:
+            _atomic_write(path, body)  # a hidden temp file in the same folder, then rename
+        except OSError as exc:
+            orchestrator.send(handle, text)
+            return SendResult("typed", None, f"its inbox could not be written ({exc})")
+    else:
+        write = getattr(orchestrator, "write_file", None)
+        run = getattr(orchestrator, "run_command", None)
+        tmp = inbox / f".{name}.tmp"
+        try:
+            if not (callable(write) and callable(run) and callable(getattr(orchestrator, "read_file", None))):
+                raise PortError(f"the orchestrator cannot write, move and read files on {machine}")
+            write(machine, str(tmp), body)
+        except PortError as exc:  # nothing reached the inbox
+            orchestrator.send(handle, text)
+            return SendResult("typed", None, f"its inbox could not be written ({exc.reason})")
+        try:
+            res = run(machine, ["mv", "-f", str(tmp), str(path)], REMOTE_STEP)
+            failed = None if res.returncode == 0 else f"mv: exit {res.returncode}"
+        except PortError as exc:
+            failed = exc.reason  # the mv may have run: only a look says whether the message is there
+        if failed:
+            # Decide by the temp file, not the inbox path: the reader may already have claimed a file that
+            # the mv put there. Temp file gone: the mv ran, so wait as for any written message.
+            unread = (f"the move into the inbox failed ({failed}) and the inbox could not be read: "
+                      f"the message may be in it; not typed")
+            staged = _look(orchestrator, machine, tmp)
+            if staged is None:
+                return SendResult("pending", where, unread)
+            if staged:
+                # The mv did not run (yet). Set the temp file aside under a name a late mv cannot pick up,
+                # and type only once that is known to have happened.
+                dead = inbox / f".{name}.dead"
+                try:
+                    run(machine, ["mv", "-f", str(tmp), str(dead)], REMOTE_STEP)
+                except PortError:
+                    pass  # it may have run: the looks below say
+                aside, staged = _look(orchestrator, machine, dead), _look(orchestrator, machine, tmp)
+                if aside is None or staged is None:
+                    return SendResult("pending", where, unread)
+                if aside:
+                    _remove(orchestrator, machine, dead)
+                    orchestrator.send(handle, text)
+                    return SendResult("typed", None, f"its inbox could not be written ({failed})")
+                if staged:
+                    return SendResult("pending", where, f"the move into the inbox failed ({failed}) and the "
+                                                        f"message could not be set aside: it may still reach "
+                                                        f"the inbox; not typed")
+                # The late mv took it after all: wait for the reader as for any written message.
+
+    notify(f"bosun: wrote {where}; waiting up to {timeout:g}s for {handle.lane_id} to take it")
+    deadline = clock() + max(timeout, 0.0)
+    poll = SEND_POLL if machine is None else SEND_POLL_REMOTE
+    while True:
+        if _look(orchestrator, machine, path) is False:
+            return SendResult("inbox", where)
+        left = deadline - clock()
+        if left <= 0:
+            break
+        sleep(min(poll, left))
+    # Not taken in time: take it back, then type it. Whoever moves the file first owns the message.
+    late = f"it was not taken from the inbox within {timeout:g}s"
+    if machine is None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return SendResult("inbox", where)  # the reader took it as the time ran out
+        except OSError as exc:
+            return SendResult("pending", where, f"could not take it back ({exc}); it stays in the inbox")
+        orchestrator.send(handle, text)
+        return SendResult("typed", where, late)
+    # There: rename it to a hidden name (readers ignore those), so a call that fails after it ran can be
+    # told apart from one that never ran by looking at both names.
+    back = inbox / f".{name}.back"
+    try:
+        res = orchestrator.run_command(machine, ["mv", str(path), str(back)], REMOTE_STEP)  # type: ignore[attr-defined]
+        moved = res.returncode == 0
+    except PortError:
+        moved = False
+    if not moved:
+        here, gone_back = _look(orchestrator, machine, path), _look(orchestrator, machine, back)
+        if here is None or gone_back is None:
+            return SendResult("pending", where, "could not take it back, and could not read the inbox to see "
+                                                "where it is: not typed; its state is unknown")
+        if here:
+            return SendResult("pending", where, "could not take it back; it stays in the inbox, not typed")
+        if not gone_back:
+            return SendResult("inbox", where)  # the reader took it first
+    _remove(orchestrator, machine, back)
+    orchestrator.send(handle, text)
+    return SendResult("typed", where, late)
+
+
+HEADER_PREFIX = "bosun: message from"
+
+
+def _quoted(text: str) -> str:
+    """The text with each line that could pass for a header quoted (`> `): only the first line of a
+    message is bosun's."""
+    return "\n".join(f"> {line}" if _unquoted(line).startswith(HEADER_PREFIX) else line
+                     for line in text.split("\n"))
+
+
+def _unquoted(line: str) -> str:
+    """The line without any leading whitespace and `>` marks, in any mix."""
+    while True:
+        bare = line.lstrip().lstrip(">")
+        if bare == line:
+            return line
+        line = bare
+
+
+def _look(orchestrator: object, machine: str | None, path: Path) -> bool | None:
+    """Whether the file is there: True, False, or None when it could not be looked at (another machine)."""
+    if machine is None:
+        return os.path.lexists(path)
+    try:
+        return orchestrator.read_file(machine, str(path)) is not None  # type: ignore[attr-defined]
+    except PortError:
+        return None
+
+
+def _remove(orchestrator: object, machine: str, path: Path) -> None:
+    """Best effort: a leftover hidden file is not a message."""
+    try:
+        orchestrator.run_command(machine, ["rm", "-f", str(path)], REMOTE_STEP)  # type: ignore[attr-defined]
+    except PortError:
+        pass
+
+
 class _Run:
     """Event emission and error collection shared by open and close."""
 
@@ -348,6 +565,7 @@ def open_lane(
         spec = ports.harness.launch(request, "" if templated else persona, _task(issue, request), ws)
         if ws.machine is not None and spec.machine is None:  # a harness that leaves it out: where its workspace is
             spec = replace(spec, machine=ws.machine)
+        delivery = delivery_of(ports.harness, request, ws)
 
         step = 6
         spec = _stamp(spec, request)
@@ -382,6 +600,12 @@ def open_lane(
             else:
                 placed = _place_files(spec.files, ws.path)
                 undo.append(("files", lambda: [f.unlink(missing_ok=True) for f in placed]))
+        if delivery == "inbox":  # before the program starts, so its reader finds the folder
+            try:
+                make_inbox(ports.orchestrator, ws.path, request.lane_id, ws.machine)
+            except (OSError, PortError) as exc:
+                delivery = "terminal"  # a message is typed, as for a harness without an inbox
+                run.note("inbox", exc)
         handle = ports.orchestrator.spawn(spec)
         undo.append(("spawn", lambda: ports.orchestrator.stop(handle)))
 
@@ -394,7 +618,8 @@ def open_lane(
         others = _held(state, request.project, request.lane_id, request.issue)
         claimed = False
         now = time.time()
-        state.write_lane(LaneRecord(request, ws, handle, "started", {"requested": now, "started": now}))
+        state.write_lane(LaneRecord(request, ws, handle, "started", {"requested": now, "started": now},
+                                    delivery=delivery))
         undo.append(("lane record", lambda: state.update_phase(request.project, request.lane_id, "failed")))
         undo.append(("claim", lambda: (claimed or others)
                      and _unclaim(ports, state, request.project, request.lane_id, request.issue)))

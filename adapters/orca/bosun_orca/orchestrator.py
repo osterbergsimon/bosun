@@ -17,6 +17,9 @@ from typing import Callable, Iterable
 
 from bosun.errors import PortError
 from bosun.model import AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
+from bosun.state import StateStore
+
+from .events import Seen, caller_lanes, diff
 
 PROGRAM = "orca-ide"
 TIMEOUT = 30.0  # seconds per call: a hung Orca must not hang bosun
@@ -28,6 +31,8 @@ BLOCKED = "agent_prompt_blocked"  # Orca refuses a prompt while the agent shows 
 READY_TIMEOUT = 60.0  # seconds `terminal wait` gives a starting agent
 SUBMIT_WAIT = 10  # seconds `terminal send` watches for the turn to start; it never resends
 AGENT_POLLS = 30  # looks, a second apart, for an agent in a new terminal
+FIRST_DELAY, MAX_DELAY = 1.0, 5.0  # seconds between next_event's looks, doubling while nothing happens
+IDLE_WAIT = 60.0  # seconds one `terminal wait` of next_event lasts at most
 # `terminal create` codes that mean Orca does not have the folder
 NO_WORKTREE = ("selector_not_found", "repo_not_found", "worktree_not_found_on_server")
 AGENT_STATES = {
@@ -64,10 +69,6 @@ class OrcaError(PortError):
     def __init__(self, reason: str, code: str | None = None) -> None:
         super().__init__(reason)
         self.code = code
-
-
-def _not_built(what: str, issue: str) -> PortError:
-    return PortError(f"orca: {what} is not built yet ({issue})")
 
 
 def _unknown_outcome(e: PortError) -> bool:
@@ -143,23 +144,28 @@ def rows(result: dict, key: str) -> list[dict]:
 
 
 class OrcaOrchestrator:
-    """`spawn`, `send`, `list` and `stop`. `next_event` raises PortError.
+    """The Orchestrator port. `next_event` polls, since Orca cannot wait for several terminals.
 
     Only this machine's own Orca: every call pins it, whatever ORCA_ENVIRONMENT or ORCA_PAIRING_CODE say.
 
     Orca has no labels on terminals and no parent between them, so `list` gives every terminal of this
     Orca, with an empty lane id and no labels; the core matches them by address (the terminal handle)."""
 
-    never_default = True  # until it can also wait for a lane (bosun-ero.14)
+    never_default = True  # until the owner's first live check passes (LIVE-CHECK.md, bosun-ero.27)
 
     @staticmethod
     def requires() -> list[str]:
         """Programs that must be on PATH for this to be usable (read off the class, no instance)."""
         return [PROGRAM]
 
-    def __init__(self, runner: Runner | None = None, sleep: Callable[[float], None] = time.sleep) -> None:
+    def __init__(self, runner: Runner | None = None, sleep: Callable[[float], None] = time.sleep,
+                 store: StateStore | None = None, clock: Callable[[], float] = time.monotonic) -> None:
         self._runner = runner or subprocess_runner
         self._sleep = sleep
+        self._clock = clock
+        self._store = store
+        self._seen = Seen(store, self.caller_address())
+        self._delay = FIRST_DELAY
         self._undelivered: dict[str, str] = {}  # address -> why spawn's first message did not arrive
 
     # -- Orchestrator port -------------------------------------------------
@@ -194,6 +200,7 @@ class OrcaOrchestrator:
         """`terminal send --text=T --enter --wait-submit S`. Accepted input is sent: a turn Orca did not see
         start is no error, since sending again could give the agent the message twice. `--text=` because
         Orca reads a separate value that starts with `--` as another flag."""
+        before = self._row_time(handle.address)
         blocked = (f"orca: {BLOCKED}: the agent at {handle.address} shows a permission or trust menu; answer "
                    f"it in that terminal, check what arrived, then send again")
         try:
@@ -217,31 +224,43 @@ class OrcaOrchestrator:
         if got.get("accepted") is not True:
             why = got.get("refusedReason") or "no reason given"
             raise PortError(f"orca: {handle.address} did not accept the message: {why}")
+        self._mark_sent(handle.address, before)
 
     def caller_address(self) -> str | None:
         """The Orca terminal this process runs in, or None. Optional; not part of the port."""
         return os.environ.get("ORCA_TERMINAL_HANDLE") or None
 
     def next_event(self, timeout: float | None = None) -> Event | None:
-        raise _not_built("waiting for a lane", "bosun-ero.14")
+        """The next change of one of the caller's lanes (see events.py), looking until `timeout`: agent
+        done -> lane.reported, blocked or waiting -> lane.asked, terminal exited or gone -> lane.exited.
+        With one lane, and that one working, `terminal wait --for tui-idle` blocks for it once; else it
+        sleeps between looks, longer each time. Nothing is written while it blocks or sleeps."""
+        deadline = None if timeout is None else self._clock() + max(0.0, timeout)
+        waited = False
+        while True:
+            event, working = self._look()
+            if event is not None:
+                self._delay = FIRST_DELAY
+                return event
+            left = None if deadline is None else deadline - self._clock()
+            if left is not None and left <= 0:
+                return None
+            if working is not None and not waited:
+                waited = self._turn_ended(working, IDLE_WAIT if left is None else min(left, IDLE_WAIT))
+                if waited:
+                    continue
+                left = None if deadline is None else deadline - self._clock()
+                if left is not None and left <= 0:
+                    return None
+            self._sleep(self._delay if left is None else min(self._delay, left))
+            self._delay = min(self._delay * 2, MAX_DELAY)
+            if deadline is not None and self._clock() >= deadline:
+                return None
 
     def list(self) -> list[LaneStatus]:
         """`terminal list` joined to `agent list` on the pane: an agent's `paneKey` is its terminal's
         `<tabId>:<leafId>`. A list Orca cut short is an error: a missing terminal reads as gone."""
-        result = self._run(["terminal", "list", "--limit", str(LIMIT)])
-        terminals = self._rows(result, "terminals")
-        if result.get("truncated"):
-            raise PortError(f"orca: `terminal list` gave only part of the terminals (limit {LIMIT})")
-        listing = self._run(["agent", "list"])
-        agents = {a["paneKey"]: a for a in self._rows(listing, "agents") if a.get("paneKey")}
-        all_agents = not listing.get("truncated")
-        out = []
-        for t in terminals:
-            if not t.get("handle"):
-                continue
-            agent = agents.get(f"{t.get('tabId')}:{t.get('leafId')}")
-            out.append(LaneStatus(LaneHandle("", str(t["handle"])), _status(t, agent, all_agents)))
-        return out
+        return [LaneStatus(LaneHandle("", address), status) for address, (status, _) in self._snapshot().items()]
 
     def stop(self, handle: LaneHandle) -> None:
         """`terminal close --terminal <h> --tab`. A terminal Orca no longer has counts as stopped."""
@@ -258,6 +277,66 @@ class OrcaOrchestrator:
 
     def _run(self, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
         return run_orca(self._runner, argv, timeout, any_exit)
+
+    def _snapshot(self) -> dict[str, tuple[AgentStatus, object]]:
+        """address -> (status, the agent row's updatedAt) of every terminal."""
+        result = self._run(["terminal", "list", "--limit", str(LIMIT)])
+        terminals = self._rows(result, "terminals")
+        if result.get("truncated"):
+            raise PortError(f"orca: `terminal list` gave only part of the terminals (limit {LIMIT})")
+        listing = self._run(["agent", "list"])
+        agents = {a["paneKey"]: a for a in self._rows(listing, "agents") if a.get("paneKey")}
+        all_agents = not listing.get("truncated")
+        out = {}
+        for t in terminals:
+            if not t.get("handle"):
+                continue
+            agent = agents.get(f"{t.get('tabId')}:{t.get('leafId')}")
+            out[str(t["handle"])] = (_status(t, agent, all_agents), (agent or {}).get("updatedAt"))
+        return out
+
+    def _look(self) -> tuple[Event | None, str | None]:
+        """One diff of the caller's lanes, and the terminal to wait on: the only lane's, while it works."""
+        lanes = caller_lanes(self._store, self.caller_address())
+        if not lanes:
+            return None, None
+        with self._seen.locked() as seen:
+            snapshot = self._snapshot()
+            event = diff(seen, lanes, snapshot)
+            live = [a for _, a in lanes if a in snapshot and seen.get(a, {}).get("status") != "exited"]
+        working = len(live) == 1 and snapshot[live[0]][0] is AgentStatus.WORKING
+        return event, live[0] if working else None
+
+    def _turn_ended(self, address: str, seconds: float) -> bool:
+        """Block until the agent's TUI is idle, `seconds` at most. False also when Orca could not say."""
+        try:
+            result = self._run(["terminal", "wait", "--terminal", address, "--for", "tui-idle",
+                                "--timeout-ms", str(max(1, int(seconds * 1000)))], seconds + 10, any_exit=True)
+        except PortError:
+            return False
+        wait = result.get("wait")
+        return isinstance(wait, dict) and wait.get("satisfied") is True
+
+    def _row_time(self, address: str) -> object:
+        """The updatedAt of a watched lane's agent row, read before a send; None when not watched or not
+        readable."""
+        try:
+            with self._seen.locked() as seen:
+                if address not in seen:
+                    return None
+            return self._snapshot().get(address, (None, None))[1]
+        except (PortError, OSError):
+            return None  # never a reason not to send
+
+    def _mark_sent(self, address: str, before: object) -> None:
+        """A send starts a new turn, which may end again before anyone looks: remember it, and the row's
+        time before it, so the old turn's row is not taken for the new one."""
+        try:
+            with self._seen.locked() as seen:
+                if address in seen:
+                    seen[address].update(sent=True, after=before)
+        except OSError:
+            pass  # the message is delivered: that must not read as a failed send
 
     @staticmethod
     def _unsure(e: PortError) -> PortError:
