@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, CAPACITY_SHARE, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTitle, sharesPr, railLanes, rowTip, railTip, markColor, parkedSummary, needsYou, menuRowKeys, toggleFold, isFolded, QUIET_SHARE, needsShown, NEEDS_SHOWN } from "../mods/bosun-sidebar/tree.js";
+import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, CAPACITY_SHARE, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTitle, sharesPr, railLanes, rowTip, railTip, markColor, parkedSummary, needsYou, menuRowKeys, toggleFold, isFolded, QUIET_SHARE, needsShown, NEEDS_SHOWN, TITLE_SHARE } from "../mods/bosun-sidebar/tree.js";
 
 const fixturePath = fileURLToPath(new URL("../mods/bosun-sidebar/fixture.json", import.meta.url));
 const fixture = () => parseStatus(readFileSync(fixturePath, "utf8"));
@@ -552,4 +552,18 @@ test("a marked remote row with its own PR badge leaves the id off for the machin
   assert.equal(rowMeta(lane, null, true), "on box1");
   assert.equal(rowMeta({ ...lane, machine: null }, null), "demo-1");
   assert.equal(rowMeta({ ...lane, pr: null }, null), "demo-1 · on box1 · standard");
+});
+
+test("a quiet lane's title reads at 4.5:1 on each real theme's sidebar, hover and selected fills", () => {
+  // `muted`, `foreground`, `chrome`, then `hover` and `selected` over chrome, from herdr-app's themes().
+  const themes = {
+    paper: { muted: "#69696b", foreground: "#1b1b1e", bgs: ["#f1f1ee", "#e6e6e3", "#e0e0dd"] },
+    graphite: { muted: "#98999b", foreground: "#eeeeef", bgs: ["#101114", "#1d1e21", "#262629"] },
+    ink: { muted: "#96989c", foreground: "#eeeeef", bgs: ["#0c1016", "#191d23", "#22262b"] },
+    moss: { muted: "#979a99", foreground: "#eeeeef", bgs: ["#0e1311", "#1b201e", "#242826"] },
+  };
+  for (const [name, th] of Object.entries(themes)) {
+    const title = markColor(th.muted, th.foreground, TITLE_SHARE);
+    for (const bg of th.bgs) assert.ok(contrast(title, bg) >= 4.5, `${name}: ${title} on ${bg}`);
+  }
 });
