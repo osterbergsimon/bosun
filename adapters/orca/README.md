@@ -1,7 +1,7 @@
 # bosun-orca
 
-The `Orchestrator` port over `orca-ide` (Orca IDE's CLI), written against Orca 1.4.308. A first slice:
-`list` and `stop` work; **no lane can be started, messaged or waited for yet.** It has no capability flags.
+The `Orchestrator` and `Workspace` ports over `orca-ide` (Orca IDE's CLI), written against Orca 1.4.308.
+The orchestrator is a first slice: `list` and `stop` work; **no lane can be started, messaged or waited for yet.** It has no capability flags.
 
 The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. bosun never picks
 this adapter by default (`never_default`, until `bosun-ero.13` and `bosun-ero.14` are done); set
@@ -46,6 +46,43 @@ terminal. A terminal list that Orca cut short is an error.
 
 `terminal_not_found` and `terminal_gone` count as stopped. Any other failure, `terminal_handle_stale`
 included (the terminal may run on under a new handle), is a `PortError`.
+
+## Workspaces: `orca-worktree`
+
+Orca runs terminals only in worktrees it knows, so lanes on Orca use worktrees Orca makes:
+
+```toml
+# ~/.config/bosun/config.toml
+orchestrator = "orca"
+workspace = "orca-worktree"   # not implied by orchestrator; the default stays git-worktree
+```
+
+Once per project, add it to Orca yourself: `orca-ide repo add --path <main checkout>`. bosun never does.
+Orca chooses where its worktrees go (its own settings), not bosun's worktree root.
+
+| Lane | What happens |
+|---|---|
+| builder, debugger (`branch`) | `worktree create --repo path:<repo> --name B --branch B --base-branch origin/<base> --setup skip` |
+| reviewer (`commit`) | `worktree create` with `--base-branch <sha>`, then `git checkout --detach` and `git branch -D` in it: Orca always makes a branch |
+| scout (`none`) | the main checkout; nothing is made |
+| remove | `worktree rm --worktree path:<path> [--force]`, then bosun deletes the branch |
+| list | `worktree list --repo path:<repo>`, keeping the worktrees bosun made |
+
+- **Parent.** A lane is nested under the Orca worktree of its starter's terminal; with no starter, or one
+  Orca does not know, it gets `--no-parent`.
+- **Checked, not trusted.** Orca may reuse or suffix a taken branch name. Unless the new worktree has
+  exactly the lane's branch, cut from `origin/<base>` (a review: the commit), it is removed again and the
+  open fails.
+- **Removal rules** are git-worktree's (see `docs/architecture.md`, "Workspace by role"), with one
+  difference: instead of "under the worktree root", bosun removes only a worktree carrying its marker
+  (`bosun-lane.json` in the worktree's git dir) for that lane. Worktrees git-worktree made before a config
+  change stay: close those lanes first.
+- **Orca's own behaviour.** `worktree rm` stops every terminal in the worktree, one you opened there
+  included. Orca opens a first terminal in each worktree it makes. No setup hooks are run (`--setup skip`,
+  as git-worktree runs none).
+- A `create` that times out may still finish in Orca; see `orca-ide worktree list`.
+
+Not run against a live Orca yet.
 
 ## Tests
 
