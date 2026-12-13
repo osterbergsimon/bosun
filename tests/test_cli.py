@@ -1563,6 +1563,13 @@ class ErrorTest(CliCase):
         with mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "fake-orch-bin" else None):
             self.assertEqual(cli.default_orchestrator(reg), "zzz-needs")
 
+        class OptedOut(Needs):
+            never_default = True
+
+        reg.add("Orchestrator", "bbb-opted-out", OptedOut)  # earlier by name than zzz-needs
+        with mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
+            self.assertEqual(cli.default_orchestrator(reg), "zzz-needs")
+
     def test_machine_default_is_the_adapter_usable_here(self):
         with mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
             default = cli.machine_defaults()["orchestrator"]

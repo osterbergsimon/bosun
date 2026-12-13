@@ -22,6 +22,7 @@ from bosun_orca import OrcaOrchestrator, OrcaResult, register, subprocess_runner
 from bosun_orca import orchestrator as module
 
 REAL_RUN = subprocess.run
+LOCAL = ["--environment", "local", "--json"]  # ends every call: this machine's own Orca
 
 
 def guarded_run(argv, *args, **kwargs):
@@ -96,9 +97,14 @@ class PortTest(Guarded):
         self.assertEqual(OrcaOrchestrator.requires(), ["orca-ide"])
         reg = Registry()
         register(reg)
-        for on_path, default in (("orca", ""), ("orca-ide", "orca")):
-            with mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == on_path else None):
-                self.assertEqual(cli.default_orchestrator(reg), default, on_path)
+
+    def test_never_the_default_until_it_can_run_a_lane(self):
+        reg = Registry()
+        register(reg)
+        with mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
+            self.assertEqual(cli.default_orchestrator(reg), "")
+        with mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "orca-ide" else None):
+            self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "")
 
     def test_herdr_stays_the_default_where_both_are_installed(self):
         with mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
@@ -120,8 +126,8 @@ class ListTest(Guarded):
     def test_commands(self):
         fake = Fake()
         self.assertEqual(statuses(fake), {})
-        self.assertEqual(fake.calls, [["orca-ide", "terminal", "list", "--limit", "10000", "--json"],
-                                      ["orca-ide", "agent", "list", "--json"]])
+        self.assertEqual(fake.calls, [["orca-ide", "terminal", "list", "--limit", "10000", *LOCAL],
+                                      ["orca-ide", "agent", "list", *LOCAL]])
 
     def test_status_of_each_terminal(self):
         terminals = [terminal(n) for n in range(1, 7)]
@@ -158,7 +164,7 @@ class StopTest(Guarded):
         fake = Fake()
         OrcaOrchestrator(fake).stop(LaneHandle("a", "term_1"))
         self.assertEqual(fake.calls,
-                         [["orca-ide", "terminal", "close", "--terminal", "term_1", "--tab", "--json"]])
+                         [["orca-ide", "terminal", "close", "--terminal", "term_1", "--tab", *LOCAL]])
 
     def test_a_terminal_already_gone_is_stopped(self):
         for code in ("terminal_not_found", "terminal_gone"):

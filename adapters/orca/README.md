@@ -3,16 +3,16 @@
 The `Orchestrator` port over `orca-ide` (Orca IDE's CLI), written against Orca 1.4.308. A first slice:
 `list` and `stop` work; **no lane can be started, messaged or waited for yet.** It has no capability flags.
 
-The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. bosun picks this
-adapter by default only where `orca-ide` is on PATH and no adapter earlier by name is usable; set
+The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. bosun never picks
+this adapter by default (`never_default`, until `bosun-ero.13` and `bosun-ero.14` are done); set
 `orchestrator = "orca"` in `~/.config/bosun/config.toml` to choose it.
 
 ## Command map
 
 | Port | Orca command |
 |---|---|
-| `list()` | `orca-ide terminal list --limit 10000 --json` and `orca-ide agent list --json` |
-| `stop(handle)` | `orca-ide terminal close --terminal <handle> --tab --json` |
+| `list()` | `orca-ide terminal list --limit 10000` and `orca-ide agent list` |
+| `stop(handle)` | `orca-ide terminal close --terminal <handle> --tab` |
 | `spawn(spec)` | not built yet (`bosun-ero.13`): PortError |
 | `send(handle, text)` | not built yet (`bosun-ero.13`): PortError |
 | `next_event(timeout)` | not built yet (`bosun-ero.14`): PortError |
@@ -20,7 +20,8 @@ adapter by default only where `orca-ide` is on PATH and no adapter earlier by na
 | `capabilities()` | empty |
 | `requires()` | `orca-ide` |
 
-Every call goes through one `_run(argv)`, which adds `--json`, reads Orca's `{ok, result, error.code}`
+Every call goes through one `_run(argv)`, which adds `--environment local --json` (this machine's own
+Orca, whatever `ORCA_ENVIRONMENT` or `ORCA_PAIRING_CODE` say), reads Orca's `{ok, result, error.code}`
 answer and raises `PortError` for `ok: false`, output that is not JSON, a timeout (30 s) or a missing
 program.
 

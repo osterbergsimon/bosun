@@ -72,8 +72,12 @@ def _status(terminal: dict, agent: dict | None, all_agents: bool) -> AgentStatus
 class OrcaOrchestrator:
     """The first slice: `list` and `stop`. `spawn`, `send` and `next_event` raise PortError.
 
+    Only this machine's own Orca: every call pins it, whatever ORCA_ENVIRONMENT or ORCA_PAIRING_CODE say.
+
     Orca has no labels on terminals and no parent between them, so `list` gives every terminal of this
     Orca, with an empty lane id and no labels; the core matches them by address (the terminal handle)."""
+
+    never_default = True  # until it can start, message and wait for a lane (bosun-ero.13, .14)
 
     @staticmethod
     def requires() -> list[str]:
@@ -129,10 +133,10 @@ class OrcaOrchestrator:
     # -- internals ---------------------------------------------------------
 
     def _run(self, argv: list[str]) -> dict:
-        """Run `orca-ide ARGV... --json` and give the `result` of its `{ok, result, error}` answer.
+        """Run `orca-ide ARGV... --environment local --json` and give the `result` of its `{ok, result, error}` answer.
         Anything else is a PortError (OrcaError, with `error.code`, when Orca says why)."""
         what = f"`{PROGRAM} {' '.join(argv[:2])}`"
-        res = self._runner([PROGRAM, *argv, "--json"], TIMEOUT)
+        res = self._runner([PROGRAM, *argv, "--environment", "local", "--json"], TIMEOUT)
         try:
             out = json.loads(res.stdout)
         except ValueError:
