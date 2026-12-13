@@ -147,6 +147,10 @@ is reissued), the `tabId` and `leafId` pane (kept when the PTY is replaced, as a
 by an earlier bosun, or a pane Orca could not tell at spawn. Which fields survive is read from Orca 1.4.308's
 code; only the closed tab's answer has been seen live.
 
+`terminal list` is what Orca reports, not a check of processes: a terminal it leaves out counts as stopped
+even if something in it still runs. The pane records (`pane-<handle>.json`) stay after `stop`; bosun never
+removes them.
+
 Any other failure is a `PortError`.
 
 ## Workspaces: `orca-worktree`
