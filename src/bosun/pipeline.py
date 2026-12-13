@@ -264,6 +264,39 @@ def inbox_dir(workspace_path: Path, lane_id: str) -> Path:
     return Path(workspace_path) / LANE_DIR / lane_id / "inbox"
 
 
+def _messages(folder: Path) -> list[str]:
+    """The message files in an inbox folder: `*.md`, hidden files left out. OSError when it cannot be listed."""
+    with os.scandir(folder) as entries:
+        return [e.name for e in entries if e.name.endswith(".md") and not e.name.startswith(".")]
+
+
+def inbox_pending(inbox: Path) -> int | None:
+    """How many messages wait in `inbox` for the reader to claim them; None when it cannot be listed."""
+    try:
+        return len(_messages(inbox))
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+
+
+def inbox_claimed_at(inbox: Path) -> float | None:
+    """When a reader last claimed a message: the newest ctime of the message files in `inbox/delivered/`,
+    which the claiming rename sets (their mtime stays the time of writing). Not the folder's mtime: a reader
+    may keep its own hidden files there. None: nothing claimed yet, or it cannot be read."""
+    folder = inbox / "delivered"
+    claimed = []
+    try:
+        for name in _messages(folder):
+            try:
+                claimed.append(os.lstat(folder / name).st_ctime)
+            except FileNotFoundError:
+                pass  # tidied away since the listing
+    except OSError:
+        return None
+    return max(claimed, default=None)
+
+
 def delivery_of(harness: object, request: LaneRequest, workspace: Workspace) -> str:
     """"inbox" when the harness's optional `inbox(request, workspace)` says its program reads the lane's
     inbox, else "terminal". A harness that raises there counts as one without it."""
@@ -304,6 +337,9 @@ class SendResult:
     route: str
     path: str | None = None  # the message file, for an inbox lane whose file was written
     reason: str = ""  # why a message to an inbox lane was typed or left pending
+    # Epoch seconds the lane cannot have had the message before, so a report written in answer is always
+    # newer. "inbox": when it was written, or when a look last still found it. "typed": just before typing.
+    delivered: float | None = None
 
 
 def send_message(
@@ -319,6 +355,7 @@ def send_message(
     notify: Callable[[str], None] = lambda line: None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    before_typing: Callable[[], None] = lambda: None,
 ) -> SendResult:
     """Send `text` to a lane. A `terminal` lane (or one without an inbox folder) gets it typed through
     `Orchestrator.send`, as always. An `inbox` lane gets one file in `inbox`, opening with `header`
@@ -329,7 +366,8 @@ def send_message(
     the message is never given twice) and types `text` instead. `notify` gets a line before the wait.
     `timeout` bounds the wait for the reader, not the commands on another machine around it (each at most
     REMOTE_STEP, or the adapter's own read timeout). Lines of `text` that could pass for a header are
-    quoted. PortError only from `Orchestrator.send`; ValueError for a timeout that is not finite."""
+    quoted. `before_typing` is called when an
+    inbox lane's message is about to be typed, while the lane cannot have it yet. PortError only from `Orchestrator.send`; ValueError for a timeout that is not finite."""
     if delivery != "inbox" or inbox is None:
         orchestrator.send(handle, text)
         return SendResult("terminal")
@@ -339,12 +377,19 @@ def send_message(
     name = f"{time.time_ns()}-{os.getpid()}.md"  # sorts in sending order; unique per sender
     path = inbox / name
     where = f"{machine}:{path}" if machine else str(path)
+    there = time.time()  # the last moment the message is known not to have been claimed
+
+    def typed(written: str | None, reason: str) -> SendResult:
+        before_typing()
+        at = time.time()  # before: a quick answer must still be newer
+        orchestrator.send(handle, text)
+        return SendResult("typed", written, reason, delivered=at)
+
     if machine is None:
         try:
             _atomic_write(path, body)  # a hidden temp file in the same folder, then rename
         except OSError as exc:
-            orchestrator.send(handle, text)
-            return SendResult("typed", None, f"its inbox could not be written ({exc})")
+            return typed(None, f"its inbox could not be written ({exc})")
     else:
         write = getattr(orchestrator, "write_file", None)
         run = getattr(orchestrator, "run_command", None)
@@ -354,8 +399,7 @@ def send_message(
                 raise PortError(f"the orchestrator cannot write, move and read files on {machine}")
             write(machine, str(tmp), body)
         except PortError as exc:  # nothing reached the inbox
-            orchestrator.send(handle, text)
-            return SendResult("typed", None, f"its inbox could not be written ({exc.reason})")
+            return typed(None, f"its inbox could not be written ({exc.reason})")
         try:
             res = run(machine, ["mv", "-f", str(tmp), str(path)], REMOTE_STEP)
             failed = None if res.returncode == 0 else f"mv: exit {res.returncode}"
@@ -382,8 +426,7 @@ def send_message(
                     return SendResult("pending", where, unread)
                 if aside:
                     _remove(orchestrator, machine, dead)
-                    orchestrator.send(handle, text)
-                    return SendResult("typed", None, f"its inbox could not be written ({failed})")
+                    return typed(None, f"its inbox could not be written ({failed})")
                 if staged:
                     return SendResult("pending", where, f"the move into the inbox failed ({failed}) and the "
                                                         f"message could not be set aside: it may still reach "
@@ -394,8 +437,12 @@ def send_message(
     deadline = clock() + max(timeout, 0.0)
     poll = SEND_POLL if machine is None else SEND_POLL_REMOTE
     while True:
-        if _look(orchestrator, machine, path) is False:
-            return SendResult("inbox", where)
+        looked = time.time()
+        found = _look(orchestrator, machine, path)
+        if found is False:
+            return SendResult("inbox", where, delivered=there)
+        if found:
+            there = looked
         left = deadline - clock()
         if left <= 0:
             break
@@ -406,11 +453,10 @@ def send_message(
         try:
             path.unlink()
         except FileNotFoundError:
-            return SendResult("inbox", where)  # the reader took it as the time ran out
+            return SendResult("inbox", where, delivered=there)  # the reader took it as the time ran out
         except OSError as exc:
             return SendResult("pending", where, f"could not take it back ({exc}); it stays in the inbox")
-        orchestrator.send(handle, text)
-        return SendResult("typed", where, late)
+        return typed(where, late)
     # There: rename it to a hidden name (readers ignore those), so a call that fails after it ran can be
     # told apart from one that never ran by looking at both names.
     back = inbox / f".{name}.back"
@@ -427,10 +473,9 @@ def send_message(
         if here:
             return SendResult("pending", where, "could not take it back; it stays in the inbox, not typed")
         if not gone_back:
-            return SendResult("inbox", where)  # the reader took it first
+            return SendResult("inbox", where, delivered=there)  # the reader took it first
     _remove(orchestrator, machine, back)
-    orchestrator.send(handle, text)
-    return SendResult("typed", where, late)
+    return typed(where, late)
 
 
 HEADER_PREFIX = "bosun: message from"

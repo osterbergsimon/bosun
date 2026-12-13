@@ -34,7 +34,8 @@ from .lessons import private_data
 from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Lesson,
                     Queue, Workspace)
 from .pipeline import (LANE_DIR, OUTCOMES, Ports, SendResult, close_lane, delivery_of, file_persona_loader,
-                       inbox_dir, make_inbox, message_header, open_lane, record_merged, send_message,
+                       inbox_claimed_at, inbox_dir, inbox_pending,
+                       make_inbox, message_header, open_lane, record_merged, send_message,
                        undelivered)
 from .ports import PORTS
 from . import away, ratchet
@@ -760,20 +761,21 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
 
 
 def cmd_coordinator_send(args: argparse.Namespace) -> int:
-    timeout = send_timeout(args.timeout)
+    timeout = send_timeout(args)
     name, repo = resolve_project(args.project)
     store = StateStore()
     rec = store.get_coordinator(name)
     if rec is None:
         raise CliError(f"{name} has no coordinator recorded; `bosun coordinator start {name}`")
-    result = send_to(name, repo, store, None, rec, args.text, timeout)
+    result, _ = send_to(name, repo, store, None, rec, args.text, timeout)
     return EXIT_ERROR if result.route == "pending" else EXIT_OK
 
 
-def send_timeout(value: float | None) -> float | None:
-    """`--timeout` checked as the config's `send_timeout` is: a finite number of seconds from 0 to 3600."""
+def send_timeout(args: argparse.Namespace) -> float | None:
+    """`--wait` or `--timeout` (one name each for the same wait) checked as the config's `send_timeout` is: a finite number of seconds from 0 to 3600."""
+    flag, value = ("--wait", args.wait) if args.wait is not None else ("--timeout", args.timeout)
     if value is not None and not (math.isfinite(value) and 0 <= value <= 3600):
-        raise CliError(f"--timeout must be a number of seconds from 0 to 3600, not {value:g}")
+        raise CliError(f"{flag} must be a number of seconds from 0 to 3600, not {value:g}")
     return value
 
 
@@ -789,9 +791,11 @@ def message_sender(project: str, store: StateStore, orch: Any) -> str:
 
 
 def send_to(project: str, repo: Path, store: StateStore, rec: LaneRecord | None, coord: Mapping[str, Any] | None,
-            text: str, timeout: float | None) -> SendResult:
+            text: str, timeout: float | None) -> tuple[SendResult, str | None]:
     """Send `text` to a lane (`rec`) or the project's coordinator (`coord`) by the route its record names
-    (pipeline.send_message) and say which route it took. PortError when it could not be typed."""
+    (pipeline.send_message) and say which route it took. Gives (the result, and for an inbox lane on another
+    machine the text of a report there that was written before the lane got the message, else None).
+    PortError when it could not be typed."""
     cfg = load(repo)
     orch = build_orchestrator(cfg, store)
     if rec is not None:
@@ -805,8 +809,16 @@ def send_to(project: str, repo: Path, store: StateStore, rec: LaneRecord | None,
         inbox, machine = inbox_dir(repo, coord["lane_id"]), None  # the coordinator works in the main checkout
     sender = message_sender(project, store, orch) if delivery == "inbox" else ""
     wait = cfg.send_timeout if timeout is None else timeout
+    remote = rec if rec is not None and delivery == "inbox" and remote_report_path(rec) is not None else None
+    earlier: list[str] = []
+
+    def note_report() -> None:
+        found = report_there(remote, orch) if remote is not None else None
+        if found is not None:
+            earlier.append(found)
+
     result = send_message(orch, handle, text, delivery=delivery, inbox=inbox, machine=machine,
-                          header=message_header(sender, target), timeout=wait,
+                          header=message_header(sender, target), timeout=wait, before_typing=note_report,
                           notify=lambda line: print(line, file=sys.stderr, flush=True))
     lane = handle.lane_id
     if result.route == "terminal":
@@ -817,7 +829,40 @@ def send_to(project: str, repo: Path, store: StateStore, rec: LaneRecord | None,
         print(f"sent to {lane} by typing: {result.reason}")
     else:
         warn(f"not delivered to {lane}: {result.reason}")
-    return result
+    if remote is not None and result.route == "inbox" and result.path:
+        found = report_before_claim(remote, orch, result.path.rsplit("/", 1)[1])
+        if found is not None:
+            earlier.append(found)
+    return result, earlier[0] if earlier else None
+
+
+def report_there(rec: LaneRecord, orch: Any) -> str | None:
+    """The text of the report on the lane's machine; None: there is none, or it cannot be read (warned)."""
+    text, reason = read_remote(rec, orch)
+    if reason is not None:
+        warn(f"{rec.request.lane_id}: an earlier report there may be taken as the answer: {reason}")
+    return text
+
+
+def report_before_claim(rec: LaneRecord, orch: Any, name: str) -> str | None:
+    """The report on the lane's machine when it was written before the lane claimed message `name`, by that
+    machine's own file times (`find -newermc`: report mtime against message ctime). None: there is none,
+    it is newer (the answer), or that cannot be told (warned). Read first, then compare: a report that
+    replaces the one read shows as newer."""
+    text = report_there(rec, orch)
+    if text is None:
+        return None
+    claimed = inbox_dir(rec.workspace.path, rec.request.lane_id) / "delivered" / name
+    try:
+        res = orch.run_command(rec.workspace.machine,
+                               ["find", remote_report_path(rec), "-prune", "-newermc", str(claimed)], 15.0)
+        failed = None if res.returncode == 0 else f"find: exit {res.returncode}"
+    except PortError as e:
+        failed = e.reason
+    if failed:
+        warn(f"{rec.request.lane_id}: an earlier report there may be taken as the answer: {failed}")
+        return None
+    return None if res.stdout.strip() else text
 
 
 def cmd_coordinator_stop(args: argparse.Namespace) -> int:
@@ -1197,20 +1242,31 @@ def find_lane(lane_id: str, project: str | None) -> tuple[str, Path, LaneRecord 
 
 
 def cmd_lane_send(args: argparse.Namespace) -> int:
-    timeout = send_timeout(args.timeout)
+    timeout = send_timeout(args)
     project, repo, rec, coord = find_lane(args.lane, args.project)
     if rec is not None and (rec.handle is None or rec.phase == "closed"):
         raise CliError(f"lane {args.lane} is {rec.phase}; nothing to send to")
     store = StateStore()
     at = time.time()  # before sending: a report written in answer is newer
-    result = send_to(project, repo, store, rec, coord, args.text, timeout)
+    result, earlier = send_to(project, repo, store, rec, coord, args.text, timeout)
     if result.route == "pending":  # not typed and maybe never read: not a send the lane works on
         return EXIT_ERROR
     if rec is not None:
+        delivered = result.delivered  # None for a terminal lane: the send's time counts
+        if result.route == "inbox" and (inbox := local_inbox(rec)):  # exact where the folder is here
+            delivered = inbox_claimed_at(inbox) or delivered
+
         def sent(now: LaneRecord) -> LaneRecord:
             # A lane that reported is at work again: its phase says so until its next report.
             phase = "started" if now.phase == "reported" else now.phase
-            return dataclasses.replace(now, phase=phase, times={**now.times, "sent": at})
+            times = {**now.times, "sent": at}
+            if delivered is not None:
+                times["delivered"] = delivered
+            new = dataclasses.replace(now, phase=phase, times=times)
+            if earlier is None or now.times.get("reported", 0) > (delivered or at):  # an answer was taken
+                return new
+            # Seen, not taken: `lane wait` takes only a report that differs from this one.
+            return dataclasses.replace(new, remote_report=seen_report(earlier))
         store.update_lane(project, args.lane, sent)
     return EXIT_OK
 
@@ -1472,6 +1528,7 @@ def lane_json(rec: LaneRecord, titles: Mapping[str, str], live: Mapping[str, Age
         "status": live.get(h.address, AgentStatus.UNKNOWN) if h else AgentStatus.UNKNOWN,
         "report_path": str(path) if (path := report_path(rec)) else None,
         "doc": doc_of(rec),
+        "pending": inbox_pending(inbox) if rec.phase != "closed" and (inbox := local_inbox(rec)) else None,
     }
 
 
@@ -1481,7 +1538,14 @@ def lane_machine(rec: LaneRecord) -> str | None:
             or rec.request.machine)
 
 
-def coordinator_json(coord: Mapping[str, Any], live: Mapping[str, AgentStatus]) -> dict[str, Any]:
+def coordinator_pending(repo: Path, coord: Mapping[str, Any]) -> int | None:
+    """Messages waiting in the coordinator's inbox; None for one that is typed to."""
+    if coord.get("delivery") != "inbox":
+        return None
+    return inbox_pending(inbox_dir(repo, coord["lane_id"]))
+
+
+def coordinator_json(repo: Path, coord: Mapping[str, Any], live: Mapping[str, AgentStatus]) -> dict[str, Any]:
     """A `lane list` row for the coordinator: the lane keys, role "coordinator", no issue or branch."""
     address = coord.get("address")
     return {
@@ -1489,7 +1553,7 @@ def coordinator_json(coord: Mapping[str, Any], live: Mapping[str, AgentStatus]) 
         "tier": coord.get("tier"), "branch": None, "pr": None, "phase": "started", "address": address,
         "machine": coord.get("machine"),
         "parent": None, "status": live.get(address, AgentStatus.UNKNOWN) if address else AgentStatus.UNKNOWN,
-        "report_path": None, "doc": None,
+        "report_path": None, "doc": None, "pending": coordinator_pending(repo, coord),
     }
 
 
@@ -1519,7 +1583,7 @@ def cmd_lane_list(args: argparse.Namespace) -> int:
         titles = issue_titles(store, n)
         coord = store.get_coordinator(n)
         if coord is not None:  # first, so `lane send` targets are all in one list
-            rows.append({"project": n, **coordinator_json(coord, live)})
+            rows.append({"project": n, **coordinator_json(projects[n], coord, live)})
         recs = open_lanes(store, n)
         lanes += len(recs)
         rows += [{"project": n, **lane_json(r, titles, live)} for r in recs]
@@ -1574,6 +1638,22 @@ def remote_report_path(rec: LaneRecord) -> str | None:
     return str(rec.workspace.path / LANE_DIR / rec.request.lane_id / "report.md")
 
 
+def local_inbox(rec: LaneRecord) -> Path | None:
+    """The inbox of a lane that reads one, when its workspace is on this machine; else None."""
+    if rec.delivery != "inbox" or rec.workspace is None or rec.workspace.machine is not None:
+        return None
+    return inbox_dir(rec.workspace.path, rec.request.lane_id)
+
+
+def answers_after(rec: LaneRecord) -> float:
+    """A report answers the last message only when it is newer than this: the time of the last `lane send`,
+    or, later than that, when the lane's reader claimed a message (as the record has it, or, for a lane here,
+    as `inbox/delivered/` shows it, which covers a message claimed after `lane send` had ended). 0: neither."""
+    inbox = local_inbox(rec)
+    return max(rec.times.get("sent", 0), rec.times.get("delivered", 0),
+               (inbox_claimed_at(inbox) if inbox else None) or 0)
+
+
 def report_time(rec: LaneRecord) -> float | None:
     """When the lane's current report was written: the file's mtime here, or, for a lane on another machine,
     when `lane wait` read it there (times["reported"]). None: no report."""
@@ -1605,13 +1685,13 @@ def plain_file(path: Path, root: Path | None = None) -> os.stat_result | None:
 
 def doc_of(rec: LaneRecord) -> dict[str, str] | None:
     """What a UI shows for the lane: its report.md, else brief.md, as {name, path}. A report counts when it is
-    a plain file written after the last `lane send`; the brief when it is a plain file. None: neither."""
+    a plain file written after the last message (`answers_after`); the brief when it is a plain file. None: neither."""
     path = report_path(rec)
     if path is None:
         return None
     root = rec.workspace.path
     st = plain_file(path, root)
-    if st is not None and st.st_mtime > rec.times.get("sent", 0):
+    if st is not None and st.st_mtime > answers_after(rec):
         return {"name": "report", "path": str(path)}
     brief = path.with_name("brief.md")
     return {"name": "brief", "path": str(brief)} if plain_file(brief, root) is not None else None
@@ -1631,14 +1711,14 @@ def report_of(rec: LaneRecord) -> dict[str, str | None] | None:
     if remote_report_path(rec) is not None:
         taken = rec.remote_report or {}
         result = taken.get("result") or {}
-        if not result or rec.times.get("reported", 0) <= rec.times.get("sent", 0):
+        if not result or rec.times.get("reported", 0) <= answers_after(rec):
             return None
         return {k: result.get(k) for k in ("status", "verdict", "counts", "summary")}
     path = report_path(rec)
     if path is None:
         return None
     st = plain_file(path, rec.workspace.path)
-    if st is None or st.st_mtime <= rec.times.get("sent", 0):
+    if st is None or st.st_mtime <= answers_after(rec):
         return None
     try:
         result = parse_result(path.read_text())
@@ -1673,7 +1753,7 @@ def resumed(store: StateStore, project: str, rec: LaneRecord, status: AgentStatu
         return dataclasses.replace(now, phase="started")
 
     def back_to_reported(now: LaneRecord) -> LaneRecord | None:
-        if now.phase != "started" or now.times.get("reported", 0) != mtime or now.times.get("sent", 0) >= mtime:
+        if now.phase != "started" or now.times.get("reported", 0) != mtime or answers_after(now) >= mtime:
             return None
         return dataclasses.replace(now, phase="reported")
 
@@ -1696,7 +1776,7 @@ def take_report(store: StateStore, project: str, lane_id: str, mtime: float) -> 
     """Mark the report written at `mtime` as taken, unless the lane record says it already was, or that it
     answers an earlier message. The check and the write are one locked step: of two waits, one gets True."""
     def take(cur: LaneRecord) -> LaneRecord | None:
-        if cur.phase == "closed" or mtime <= max(cur.times.get("reported", 0), cur.times.get("sent", 0)):
+        if cur.phase == "closed" or mtime <= max(cur.times.get("reported", 0), answers_after(cur)):
             return None
         return dataclasses.replace(cur, phase="reported", times={**cur.times, "reported": mtime})
     try:
@@ -1716,7 +1796,7 @@ def scan_reports(store: StateStore, projects: Sequence[str]) -> Event | None:
                 mtime = path.stat().st_mtime
             except OSError:
                 continue
-            if mtime <= max(rec.times.get("reported", 0), rec.times.get("sent", 0)):
+            if mtime <= max(rec.times.get("reported", 0), answers_after(rec)):
                 continue  # taken already, or it answers an earlier message
             result = read_result(path)  # before it counts as taken: a wait that dies here repeats it
             if not take_report(store, project, rec.request.lane_id, mtime):
@@ -1744,13 +1824,19 @@ def read_remote(rec: LaneRecord, orch: Any) -> tuple[str | None, str | None]:
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace"), None
 
 
+def seen_report(text: str) -> dict[str, Any]:
+    """What the lane record keeps of a report read on another machine."""
+    return {"digest": hashlib.sha256(text.encode("utf-8")).hexdigest(), "result": parse_result(text)}
+
+
 def settle_remote(store: StateStore, project: str, rec: LaneRecord,
                   text: str | None) -> tuple[LaneRecord | None, bool, dict[str, str]]:
     """Clear the lane's pending read and, when `text` differs from the last report taken, take it (phase
     `reported`, its result on the lane record), in one locked step. Gives (record as it stands, or None when
     the lane is gone; whether this call took the report; its result)."""
-    result = {} if text is None else parse_result(text)
-    digest = None if text is None else hashlib.sha256(text.encode("utf-8")).hexdigest()
+    seen = None if text is None else seen_report(text)
+    result = {} if seen is None else seen["result"]
+    digest = None if seen is None else seen["digest"]
     at = time.time()
 
     def change(cur: LaneRecord) -> LaneRecord | None:
@@ -1759,7 +1845,7 @@ def settle_remote(store: StateStore, project: str, rec: LaneRecord,
         times = {k: v for k, v in cur.times.items() if k not in ("pending", "failed")}
         if digest is not None and (cur.remote_report or {}).get("digest") != digest:
             return dataclasses.replace(cur, phase="reported", times={**times, "reported": at},
-                                       remote_report={"digest": digest, "result": result})
+                                       remote_report=seen)
         return dataclasses.replace(cur, times=times) if times != cur.times else None
     try:
         cur, _ = store.update_lane(project, rec.request.lane_id, change)
@@ -1821,7 +1907,7 @@ def adopt_remote(data: dict[str, Any], store: StateStore, project: str, rec: Lan
     if taken:
         data["result"] = result
         return True
-    if cur is None or cur.phase == "closed" or cur.times.get("reported", 0) > cur.times.get("sent", 0):
+    if cur is None or cur.phase == "closed" or cur.times.get("reported", 0) > answers_after(cur):
         return False  # current and taken already (by an earlier turn end or another wait)
     del data["report"]  # unchanged since the last `lane send`: it answers an earlier message
     return True
@@ -1836,7 +1922,7 @@ def scan_remote(store: StateStore, projects: Sequence[str], orch: Any,
     for project in projects:
         for rec in open_lanes(store, project):
             pending = rec.times.get("pending")
-            if remote_report_path(rec) is None or pending is None or pending <= rec.times.get("sent", 0):
+            if remote_report_path(rec) is None or pending is None or pending <= answers_after(rec):
                 continue
             if time.time() - rec.times.get("failed", float("-inf")) < REMOTE_RETRY_AFTER:
                 continue
@@ -1875,7 +1961,7 @@ def adopt(event: Event, store: StateStore, projects: Sequence[str], orch: Any = 
         path = report_path(rec)
         if path is not None and path.exists():
             mtime = path.stat().st_mtime
-            if mtime > rec.times.get("sent", 0):  # else it answers an earlier message: not shown
+            if mtime > answers_after(rec):  # else it answers an earlier message: not shown
                 if mtime <= rec.times.get("reported", 0):
                     return None
                 data["report"] = str(path)
@@ -2212,7 +2298,8 @@ def build_status(store: StateStore) -> dict[str, Any]:
             "capacity": capacity_of(store, name, cap_gate),
             "coordinator": None if coord is None else {
                 "lane_id": coord["lane_id"], "address": coord.get("address"),
-                "status": live.get(coord.get("address"), AgentStatus.UNKNOWN)},
+                "status": live.get(coord.get("address"), AgentStatus.UNKNOWN),
+                "pending": coordinator_pending(repo, coord)},
             "lanes": lanes,
             "parked": [],
         })
@@ -2222,6 +2309,10 @@ def build_status(store: StateStore) -> dict[str, Any]:
         entry["parked"] = parked_lanes(store, name, repo, titles, live, prs)
     prs.save()
     return to_json({"version": 1, "generated_at": time.time(), "projects": out})
+
+
+def pending_note(row: Mapping[str, Any]) -> str:
+    return f"  inbox: {row['pending']} pending" if row["pending"] else ""
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -2239,11 +2330,11 @@ def cmd_status(args: argparse.Namespace) -> int:
                 note = "" if i["lane_work"] else "  (not lane work)"
                 print(f"  queued  {i['id']}  {part}  on_done={i['on_done']}  {i['title']}{note}")
         c = p["coordinator"]
-        print(f"  coordinator: {c['lane_id']} {c['address']} {c['status']}" if c else "  coordinator: none")
+        print(f"  coordinator: {c['lane_id']} {c['address']} {c['status']}{pending_note(c)}" if c else "  coordinator: none")
         for l in p["lanes"]:
             pr = f"  #{l['pr']['number']} {l['pr']['state']}/{l['pr']['checks']}" if l["pr"] else ""
             print(f"  {l['lane_id']}  {l['phase']}/{l['status']}  {l['role']}·{l['tier']}  {l['issue']}"
-                  f"  {l['branch'] or '-'}{pr}")
+                  f"  {l['branch'] or '-'}{pr}{pending_note(l)}")
         if p["parked"]:
             print("  parked (closed, PR open):")
         for l in p["parked"]:
@@ -2868,6 +2959,14 @@ def cmd_ratchet_status(args: argparse.Namespace) -> int:
     return EXIT_ERROR if bad else EXIT_OK
 
 
+def add_send_wait(p: argparse.ArgumentParser) -> None:
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--wait", type=float, metavar="SECONDS",
+                       help="for a lane that reads an inbox: how long it has to take the message before it is "
+                            "typed instead (default: send_timeout in the machine config, else 30)")
+    group.add_argument("--timeout", type=float, metavar="SECONDS", help="the same as --wait")
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="bosun", description="Run software projects with coding agents.")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
@@ -2916,9 +3015,7 @@ def parser() -> argparse.ArgumentParser:
     p = coord.add_parser("send", help="send a message to the project's coordinator")
     p.add_argument("project")
     p.add_argument("text")
-    p.add_argument("--timeout", type=float, metavar="SECONDS",
-                   help="for a lane that reads an inbox: how long it has to take the message before it is "
-                        "typed instead (default: send_timeout in the machine config, else 30)")
+    add_send_wait(p)
     p.set_defaults(fn=cmd_coordinator_send)
 
     lane = sub.add_parser("lane", help="open, wait on, message, list and close lanes").add_subparsers(
@@ -2946,9 +3043,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("lane")
     p.add_argument("text")
     p.add_argument("--project")
-    p.add_argument("--timeout", type=float, metavar="SECONDS",
-                   help="for a lane that reads an inbox: how long it has to take the message before it is "
-                        "typed instead (default: send_timeout in the machine config, else 30)")
+    add_send_wait(p)
     p.set_defaults(fn=cmd_lane_send)
     p = lane.add_parser("list", help="open lanes")
     p.add_argument("--project")
