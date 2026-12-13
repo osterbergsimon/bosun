@@ -1992,26 +1992,41 @@ def queue_of(tracker: Any) -> Queue:
 
 
 def queue_json(queue: Queue) -> dict[str, list[dict[str, Any]]]:
-    return {part: [{"id": i.id, "title": i.title, "priority": i.priority, "type": i.type, "on_done": i.on_done}
-                   for i in getattr(queue, part)]
+    return {part: [{"id": i.id, "title": i.title, "priority": i.priority, "type": i.type, "on_done": i.on_done,
+                    "lane_work": i.type not in NOT_WORKABLE} for i in getattr(queue, part)]
             for part in ("ready", "in_progress", "waiting")}
 
 
 def queue_hold(store: StateStore, project: str, tracker: Any) -> str | None:
     """Why the owner's queue holds back a new ratchet cycle, or None: an item is ready, or has an open
-    lane. Unreadable: why too."""
+    lane. Unreadable: why too. An epic or decision is not lane work and holds nothing."""
     try:
         queue = queue_of(tracker)
     except PortError as e:
         return f"cannot read the owner's queue ({e.reason})"
-    if queue.ready:
-        return f"the owner's queue comes first: {queue.ready[0].id} is ready"
+    ready, rest = ([i for i in part if i.type not in NOT_WORKABLE]
+                   for part in (queue.ready, (*queue.in_progress, *queue.waiting)))
+    if ready:
+        return f"the owner's queue comes first: {ready[0].id} is ready"
     lanes = {r.request.issue: r.request.lane_id for r in store.list_lanes(project)
              if r.phase not in ("closed", "failed")}
-    for issue in (*queue.in_progress, *queue.waiting):
+    for issue in rest:
         if issue.id in lanes:
             return f"the owner's queue comes first: {issue.id} has an open lane ({lanes[issue.id]})"
     return None
+
+
+def running_return(store: StateStore, project: str, st: Mapping[str, Any], phase: str,
+                   lane: str | None) -> bool:
+    """A build that takes up a recorded block again, which the owner's queue does not hold back: the blocked
+    item with its still-open lane, or its one fix item."""
+    held = st["cycle"].get("blocked_item")
+    if phase != "build" or not held:
+        return False
+    if not any(r.request.lane_id == held.get("lane") and r.phase not in ("closed", "failed")
+               for r in store.list_lanes(project)):
+        return False
+    return lane == held.get("lane") or not held.get("fix")
 
 
 def capacity_of(store: StateStore, project: str, gate: Any) -> dict[str, Any]:
@@ -2134,7 +2149,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"{p['name']}  {p['ready_count']} ready{badge}  {p['repo']}")
         for part, items in p["queue"].items():
             for i in items:
-                print(f"  queued  {i['id']}  {part}  on_done={i['on_done']}  {i['title']}")
+                note = "" if i["lane_work"] else "  (not lane work)"
+                print(f"  queued  {i['id']}  {part}  on_done={i['on_done']}  {i['title']}{note}")
         c = p["coordinator"]
         print(f"  coordinator: {c['lane_id']} {c['address']} {c['status']}" if c else "  coordinator: none")
         for l in p["lanes"]:
@@ -2467,6 +2483,8 @@ def cmd_ratchet_off(args: argparse.Namespace) -> int:
 def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
     if args.phase and args.close:
         raise CliError("give --phase or --close, not both")
+    if args.blocked and args.phase != "idle":
+        raise CliError("--blocked goes with --phase idle")
     name, repo, store, hooks = ratchet_project(args, guard=bool(args.phase or args.close))
     if not (args.phase or args.close):
         if lane_caller(name, load(repo), store):  # a lane reads, never writes
@@ -2484,7 +2502,10 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
         from_scout = st is not None and st["cycle"]["phase"] == "scout" and args.phase == "build"
         if (st is not None and ratchet.starts_lane(st, args.phase) and not from_scout
                 and not ratchet.why_no_new_cycle(st)):
-            why = queue_hold(store, name, project_tracker(name, repo, store)) or behind(repo, st)
+            why = None
+            if not running_return(store, name, st, args.phase, args.lane):
+                why = queue_hold(store, name, project_tracker(name, repo, store))
+            why = why or behind(repo, st)
             if why:
                 raise CliError(f"{name}: no new cycle: {why}")
 
@@ -2492,7 +2513,7 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
         if args.close:
             new, data = ratchet.close(st, at, args.close, args.sha, args.pr, args.findings)
             return new, new, [("ratchet.cycle", {"project": name, **data})]
-        new = ratchet.step(st, at, args.phase, args.item, args.lane, args.pr, args.budget_min)
+        new = ratchet.step(st, at, args.phase, args.item, args.lane, args.pr, args.budget_min, args.blocked)
         c = new["cycle"]
         return new, new, [("ratchet.cycle", {"project": name, "phase": c["phase"], "item": c["item"],
                                              "lane": c["lane"], "reviewer": c["reviewer"], "pr": c["pr"],
@@ -2803,6 +2824,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--lane", help="the lane id doing this step (a reviewer's at review)")
     p.add_argument("--pr", type=int, help="the item's PR into the away branch")
     p.add_argument("--budget-min", type=int, help=f"a new lane's budget in minutes (default {ratchet.BUDGET_MIN})")
+    p.add_argument("--blocked", action="store_true",
+                   help="--phase idle: the item waits, its lane open, for a fix item")
     p.add_argument("--close", choices=("merged", "parked"), help="close the cycle")
     p.add_argument("--sha", help="--close merged: the merge commit on the away branch")
     p.add_argument("--findings", help="--close parked: why it did not land")

@@ -82,6 +82,8 @@ def check(state: Any) -> dict[str, Any]:
         raise RatchetError("ratchet.json has syncs that are not a list")
     if not isinstance(state.get("blocked") or {}, Mapping):
         raise RatchetError("ratchet.json has blocked that is not an object")
+    if not isinstance(state["cycle"].get("blocked_item") or {}, Mapping):
+        raise RatchetError("ratchet.json has cycle.blocked_item that is not an object")
     if state["cycle"].get("phase") not in CYCLE_PHASES:
         raise RatchetError(f"ratchet.json has cycle phase {state['cycle'].get('phase')!r}")
     for where, key, required in (("period", "started", True), ("period", "end", False),
@@ -98,9 +100,12 @@ def check(state: Any) -> dict[str, Any]:
     return dict(state)
 
 
-def idle_cycle(at: datetime, last_outcome: str | None = None) -> dict[str, Any]:
-    return {"phase": "idle", "item": None, "lane": None, "reviewer": None, "pr": None, "round": 0,
-            "lane_started": None, "budget_min": None, "deadline": None, "updated": stamp(at), "last_outcome": last_outcome}
+def idle_cycle(at: datetime, last_outcome: str | None = None,
+               blocked_item: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """`blocked_item` {item, lane, fix}: an item waiting, its lane open, for a fix item; kept until it is back."""
+    cycle = {"phase": "idle", "item": None, "lane": None, "reviewer": None, "pr": None, "round": 0,
+             "lane_started": None, "budget_min": None, "deadline": None, "updated": stamp(at), "last_outcome": last_outcome}
+    return {**cycle, "blocked_item": dict(blocked_item)} if blocked_item else cycle
 
 
 def start(at: datetime, integration: str, start_sha: str, end: datetime | None, max_items: int | None,
@@ -216,15 +221,21 @@ def sync_blocked(state: Mapping[str, Any], at: datetime, outcome: str, reason: s
 
 
 def step(state: Mapping[str, Any], at: datetime, phase: str, item: str | None = None, lane: str | None = None,
-         pr: int | None = None, budget_min: int | None = None) -> dict[str, Any]:
+         pr: int | None = None, budget_min: int | None = None, blocked: bool = False) -> dict[str, Any]:
     """Record the cycle's next phase. A scout, or a build that does not follow its own review, is a new
-    lane: its start is now and its deadline now plus its budget. A build after a review keeps both."""
+    lane: its start is now and its deadline now plus its budget. A build after a review keeps both.
+    `blocked` (with idle) records the item and its lane as waiting for a fix item (`blocked_item`)."""
     cycle = dict(state["cycle"])
     old = cycle["phase"]
     if phase not in CYCLE_PHASES:
         raise RatchetError(f"unknown phase {phase!r}; one of {', '.join(CYCLE_PHASES)}")
+    held = cycle.get("blocked_item")
+    if blocked:
+        if phase != "idle" or old not in ("build", "review", "merge") or not cycle.get("lane"):
+            raise RatchetError("--blocked goes with --phase idle, on a build, review or merge whose lane is recorded")
+        held = {"item": cycle.get("item"), "lane": cycle["lane"], "fix": False}
     if phase == "idle":
-        return {**state, "cycle": idle_cycle(at, cycle.get("last_outcome"))}
+        return {**state, "cycle": idle_cycle(at, cycle.get("last_outcome"), held)}
     if phase == old:  # the same phase again: fill in what is now known (the lane id, the PR)
         pass
     elif phase not in NEXT[old]:
@@ -262,6 +273,11 @@ def step(state: Mapping[str, Any], at: datetime, phase: str, item: str | None = 
         cycle["pr"] = pr
     if phase in ("build", "review", "merge") and not cycle.get("item"):
         raise RatchetError(f"a {phase} needs the --item it is for")
+    if new_lane and phase == "build" and held:
+        if lane == held.get("lane"):
+            del cycle["blocked_item"]  # the blocked item is back
+        else:
+            cycle["blocked_item"] = {**held, "fix": True}
     cycle["phase"] = phase
     cycle["updated"] = stamp(at)
     return {**state, "cycle": cycle}
@@ -298,7 +314,7 @@ def close(state: Mapping[str, Any], at: datetime, outcome: str, sha: str | None 
         data["findings"] = text
     else:
         raise RatchetError(f"unknown outcome {outcome!r}; merged or parked")
-    return {**state, "merges": merges, "cycle": idle_cycle(at, outcome)}, data
+    return {**state, "merges": merges, "cycle": idle_cycle(at, outcome, cycle.get("blocked_item"))}, data
 
 
 def why_no_merge(state: Mapping[str, Any], lane: str) -> str | None:

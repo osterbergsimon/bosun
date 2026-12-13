@@ -462,7 +462,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun lessons add --title T [<body>]` | records a new lesson in the store of the project it runs in (no `--project`: other stores are read only) (body from stdin when left out) and prints its id; refused from a lane, for private data and for a taken title |
 | `bosun ratchet on [--until T] [--max-items N] [--focus TEXT] [--deny-paths GLOBS] [--continue] [--project P]` | starts a period (see "The ratchet"): pushes `away/<date>` to origin, cut from `origin/<integration>` plus one empty commit `away: start <date>`, without touching the main checkout, opens the draft summary PR into the integration branch (if gh fails: a warning, and `drained` opens it), writes `ratchet.json`. Refused from a lane, while a period runs (`--continue` changes what it is given and keeps the rest), when origin already has that branch, and over an unreadable `ratchet.json` |
 | `bosun ratchet off [--project P]` | drains: no new cycle; the running one still lands. Already draining or off: says so, exit 0 |
-| `bosun ratchet cycle [--phase P] [--item T] [--lane ID] [--pr N] [--budget-min M] [--close merged\|parked] [--sha S] [--findings F] [--project P]` | records the cycle's next step, or closes it (`merged` at the merge phase with the merge commit's `--sha`; `parked` with `--findings`, at most 4000 characters). No flags: prints the cycle as JSON |
+| `bosun ratchet cycle [--phase P] [--item T] [--lane ID] [--pr N] [--budget-min M] [--blocked] [--close merged\|parked] [--sha S] [--findings F] [--project P]` | records the cycle's next step, or closes it (`merged` at the merge phase with the merge commit's `--sha`; `parked` with `--findings`, at most 4000 characters). No flags: prints the cycle as JSON |
 | `bosun ratchet sync [--project P]` | takes the integration branch into the away branch, between cycles (see "The ratchet", Sync). Refused from a lane, while draining and while a cycle runs. Prints `synced <integration> <sha7> (<n> commit(s)) into <away branch> as <merge7> (checks passed; not counted: …)`, or that there is nothing to sync; exit 1 with one line when refused |
 | `bosun ratchet drained [--summary-file F] [--project P]` | closes the period once draining (or on at a cap) and the cycle is idle: opens the draft summary PR if it is missing (a `pr create` that fails or gives no url looks the branch's open PR up first, in `on` too) and records it, then posts the summary on it as a comment and removes `ratchet.json`. A failed comment leaves the period draining with its PR known; run it again |
 | `bosun ratchet status [--project P] [--json]` | one line per project (the one here, else every registered one): `off`, `unreadable: …` (exit 1) or the state; `--json` is a list of `{project, phase, …ratchet.json}` |
@@ -522,13 +522,17 @@ of its own and has no queue command.
 - **Per item:** `Issue.metadata` (read only) carries `on_done`: `merge` or `stop-and-ask`. `merge` is the owner's
   yes to merge that item once the usual review and checks pass, and is set only on their word; a missing or unknown
   value is `stop-and-ask`.
+- **Not lane work:** a queued epic or decision is shown, marked so, and holds nothing; the coordinator tells the
+  owner.
+- **Parked for the owner:** the coordinator removes the label and notes why on the issue, so it is not worked again.
 - **Order:** priority, then dependencies. "Not before" and "after X" are the tracker's own deferral and dependency,
   not keys of bosun's.
 - **beads:** the label `queued`; `bd update <id> --add-label queued --set-metadata on_done=merge`, `bd defer <id>
   --until <absolute time>`, `bd dep add <id> <X>`. `queue()` reads `bd ready --label queued` and the unclosed
   `bd list --label queued`. bd keeps a deferred issue `deferred` after its time has passed, so `queue()` counts
-  such an item, with no open blocker, as ready, and `claim` lifts the passed deferral (`bd undefer`) when bd
-  refuses it. A deferral without a time lasts until undeferred.
+  such an item, with no open blocker and no deferred parent, as ready, and `claim` lifts the passed deferral
+  (`bd undefer`) when bd refuses it for that status (an issue with another assignee is refused for that first, and
+  left alone). A deferral without a time lasts until undeferred.
 - **Who works it:** the coordinator, in order, under its usual rules. `status` shows it
   ([status-json.md](status-json.md)); the ratchet waits for it (below).
 
@@ -558,10 +562,10 @@ commands are `bosun ratchet` (see The CLI).
   processes never lose each other's change:
   `{v: 1, phase: "on"|"draining", period: {started, end (null: until off), ended}, caps: {max_items},
   owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha}, merges: [{pr, item, sha, at}],
-  syncs: [{from, sha, at}], blocked: null or {outcome: conflict|red, reason, from, at}, cycle: {phase, item, lane, reviewer, pr, round, lane_started, budget_min, deadline, updated,
-  last_outcome}}`. Times are ISO 8601 with offset. A file that is not JSON, has another `v` or another
-  shape is unreadable: it starts nothing, `status` says so, and `on` never overwrites it (it holds the
-  record of what was merged).
+  syncs: [{from, sha, at}], blocked: null or {outcome: conflict|red, reason, from, at}, cycle: {phase, item, lane,
+  reviewer, pr, round, lane_started, budget_min, deadline, updated, last_outcome, blocked_item?: {item, lane, fix}}}`.
+  Times are ISO 8601 with offset. A file that is not JSON, has another `v` or another shape is unreadable: it starts
+  nothing, `status` says so, and `on` never overwrites it (it holds the record of what was merged).
 - **Events** (`lane_id` null; `data.project` always): `ratchet.on` {branch, pr, end, max_items,
   continued}; `ratchet.off` {branch, reason: `off`|`end`}; `ratchet.cycle` for each step {phase, item,
   lane, reviewer, pr, round, deadline} and for each close {outcome: `merged`|`parked`, item, pr, rounds,
@@ -569,16 +573,18 @@ commands are `bosun ratchet` (see The CLI).
   started}; `ratchet.sync` {outcome: `merged`|`current`|`conflict`|`red`, branch, integration, from, sha
   or reason}; `current` only when a sync clears a block (one with nothing to take in otherwise records
   nothing).
-- **Priority.** The owner's work and open lanes come first. `ratchet cycle` refuses to start a new cycle while an
-  item of the owner's queue is ready or has an open lane, or the queue cannot be read; a running cycle's own steps
-  are not held back. A ratchet lane takes only a free lane slot
-  (the lane-cap gate counts it like any lane), at most one working ratchet
-  builder at a time, never an issue that is claimed or has an open lane, and never one whose likely files overlap
-  what an open lane changes. `lane open --ratchet` refuses the exact ones (an open lane for the issue, an
-  issue not `open`); the free slot, one working ratchet builder (a blocked item's lane waits
-  open beside its fix item's) and the file overlap are the coordinator's to check (`bosun-ratchet`): the
-  scout's brief names each open lane's changed files, and the coordinator checks the pick against them
-  before `--phase build`.
+- **Priority.** The owner's work and open lanes come first. `ratchet cycle` refuses to start a new cycle while
+  an item of the owner's queue (not an epic or decision) is ready or has an open lane, or the queue cannot be
+  read. A running cycle's own steps are not held back, nor its returns after a recorded block: `cycle --phase
+  idle --blocked` keeps the item and its lane in the cycle (`blocked_item`), and while that lane is open one fix
+  item and the blocked item (`--phase build --lane <its lane>`) may start. A ratchet lane takes only a free lane
+  slot (the lane-cap gate counts it like any lane) that no queued or waiting work of the owner's needs, at most
+  one working ratchet builder at a time, never an issue that is claimed or has an open lane, and never one whose
+  likely files overlap what an open lane changes. `lane open --ratchet` refuses the exact ones (an open lane for
+  the issue, an issue not `open`); the free slot, the queue, one working ratchet builder (a blocked item's lane
+  waits open beside its fix item's) and the file overlap are the coordinator's to check (`bosun-ratchet`): the
+  scout's brief names each open lane's changed files, and the coordinator checks the pick against them before
+  `--phase build`.
 - **Sync** (`bosun ratchet sync`, between cycles: on, cycle idle). When the away branch on origin lacks
   commits of the integration branch, bosun merges the integration tip into it lane-free, as the away
   merge does: a `--no-ff` merge `away: sync <integration>` in a clean detached worktree, the project's

@@ -83,14 +83,14 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 ## Opening a lane
 
 - The owner's queue (`bosun status`) goes first, in order; `on_done=merge`, set only on their word, is their yes to merge.
+  Tell them of a queued epic or decision. Parking a queued item for them removes `queued`, with why in its notes.
 - One issue, one lane. Claiming the issue is part of `bosun lane open`.
 - Role: `builder` for a change (`frontend-builder` when a user sees it); `debugger` for a failing test,
   CI run or bug report; `scout` to survey and propose; `reviewer` and `design-reviewer` to review (below).
 - Tier by risk, not by size. `swift` for docs and mechanical edits; `standard` for ordinary code;
   `deep` for auth, secrets, data loss, hostile input, concurrency or an open design question; `top`
   when the owner asks for it. In doubt, one tier up.
-- Write the brief from `templates/brief.md`. Quote the owner's decisions; put in what the lane needs
-  from AGENTS.md.
+- Write the brief from `templates/brief.md`. Quote the owner's decisions; put in what the lane needs from AGENTS.md.
 - Two lanes that would touch the same files run one after the other.
 - Work spanning lanes is one issue per step, with dependencies. No lane branches from another lane's.
 - A gate that defers or denies `bosun lane open` is not yours to work around: tell the owner.

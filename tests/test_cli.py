@@ -135,7 +135,7 @@ def check_status_contract(t, data):
         t.assertEqual(set(p["queue"]), {"ready", "in_progress", "waiting"})
         for part in p["queue"].values():
             for r in part:
-                t.assertEqual(set(r), {"id", "title", "priority", "type", "on_done"})
+                t.assertEqual(set(r), {"id", "title", "priority", "type", "on_done", "lane_work"})
                 t.assertIn(r["on_done"], ("merge", "stop-and-ask"))
         t.assertEqual(set(p["capacity"]), {"builders", "reviewers"})
         for kind in p["capacity"].values():

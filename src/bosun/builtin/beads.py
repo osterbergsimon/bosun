@@ -86,9 +86,9 @@ class BeadsTracker:
         unclosed = self._json("list", "--label", QUEUE_LABEL, "--status", UNCLOSED, "--limit", "0") or []
         seen = {d["id"] for d in ready}
         lapsed = [d for d in unclosed if d["id"] not in seen and _lapsed(d)]
-        if lapsed:  # "not before" has passed: ready, unless a dependency still blocks it
+        if lapsed:  # "not before" has passed: ready, unless a dependency or its parent still holds it
             blocked = {d["id"] for d in self._json("blocked") or []}
-            lapsed = [d for d in lapsed if d["id"] not in blocked]
+            lapsed = [d for d in lapsed if d["id"] not in blocked and not self._parent_holds(d)]
             seen |= {d["id"] for d in lapsed}
         by_priority = lambda issues: tuple(sorted(issues, key=lambda i: i.priority))  # stable: bd's order stays
         rest = [_issue(d) for d in unclosed if d["id"] not in seen]
@@ -106,6 +106,14 @@ class BeadsTracker:
             data = data[0]
         return data
 
+    def _parent_holds(self, d: dict) -> bool:
+        """Is the parent deferred, its time not passed? bd keeps such a child out of `ready` (the direct
+        parent only)."""
+        if not d.get("parent"):
+            return False
+        parent = self._show(d["parent"])
+        return parent.get("status") == "deferred" and not _lapsed(parent)
+
     def get(self, issue_id: str) -> Issue:
         return _issue(self._show(issue_id))
 
@@ -113,8 +121,12 @@ class BeadsTracker:
         args = ("update", issue_id, "--claim", "--add-label", f"{LANE_LABEL}{lane_id}")
         try:
             self._call(*args)
-        except PortError:
-            if not _lapsed(self._show(issue_id)):
+        except PortError as e:
+            # bd checks the assignee first ("already claimed by ..."): this refusal means nobody else holds it
+            if "status deferred" not in e.reason:
+                raise
+            issue = self._show(issue_id)
+            if not _lapsed(issue) or self._parent_holds(issue):
                 raise
             self._call("undefer", issue_id)
             self._call(*args)

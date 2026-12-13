@@ -23,18 +23,22 @@ class Fake:
 
 
 class Script:
-    """A fake bd answering by subcommand: {name: rows}; `fail` names commands that fail once."""
+    """A fake bd answering by subcommand: {name: rows}; `show` answers by id; `fail` names commands that
+    fail once, with `err`."""
 
-    def __init__(self, fail=(), **out):
-        self.calls, self.fail, self.out = [], list(fail), out
+    def __init__(self, fail=(), err="issue not claimable: status deferred", **out):
+        self.calls, self.fail, self.err, self.out = [], list(fail), err, out
 
     def __call__(self, argv, cwd):
         self.calls.append(tuple(argv[2:]))
         name = argv[2]
         if name in self.fail:
             self.fail.remove(name)
-            return 1, "", "issue not claimable: status deferred"
-        return 0, json.dumps(self.out.get(name, [])), ""
+            return 1, "", self.err
+        rows = self.out.get(name, [])
+        if name == "show":
+            rows = [r for r in rows if r["id"] == argv[3]]
+        return 0, json.dumps(rows), ""
 
 
 def row(id, status="open", priority=2, **more):
@@ -72,6 +76,15 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.ids(q.ready), ["q-1", "q-3", "q-2"])
         self.assertEqual(self.ids(q.waiting), ["q-4"])
 
+    def test_a_passed_not_before_under_a_deferred_parent_waits(self):
+        lapsed = lambda id, parent: row(id, "deferred", defer_until=PAST, parent=parent)  # noqa: E731
+        q = self.queue(ready=[], list=[lapsed("q-1", "p-1"), lapsed("q-2", "p-2"), lapsed("q-3", "p-3"),
+                                       lapsed("q-4", "p-4")],
+                       show=[row("p-1", "deferred", defer_until=FUTURE), row("p-2", "deferred"),
+                             row("p-3", "deferred", defer_until=PAST), row("p-4")])
+        self.assertEqual(self.ids(q.ready), ["q-3", "q-4"])
+        self.assertEqual(self.ids(q.waiting), ["q-1", "q-2"])
+
     def test_on_done_is_read_and_defaults_to_stop_and_ask(self):
         metadata = [{"on_done": "merge"}, {"on_done": "stop-and-ask"}, {"on_done": "Merge"}, {"on_done": True},
                     {"other": "merge"}, None, "merge"]
@@ -88,6 +101,20 @@ class QueueTest(unittest.TestCase):
         BeadsTracker("/repo", runner=bd).claim("q-1", "L1")
         claim = ("update", "q-1", "--claim", "--add-label", "lane:L1")
         self.assertEqual(bd.calls, [claim, ("show", "q-1"), ("undefer", "q-1"), claim])
+
+    def test_claim_writes_nothing_to_an_issue_someone_else_holds(self):
+        bd = Script(fail=["update"], err="issue already claimed by someone-else",
+                    show=[row("q-1", "deferred", defer_until=PAST, assignee="someone-else")])
+        with self.assertRaises(PortError):
+            BeadsTracker("/repo", runner=bd).claim("q-1", "L1")
+        self.assertEqual([c[0] for c in bd.calls], ["update"])
+
+    def test_claim_does_not_lift_a_deferral_under_a_deferred_parent(self):
+        bd = Script(fail=["update"], show=[row("q-1", "deferred", defer_until=PAST, parent="p-1"),
+                                           row("p-1", "deferred", defer_until=FUTURE)])
+        with self.assertRaises(PortError):
+            BeadsTracker("/repo", runner=bd).claim("q-1", "L1")
+        self.assertNotIn(("undefer", "q-1"), bd.calls)
 
     def test_claim_leaves_any_other_refusal_alone(self):
         for issue in (row("q-1", "deferred", defer_until=FUTURE), row("q-1", "deferred"), row("q-1", "in_progress")):

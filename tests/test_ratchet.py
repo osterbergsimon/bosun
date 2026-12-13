@@ -477,10 +477,10 @@ class QueueCliTest(CliCase):
         self.queueing(ready=["orchard-abc.2"], waiting=["orchard-abc.3"])
         self.assertEqual(self.status()["projects"][0]["queue"], {
             "ready": [{"id": "orchard-abc.2", "title": "Second thing", "priority": 2, "type": "task",
-                       "on_done": "merge"}],
+                       "on_done": "merge", "lane_work": True}],
             "in_progress": [],
             "waiting": [{"id": "orchard-abc.3", "title": "Crash on empty file", "priority": 0, "type": "bug",
-                         "on_done": "stop-and-ask"}]})
+                         "on_done": "stop-and-ask", "lane_work": True}]})
         out = self.ok("status")
         self.assertIn("  queued  orchard-abc.2  ready  on_done=merge  Second thing", out)
         self.assertIn("  queued  orchard-abc.3  waiting  on_done=stop-and-ask  Crash on empty file", out)
@@ -504,6 +504,68 @@ class QueueCliTest(CliCase):
         self.ok("ratchet", "on")
         self.assertIn("no new cycle: cannot read the owner's queue (bd list failed)", self.refused())
         self.assertEqual(self.phase(), "idle")
+
+    def test_a_queued_epic_or_decision_is_shown_and_holds_nothing(self):
+        self.ok("ratchet", "on")
+        self.queueing(ready=["orchard-abc.5"], waiting=["orchard-abc.4"])  # before the fake's claim drops the type
+        self.ok("lane", "open", "orchard-abc.4", "--role", "builder")  # even with a lane on it
+        queue = self.status()["projects"][0]["queue"]
+        self.assertEqual([(i["id"], i["lane_work"]) for i in (*queue["ready"], *queue["waiting"])],
+                         [("orchard-abc.5", False), ("orchard-abc.4", False)])
+        self.assertIn("Pick a parser  (not lane work)", self.ok("status"))
+        self.ok("ratchet", "cycle", "--phase", "scout")
+
+    def blocked_item(self):
+        """An item in its lane recorded as blocked, then an item of the owner's queue ready."""
+        self.ok("ratchet", "on")
+        lane = self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet").split()[0]
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "blocked item", "--lane", lane)
+        self.ok("ratchet", "cycle", "--phase", "review", "--lane", "r-1", "--pr", "61")
+        self.ok("ratchet", "cycle", "--phase", "idle", "--blocked")
+        self.queueing(ready=["orchard-abc.2"])
+        return lane
+
+    def cycle(self):
+        return self.store.get_ratchet("orchard")["cycle"]
+
+    def test_the_fix_item_and_the_way_back_are_not_held_by_the_queue(self):
+        lane = self.blocked_item()
+        self.assertEqual(self.cycle()["blocked_item"], {"item": "blocked item", "lane": lane, "fix": False})
+        self.assertIn("orchard-abc.2 is ready", self.refused("scout"))
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "fix item")
+        self.ok("ratchet", "cycle", "--phase", "build", "--lane", "f-1")
+        self.ok("ratchet", "cycle", "--phase", "review", "--lane", "r-2", "--pr", "62")
+        self.ok("ratchet", "cycle", "--phase", "merge")
+        self.ok("ratchet", "cycle", "--close", "merged", "--sha", "abcdef1234")
+        self.assertIn("orchard-abc.2 is ready", self.refused("build", "--item", "another"))  # one fix item only
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "blocked item", "--lane", lane)
+        self.assertNotIn("blocked_item", self.cycle())
+        self.ok("ratchet", "cycle", "--phase", "idle")
+        self.assertIn("orchard-abc.2 is ready", self.refused("build", "--item", "blocked item", "--lane", lane))
+
+    def test_a_dropped_fix_still_lets_the_blocked_item_back(self):
+        lane = self.blocked_item()
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "fix item")
+        self.ok("ratchet", "cycle", "--phase", "idle")
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "blocked item", "--lane", lane)
+
+    def test_a_closed_blocked_lane_exempts_nothing(self):
+        lane = self.blocked_item()
+        self.ok("lane", "close", lane, "--outcome", "abandoned", "--force")
+        for more in (["--item", "fix item"], ["--item", "blocked item", "--lane", lane]):
+            self.assertIn("orchard-abc.2 is ready", self.refused("build", *more))
+
+    def test_idle_without_a_recorded_block_exempts_nothing(self):
+        self.ok("ratchet", "on")
+        lane = self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet").split()[0]
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "x", "--lane", lane)
+        self.ok("ratchet", "cycle", "--phase", "idle")
+        self.queueing(ready=["orchard-abc.2"])
+        self.assertIn("orchard-abc.2 is ready", self.refused("build", "--item", "x", "--lane", lane))
+        self.assertIn("--blocked goes with --phase idle", self.refused("idle", "--blocked"))  # no item at idle
+        rc, _, err = self.run_cli("ratchet", "cycle", "--blocked")
+        self.assertEqual(rc, 1)
+        self.assertIn("--blocked goes with --phase idle", err)
 
     def test_a_ready_item_holds_back_a_new_cycle(self):
         self.queueing(ready=["orchard-abc.2"])
