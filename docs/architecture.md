@@ -157,7 +157,14 @@ enforces it for `src/bosun` outside `builtin/`): tier defaults come from the def
 without them still works (no default tiers, nothing to check, no skill folder of its own).
 
 **The built-in harnesses.** `claude` runs `claude --model <model>` and passes the persona as an appended
-system prompt. `opencode` runs `opencode mini --standalone --model <provider>/<model>`: interactive, with
+system prompt. It reads its lane's inbox (`inbox()` is true for a lane in a worktree, not for the
+coordinator or a lane in the main checkout, where no `spec.files` are placed): `spec.files` puts a stdlib
+hook script, `claude_inbox_hook.py`, in the lane folder, and `--settings` hooks run it (they add to the
+owner's hooks). `PostToolUse` and `UserPromptSubmit` claim every waiting message and hand it over as
+`additionalContext`, so the agent sees it at its next step or turn; `Stop`, with `asyncRewake`, starts a
+waiter that wakes an idle session when a message arrives (exit 2, the message on stderr). One waiter per
+inbox (`inbox/.waiter.lock`), and it claims nothing while a turn runs (`inbox/.busy`). A file that is not a
+bosun message stays in the inbox, so bosun takes it back and types it. `opencode` runs `opencode mini --standalone --model <provider>/<model>`: interactive, with
 a server of its own so the agent's commands run in the lane's terminal. bosun passes no `--auto`, but
 opencode's own permission config applies, and **its default runs shell commands without asking**: a lane or
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets

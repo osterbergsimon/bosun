@@ -1,0 +1,339 @@
+"""The Claude harness reads its lane's inbox (bosun-ero.22): a stdlib hook script, placed with spec.files and
+wired with `--settings` hooks. The script is run here against a temp inbox, as Claude Code would run it;
+claude itself never runs."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS.parent / "src"))
+sys.path.insert(0, str(TESTS))
+
+from bosun import pipeline  # noqa: E402
+from bosun.builtin import claude_inbox_hook as hook  # noqa: E402
+from bosun.builtin.claude import HOOK_SCRIPT, ClaudeHarness  # noqa: E402
+from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
+from bosun.model import LaneHandle, LaneRequest, Workspace  # noqa: E402
+from bosun.pipeline import Ports, inbox_dir, message_header, open_lane, send_message  # noqa: E402
+from bosun.state import StateStore  # noqa: E402
+from test_pipeline import Log, LoggedOrchestrator, Tracker, Workspaces  # noqa: E402
+
+TIERS = {"standard": "claude:sonnet", "deep": "claude:opus", "top": "opencode:x"}
+HEADER = message_header("coordinator orchard-coord", "lane abc-1")
+
+
+def req(role="builder", tier="standard", lane="abc-1"):
+    return LaneRequest("orchard", "orchard-abc.1", role, tier, lane)
+
+
+def settings_of(spec):
+    argv = list(spec.argv)
+    return json.loads(argv[argv.index("--settings") + 1])
+
+
+class LaunchTest(unittest.TestCase):
+    ws = Workspace(Path("/w/abc-1"), "b", "main")
+
+    def test_a_lane_gets_the_script_and_the_hooks(self):
+        h = ClaudeHarness(TIERS)
+        self.assertTrue(h.inbox(req(), self.ws))
+        spec = h.launch(req(), "be good", "do it", self.ws)
+        self.assertEqual(dict(spec.files), {".bosun/lanes/abc-1/claude_inbox_hook.py": HOOK_SCRIPT.read_text()})
+        hooks = settings_of(spec)["hooks"]
+        script, inbox = "/w/abc-1/.bosun/lanes/abc-1/claude_inbox_hook.py", "/w/abc-1/.bosun/lanes/abc-1/inbox"
+        self.assertEqual(hooks["PostToolUse"][0]["matcher"], "*")
+        self.assertEqual(hooks["PostToolUse"][0]["hooks"][0]["command"],
+                         f"python3 {script} drain PostToolUse {inbox}")
+        self.assertEqual(hooks["UserPromptSubmit"][0]["hooks"][0]["command"],
+                         f"python3 {script} drain UserPromptSubmit {inbox}")
+        stop = hooks["Stop"][0]["hooks"][0]
+        self.assertEqual(stop["command"], f"python3 {script} wait {inbox}")
+        self.assertIs(stop["asyncRewake"], True)
+        self.assertGreater(stop["timeout"], hook.WAIT_LIMIT)
+        self.assertNotIn("\n", " ".join(spec.argv))  # a persona template command must fit on one line
+        self.assertEqual(spec.argv[-2:], ("--append-system-prompt", "be good"))
+        self.assertIn("python3", h.requires())
+
+    def test_paths_with_spaces_are_quoted(self):
+        ws = Workspace(Path("/w/my lane"), "b", "main")
+        cmd = settings_of(ClaudeHarness(TIERS).launch(req(), "", "x", ws))["hooks"]["Stop"][0]["hooks"][0]["command"]
+        self.assertIn("'/w/my lane/.bosun/lanes/abc-1/claude_inbox_hook.py'", cmd)
+
+    def test_no_inbox_where_no_files_are_placed(self):
+        h = ClaudeHarness(TIERS)
+        for request, ws in ((req(), Workspace(Path("/r"), "", "main", mode="none")),  # the main checkout
+                            (req(role="coordinator", lane="orchard-coord"), Workspace(Path("/r"), "main", "main"))):
+            self.assertFalse(h.inbox(request, ws))
+            spec = h.launch(request, "", "x", ws)
+            self.assertEqual(dict(spec.files), {})
+            self.assertNotIn("--settings", spec.argv)
+        self.assertFalse(h.inbox(req(tier="top"), self.ws))  # not a claude tier
+
+    def test_the_hook_header_is_bosuns(self):
+        self.assertEqual(hook.HEADER_PREFIX, pipeline.HEADER_PREFIX)
+        self.assertTrue(HEADER.startswith(hook.HEADER_PREFIX))
+
+
+class OpenTest(unittest.TestCase):
+    def test_open_places_the_script_and_records_an_inbox_lane(self):
+        tmp = Path(tempfile.mkdtemp(prefix="bosun-claude-open-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        log, state = Log(), StateStore(tmp / "state")
+        ports = Ports(tracker=Tracker(log), workspace=Workspaces(log, path=tmp / "ws"),
+                      harness=ClaudeHarness(TIERS), orchestrator=LoggedOrchestrator(log))
+        result = open_lane(req(), ports, state, lambda role: "persona")
+        self.assertTrue(result.ok, result.reason)
+        self.assertEqual(state.read_lane("orchard", "abc-1").delivery, "inbox")
+        placed = tmp / "ws" / ".bosun" / "lanes" / "abc-1" / "claude_inbox_hook.py"
+        self.assertEqual(placed.read_text(), HOOK_SCRIPT.read_text())
+        self.assertTrue((inbox_dir(tmp / "ws", "abc-1") / "delivered").is_dir())
+
+
+class HookCase(unittest.TestCase):
+    """Runs the script as Claude Code does: a separate python3 process, JSON on stdin."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bosun-claude-hook-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.inbox = self.tmp / "inbox"
+        (self.inbox / "delivered").mkdir(parents=True)
+        self.n = 0
+        self.procs = []
+        self.addCleanup(self.stop_procs)
+
+    def stop_procs(self):
+        for p in self.procs:  # only the waiters this test started, by their own handle
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+            for f in (p.stdout, p.stderr):
+                if f:
+                    f.close()
+
+    def write(self, text, raw=None):
+        self.n += 1
+        name = f"{1000 + self.n}-1.md"
+        tmp = self.inbox / f".{name}.tmp"
+        tmp.write_bytes(raw if raw is not None else f"{HEADER}\n\n{text}\n".encode())
+        os.rename(tmp, self.inbox / name)  # in place by rename, as bosun writes
+        return name
+
+    def drain(self, event="PostToolUse"):
+        res = subprocess.run([sys.executable, str(HOOK_SCRIPT), "drain", event, str(self.inbox)],
+                             input='{"hook_event_name": "x"}', capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        if not res.stdout:
+            return None
+        out = json.loads(res.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], event)
+        return out["additionalContext"]
+
+    def waiter(self):
+        p = subprocess.Popen([sys.executable, str(HOOK_SCRIPT), "wait", str(self.inbox)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.procs.append(p)
+        return p
+
+    def until(self, cond, timeout=10.0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def armed(self):
+        """Some process holds the waiter lock."""
+        import fcntl
+        try:
+            with open(self.inbox / hook.LOCK, "a") as f:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return False
+
+    def left(self):
+        return sorted(p.name for p in self.inbox.iterdir() if p.is_file() and not p.name.startswith("."))
+
+    def delivered(self):
+        return sorted(p.name for p in (self.inbox / "delivered").iterdir())
+
+
+class DrainTest(HookCase):
+    def test_each_drain_hands_over_what_waits_once(self):
+        a, b = self.write("codeword PELICAN"), self.write("codeword HERON")
+        text = self.drain("PostToolUse")
+        self.assertIn("PELICAN", text)
+        self.assertIn("HERON", text)
+        self.assertLess(text.index("PELICAN"), text.index("HERON"))  # sending order
+        self.assertTrue(text.startswith(HEADER))
+        self.assertIn(str(self.inbox / "delivered" / a), text)
+        self.assertEqual((self.left(), self.delivered()), ([], [a, b]))
+        self.assertIsNone(self.drain("PostToolUse"))  # nothing twice
+        c = self.write("codeword OSPREY")
+        self.assertIn("OSPREY", self.drain("UserPromptSubmit"))
+        self.assertEqual(self.delivered(), [a, b, c])
+        self.assertTrue((self.inbox / hook.BUSY).exists())  # a turn runs
+
+    def test_claim_before_read(self):
+        """A message the reader cannot rename into delivered/ is not handed over: bosun may take it back."""
+        name = self.write("codeword WREN")
+        shutil.rmtree(self.inbox / "delivered")
+        self.assertIsNone(self.drain())
+        self.assertEqual(self.left(), [name])
+
+    def test_concurrent_drains_hand_each_message_once(self):
+        names = [self.write(f"codeword M{i:03d}") for i in range(60)]
+        outs, lock = [], threading.Lock()
+
+        def run():
+            text = self.drain()
+            with lock:
+                outs.append(text or "")
+
+        threads = [threading.Thread(target=run) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        joined = "\n".join(outs)
+        for i in range(60):
+            self.assertEqual(joined.count(f"codeword M{i:03d}\n"), 1, f"M{i:03d}")
+        self.assertEqual((self.left(), self.delivered()), ([], names))
+
+    def test_a_malformed_file_is_skipped_and_kept(self):
+        bad1 = self.write("", raw=b"not a bosun message\n")
+        bad2 = self.write("", raw=b"\xff\xfe" + HEADER.encode())
+        good = self.write("codeword KITE")
+        text = self.drain()
+        self.assertIn("KITE", text)
+        self.assertNotIn("not a bosun message", text)
+        self.assertEqual((self.left(), self.delivered()), ([bad1, bad2], [good]))
+        self.assertIsNone(self.drain())
+        self.assertEqual(self.left(), [bad1, bad2])
+
+    def test_hidden_files_are_not_messages(self):
+        (self.inbox / ".x.md.tmp").write_text(f"{HEADER}\n\nhalf")
+        self.assertIsNone(self.drain())
+        self.assertTrue((self.inbox / ".x.md.tmp").exists())
+
+    def test_a_large_inbox_is_handed_over_in_parts(self):
+        names = [self.write("x" * 4000) for _ in range(4)]
+        first = self.drain()
+        self.assertLess(len(first), 10000)
+        self.assertEqual(len(self.delivered()), 2)  # a third would pass the budget: it waits for the next hook
+        self.assertEqual(len(self.drain()), len(first))
+        self.assertEqual(self.delivered(), names)
+        big = self.write("y" * 12000)
+        self.assertIn("y" * 12000, self.drain())  # one message is always handed over, whatever its size
+        self.assertEqual(self.left(), [])
+        self.assertIn(big, self.delivered())
+
+    def test_no_inbox_no_output(self):
+        shutil.rmtree(self.inbox)
+        self.assertIsNone(self.drain())
+
+    def test_a_bad_call_neither_blocks_nor_wakes(self):
+        res = subprocess.run([sys.executable, str(HOOK_SCRIPT), "frobnicate"], input="", capture_output=True,
+                             text=True, timeout=30)
+        self.assertEqual((res.returncode, res.stdout), (0, ""))
+
+
+class WaitTest(HookCase):
+    def test_the_waiter_wakes_the_session_with_the_message(self):
+        (self.inbox / hook.BUSY).touch()  # the turn that just ended
+        w = self.waiter()
+        self.assertTrue(self.until(self.armed))
+        self.assertFalse((self.inbox / hook.BUSY).exists())  # Stop: idle now
+        name = self.write("codeword HERON")
+        self.assertEqual(w.wait(timeout=10), 2)
+        err = w.stderr.read()
+        self.assertTrue(err.startswith(HEADER))
+        self.assertIn("codeword HERON", err)
+        self.assertEqual((self.left(), self.delivered()), ([], [name]))
+        self.assertTrue((self.inbox / hook.BUSY).exists())  # the wake starts a turn
+
+    def test_a_message_already_waiting_wakes_at_once(self):
+        name = self.write("codeword OSPREY")
+        w = self.waiter()
+        self.assertEqual(w.wait(timeout=10), 2)
+        self.assertIn("OSPREY", w.stderr.read())
+        self.assertEqual(self.delivered(), [name])
+
+    def test_the_waiter_is_a_singleton(self):
+        first = self.waiter()
+        self.assertTrue(self.until(self.armed))
+        second = self.waiter()
+        self.assertEqual(second.wait(timeout=10), 0)  # one already waits: this one leaves at once
+        self.assertEqual(second.stderr.read(), "")
+        self.assertIsNone(first.poll())
+        name = self.write("codeword WREN")
+        self.assertEqual(first.wait(timeout=10), 2)
+        self.assertIn("WREN", first.stderr.read())
+        self.assertEqual(self.delivered(), [name])
+
+    def test_mid_turn_the_waiter_leaves_the_message_to_the_next_step(self):
+        w = self.waiter()
+        self.assertTrue(self.until(self.armed))
+        self.assertIsNone(self.drain("UserPromptSubmit"))  # the owner starts a turn
+        name = self.write("codeword KITE")
+        time.sleep(4 * hook.POLL)
+        self.assertIsNone(w.poll())
+        self.assertEqual(self.left(), [name])  # not claimed while busy
+        self.assertIn("KITE", self.drain("PostToolUse"))  # the next tool step takes it
+        self.assertEqual(self.delivered(), [name])
+        self.assertIsNone(w.poll())
+
+    def test_the_waiter_and_a_drain_race_for_one_message(self):
+        for i in range(12):
+            (self.inbox / hook.BUSY).unlink(missing_ok=True)  # idle, as after Stop
+            w = self.waiter()
+            self.assertTrue(self.until(self.armed))
+            self.write(f"codeword R{i}")
+            time.sleep(hook.POLL * (i % 4) / 3)  # sometimes the waiter's turn first, sometimes the drain's
+            text = self.drain() or ""
+            if text:  # the drain won and a turn runs: the waiter stays armed, claiming nothing
+                time.sleep(hook.POLL)
+                w.kill()
+            err = w.communicate(timeout=10)[1]
+            self.assertEqual((text + err).count(f"codeword R{i}\n"), 1, (text, err))
+        self.assertEqual(self.left(), [])
+        self.assertEqual(len(self.delivered()), 12)
+
+    def test_a_malformed_file_does_not_wake(self):
+        bad = self.write("", raw=b"garbage")
+        self.assertEqual(hook.wait(self.inbox, limit=1.0, poll=0.1), 0)
+        self.assertEqual(self.left(), [bad])
+
+    def test_the_waiter_leaves_when_the_inbox_goes(self):
+        w = self.waiter()
+        self.assertTrue(self.until(self.armed))
+        shutil.rmtree(self.inbox)
+        self.assertEqual(w.wait(timeout=10), 0)
+
+    def test_send_message_sees_the_waiter_take_it(self):
+        """The core's inbox route against the real reader: taken, so never typed."""
+        w = self.waiter()
+        self.assertTrue(self.until(self.armed))
+        orch = HeadlessOrchestrator()
+        handle = LaneHandle("abc-1", "headless:abc-1")
+        result = send_message(orch, handle, "codeword EGRET", delivery="inbox", inbox=self.inbox, header=HEADER,
+                              timeout=10)
+        self.assertEqual(result.route, "inbox")
+        self.assertEqual(w.wait(timeout=10), 2)
+        self.assertIn("codeword EGRET", w.stderr.read())
+        self.assertEqual(len(self.delivered()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
