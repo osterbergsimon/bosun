@@ -3,6 +3,7 @@ import dataclasses
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ sys.path.insert(0, str(TESTS / "clifake"))
 
 import bosun_clifake  # noqa: E402
 from bosun import cli  # noqa: E402
+from bosun.config import load_config  # noqa: E402
 from bosun.model import AgentStatus, Issue  # noqa: E402
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
@@ -464,6 +466,38 @@ class ProjectTest(CliCase):
         self.assertIn("orchard  ORC", self.ok("project", "list"))
         rows = json.loads(self.ok("project", "list", "--json"))
         self.assertEqual(rows, [{"name": "orchard", "repo": str(self.repo.resolve()), "key": "ORC"}])
+
+    def test_init_check_writes_checks_in_order(self):
+        checks = ["python3 -m unittest discover -s tests", "node --test x"]
+        self.ok("project", "init", "--key", "ORC", "--check", checks[0], "--check", checks[1])
+        toml = self.repo / ".bosun" / "project.toml"
+        self.assertEqual(tomllib.loads(toml.read_text(encoding="utf-8"))["checks"], checks)
+        self.assertEqual(load_config(self.repo).checks,
+                         (("python3", "-m", "unittest", "discover", "-s", "tests"), ("node", "--test", "x")))
+
+    def test_init_check_with_quotes_non_ascii_and_del_reads_back(self):
+        check = 'sh -c "echo \'h\u00e9 \U0001F600 a\x7fb \\ done\'"'
+        self.ok("project", "init", "--key", "ORC", "--check", check)
+        toml = self.repo / ".bosun" / "project.toml"
+        self.assertEqual(tomllib.loads(toml.read_text(encoding="utf-8"))["checks"], [check])
+        self.assertEqual(load_config(self.repo).checks, (tuple(shlex.split(check)),))
+
+    def test_init_refuses_an_invalid_check_before_writing(self):
+        toml = self.repo / ".bosun" / "project.toml"
+        for bad in ('echo "open', "", "   ", "echo \udcff"):
+            with self.subTest(check=bad):
+                rc, _, err = self.run_cli("project", "init", "--key", "ORC", "--check", "true", "--check", bad)
+                self.assertEqual(rc, 1)
+                self.assertEqual(err.count("\n"), 1, err)
+                self.assertIn("--check", err)
+                self.assertFalse(toml.exists())
+                self.assertEqual(cli.read_projects(), {})
+
+    def test_init_without_check_writes_the_file_as_before(self):
+        self.ok("project", "init", "--key", "ORC")
+        self.assertEqual((self.repo / ".bosun" / "project.toml").read_text(encoding="utf-8"),
+                         'key = "ORC"\ntiers = { swift = "none", standard = "claude:sonnet", '
+                         'deep = "claude:opus", top = "claude:opus" }\n')
 
     def test_init_outside_a_repo_is_one_line(self):
         rc, _, err = self.run_cli("project", "init", str(self.tmp), "--key", "ORC", cwd=self.tmp)
