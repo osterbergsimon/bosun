@@ -166,10 +166,11 @@ permissions. The model comes only from the tier table (no default tiers); a mode
 message. Skills reach it through `~/.agents/skills`. A lane in a worktree has an inbox (below), not the
 coordinator: its argv carries `--session ses_bosun_<random>`, and `spec.files` places
 `.opencode/plugins/bosun-inbox-<lane>.js`, which hides itself from git. The plugin acts only in the program that
-reports events for that session, claims waiting messages when the current turn ends and admits each as the
-next user turn, under a message id made from the file's name, so a retried handover is admitted once. A
+reports events for that session, claims each message at once (during a turn too, so a long turn does not get
+it typed) and admits it with delivery `queue`, so the agent sees it as its next user turn when the current
+one ends. It does so under a message id made from the file's name, so a retried handover is admitted once. A
 claimed file it has not handed over has no `delivered/.<name>.handed` beside it and is tried again, also
-after a restart. A turn longer than `send_timeout` therefore gets the message typed.
+after a restart. For this harness "taken" therefore means queued in OpenCode, not yet seen by the agent.
 
 **Messages to a lane.** Each lane, and the coordinator (`<repo>/.bosun/lanes/<project>-coord/`), has an
 inbox folder, `<workspace>/.bosun/lanes/<lane>/inbox/`, gitignored like the rest of the lane folder. A

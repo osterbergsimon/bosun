@@ -9,7 +9,8 @@ There is no default model: it comes only from a tier's "opencode:<provider>/<mod
 system prompt flag, so a persona leads the first message.
 
 A lane in a worktree reads its inbox: the session gets an id made here, and `opencode_inbox.js`, placed in the
-worktree's `.opencode/plugins/`, hands each message to that session when its turn ends."""
+worktree's `.opencode/plugins/`, queues each message in that session: the
+agent sees it when its current turn ends."""
 
 from __future__ import annotations
 

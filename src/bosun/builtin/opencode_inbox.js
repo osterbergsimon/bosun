@@ -1,6 +1,7 @@
 // Placed by bosun in a lane's .opencode/plugins/: hands the lane's inbox messages to its OpenCode session
-// (docs/architecture.md, "Messages to a lane"). When the turn ends it claims each file by renaming it into
-// inbox/delivered/, then reads it and admits it as the session's next user turn.
+// (docs/architecture.md, "Messages to a lane"). It claims each file at once by renaming it into
+// inbox/delivered/, then reads it and admits it with delivery "queue": OpenCode shows it to the agent when
+// the current turn ends.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -69,8 +70,6 @@ export default {
     };
 
     const deliver = async () => {
-      if (!waiting().length) return;
-      await ctx.session.wait({ sessionID }); // until the current turn ends
       for (const name of waiting()) {
         if (stopped) return;
         if (!claim(name)) continue;

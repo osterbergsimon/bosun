@@ -29,14 +29,12 @@ const put = (name, text = name) => fs.writeFileSync(path.join(INBOX, name), text
 const left = () => fs.readdirSync(INBOX).filter((n) => n.endsWith(".md")).sort();
 const taken = () => fs.readdirSync(DONE).filter((n) => n.endsWith(".md") && !n.startsWith(".")).sort();
 
-// A plugin context whose turn is busy until `endTurn()`, and whose session events are `say(sessionID)`.
-function fake({ busy = false, fail = 0 } = {}) {
-  const f = { prompts: [], tries: [], waits: 0, fail };
+// A plugin context whose session events are `say(sessionID)`. Its turn never ends: there is no
+// `session.wait`, since a message is admitted at once and OpenCode queues it until the turn is over.
+function fake({ fail = 0 } = {}) {
+  const f = { prompts: [], tries: [], fail };
   const events = [];
   let wake = () => {};
-  let release = () => {};
-  let turn = busy ? new Promise((r) => (release = r)) : Promise.resolve();
-  f.endTurn = () => release();
   f.say = (sessionID) => {
     events.push({ type: "session.execution.started", data: { sessionID } });
     wake();
@@ -51,11 +49,6 @@ function fake({ busy = false, fail = 0 } = {}) {
       },
     },
     session: {
-      async wait({ sessionID }) {
-        assert.equal(sessionID, SESSION);
-        f.waits += 1;
-        await turn;
-      },
       async prompt(input) {
         f.tries.push(input);
         if (f.fail > 0) {
@@ -88,15 +81,10 @@ afterEach(() => {
   stops = [];
 });
 
-test("a message is claimed when the turn ends and handed over as a queued user turn", async () => {
-  const f = await start({ busy: true });
-  f.say(SESSION);
+test("a message is claimed at once, during a turn too, and admitted as a queued user turn", async () => {
+  const f = await start();
+  f.say(SESSION); // a turn is running
   put("100-1.md", "bosun: message from the owner to lane D-1\n\nstop there\n");
-  await until(() => f.waits > 0, "the wait for the turn");
-  await settle();
-  assert.deepEqual(left(), ["100-1.md"]); // not claimed mid-turn: bosun may still take it back
-  assert.equal(f.tries.length, 0);
-  f.endTurn();
   await until(() => f.prompts.length === 1, "the handover");
   await settle();
   assert.equal(f.prompts.length, 1);
@@ -120,13 +108,12 @@ test("the file is claimed before it is handed over", async () => {
 });
 
 test("several waiting messages are handed over oldest first, hidden files left alone", async () => {
-  const f = await start({ busy: true });
-  f.say(SESSION);
+  const f = await start();
   put("200-1.md", "second");
   put("100-1.md", "first");
   put(".300-1.md.tmp", "half");
   put(".400-1.md", "hidden");
-  f.endTurn();
+  f.say(SESSION);
   await until(() => f.prompts.length === 2, "both handovers");
   assert.deepEqual(f.prompts.map((p) => p.text), ["first", "second"]);
   assert.notEqual(f.prompts[0].id, f.prompts[1].id);
@@ -142,15 +129,20 @@ test("a program that does not run the lane's session takes nothing", async () =>
   assert.equal(f.tries.length, 0);
 });
 
-test("a message bosun took back while the turn ran is not handed over", async () => {
-  const f = await start({ busy: true });
-  f.say(SESSION);
+test("a message bosun takes back before it is claimed is not handed over", async () => {
+  const f = await start();
+  const admit = f.ctx.session.prompt;
+  f.ctx.session.prompt = async (input) => {
+    fs.rmSync(path.join(INBOX, "200-1.md"), { force: true }); // gone after it was listed
+    await admit(input);
+  };
   put("100-1.md");
-  await until(() => f.waits > 0, "the wait for the turn");
-  fs.rmSync(path.join(INBOX, "100-1.md"));
-  f.endTurn();
+  put("200-1.md");
+  f.say(SESSION);
+  await until(() => f.prompts.length === 1, "the handover");
   await settle();
-  assert.equal(f.tries.length, 0);
+  assert.deepEqual(f.tries.map((p) => p.text), ["100-1.md"]);
+  assert.ok(!fs.existsSync(path.join(LANE, "inbox-plugin.log")));
 });
 
 test("a claimed message whose handover fails is tried again under the same id, once it succeeds never again", async () => {
@@ -179,16 +171,20 @@ test("a message claimed by a run that stopped before handing it over is handed o
   assert.equal(f.prompts[0].text, "left behind");
 });
 
-test("unloading while a turn runs claims nothing", async () => {
-  const f = await start({ busy: true });
-  f.say(SESSION);
+test("an unloaded plugin claims nothing more, the rest of a batch included", async () => {
+  const f = await start();
+  const admit = f.ctx.session.prompt;
+  f.ctx.session.prompt = async (input) => {
+    f.stop();
+    await admit(input);
+  };
   put("100-1.md");
-  await until(() => f.waits > 0, "the wait for the turn");
-  f.stop();
-  f.endTurn();
+  put("200-1.md");
+  f.say(SESSION);
+  await until(() => f.prompts.length === 1, "the handover");
   await settle();
-  assert.deepEqual(left(), ["100-1.md"]);
-  assert.equal(f.tries.length, 0);
+  assert.equal(f.tries.length, 1);
+  assert.deepEqual(left(), ["200-1.md"]);
 });
 
 test("the plugin ignores itself in git, and leaves a .gitignore that is there", async () => {
