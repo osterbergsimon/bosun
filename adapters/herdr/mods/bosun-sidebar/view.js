@@ -1,6 +1,6 @@
 // Drawing the tree. Everything here is a function of (theme, tree, ui): no host data reads, so the
 // same code renders the live sidebar and the fixture.
-//   ui: { narrow, focusedAddr, hint, isFolded(key, dflt), toggle(key), focus(node), peek(addr),
+//   ui: { now (the clock ages are counted to; none shows no age), narrow, focusedAddr, hint, isFolded(key, dflt), toggle(key), focus(node), peek(addr),
 //         openIssue(project, issue), openLane(project, lane),
 //         menuKey (the row whose menu is open, or null), menuSnap (its frozen entries), setMenu(key | null, items),
 //         menuAct(item, project, lane, cx) }
@@ -8,10 +8,13 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { menuItems } from "./lane.js";
-import { WORD, dotStatus, markColor, prBadge, sharesPr, railLanes, priorityChip, capacityBadge, CAPACITY_SHARE, needsYou, needsShown, NEEDS_SHOWN, QUIET_SHARE, parkedSummary, railTip, ratchetBadge, rowMeta, rowTip, rowTitle, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, sharesPr, railLanes, priorityChip, capacityBadge, CAPACITY_SHARE, needsYou, needsShown, NEEDS_SHOWN, QUIET_SHARE, parkedSummary, railTip, ratchetBadge, ageText, LIVE, coordinatorLine, lineTwo, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 14;
+
+// Small words that still read at 4.5:1 on a hover or selected fill (tree.test.js states the colours).
+const quietColor = (t) => markColor(t.muted, t.foreground, QUIET_SHARE);
 
 // The status mark, in a 14px box so nothing moves when it changes. Working breathes natively.
 export function dot(t, status, size = 8) {
@@ -92,12 +95,16 @@ function withMenu(t, id, p, l, ui, row, depth) {
 function coordinatorRow(t, p, ui, depth) {
   const c = p.coordinator;
   const cid = `bs-c-${p.name}`;
+  const end = coordinatorLine(c, ui.now);
+  const tip = [`Coordinator · ${WORD[c.status] ?? c.status}`, LIVE.includes(c.status) && ageText(c.since, ui.now), c.address]
+    .filter(Boolean).join(" · ");
   const row = rowBase(t, cid, c, ui, h_flex, false).h(26).pl(6 + depth * INDENT).pr(8)
-    .tooltip(`Coordinator · ${WORD[c.status] ?? c.status}${c.address ? ` · ${c.address}` : ""}`)
+    .tooltip([tip, c.tier && `tier ${c.tier}`].filter(Boolean).join("\n"))
     .child(spacer())
     .child(dot(t, c.status))
     .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child("coordinator"))
-    .when(Boolean(c.tier), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(c.tier)));
+    .when(Boolean(end), (el) => el.child(div().flex_none().text_size(11)
+      .text_color(end === c.tier ? t.dim : end.startsWith("needs you") ? markColor(t.blocked, t.foreground) : quietColor(t)).child(end)));
   return withMenu(t, cid, p, c, ui, row, depth);
 }
 
@@ -115,11 +122,11 @@ function laneRows(t, p, l, ui, depth, parent = null, grp = "row") {
   const open = kids.length === 0 || !ui.isFolded(key, false);
   const pr = sharesPr(l, parent) ? null : prBadge(l.pr);
   const title = rowTitle(l, parent);
-  const meta = rowMeta(l, parent); // The branch is only in the tooltip.
+  const { mark, meta, age } = lineTwo(l, parent, ui.now); // The branch is only in the tooltip.
   const shownStatus = open ? null : urgent(kids);
   const rowId = `bs-${grp}-${p.name}/${l.lane_id}`;
   const row = rowBase(t, rowId, l, ui, v_flex, false).pl(6 + depth * INDENT).pr(8).py(4).gap(1)
-    .tooltip(rowTip(l, !open))
+    .tooltip(rowTip(l, !open, ui.now))
     // Line 1: fold gutter, dot, title. The gutter is the same width with or without children.
     .child(h_flex().w_full().min_w(0).gap(6).items_center()
       .child(kids.length ? chevron(t, key, open, ui, false) : spacer())
@@ -127,12 +134,15 @@ function laneRows(t, p, l, ui, depth, parent = null, grp = "row") {
       .child(div().flex_1().min_w(0).truncate().text_color(l.status === "exited" ? t.muted : t.foreground).child(title))
       .when(Boolean(shownStatus) && shownStatus !== "idle", (el) => el.child(dot(t, shownStatus, 6))))
     // Line 2: meta on the left (truncates), the PR on the right (never cut).
-    .when(Boolean(meta) || Boolean(pr) || Boolean(l.mark), (el) => el.child(h_flex().w_full().min_w(0).gap(6).items_center()
+    .when(Boolean(meta) || Boolean(age) || Boolean(pr) || Boolean(mark), (el) => el.child(h_flex().w_full().min_w(0).gap(6).items_center()
       .pl(16 + 14 + 12).text_size(11).text_color(t.dim)
-      .when(Boolean(l.mark), (e) => e.child(l.doc && !pr
-        ? detailLink(t, `bs-rep-${p.name}/${l.lane_id}`, p, l, ui, `${l.mark} · click for details`, markColor(t.blocked, t.foreground)).child(l.mark)
-        : div().flex_none().text_color(markColor(t.blocked, t.foreground)).child(l.mark)))
-      .child(div().flex_1().min_w(0).truncate().child(meta))
+      // Only a report's mark opens the report: "needs you" or an age alone is Herdr's word, not the report's.
+      .when(Boolean(mark), (e) => e.child(l.mark && l.doc && !pr
+        ? detailLink(t, `bs-rep-${p.name}/${l.lane_id}`, p, l, ui, `${l.mark} · click for details`, markColor(t.blocked, t.foreground)).child(mark)
+        : div().flex_none().text_color(markColor(t.blocked, t.foreground)).child(mark)))
+      .child(h_flex().flex_1().min_w(0).gap(4).items_center()
+        .child(div().min_w(0).truncate().child(meta))
+        .when(Boolean(age), (e) => e.child(div().flex_none().text_color(quietColor(t)).child(meta ? `· ${age}` : age))))
       .when(Boolean(pr), (e) => e.child(detailLink(t, `bs-pr-${p.name}/${l.lane_id}`, p, l, ui, pr.tip, t[pr.tone] ?? t.muted)
         .child(svg(ICON("pr")).size(11)).child(div().flex_none().child(pr.text))))));
   return [withMenu(t, rowId, p, l, ui, row, depth), ...(open ? kids.flatMap((k) => laneRows(t, p, k, ui, depth + 1, l, grp)) : [])];
@@ -142,10 +152,10 @@ function laneRows(t, p, l, ui, depth, parent = null, grp = "row") {
 // scrolled-off one is not just a small dot. A row is a second way to the lane: same click, same menu.
 // With nothing blocked there is no group at all.
 function needsRows(t, tree, ui) {
-  const blocked = needsYou(tree);
+  const blocked = needsYou(tree, ui.now);
   if (!blocked.length) return [];
   const red = markColor(t.blocked, t.foreground);
-  const quiet = markColor(t.muted, t.foreground, QUIET_SHARE);
+  const quiet = quietColor(t);
   const header = h_flex().id("bs-nh").h(22).pl(6).pr(8).gap(6).items_center()
     .child(spacer())
     .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(red).child("Needs you"))
@@ -155,7 +165,7 @@ function needsRows(t, tree, ui) {
   const { shown, more } = needsShown(blocked, folded, ui.menuKey);
   const rows = shown.map(({ key, project, node, label, mark }) => {
     const row = rowBase(t, key, node, ui, h_flex, false).h(26).pl(6).pr(8)
-      .tooltip(`${project.name}\n${rowTip(node)}`)
+      .tooltip(`${project.name}\n${rowTip(node, false, ui.now)}`)
       .child(spacer())
       .child(dot(t, "blocked"))
       // The project name gives way long before the label does.

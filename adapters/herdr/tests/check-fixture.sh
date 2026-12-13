@@ -109,4 +109,33 @@ calm=$(group calm '{ projects: status.projects.map((p) => ({ ...p, lanes: p.lane
   || { printf '%s\n' "$calm"; exit 1; }
 printf '%s' "$calm" | grep -qF 'id[Str("bs-ph-bosun")]' || { printf 'the render with nothing blocked drew no projects\n%s\n' "$calm"; exit 1; }
 if printf '%s' "$calm" | grep -E 'bs-nh|bs-n-|text "Needs you"'; then echo 'the Needs you group is drawn with nothing blocked'; exit 1; fi
+# Time in state, with a fixed clock: on line 2 while working or blocked (and in the "Needs you" group), in the
+# tooltip for every state. t9 has no pane, so its time is the fetched one.
+cp -rf "$tmp/mod" "$tmp/aged"
+cat > "$tmp/aged/main.js" <<'EOF'
+import { View } from "gpui-kit";
+import { theme } from "herdr";
+import { buildTree } from "./tree.js";
+import { renderSidebar } from "./view.js";
+import status from "./fixture-data.js";
+
+const NOW = 1800000000000;
+const live = (address, lane, s) => ({ address, labels: { "bosun.project": "bosun", "bosun.lane": lane }, state: "live", status: s, parent: null });
+const terms = [live("t3", "bosun-coord", "working"), live("t7", "hka-3", "working"), live("t8", "eny-6", "blocked"), live("t9", "hka-3-r1", "done")];
+const agents = ["t3", "t7", "t8"].map((address) => ({ address, status: terms.find((t) => t.address === address).status, since: NOW - 720000 }));
+const times = new Map([["t9", { status: "done", since: NOW - 7200000 }]]);
+
+export default class Harness extends View {
+  render() {
+    const ui = { now: NOW, narrow: false, focusedAddr: null, hint: null, sample: null, menuKey: null,
+      isFolded: (k, d) => d, toggle: () => {}, focus: () => {}, peek: () => {}, setMenu: () => {} };
+    return renderSidebar(theme(), buildTree(status, terms, agents, times), ui);
+  }
+}
+EOF
+aged=$(env -i PATH="$PATH" LANG="${LANG:-C.UTF-8}" HOME="$tmp/home" herdr-app check "$tmp/aged" --print-spec 2>&1) || { printf '%s\n' "$aged"; exit 1; }
+for want in 'text "needs you · 12m"' 'text "eny.6"' 'text "hka.3 · reported"' 'text "· 12m"' 'text "12m"' 'Coordinator · Working · 12m · t3' 'builder · needs you · 12m' 'reviewer · 1 major · 2h' 'text "1 major · 2h"'; do
+  printf '%s' "$aged" | grep -qF "$want" || { printf 'missing with ages: %s\n%s\n' "$want" "$aged"; exit 1; }
+done
+if printf '%s' "$out" | grep -E 'text ".*· [0-9]+[smhd]"'; then echo 'an age is drawn with no time known'; exit 1; fi
 [ "${PRINT:-}" ] && printf "%s\n" "$out"; printf "%s\n" "$out" | tail -n 1
