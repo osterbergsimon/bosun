@@ -1697,6 +1697,140 @@ class ErrorTest(CliCase):
         self.assertIn("bd broke", err)
 
 
+class PerProjectOrchestratorTest(CliCase):
+    """A project's .bosun/project.toml may choose its own orchestrator: orchard runs on the machine's
+    (headless-shared, ORCH), plum on headless-other (ORCH2). Both fakes number terminals from h1, so an
+    address alone never tells two lanes apart."""
+
+    def setUp(self):
+        super().setUp()
+        self.init_project()
+        origin = self.tmp / "plum.git"
+        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.tmp)
+        self.plum = self.tmp / "plum"
+        git("clone", "-q", str(origin), str(self.plum), cwd=self.tmp)
+        git("checkout", "-q", "-b", "main", cwd=self.plum)
+        (self.plum / "README.md").write_text("plum\n")
+        git("add", ".", cwd=self.plum)
+        git("commit", "-q", "-m", "init", cwd=self.plum)
+        git("push", "-q", "-u", "origin", "main", cwd=self.plum)
+        git("remote", "set-head", "origin", "main", cwd=self.plum)
+        self.ok("project", "init", "--key", "PLM", cwd=self.plum)
+        self.set_orchestrator(self.plum, "headless-other")
+
+    def set_orchestrator(self, repo, name):
+        toml = repo / ".bosun" / "project.toml"
+        lines = [l for l in toml.read_text().splitlines() if not l.startswith("orchestrator =")]
+        toml.write_text((f'orchestrator = "{name}"\n' if name else "") + "\n".join(lines) + "\n")
+        git("add", ".", cwd=repo)
+        git("commit", "-q", "-m", "orchestrator", cwd=repo)
+        git("push", "-q", cwd=repo)
+
+    def lane(self, project, lane_id):
+        return cli.StateStore().read_lane(project, lane_id)
+
+    def open_both(self):
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--project", "orchard")
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder", "--project", "plum")
+        (h1,), (h2,) = ([s.handle for s in o.list()] for o in (bosun_clifake.ORCH, bosun_clifake.ORCH2))
+        return h1, h2
+
+    def test_each_project_opens_lanes_on_its_own_orchestrator(self):
+        self.assertEqual(cli.load(self.plum).orchestrator, "headless-other")
+        self.assertEqual(cli.load(self.repo).orchestrator, "headless-shared")
+        h1, h2 = self.open_both()
+        self.assertEqual((h1.lane_id, h2.lane_id), ("abc-1", "abc-2"))
+        self.assertEqual(h1.address, h2.address)  # the same address, on two orchestrators
+        self.assertEqual((self.lane("orchard", "abc-1").orchestrator, self.lane("plum", "abc-2").orchestrator),
+                         ("headless-shared", "headless-other"))
+        self.assertEqual(self.lane("plum", "abc-2").workspace_provider, "git-worktree")
+
+        bosun_clifake.ORCH2.set_status(h2, AgentStatus.BLOCKED)
+        rows = {r["lane_id"]: r["status"] for r in json.loads(self.ok("lane", "list", "--json", cwd=self.tmp))}
+        self.assertEqual(rows, {"abc-1": "working", "abc-2": "blocked"})
+        lanes = {l["lane_id"]: l["status"] for p in self.status()["projects"] for l in p["lanes"]}
+        self.assertEqual(lanes, {"abc-1": "working", "abc-2": "blocked"})
+
+        self.ok("lane", "send", "abc-2", "to plum", "--project", "plum", "--wait", "0")
+        self.ok("lane", "send", "abc-1", "to orchard", "--project", "orchard", "--wait", "0")
+        self.assertEqual((bosun_clifake.ORCH.sent(h1), bosun_clifake.ORCH2.sent(h2)), (["to orchard"], ["to plum"]))
+
+        self.ok("lane", "close", "abc-2", "--outcome", "abandoned", "--project", "plum")
+        self.assertEqual(bosun_clifake.ORCH2.list()[0].status, AgentStatus.EXITED)
+        self.assertEqual(bosun_clifake.ORCH.list()[0].status, AgentStatus.WORKING)
+
+    def test_wait_takes_events_from_every_orchestrator_in_use(self):
+        self.open_both()
+        wait = lambda: self.run_cli("lane", "wait", "--timeout", "0", cwd=self.tmp)[:2]  # noqa: E731
+        self.assertEqual(wait(), (2, ""))
+        bosun_clifake.ORCH2.emit("lane.asked", "abc-2")
+        self.assertTrue(wait()[1].startswith("lane.asked abc-2 plum"))
+        bosun_clifake.ORCH.emit("lane.asked", "abc-1")
+        self.assertTrue(wait()[1].startswith("lane.asked abc-1 orchard"))
+        # An event names the lane only by id: one from the orchestrator a lane does not run on is not its.
+        bosun_clifake.ORCH.emit("lane.asked", "abc-2")
+        self.assertEqual(wait(), (2, ""))
+        bosun_clifake.ORCH2.emit("lane.asked", "abc-2")
+        bosun_clifake.ORCH.emit("lane.asked", "abc-1")
+        got = {wait()[1].split()[1], wait()[1].split()[1]}
+        self.assertEqual(got, {"abc-1", "abc-2"})
+        bosun_clifake.ORCH2.emit("lane.asked", "abc-2")
+        out = self.ok("lane", "wait", "--timeout", "0", "--project", "plum")
+        self.assertTrue(out.startswith("lane.asked abc-2 plum"), out)
+
+    def test_a_changed_setting_never_strands_an_open_lane(self):
+        h1, _ = self.open_both()
+        self.set_orchestrator(self.repo, "headless-other")  # orchard moves; its open lane stays where it is
+        self.ok("lane", "send", "abc-1", "still there", "--project", "orchard", "--wait", "0")
+        self.assertEqual(bosun_clifake.ORCH.sent(h1), ["still there"])
+        rows = {r["lane_id"]: r["status"] for r in json.loads(self.ok("lane", "list", "--json", cwd=self.tmp))}
+        self.assertEqual(rows["abc-1"], "working")
+        bosun_clifake.ORCH.emit("lane.asked", "abc-1")
+        self.assertTrue(self.ok("lane", "wait", "--timeout", "0", cwd=self.tmp).startswith("lane.asked abc-1"))
+        self.ok("lane", "close", "abc-1", "--outcome", "abandoned", "--project", "orchard")
+        self.assertEqual(bosun_clifake.ORCH.list()[0].status, AgentStatus.EXITED)
+        self.ok("lane", "open", "orchard-abc.3", "--role", "builder", "--project", "orchard")
+        self.assertEqual(self.lane("orchard", "abc-3").orchestrator, "headless-other")
+        self.assertEqual(len(bosun_clifake.ORCH2.list()), 2)
+
+    def test_a_record_from_before_means_the_machines_orchestrator(self):
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder", "--project", "plum")
+        store = cli.StateStore()
+        store.update_lane("plum", "abc-2", lambda r: dataclasses.replace(r, orchestrator="", workspace_provider=""))
+        # As bosun before this change recorded it: on the machine's orchestrator, where this fake has no lane.
+        rc, _, err = self.run_cli("lane", "send", "abc-2", "hi", "--project", "plum", "--wait", "0")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("headless: no lane at address", err)
+        self.assertEqual(bosun_clifake.ORCH2.sent(bosun_clifake.ORCH2.list()[0].handle), [])
+
+    def test_the_coordinator_runs_on_its_projects_orchestrator(self):
+        self.ok("coordinator", "start", "plum")
+        self.assertEqual((len(bosun_clifake.ORCH.list()), len(bosun_clifake.ORCH2.list())), (0, 1))
+        handle = bosun_clifake.ORCH2.list()[0].handle
+        self.ok("coordinator", "send", "plum", "hello", "--wait", "0")
+        self.assertEqual(bosun_clifake.ORCH2.sent(handle), ["hello"])
+        coords = {p["name"]: p["coordinator"] for p in self.status()["projects"]}
+        self.assertEqual(coords["plum"]["status"], "working")
+        self.set_orchestrator(self.plum, "")  # back to the machine's: the coordinator stays where it started
+        self.ok("coordinator", "stop", "plum")
+        self.assertEqual(bosun_clifake.ORCH2.list()[0].status, AgentStatus.EXITED)
+
+    def test_doctor_shows_each_projects_orchestrator_and_checks_its_programs(self):
+        rc, out, _ = self.run_cli("doctor")
+        self.assertEqual(rc, 1)
+        self.assertIn("orchestrator: headless-other   workspace: git-worktree   (the project's own)", out)
+        self.assertIn("orchestrator: headless-shared   workspace: git-worktree\n", out)
+        self.assertIn("MISSING", next(l for l in out.splitlines() if l.split()[:1] == ["otherorch-bin"]))
+        (self.fakebin / "otherorch-bin").write_text("#!/bin/sh\n")
+        (self.fakebin / "otherorch-bin").chmod(0o755)
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn(str(self.fakebin / "otherorch-bin"), out)
+        self.set_orchestrator(self.plum, "nosuch")
+        rc, out, _ = self.run_cli("doctor")
+        self.assertEqual(rc, 1)
+        self.assertIn("config error: no Orchestrator named 'nosuch'", out)
+
+
 class HelpersTest(unittest.TestCase):
     def test_parse_result(self):
         text = "## Result\nstatus: blocked\nlane: x\n\nWhy: prose\n## Notes\nkey: no\n"

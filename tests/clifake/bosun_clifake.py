@@ -127,11 +127,27 @@ class BadTiersHarness(BareHarness):
 
 
 ORCH = HeadlessOrchestrator()
+ORCH2 = HeadlessOrchestrator()
+
+
+class OtherOrchestrator:
+    """`headless-other`: a second shared orchestrator (ORCH2), for a project that chooses its own. Never a
+    machine's default; it needs `otherorch-bin` on PATH."""
+
+    never_default = True
+
+    @staticmethod
+    def requires():
+        return ["otherorch-bin"]
+
+    def __new__(cls):
+        return ORCH2
 
 
 def reset(issues):
-    global ORCH
+    global ORCH, ORCH2
     ORCH = HeadlessOrchestrator()
+    ORCH2 = HeadlessOrchestrator()
     FakeTracker.issues = {i.id: i for i in issues}
     FakeTracker.log = []
 
@@ -139,6 +155,7 @@ def reset(issues):
 def register(registry):
     registry.add("Tracker", "fake", FakeTracker)
     registry.add("Orchestrator", "headless-shared", lambda: ORCH)
+    registry.add("Orchestrator", "headless-other", OtherOrchestrator)
     registry.add("Harness", "fakeagent", FakeAgentHarness)
     registry.add("Harness", "bareagent", BareHarness)
     registry.add("Harness", "inboxagent", InboxAgentHarness)
