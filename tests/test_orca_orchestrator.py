@@ -16,9 +16,10 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "adapters" / "orca")]
 
 from bosun import cli
 from bosun.errors import PortError
-from bosun.model import AgentStatus, LaneHandle, LaunchSpec
+from bosun.model import AgentStatus, LaneHandle, LaneRequest, LaunchSpec, Workspace
 from bosun.ports import Orchestrator
 from bosun.registry import Registry
+from bosun.state import LaneRecord, StateStore
 from bosun_orca import OrcaOrchestrator, OrcaResult, register, subprocess_runner
 from bosun_orca import orchestrator as module
 
@@ -138,7 +139,7 @@ class PortTest(Guarded):
         reg = Registry()
         register(reg)
 
-    def test_never_the_default_until_it_can_run_a_lane(self):
+    def test_never_the_default_until_the_owner_has_checked_it_live(self):
         reg = Registry()
         register(reg)
         with mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
@@ -149,12 +150,6 @@ class PortTest(Guarded):
     def test_herdr_stays_the_default_where_both_are_installed(self):
         with mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
             self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "herdr")
-
-    def test_what_is_not_built_raises(self):
-        fake = Fake()
-        with self.assertRaisesRegex(PortError, "not built yet.*ero.14"):
-            OrcaOrchestrator(fake).next_event(1)
-        self.assertEqual(fake.calls, [])
 
 
 PERSONA = 'You are a "builder".\nDon\'t stop; say $HOME `x`.\n'
@@ -454,6 +449,284 @@ class ListTest(Guarded):
         for result in ({}, {"terminals": None}, {"terminals": ["term_1"]}):
             with self.assertRaisesRegex(PortError, "no 'terminals' list"):
                 OrcaOrchestrator(lambda argv, timeout, r=result: ok(r)).list()
+
+
+class NextEventTest(Guarded):
+    """next_event over fake `terminal list` and `agent list` answers; the caller is terminal term_c."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = StateStore(tmp.name)
+        env = mock.patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "term_c"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.fake = Fake()
+        self.now = 0.0
+        self.slept = []
+
+    def lane(self, n, lane=None, project="orchard", parent="term_c", phase="started"):
+        lane = lane or f"hka-{n}"
+        starter = None if parent is None else LaneHandle(f"{project}-coord", parent)
+        request = LaneRequest(project, lane, "builder", "standard", lane, parent=starter)
+        self.store.write_lane(LaneRecord(request, Workspace(Path("/w") / lane, lane, "main"),
+                                         LaneHandle(lane, f"term_{n}"), phase))
+
+    def shows(self, states, **exited):
+        """{n: agent state, or None for no agent}: the terminals Orca has now."""
+        terminals = [terminal(n) if state != "exited" else terminal(n, connected=False, exitCause={"kind": "exit"})
+                     for n, state in states.items()]
+        rows = [agent(n, state) for n, state in states.items() if state not in (None, "exited")]
+        for row in rows:
+            row.update(exited.get(f"row_{row['paneKey'].split(':')[0][4:]}", {}))
+        self.fake.answers[("terminal", "list")] = listing(*terminals)
+        self.fake.answers[("agent", "list")] = agents(*rows)
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+    def orca(self):
+        """A new one each time, as each `bosun lane wait` is a new process."""
+        return OrcaOrchestrator(self.fake, sleep=self.sleep, store=self.store, clock=lambda: self.now)
+
+    def next(self, timeout=0):
+        event = self.orca().next_event(timeout)
+        return None if event is None else (event.kind, event.lane_id)
+
+    def working(self, *ns):
+        for n in ns:
+            self.lane(n)
+        self.shows({n: "working" for n in ns})
+        self.assertIsNone(self.next())
+
+    def test_each_transition_gives_one_event_once_across_restarts(self):
+        for state, kind in (("done", "lane.reported"), ("blocked", "lane.asked"), ("waiting", "lane.asked"),
+                            ("exited", "lane.exited"), ("gone", "lane.exited")):
+            with self.subTest(state):
+                self.setUp()
+                self.working(1)
+                self.shows({} if state == "gone" else {1: state})
+                self.assertEqual(self.next(), (kind, "hka-1"))
+                self.assertIsNone(self.next())
+                self.assertIsNone(self.next())
+
+    def test_the_event_names_the_terminal(self):
+        self.working(1)
+        self.shows({1: "done"})
+        event = self.orca().next_event(0)
+        self.assertEqual(dict(event.data), {"address": "term_1"})
+        self.assertGreater(event.at, 0)
+
+    def test_a_later_turn_is_a_new_event(self):
+        self.working(1)
+        for state, kind in (("done", "lane.reported"), ("working", None), ("done", "lane.reported"),
+                            ("blocked", "lane.asked"), ("working", None), ("blocked", "lane.asked"),
+                            ("done", "lane.reported"), ("exited", "lane.exited"), ("done", None)):
+            self.shows({1: state})
+            self.assertEqual(self.next(), None if kind is None else (kind, "hka-1"), state)
+
+    def test_several_lanes_give_one_event_per_call(self):
+        self.working(1, 2)
+        self.shows({1: "done", 2: "blocked"})
+        self.assertEqual(self.next(), ("lane.reported", "hka-1"))
+        self.assertEqual(self.next(), ("lane.asked", "hka-2"))
+        self.assertIsNone(self.next())
+
+    def test_an_event_for_one_lane_still_records_the_lanes_after_it(self):
+        for first in ("working", "blocked"):
+            with self.subTest(first):
+                self.setUp()
+                self.working(1)
+                self.lane(2)
+                self.shows({1: "done", 2: first})
+                self.assertEqual(self.next(), ("lane.reported", "hka-1"))
+                self.shows({1: "done"})  # hka-2 is gone before the next look
+                self.assertEqual(self.next(), ("lane.exited", "hka-2"))
+
+    def test_a_lane_first_seen_blocked_after_another_event_is_still_told(self):
+        self.working(1)
+        self.lane(2)
+        self.shows({1: "done", 2: "blocked"})
+        self.assertEqual(self.next(), ("lane.reported", "hka-1"))
+        self.assertEqual(self.next(), ("lane.asked", "hka-2"))
+        self.assertIsNone(self.next())
+
+    def test_a_row_from_before_a_send_is_not_the_new_turn(self):
+        for state, kind in (("done", "lane.reported"), ("blocked", "lane.asked")):
+            with self.subTest(state):
+                self.setUp()
+                self.working(1)
+                self.shows({1: state})  # the turn ended and nobody looked
+                self.orca().send(LaneHandle("hka-1", "term_1"), "again")
+                self.assertIsNone(self.next())  # Orca still shows the old row
+                self.assertIsNone(self.next())
+                self.shows({1: state}, row_1={"updatedAt": 2})
+                self.assertEqual(self.next(), (kind, "hka-1"))
+
+    def test_an_exit_after_a_send_is_news_whatever_the_row_says(self):
+        self.working(1)
+        self.shows({1: "done"})
+        self.orca().send(LaneHandle("hka-1", "term_1"), "again")
+        self.shows({1: "exited"})
+        self.assertEqual(self.next(), ("lane.exited", "hka-1"))
+
+    def test_a_send_goes_out_when_the_row_cannot_be_read(self):
+        self.working(1)
+        self.fake.answers[("terminal", "list")] = failed("runtime_unavailable")
+        self.fake.calls.clear()
+        self.orca().send(LaneHandle("hka-1", "term_1"), "again")
+        self.assertEqual(len(self.fake.made("send")), 1)
+
+    def test_a_terminal_first_seen_done_or_exited_is_only_recorded(self):
+        for n in (1, 2, 3, 4):
+            self.lane(n)
+        self.shows({1: "done", 2: "exited", 3: None})  # term_4 is not listed at all
+        self.assertIsNone(self.next())
+        self.assertIsNone(self.next())
+        self.shows({1: "done", 2: "exited", 3: "done"})
+        self.assertEqual(self.next(), ("lane.reported", "hka-3"))  # recorded with no agent, then done
+
+    def test_a_terminal_first_seen_blocked_still_needs_someone(self):
+        self.lane(1)
+        self.shows({1: "blocked"})
+        self.assertEqual(self.next(), ("lane.asked", "hka-1"))
+        self.assertIsNone(self.next())
+
+    def test_a_state_orca_cannot_tell_changes_nothing(self):
+        self.working(1)
+        self.shows({1: "done"})
+        self.assertEqual(self.next(), ("lane.reported", "hka-1"))
+        for state in (None, "pondering"):
+            self.shows({1: state})
+            self.assertIsNone(self.next())
+            self.shows({1: "done"})
+            self.assertIsNone(self.next())
+
+    def test_a_turn_between_two_waits_after_a_send_is_news(self):
+        self.working(1)
+        self.shows({1: "done"})
+        self.assertEqual(self.next(), ("lane.reported", "hka-1"))
+        self.orca().send(LaneHandle("hka-1", "term_1"), "again")
+        self.assertIsNone(self.next())  # the agent has not moved since
+        self.shows({1: "done"}, row_1={"updatedAt": 2})
+        self.assertEqual(self.next(), ("lane.reported", "hka-1"))
+        self.shows({1: "done"}, row_1={"updatedAt": 3})
+        self.assertIsNone(self.next())  # no send since
+
+    def test_a_menu_answered_by_a_send_and_shown_again_is_news(self):
+        self.working(1)
+        self.shows({1: "blocked"})
+        self.assertEqual(self.next(), ("lane.asked", "hka-1"))
+        self.orca().send(LaneHandle("hka-1", "term_1"), "yes")
+        self.shows({1: "blocked"}, row_1={"updatedAt": 2})
+        self.assertEqual(self.next(), ("lane.asked", "hka-1"))
+
+    def test_only_this_callers_open_lanes(self):
+        self.lane(1)
+        self.lane(2, parent="term_other")
+        self.lane(3, parent=None)  # opened by the owner
+        self.lane(4, phase="closed")
+        self.lane(5, project="demo", parent="term_old")  # demo's coordinator moved here
+        self.store.put_coordinator("demo", {"lane_id": "demo-coord", "address": "term_c"})
+        self.shows({n: "working" for n in range(1, 7)})
+        self.assertIsNone(self.next())
+        self.shows({n: "done" for n in range(1, 7)})
+        got = [self.next() for _ in range(4)]
+        self.assertEqual(got, [("lane.reported", "hka-5"), ("lane.reported", "hka-1"),
+                               ("lane.reported", "hka-3"), None])
+
+    def test_no_lanes_asks_orca_nothing(self):
+        self.assertIsNone(self.next(3))
+        self.assertEqual((self.fake.calls, self.now), ([], 3.0))
+
+    def test_timeout_gives_none_after_backing_off(self):
+        self.working(1, 2)
+        self.slept.clear()
+        self.fake.calls.clear()
+        start = self.now
+        self.assertIsNone(self.next(20))
+        self.assertEqual(self.slept, [1.0, 2.0, 4.0, 5.0, 5.0, 3.0])
+        self.assertEqual(self.now - start, 20)
+        self.assertEqual(self.fake.made("wait"), [])
+
+    def test_the_backoff_carries_over_to_the_next_call(self):
+        self.working(1, 2)
+        o = self.orca()
+        for _ in range(3):
+            self.assertIsNone(o.next_event(2))
+        self.slept.clear()
+        self.fake.calls.clear()
+        self.assertIsNone(o.next_event(2))
+        self.assertEqual((self.slept, len(self.fake.made("agents"))), ([2.0], 1))
+
+    def test_an_event_during_the_wait_is_returned(self):
+        self.working(1, 2)
+        self.fake.answers[("agent", "list")] = [agents(agent(1, "working"), agent(2, "working")),
+                                                agents(agent(1, "done"), agent(2, "working"))]
+        event = self.orca().next_event(None)
+        self.assertEqual((event.kind, event.lane_id), ("lane.reported", "hka-1"))
+        self.assertEqual(self.slept[-1], 1.0)
+
+    def test_one_working_lane_is_waited_for_in_orca(self):
+        self.working(1)
+        self.fake.calls.clear()
+        self.slept.clear()
+        self.fake.answers[("agent", "list")] = [agents(agent(1, "working")), agents(agent(1, "done"))]
+        self.assertEqual(self.next(30), ("lane.reported", "hka-1"))
+        (call,) = self.fake.made("wait")
+        self.assertEqual(call, ["orca-ide", "terminal", "wait", "--terminal", "term_1", "--for", "tui-idle",
+                                "--timeout-ms", "30000", *LOCAL])
+        self.assertEqual(self.slept, [])
+
+    def test_a_wait_that_fails_or_comes_early_does_not_spin(self):
+        for wait in (failed("timeout"), waited(), waited(False, blockedReason="agent-trust-prompt")):
+            with self.subTest(wait.stdout):
+                self.setUp()
+                self.working(1)
+                self.fake.answers[("terminal", "wait")] = wait
+                self.fake.calls.clear()
+                self.assertIsNone(self.next(10))
+                self.assertLessEqual(len(self.fake.made("agents")), 6)
+                self.assertLessEqual(len(self.fake.made("wait")), 4)
+
+    def test_a_lane_that_is_not_working_is_not_waited_for(self):
+        self.lane(1)
+        self.shows({1: "done"})
+        self.assertIsNone(self.next(5))
+        self.assertEqual(self.fake.made("wait"), [])
+
+    def test_no_caller_terminal_keeps_memory_only(self):
+        os.environ.pop("ORCA_TERMINAL_HANDLE")
+        self.lane(1)
+        self.shows({1: "working"})
+        o = self.orca()
+        self.assertIsNone(o.next_event(0))
+        self.shows({1: "done"})
+        self.assertEqual(o.next_event(0).kind, "lane.reported")
+        self.assertFalse((self.store.root / "orca").exists())
+
+    def test_the_seen_file(self):
+        self.working(1)
+        folder = self.store.root / "orca"
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["seen-term_c.json", "seen-term_c.json.lock"])
+        (folder / "seen-term_c.json").write_text("{half")
+        self.shows({1: "done"})
+        self.assertIsNone(self.next())  # unreadable: as if first seen
+        self.assertIsNone(self.next())
+        self.shows({1: "working"})
+        self.assertIsNone(self.next())
+        self.shows({1: "done"})
+        self.assertEqual(self.next(), ("lane.reported", "hka-1"))
+
+    def test_orca_not_answering_is_an_error_not_an_exit(self):
+        self.working(1)
+        self.fake.answers[("terminal", "list")] = failed("runtime_unavailable")
+        with self.assertRaisesRegex(PortError, "runtime_unavailable"):
+            self.orca().next_event(0)
+        self.shows({1: "working"})
+        self.assertIsNone(self.next())
 
 
 class StopTest(Guarded):
