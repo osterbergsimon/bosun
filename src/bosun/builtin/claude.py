@@ -4,11 +4,34 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import shutil
 from pathlib import Path
 from typing import Mapping, Sequence
 
 from ..errors import PortError
 from ..model import LaneHandle, LaneRequest, LaunchSpec, Workspace
+from ..pipeline import LANE_DIR, inbox_dir
+
+
+HOOK_SCRIPT = Path(__file__).with_name("claude_inbox_hook.py")  # placed in the lane folder by spec.files
+WAIT_TIMEOUT = 3600  # seconds Claude Code lets the Stop waiter run; the script stops itself before
+
+
+def inbox_settings(script: Path, inbox: Path) -> dict:
+    """The `--settings` hooks that make Claude Code read a lane's inbox with the hook script at `script`
+    (both paths as seen where the lane runs). They add to the owner's own hooks, never replace them."""
+    def cmd(*args: str) -> str:
+        return shlex.join(["python3", str(script), *args])
+    drain = lambda event: {"type": "command", "command": cmd("drain", event, str(inbox)), "timeout": 30}  # noqa: E731
+    return {"hooks": {
+        "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd("mark", str(inbox)),
+                                                   "timeout": 30}]}],
+        "PostToolUse": [{"matcher": "*", "hooks": [drain("PostToolUse")]}],
+        "UserPromptSubmit": [{"hooks": [drain("UserPromptSubmit")]}],
+        "Stop": [{"hooks": [{"type": "command", "command": cmd("wait", str(inbox)), "asyncRewake": True,
+                             "timeout": WAIT_TIMEOUT}]}],
+    }}
 
 
 def claude_config_path() -> Path:
@@ -81,6 +104,16 @@ class ClaudeHarness:
                 out[tier] = model
         return out
 
+    def inbox(self, request: LaneRequest, workspace: Workspace) -> bool:
+        """Optional: the session reads its lane's inbox through hooks (`claude_inbox_hook.py`), placed
+        with `spec.files`. Not for a lane in the main checkout, where the pipeline places no files, nor
+        for the coordinator, whose start places none either, nor on this machine without python3 to run
+        the script: their messages stay typed. On another machine python3 is not checked (see
+        docs/architecture.md)."""
+        if request.tier not in self.tiers() or workspace.mode == "none" or request.role == "coordinator":
+            return False
+        return workspace.machine is not None or shutil.which("python3") is not None
+
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec:
         entry = self._table.get(request.tier, "none")
         model = self.tiers().get(request.tier)
@@ -88,10 +121,16 @@ class ClaudeHarness:
             raise PortError(f"claude: tier {request.tier!r} is mapped to {entry!r}, not a claude model")
         argv = ["claude", "--model", model, *self._extra]
         first = f"Read {request.brief} and do what it says." if request.brief else task
+        files = {}
+        if self.inbox(request, workspace):
+            rel = LANE_DIR / request.lane_id / HOOK_SCRIPT.name
+            files[str(rel)] = HOOK_SCRIPT.read_text()
+            settings = inbox_settings(Path(workspace.path) / rel, inbox_dir(workspace.path, request.lane_id))
+            argv += ["--settings", json.dumps(settings, separators=(",", ":"))]
         if persona.strip():
             argv += ["--append-system-prompt", persona]
         return LaunchSpec(argv=tuple(argv), cwd=workspace.path, name=request.lane_id,
-                          machine=workspace.machine, task=first, parent=request.parent)
+                          machine=workspace.machine, task=first, parent=request.parent, files=files)
 
     def resume(self, handle: LaneHandle) -> LaunchSpec | None:
         # Not supported yet: `claude --resume` needs the Claude session id, which bosun does not

@@ -582,6 +582,15 @@ class FillBriefTest(unittest.TestCase):
 
 
 class LaneFlowTest(CliCase):
+    """The lane flow with typed messages: lanes here are `terminal` lanes. A claude lane in a worktree reads
+    its inbox (tests/test_claude_inbox.py, and InboxCli in tests/test_inbox.py); here it is told not to."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch("bosun.builtin.claude.ClaudeHarness.inbox", return_value=False)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_open_list_status_wait_send_close(self):
         self.init_project()
         brief = self.tmp / "brief.md"

@@ -1,0 +1,263 @@
+"""bosun's inbox reader for Claude Code: a hook script, standard library only.
+
+The Claude harness places this file in the lane folder (`spec.files`) and wires it with `--settings` hooks:
+
+    mark <inbox>            PreToolUse: a tool starts, so a turn runs (see `.busy` below). Hands nothing over.
+    drain <Event> <inbox>   PostToolUse and UserPromptSubmit: hand every waiting message to the agent as
+                            additionalContext (JSON on stdout), at its next step or at the start of a turn.
+    wait <inbox>            Stop, with asyncRewake: while the session is idle, wait for a message, then
+                            write it on stderr and exit 2, which wakes the session.
+
+Each reads the hook's JSON input. A tool call inside a subagent (its input carries `agent_id`) only marks
+the turn busy: its additionalContext would reach the subagent, not the lane's agent, so it hands nothing
+over and the message waits for the lane's agent's next step.
+
+A message is `<inbox>/<name>.md`, written by bosun in place by rename; hidden files are not messages. A
+reader claims one by renaming it into `<inbox>/delivered/` and reads it only after that rename succeeded,
+so a message is handed over once: by whichever hook renamed it first, never by bosun's take-back too. One
+claimed but not handed over (the output could not be written) is renamed back into the inbox. A file that
+is not a bosun message (unreadable, not UTF-8, no bosun header) is skipped and left where it is.
+
+`<inbox>/.busy` says a turn runs: every hook but Stop rewrites it with its event, Stop removes it. The
+waiter claims nothing while it is fresh, so a message that arrives mid-turn goes in at the next step, not
+after the turn. A turn that ends without Stop (the owner pressed Esc, an API error) leaves it behind, so it
+goes stale: BUSY_STALE seconds after its last write, or TOOL_STALE after a PreToolUse (a tool may run long).
+
+The waiter is a singleton (`<inbox>/.waiter.lock`), and the newest Stop's waiter is the one that waits:
+it writes its id to `<inbox>/.waiter`, the waiter holding the lock sees that and leaves, and the new one
+takes the lock. So each turn's end re-arms a full wait, and waiters never pile up.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+HEADER_PREFIX = "bosun: message from"  # the first line of every bosun message (pipeline.HEADER_PREFIX)
+BUDGET = 9000  # characters handed over at once; Claude Code turns more than 10,000 into a file preview
+POLL = 0.5  # seconds between looks while waiting
+WAIT_LIMIT = 3500.0  # seconds a waiter waits: under its hook timeout (3600), so it is never killed mid-claim
+TAKEOVER = 5.0  # seconds a new waiter waits for the old one to let go of the lock
+BUSY_STALE = 90.0  # seconds after a hook's last word that a turn counts as over without Stop
+TOOL_STALE = 900.0  # the same after a PreToolUse: a tool call (a test run) can take a while
+BUSY = ".busy"
+LOCK = ".waiter.lock"
+WAITER = ".waiter"
+SIGNALS = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
+
+
+def waiting(inbox: Path) -> list[Path]:
+    """The messages in the inbox, oldest first (names sort in sending order)."""
+    try:
+        names = sorted(os.listdir(inbox))
+    except OSError:
+        return []
+    return [inbox / n for n in names if n.endswith(".md") and not n.startswith(".") and (inbox / n).is_file()]
+
+
+def _message(path: Path) -> str | None:
+    """The text of a bosun message at `path`, or None when it is not one (or cannot be read)."""
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text if text.startswith(HEADER_PREFIX) else None
+
+
+def claim(inbox: Path, budget: int = BUDGET) -> list[tuple[Path, str]]:
+    """Claim waiting messages, oldest first, up to `budget` characters (always at least one):
+    rename each into `delivered/`, then read it there. A file that is not a bosun message is looked at
+    in place, skipped and kept; one another reader renamed first is not ours. Returns (delivered path,
+    text) pairs."""
+    taken: list[tuple[Path, str]] = []
+    size = 0
+    for path in waiting(inbox):
+        peek = _message(path)  # a look only: bosun writes by rename, so the text cannot change
+        if peek is None:
+            continue
+        if taken and size + len(peek) > budget:
+            break
+        done = inbox / "delivered" / path.name
+        try:
+            os.rename(path, done)
+        except OSError:  # gone (another reader, or bosun took it back) or no delivered/: not ours
+            continue
+        text = _message(done)
+        if text is None:  # claimed but unreadable now: say where it is rather than lose it
+            text = f"bosun: a message for you could not be read here; it is at {done}"
+        taken.append((done, text))
+        size += len(text)
+    return taken
+
+
+def give_back(inbox: Path, taken: list[tuple[Path, str]]) -> None:
+    """Put claimed messages back in the inbox under their own names, so their order holds."""
+    for done, _ in taken:
+        try:
+            os.rename(done, inbox / done.name)
+        except OSError:
+            pass
+
+
+def render(taken: list[tuple[Path, str]]) -> str:
+    parts = [f"{text.rstrip()}\n(kept at {done})" for done, text in taken]
+    return "\n\n---\n\n".join(parts)
+
+
+def hand_over(inbox: Path, write) -> bool:
+    """Claim what waits and pass its text to `write`, with no stop signal in between. True when something
+    was handed over. A write that fails gives the messages back."""
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+    try:
+        taken = claim(inbox)
+        if not taken:
+            return False
+        try:
+            write(render(taken))
+        except (OSError, ValueError):  # the session went away: the messages were not seen, so not taken
+            give_back(inbox, taken)
+            return False
+        return True
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
+def set_busy(inbox: Path, event: str | None) -> None:
+    """Note that a turn runs (`event`: the hook that says so), or with None that it ended."""
+    flag = inbox / BUSY
+    try:
+        if event:
+            flag.write_text(event)
+        else:
+            flag.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def busy(inbox: Path, now: float | None = None) -> bool:
+    """A turn runs: `.busy` is there and not stale."""
+    flag = inbox / BUSY
+    try:
+        age = (time.time() if now is None else now) - flag.stat().st_mtime
+        event = flag.read_text()
+    except OSError:
+        return False
+    return age < (TOOL_STALE if event == "PreToolUse" else BUSY_STALE)
+
+
+def mark(inbox: Path) -> int:
+    """PreToolUse: a tool starts."""
+    if inbox.is_dir():
+        set_busy(inbox, "PreToolUse")
+    return 0
+
+
+def drain(event: str, inbox: Path, subagent: bool = False, out=sys.stdout) -> int:
+    """PostToolUse / UserPromptSubmit: a turn is running; hand over what waits, unless the hook ran for
+    a subagent's tool call."""
+    if not inbox.is_dir():
+        return 0
+    set_busy(inbox, event)
+    if subagent:
+        return 0
+
+    def write(text: str) -> None:
+        out.write(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
+        out.flush()
+
+    hand_over(inbox, write)
+    return 0
+
+
+def wait(inbox: Path, err=sys.stderr, limit: float = WAIT_LIMIT, poll: float = POLL) -> int:
+    """Stop (asyncRewake): the turn ended. Take over from any older waiter, then wait while idle; exit 2
+    with the messages on stderr to wake the session."""
+    if not inbox.is_dir():
+        return 0
+    set_busy(inbox, None)
+    me = f"{os.getpid()}-{time.time_ns()}"
+    try:
+        _atomic(inbox / WAITER, me)  # an older waiter sees this and leaves
+        lock = open(inbox / LOCK, "a")
+    except OSError:
+        return 0
+    with lock:  # the lock goes with the file: on return, or when this process ends
+        end = time.monotonic() + TAKEOVER
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= end or not _mine(inbox, me):
+                    return 0  # the old one would not let go, or a newer Stop came: that one waits
+                time.sleep(min(poll, 0.1))
+        return _wait(inbox, me, err, limit, poll)
+
+
+def _atomic(path: Path, text: str) -> None:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def _mine(inbox: Path, me: str) -> bool:
+    try:
+        return (inbox / WAITER).read_text() == me
+    except OSError:
+        return False
+
+
+def _wait(inbox: Path, me: str, err, limit: float, poll: float) -> int:
+    parent = os.getppid()
+    deadline = time.monotonic() + limit
+
+    def write(text: str) -> None:
+        err.write(text + "\n")
+        err.flush()
+
+    while time.monotonic() < deadline:
+        if not inbox.is_dir() or os.getppid() != parent or not _mine(inbox, me):
+            return 0  # lane folder gone, the session ended, or a newer Stop's waiter takes over
+        if not busy(inbox) and waiting(inbox) and hand_over(inbox, write):
+            set_busy(inbox, "wake")  # the wake starts a turn
+            return 2
+        time.sleep(poll)
+    return 0
+
+
+def subagent_call(raw: str) -> bool:
+    """The hook input is from a tool call inside a subagent (it names the agent)."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and bool(data.get("agent_id"))
+
+
+def main(argv: list[str]) -> int:
+    try:
+        raw = sys.stdin.read()  # the hook's JSON input; read it all so Claude Code never blocks on it
+    except (OSError, ValueError):
+        raw = ""
+    if len(argv) == 2 and argv[0] == "mark":
+        return mark(Path(argv[1]))
+    if len(argv) == 3 and argv[0] == "drain":
+        return drain(argv[1], Path(argv[2]), subagent_call(raw))
+    if len(argv) in (2, 3) and argv[0] == "wait":
+        try:
+            limit = float(argv[2]) if len(argv) == 3 else WAIT_LIMIT
+        except ValueError:
+            limit = WAIT_LIMIT
+        return wait(Path(argv[1]), limit=limit)
+    print("usage: claude_inbox_hook.py mark <inbox> | drain <Event> <inbox> | wait <inbox> [seconds]",
+          file=sys.stderr)
+    return 0  # never block or wake the session over a bad call
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
