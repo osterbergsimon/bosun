@@ -8,6 +8,7 @@ recorded in the result's `errors`.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from dataclasses import dataclass, field, replace
@@ -36,6 +37,7 @@ class Ports:
     gates: tuple[Gate, ...] = ()
     wrappers: tuple[Wrapper, ...] = ()
     hooks: tuple[Hook, ...] = ()
+    model: str = ""  # the tier's "harness:model", for the record of what ran the lane; "" = not given
 
 
 @dataclass(frozen=True)
@@ -408,7 +410,10 @@ def open_lane(
         unwind()
         raise
 
-    run.emit("lane.started", request.lane_id, issue=request.issue, address=handle.address)
+    ran = {"role": request.role, "tier": request.tier, "persona_sha": hashlib.sha1(persona.encode()).hexdigest()}
+    if ports.model:
+        ran["model"] = ports.model
+    run.emit("lane.started", request.lane_id, issue=request.issue, address=handle.address, **ran)
     return OpenResult("started", request, handle=handle, workspace=ws, step=8, errors=tuple(run.errors))
 
 

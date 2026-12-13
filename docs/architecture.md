@@ -641,6 +641,16 @@ commands are `bosun ratchet` (see The CLI).
 `lane.stuck`, `lane.exited`, `lane.merged`, `lane.closed`, `coordinator.started`, `coordinator.stopped`,
 `ratchet.on`, `ratchet.cycle`, `ratchet.off`, `ratchet.drained`, `ratchet.sync`.
 
+`lane.started` says what ran the lane: `role`, `tier`, `model` (the tier's `harness:model`, as
+`Ports.model` gives it; left out when the caller gives none) and `persona_sha` (sha1 of the persona text
+it was launched with). Fields of an event are only added; a reader ignores the ones it does not know.
+
+**The ledger** (hook `ledger`) writes one line per `lane.merged` and `lane.closed` to
+`~/.local/state/bosun/<project>/ledger.jsonl`. To the event's data it adds those four fields, read from
+the lane's `lane.started` in the event log (so a persona or tier edited since does not change them), and
+`review_rounds`, the highest round a `ratchet.cycle` recorded for the lane. What it does not know it
+leaves out: a lane outside the ratchet has no `review_rounds`.
+
 ## The Herdr adapter
 
 `adapters/herdr/`:
