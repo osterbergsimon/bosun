@@ -1524,7 +1524,10 @@ class HarnessPerTierTest(CliCase):
         self.assertIn("harnesses in use: claude, opencode\n", out)
         self.doctor_line(out, "opencode")
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "deep")
-        self.assertEqual(self.argv_of(0), ("opencode", "mini", "--standalone", "--model", "demo/big"))
+        argv = self.argv_of(0)
+        self.assertEqual(argv[:6], ("opencode", "mini", "--standalone", "--model", "demo/big", "--session"))
+        self.assertRegex(argv[6], r"^ses_bosun_[0-9a-f]{32}$")
+        self.assertEqual(len(argv), 7)
 
     def test_init_tiers_takes_a_model_name_project_toml_takes(self):
         self.init_tiers("deep=claude:opus[1m]")
