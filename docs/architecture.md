@@ -172,7 +172,7 @@ branch on the orchestrator's name.
 
 | Flag | Meaning | Without it |
 |---|---|---|
-| `parent_child` | the orchestrator knows which lane a coordinator started and reports children's events to it | the core records parents itself and does not poll: each adapter without push events polls in its own `next_event` |
+| `parent_child` | the orchestrator knows which lane a coordinator started and reports children's events to it | the core records parents itself; it does not poll terminal states: each adapter without push events polls in its own `next_event` |
 | `labels` | key/value labels on terminals, visible to UIs | state lives only in `~/.local/state/bosun` |
 | `persona_templates` | personas can be installed as reusable templates (hc templates) | the persona is prepended to the first message |
 | `remote` | `spec.machine` can name another machine: the starter starts a lane there | a non-local spec is refused |

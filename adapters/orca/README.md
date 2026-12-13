@@ -89,8 +89,10 @@ Orca cannot wait for several terminals, so `next_event` (`bosun lane wait`) look
   (written atomically, under a lock), so a new `lane wait` does not repeat an event. A terminal first seen
   already `done` or exited is only recorded; first seen `blocked`, it is reported. No agent row, a cut
   agent list or a state bosun does not know changes nothing.
-- **After a send.** `send` marks the lane in the sender's file: a turn that ends before the next look shows
-  the same state with a newer `updatedAt`, and is reported.
+- **After a send.** `send` marks the lane in the sender's file, with the agent row's `updatedAt` from just
+  before it. A `done` or `blocked` row that still has that time belongs to the turn before and is ignored; a
+  turn that starts and ends before the next look shows a newer one, and is reported. This takes Orca to move
+  `updatedAt` only when the agent does (not yet checked live).
 - **Waiting.** When the caller has one lane and its agent is working, `terminal wait --for tui-idle` blocks
   for it (once per call, 60 s at most). Otherwise the looks are 1 s apart, doubling to 5 s; an event resets
   that. `bosun lane wait` calls with 2 s at a time, to scan the report files in between, so there it is one

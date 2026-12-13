@@ -200,6 +200,7 @@ class OrcaOrchestrator:
         """`terminal send --text=T --enter --wait-submit S`. Accepted input is sent: a turn Orca did not see
         start is no error, since sending again could give the agent the message twice. `--text=` because
         Orca reads a separate value that starts with `--` as another flag."""
+        before = self._row_time(handle.address)
         blocked = (f"orca: {BLOCKED}: the agent at {handle.address} shows a permission or trust menu; answer "
                    f"it in that terminal, check what arrived, then send again")
         try:
@@ -223,7 +224,7 @@ class OrcaOrchestrator:
         if got.get("accepted") is not True:
             why = got.get("refusedReason") or "no reason given"
             raise PortError(f"orca: {handle.address} did not accept the message: {why}")
-        self._mark_sent(handle.address)
+        self._mark_sent(handle.address, before)
 
     def caller_address(self) -> str | None:
         """The Orca terminal this process runs in, or None. Optional; not part of the port."""
@@ -316,12 +317,24 @@ class OrcaOrchestrator:
         wait = result.get("wait")
         return isinstance(wait, dict) and wait.get("satisfied") is True
 
-    def _mark_sent(self, address: str) -> None:
-        """A send starts a new turn, which may end again before anyone looks: remember it."""
+    def _row_time(self, address: str) -> object:
+        """The updatedAt of a watched lane's agent row, read before a send; None when not watched or not
+        readable."""
+        try:
+            with self._seen.locked() as seen:
+                if address not in seen:
+                    return None
+            return self._snapshot().get(address, (None, None))[1]
+        except (PortError, OSError):
+            return None  # never a reason not to send
+
+    def _mark_sent(self, address: str, before: object) -> None:
+        """A send starts a new turn, which may end again before anyone looks: remember it, and the row's
+        time before it, so the old turn's row is not taken for the new one."""
         try:
             with self._seen.locked() as seen:
                 if address in seen:
-                    seen[address]["sent"] = True
+                    seen[address].update(sent=True, after=before)
         except OSError:
             pass  # the message is delivered: that must not read as a failed send
 

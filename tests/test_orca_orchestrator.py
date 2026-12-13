@@ -534,6 +534,51 @@ class NextEventTest(Guarded):
         self.assertEqual(self.next(), ("lane.asked", "hka-2"))
         self.assertIsNone(self.next())
 
+    def test_an_event_for_one_lane_still_records_the_lanes_after_it(self):
+        for first in ("working", "blocked"):
+            with self.subTest(first):
+                self.setUp()
+                self.working(1)
+                self.lane(2)
+                self.shows({1: "done", 2: first})
+                self.assertEqual(self.next(), ("lane.reported", "hka-1"))
+                self.shows({1: "done"})  # hka-2 is gone before the next look
+                self.assertEqual(self.next(), ("lane.exited", "hka-2"))
+
+    def test_a_lane_first_seen_blocked_after_another_event_is_still_told(self):
+        self.working(1)
+        self.lane(2)
+        self.shows({1: "done", 2: "blocked"})
+        self.assertEqual(self.next(), ("lane.reported", "hka-1"))
+        self.assertEqual(self.next(), ("lane.asked", "hka-2"))
+        self.assertIsNone(self.next())
+
+    def test_a_row_from_before_a_send_is_not_the_new_turn(self):
+        for state, kind in (("done", "lane.reported"), ("blocked", "lane.asked")):
+            with self.subTest(state):
+                self.setUp()
+                self.working(1)
+                self.shows({1: state})  # the turn ended and nobody looked
+                self.orca().send(LaneHandle("hka-1", "term_1"), "again")
+                self.assertIsNone(self.next())  # Orca still shows the old row
+                self.assertIsNone(self.next())
+                self.shows({1: state}, row_1={"updatedAt": 2})
+                self.assertEqual(self.next(), (kind, "hka-1"))
+
+    def test_an_exit_after_a_send_is_news_whatever_the_row_says(self):
+        self.working(1)
+        self.shows({1: "done"})
+        self.orca().send(LaneHandle("hka-1", "term_1"), "again")
+        self.shows({1: "exited"})
+        self.assertEqual(self.next(), ("lane.exited", "hka-1"))
+
+    def test_a_send_goes_out_when_the_row_cannot_be_read(self):
+        self.working(1)
+        self.fake.answers[("terminal", "list")] = failed("runtime_unavailable")
+        self.fake.calls.clear()
+        self.orca().send(LaneHandle("hka-1", "term_1"), "again")
+        self.assertEqual(len(self.fake.made("send")), 1)
+
     def test_a_terminal_first_seen_done_or_exited_is_only_recorded(self):
         for n in (1, 2, 3, 4):
             self.lane(n)

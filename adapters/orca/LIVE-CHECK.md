@@ -1,12 +1,18 @@
 # First live check of the Orca adapter
 
 Nothing in this adapter has run against a live Orca yet. This is the script for the first run: each step,
-and what it should show. It opens two real agents in your Orca (tier `swift`), and takes one scratch repo,
-which it removes again. Your own bosun config and state are not touched.
+and what it should show. It opens up to three real agents in your Orca (tier `standard`) on a scratch repo,
+and removes the lanes and the repo again; step 10 says what stays behind. Your own bosun config and state
+are not touched.
 
-Run it all in one Orca terminal (so the check also covers a starter inside Orca), with Orca running and
-agent hooks on (`orca-ide agent hooks --help`). Stop at the first step that shows something else and note
-what you saw.
+Run it in bash or zsh, all in one Orca terminal (so your own terminal's handle is checked too), with Orca
+running and agent hooks on (`orca-ide agent hooks --help`).
+
+- **A permission menu** can come up in any step, if your Claude settings ask before a command or a file
+  write. `lane wait` then shows `lane.asked <lane> orchard` instead: answer the menu in that lane's tab and
+  run the same `wait` again.
+- **Anything else that differs:** stop, note what you saw, and go to
+  [If you stop early](#if-you-stop-early). Do not delete the scratch folder before that.
 
 ## 0. Version: the tested floor
 
@@ -21,7 +27,7 @@ floor to record in `README.md`.
 
 ```bash
 export BOSUN_SRC=/path/to/bosun          # the checkout under test
-export T=$(mktemp -d)
+export T=$(mktemp -d); echo "$T"        # keep this path: a new shell needs it
 # A config folder of our own that still shows orca-ide, git and the rest their real settings.
 mkdir "$T/config" "$T/state"
 for f in "${XDG_CONFIG_HOME:-$HOME/.config}"/*; do ln -s "$f" "$T/config/"; done
@@ -47,13 +53,15 @@ bo doctor
 ## 2. One builder lane
 
 ```bash
-printf '%s\n' 'Live check. Wait 60 seconds (`sleep 60`), then write your report to <report path> with status done and end your turn. Change no tracked file.' > "$T/brief.md"
-bo lane open "$ISSUE" --role builder --tier swift --lane live-b --brief "$T/brief.md"
-orca-ide terminal list
+printf '%s\n' 'Live check. Run `sleep 180`, then write your report to <report path> with status done and end your turn. Change no tracked file.' > "$T/brief.md"
+bo lane open "$ISSUE" --role builder --tier standard --lane live-b --brief "$T/brief.md"
+bo lane wait --timeout 5          # exit 2: "bosun: timeout: no lane event"
 ```
 
-`open` prints `live-b term_... <branch>` and no warning. In Orca: a new worktree under the project, with
-**two** tabs: the lane's (titled `live-b`, the agent running) and the idle one Orca opens itself.
+Run all three at once: the `wait` lets bosun see the lane while it works (a lane first seen already
+finished is only recorded). `open` prints `live-b term_... <branch>` and no warning. In Orca: a new worktree
+under the project, with **two** tabs: the lane's (titled `live-b`, the agent running) and the idle one Orca
+opens itself.
 
 **The first message reaches the agent, never a bare shell.** Look at the lane's tab: the brief's
 instruction is in the agent's input history, and no shell line tried to run it (`command not found`, a
@@ -62,20 +70,13 @@ stray `>` prompt). `export H=term_...` (the address `open` printed), then:
 ```bash
 orca-ide terminal read --terminal "$H" --screen
 orca-ide agent list
-```
-
-The screen is the agent's, and `agent list` has a row for it with state `working`. If `open` instead
-warns that the message was not delivered, check the tab before doing anything: was it still booting (the
-boot race), stopped at a trust or permission prompt, or did Orca not list the agent (no agent hooks)?
-
-While it still works, let bosun see it once (a lane first seen already finished is only recorded):
-
-```bash
-bo lane wait --timeout 5          # exit 2: "bosun: timeout: no lane event"
 ls "$T/state/bosun/orca/"         # seen-term_<yours>.json
 ```
 
-No `seen-` file means your own terminal has no `ORCA_TERMINAL_HANDLE`.
+The screen is the agent's, and `agent list` has a row for it with state `working`. No `seen-` file means
+your own terminal has no `ORCA_TERMINAL_HANDLE`. If `open` instead warns that the message was not
+delivered, check the tab before doing anything: was it still booting (the boot race), stopped at a trust or
+permission prompt, or did Orca not list the agent (no agent hooks)?
 
 ## 3. Wait wakes on the report
 
@@ -83,7 +84,7 @@ No `seen-` file means your own terminal has no `ORCA_TERMINAL_HANDLE`.
 bo lane wait --timeout 600
 ```
 
-About a minute later: `lane.reported live-b orchard status=done ... report=.../report.md`.
+About three minutes later: `lane.reported live-b orchard status=done ... report=.../report.md`.
 
 ## 4. Send, and a turn end without a report
 
@@ -101,9 +102,30 @@ it was set**.
 bo lane wait --timeout 15         # exit 2: the same turn end is not given twice
 ```
 
-**A permission menu** (if this agent asks before running commands): send something that needs a yes and
-run `wait`: it shows `lane.asked live-b orchard`. `bo lane send` now fails with `agent_prompt_blocked`.
-Answer the menu in the tab.
+**The whole persona arrived.** It reaches the agent as one long, multi-line word on the command line
+that Orca types into your shell:
+
+```bash
+tail -n 1 "$BOSUN_SRC/personas/builder.md"
+bo lane send live-b 'Quote the last line of the instructions appended to your system prompt, then end your turn.'
+bo lane wait --timeout 600
+```
+
+The agent's tab quotes the line `tail` printed. `wait` shows `lane.reported live-b orchard`.
+
+**A send at a permission menu** (skip if your agents never ask):
+
+```bash
+bo lane send live-b 'Run a shell command that needs my permission, then end your turn.'
+bo lane wait --timeout 600        # lane.asked live-b orchard
+bo lane send live-b 'still there?'   # fails: agent_prompt_blocked
+```
+
+Answer the menu in the tab, and take that turn end before going on:
+
+```bash
+bo lane wait --timeout 600        # lane.reported live-b orchard
+```
 
 **A timed-out send** cannot be forced. If `send` ever says "the text may have arrived", look at the tab
 before sending again, and note whether it had arrived.
@@ -112,7 +134,7 @@ before sending again, and note whether it had arrived.
 
 ```bash
 printf '%s\n' 'Live check. Write your report to <report path> with status done and verdict approve, then end your turn. Change nothing.' > "$T/review.md"
-bo lane open "$ISSUE" --role reviewer --tier swift --lane live-r --brief "$T/review.md" --commit "$(git rev-parse HEAD)"
+bo lane open "$ISSUE" --role reviewer --tier standard --lane live-r --brief "$T/review.md" --commit "$(git rev-parse HEAD)"
 bo lane wait --timeout 600
 git -C "$T/orchard" worktree list
 ```
@@ -120,18 +142,54 @@ git -C "$T/orchard" worktree list
 `open` prints `live-r term_... <sha>`; its first message arrives as in step 2. `wait` shows
 `lane.reported live-r ... status=done`. The review worktree is `(detached HEAD)`.
 
-## 6. Exit, then close both
+## 6. An agent that quits, then a closed tab
 
-Quit the agent in the reviewer's tab (`/exit`), then close the tab, and:
+In the reviewer's tab, quit the agent (`/exit`). Then:
 
 ```bash
-bo lane wait --timeout 30
+bo lane wait --timeout 15         # exit 2: the tab's shell lives on (--keep-open), so no event
+orca-ide agent list               # note what it shows for live-r now
 ```
 
-Shows `lane.exited live-r orchard`. Quitting the agent alone gives no event (the tab's shell lives on:
-`--keep-open`): note what `orca-ide agent list` shows then.
+Close the reviewer's tab, and:
 
 ```bash
+bo lane wait --timeout 30         # lane.exited live-r orchard
+```
+
+## 7. A lane with a parent
+
+`BOSUN_LANE` opens a lane as if `live-b` had started it:
+
+```bash
+bd create --title "Say hello again" --description "Write the report; change nothing." --type task   # export ISSUE2=demo-...
+printf '%s\n' 'Live check. Write your report to <report path> with status done, then end your turn. Change nothing.' > "$T/child.md"
+BOSUN_LANE=live-b bo lane open "$ISSUE2" --role builder --tier standard --lane live-c --brief "$T/child.md"
+bo lane wait --timeout 600        # lane.reported live-c orchard status=done
+```
+
+In Orca's sidebar, `live-c`'s worktree is nested under `live-b`'s.
+
+## 8. Restart Orca with a lane open (optional)
+
+This stops whatever else runs in your Orca, so skip it if that matters now, and say so. Note `$T` and `$H`,
+quit Orca, start it again, and in an Orca terminal set `BOSUN_SRC`, `T`, `H` and the `bo` function again
+(step 1) and `cd "$T/orchard"`.
+
+```bash
+orca-ide terminal list            # is $H still listed, or did live-b get a new handle?
+bo lane wait --timeout 30         # exit 2 is right; lane.exited live-b means the restart read as an exit
+bo lane send live-b 'Say ok and end your turn.'
+bo lane wait --timeout 600        # lane.reported live-b orchard
+```
+
+Note what each shows. A new handle for your own terminal starts a new `seen-` file, which hides an exit:
+say if that happened.
+
+## 9. Close them
+
+```bash
+bo lane close live-c --outcome abandoned --reason "live check" --force
 bo lane close live-r --outcome abandoned --reason "live check"
 bo lane close live-b --outcome abandoned --reason "live check" --force
 bo lane list
@@ -140,20 +198,52 @@ orca-ide terminal list
 git -C "$T/orchard" worktree list; git -C "$T/orchard" branch
 ```
 
-No open lanes; Orca lists neither lane worktree and neither of their tabs (**the idle tab goes with its
+No open lanes; Orca lists no lane worktree and none of their tabs (**the idle tab goes with its
 worktree**); git shows the main checkout and `main` only.
 
-## 7. Clean up
+## 10. Clean up
 
 ```bash
 orca-ide repo hide --repo "path:$T/orchard"
 cd ~ && rm -rf "$T"               # removes the links in $T/config, not what they point at
-unset -f bo; unset T ISSUE H BOSUN_SRC
+unset -f bo; unset T ISSUE ISSUE2 H BOSUN_SRC
 ```
+
+What stays behind:
+
+- **The project in Orca.** `repo hide` only takes it out of the sidebar: `orca-ide repo list` still lists
+  it, with a path that no longer exists. The CLI has no command to remove it; remove it in the Orca app if
+  your version offers that (not checked).
+- **Claude's folder trust**, if you accepted it: the `projects` entry for `$T/orchard` in `~/.claude.json`
+  (`$CLAUDE_CONFIG_DIR/.claude.json` if set). It points nowhere; delete it by hand if you like. The
+  agents' session logs stay under `~/.claude/projects/` too.
+
+## If you stop early
+
+Agents, worktrees and tabs are still there, and bosun needs `$T` to remove them. From `$T/orchard` (in a
+new shell, set `BOSUN_SRC`, `T` and `bo` again as in step 1):
+
+```bash
+bo lane list
+bo lane close <lane> --outcome abandoned --reason "live check" --force    # each lane listed
+orca-ide worktree list --repo "path:$T/orchard"
+orca-ide terminal list
+```
+
+Only the main checkout should be left, with no tab of a lane. If something is (a failed open or close), remove
+it by hand, and note that you had to:
+
+```bash
+orca-ide worktree rm --worktree "path:<the lane worktree>" --force
+orca-ide terminal close --terminal <handle> --tab
+```
+
+Then do [step 10](#10-clean-up).
 
 ## Send back
 
 - the `orca-ide --version` output;
 - whether `ORCA_TERMINAL_HANDLE` was set, in your terminal and in the lane's;
+- whether the persona arrived whole, `live-c` was nested, and what the restart did (or that you skipped it);
 - any step that differed, with what you saw: above all the boot race, a timed-out send, and whether the
   extra idle tab per worktree bothers you.

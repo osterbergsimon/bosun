@@ -42,8 +42,8 @@ def caller_lanes(store: StateStore | None, caller: str | None) -> list[tuple[str
 
 
 class Seen:
-    """address -> {"status", "at" (the agent row's updatedAt), "sent" (a send since)}: in
-    <state root>/orca/seen-<caller terminal>.json, one per caller so no other consumes its events. With
+    """address -> {"status", "at" (the agent row's updatedAt), "sent" (a send since), "after" (the row's
+    updatedAt just before that send)}: in <state root>/orca/seen-<caller terminal>.json, one per caller so no other consumes its events. With
     no caller terminal or no store, in this process only."""
 
     def __init__(self, store: StateStore | None, caller: str | None) -> None:
@@ -77,18 +77,21 @@ class Seen:
         try:
             found = json.loads(self.path.read_text())
             self.lanes = {str(a): {"status": AgentStatus(v["status"]).value, "at": v.get("at"),
-                                   "sent": v.get("sent") is True} for a, v in found.items()}
+                                   "sent": v.get("sent") is True, "after": v.get("after")}
+                          for a, v in found.items()}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             self.lanes = {}  # none yet, or unreadable: every lane is seen for the first time
 
 
 def diff(seen: dict[str, dict], lanes: list[tuple[str, str]],
          snapshot: dict[str, tuple[AgentStatus, object]]) -> Event | None:
-    """The first lane whose state is news, recorded in `seen` as taken; the others' changes stay
-    unrecorded for the next call. A change that is no news is recorded. A terminal first seen done,
-    exited or gone is not news; first seen blocked it is (someone is still needed)."""
+    """The first lane whose state is news, recorded in `seen` as taken; later lanes' news stays
+    unrecorded for the next call. Everything else is recorded, every lane's first sight included. A
+    terminal first seen done, exited or gone is not news; first seen blocked it is (someone is still
+    needed). A done or blocked row unchanged since before a send belongs to the turn before it."""
     for address in set(seen) - {address for _, address in lanes}:
         del seen[address]
+    event = None
     for lane_id, address in lanes:
         old = seen.get(address)
         was = None if old is None else AgentStatus(old["status"])
@@ -105,13 +108,19 @@ def diff(seen: dict[str, dict], lanes: list[tuple[str, str]],
             continue
         if old is None:
             news = status is AgentStatus.BLOCKED
+        elif old["sent"] and status is not AgentStatus.EXITED and at is not None and at == old.get("after"):
+            continue
         elif status is was:
             news = old["sent"] and at != old["at"] and status in KINDS  # a whole turn between two looks
             if old["sent"] and not news:
                 continue  # the agent has not moved since the send
         else:
             news = status in KINDS
+        if news and event is not None:
+            if old is None:  # for the next call; recorded as working, so it stays news and an exit shows
+                seen[address] = {"status": AgentStatus.WORKING.value, "at": None, "sent": False}
+            continue
         seen[address] = {"status": status.value, "at": at, "sent": False}
         if news:
-            return Event(KINDS[status], lane_id, time.time(), {"address": address})
-    return None
+            event = Event(KINDS[status], lane_id, time.time(), {"address": address})
+    return event
