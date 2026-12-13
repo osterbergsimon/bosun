@@ -1,9 +1,9 @@
 # Live check of the Orca adapter
 
 This script first ran on 2026-12-13 against a live Orca (results in [README.md](README.md)) and is kept for
-reruns: each step, and what it should show. It opens up to three real agents in your Orca (tier `standard`) on a scratch repo,
-and removes the lanes and the repo again; step 10 says what stays behind. Your own bosun config and state
-are not touched.
+reruns: each step, and what it should show. It opens up to three real agents in your Orca (tier
+`standard`) on a scratch repo, and removes the lanes and the repo again; step 10 says what stays behind.
+Your own bosun config and state are not touched.
 
 Run it in bash or zsh, all in one Orca terminal (so your own terminal's handle is checked too), with Orca
 running and agent hooks on (`orca-ide agent hooks --help`).
@@ -209,12 +209,12 @@ bo lane wait --timeout 600        # lane.reported live-b orchard
 Do not open `live-c`'s tab before its `close`: the point is what `close` does with a tab Orca has not
 shown since the restart. It should print `live-c closed (abandoned, workspace removed)` and exit 0. **Note**
 the exit status and any error, whether `terminal list` showed `live-c`'s tab just before, whether Orca still
-shows the tab afterwards, and any process listed in `live-c`'s removed worktree. `close` takes "not in
-`terminal list`" as stopped, and that list is what Orca reports, not a check of processes. A `close` that
-fails to stop the terminal exits 1 but still closes the lane and tries to remove its worktree.
+shows the tab afterwards, and any process listed in `live-c`'s removed worktree. On a stale handle `close`
+takes "not in `terminal list`" as stopped, and that list is what Orca reports, not a check of processes. A
+`close` that fails to stop the terminal exits 1 but still closes the lane and tries to remove its worktree.
 
-Note what each other command shows. A new handle for your own terminal starts a new `seen-` file, which hides an exit:
-say if that happened.
+Note what each other command shows. A new handle for your own terminal starts a new `seen-` file, which
+hides an exit: say if that happened.
 
 ## 9. Close the rest
 
