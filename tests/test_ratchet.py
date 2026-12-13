@@ -169,6 +169,33 @@ class MachineTest(unittest.TestCase):
             ratchet.change_caps(ratchet.drain(st, T0), T0, "keep", 6, None, None)
 
 
+class DenyHitsTest(unittest.TestCase):
+    def assert_denies(self, glob, *paths):
+        self.assertEqual(ratchet.deny_hits(paths, [glob]), list(paths))
+
+    def test_a_folder_name_denies_what_is_under_it(self):
+        self.assert_denies(".github", ".github/workflows/ci.yml")
+
+    def test_a_trailing_slash_denies_what_is_under_the_folder(self):
+        self.assert_denies(".github/", ".github/workflows/ci.yml")
+        self.assert_denies("secrets/", "secrets/key.txt", "secrets/a/b")
+
+    def test_a_leading_dot_slash_or_slash_is_the_repo_root(self):
+        self.assert_denies("./deploy.toml", "deploy.toml")
+        self.assert_denies("/deploy.toml", "deploy.toml")
+
+    def test_a_leading_double_star_also_matches_at_the_root(self):
+        self.assert_denies("**/.env", ".env", "app/.env")
+
+    def test_a_double_star_folder_also_matches_no_folder(self):
+        self.assert_denies("src/**/x.py", "src/x.py", "src/a/b/x.py")
+        self.assert_denies("src/**/gen/**/x.py", "src/gen/a/x.py", "src/a/gen/x.py")
+
+    def test_a_folder_name_does_not_deny_a_longer_name(self):
+        self.assertEqual(ratchet.deny_hits([".github-notes.md"], [".github"]), [])
+        self.assertEqual(ratchet.deny_hits(["mysecrets/a"], ["secrets/"]), [])
+
+
 class StoreTest(unittest.TestCase):
     def test_update_ratchet_writes_deletes_and_leaves_alone(self):
         import tempfile
