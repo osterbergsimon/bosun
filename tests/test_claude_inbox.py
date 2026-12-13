@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "src"))
@@ -49,6 +50,8 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(dict(spec.files), {".bosun/lanes/abc-1/claude_inbox_hook.py": HOOK_SCRIPT.read_text()})
         hooks = settings_of(spec)["hooks"]
         script, inbox = "/w/abc-1/.bosun/lanes/abc-1/claude_inbox_hook.py", "/w/abc-1/.bosun/lanes/abc-1/inbox"
+        self.assertEqual(hooks["PreToolUse"][0]["matcher"], "*")
+        self.assertEqual(hooks["PreToolUse"][0]["hooks"][0]["command"], f"python3 {script} mark {inbox}")
         self.assertEqual(hooks["PostToolUse"][0]["matcher"], "*")
         self.assertEqual(hooks["PostToolUse"][0]["hooks"][0]["command"],
                          f"python3 {script} drain PostToolUse {inbox}")
@@ -75,6 +78,14 @@ class LaunchTest(unittest.TestCase):
             self.assertEqual(dict(spec.files), {})
             self.assertNotIn("--settings", spec.argv)
         self.assertFalse(h.inbox(req(tier="top"), self.ws))  # not a claude tier
+
+    def test_no_inbox_without_python3_here(self):
+        h = ClaudeHarness(TIERS)
+        with mock.patch("shutil.which", return_value=None):
+            self.assertFalse(h.inbox(req(), self.ws))
+            self.assertNotIn("--settings", h.launch(req(), "", "x", self.ws).argv)
+            # On another machine it is not looked for (docs/architecture.md).
+            self.assertTrue(h.inbox(req(), Workspace(Path("/w/abc-1"), "b", "main", machine="box1")))
 
     def test_the_hook_header_is_bosuns(self):
         self.assertEqual(hook.HEADER_PREFIX, pipeline.HEADER_PREFIX)
@@ -125,9 +136,9 @@ class HookCase(unittest.TestCase):
         os.rename(tmp, self.inbox / name)  # in place by rename, as bosun writes
         return name
 
-    def drain(self, event="PostToolUse"):
+    def drain(self, event="PostToolUse", stdin='{"hook_event_name": "x", "session_id": "s1"}'):
         res = subprocess.run([sys.executable, str(HOOK_SCRIPT), "drain", event, str(self.inbox)],
-                             input='{"hook_event_name": "x"}', capture_output=True, text=True, timeout=30)
+                             input=stdin, capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, res.stderr)
         if not res.stdout:
             return None
@@ -135,8 +146,9 @@ class HookCase(unittest.TestCase):
         self.assertEqual(out["hookEventName"], event)
         return out["additionalContext"]
 
-    def waiter(self):
-        p = subprocess.Popen([sys.executable, str(HOOK_SCRIPT), "wait", str(self.inbox)], stdin=subprocess.DEVNULL,
+    def waiter(self, *limit):
+        p = subprocess.Popen([sys.executable, str(HOOK_SCRIPT), "wait", str(self.inbox), *limit],
+                             stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(p)
         return p
@@ -221,6 +233,28 @@ class DrainTest(HookCase):
         self.assertIsNone(self.drain())
         self.assertEqual(self.left(), [bad1, bad2])
 
+    def test_a_subagents_tool_call_hands_nothing_over(self):
+        """The message is the lane agent's: a subagent's PostToolUse leaves it for the agent's next step."""
+        name = self.write("codeword PLOVER")
+        sub = '{"hook_event_name": "PostToolUse", "agent_id": "a1", "agent_type": "Explore", "tool_name": "Grep"}'
+        self.assertIsNone(self.drain(stdin=sub))
+        self.assertEqual((self.left(), self.delivered()), ([name], []))
+        self.assertTrue(hook.busy(self.inbox))  # the turn still runs
+        self.assertIn("PLOVER", self.drain())  # the lane agent's own next step
+        self.assertEqual(self.delivered(), [name])
+
+    def test_a_handover_that_cannot_be_written_gives_the_messages_back(self):
+        a, b = self.write("codeword ONE"), self.write("codeword TWO")
+
+        def broken(text):
+            raise BrokenPipeError("session gone")
+
+        self.assertFalse(hook.hand_over(self.inbox, broken))
+        self.assertEqual((self.left(), self.delivered()), ([a, b], []))
+        got = []
+        self.assertTrue(hook.hand_over(self.inbox, got.append))
+        self.assertLess(got[0].index("ONE"), got[0].index("TWO"))  # the order held
+
     def test_hidden_files_are_not_messages(self):
         (self.inbox / ".x.md.tmp").write_text(f"{HEADER}\n\nhalf")
         self.assertIsNone(self.drain())
@@ -269,16 +303,36 @@ class WaitTest(HookCase):
         self.assertIn("OSPREY", w.stderr.read())
         self.assertEqual(self.delivered(), [name])
 
-    def test_the_waiter_is_a_singleton(self):
+    def test_the_newest_stop_takes_over_and_one_waiter_stays(self):
         first = self.waiter()
         self.assertTrue(self.until(self.armed))
         second = self.waiter()
-        self.assertEqual(second.wait(timeout=10), 0)  # one already waits: this one leaves at once
-        self.assertEqual(second.stderr.read(), "")
-        self.assertIsNone(first.poll())
+        self.assertEqual(first.wait(timeout=10), 0)  # the older one leaves for the newer
+        self.assertEqual(first.stderr.read(), "")
+        self.assertTrue(self.until(self.armed))
+        self.assertIsNone(second.poll())
+        third, fourth = self.waiter(), self.waiter()  # Stops close together: still one waits
+        self.assertEqual(second.wait(timeout=10), 0)
+        time.sleep(4 * hook.POLL)
+        self.assertEqual(sorted(p.poll() is None for p in (third, fourth)), [False, True])
         name = self.write("codeword WREN")
-        self.assertEqual(first.wait(timeout=10), 2)
-        self.assertIn("WREN", first.stderr.read())
+        woke = [p for p in (third, fourth) if p.poll() is None][0]
+        self.assertEqual(woke.wait(timeout=10), 2)
+        self.assertIn("WREN", woke.stderr.read())
+        self.assertEqual(self.delivered(), [name])
+
+    def test_a_later_stop_re_arms_a_full_wait(self):
+        """M1: waiter A is armed; a later turn ends while A still waits; A's own time runs out; a message
+        that arrives after that still wakes the session."""
+        a = self.waiter("1.5")
+        self.assertTrue(self.until(self.armed))
+        b = self.waiter()  # the later Stop
+        self.assertEqual(a.wait(timeout=10), 0)
+        time.sleep(2.5)  # past A's limit
+        self.assertIsNone(b.poll())
+        name = self.write("codeword AUK")
+        self.assertEqual(b.wait(timeout=10), 2)
+        self.assertIn("AUK", b.stderr.read())
         self.assertEqual(self.delivered(), [name])
 
     def test_mid_turn_the_waiter_leaves_the_message_to_the_next_step(self):
@@ -308,6 +362,45 @@ class WaitTest(HookCase):
             self.assertEqual((text + err).count(f"codeword R{i}\n"), 1, (text, err))
         self.assertEqual(self.left(), [])
         self.assertEqual(len(self.delivered()), 12)
+
+    def test_a_turn_that_ended_without_stop_goes_stale(self):
+        """M2: Esc or an API error ends a turn without Stop; `.busy` must not hold the waiter off forever."""
+        w = self.waiter()
+        self.assertTrue(self.until(self.armed))
+        self.assertIsNone(self.drain("UserPromptSubmit"))  # a turn starts, then ends with no Stop
+        flag = self.inbox / hook.BUSY
+        old = time.time() - hook.BUSY_STALE - 1
+        os.utime(flag, (old, old))
+        name = self.write("codeword SKUA")
+        self.assertEqual(w.wait(timeout=10), 2)
+        self.assertIn("SKUA", w.stderr.read())
+        self.assertEqual(self.delivered(), [name])
+
+    def test_a_running_tool_keeps_the_turn_busy_longer(self):
+        flag = self.inbox / hook.BUSY
+        hook.mark(self.inbox)
+        now = flag.stat().st_mtime
+        self.assertTrue(hook.busy(self.inbox, now + hook.BUSY_STALE + 60))  # a long test run
+        self.assertFalse(hook.busy(self.inbox, now + hook.TOOL_STALE + 1))
+        flag.write_text("PostToolUse")
+        now = flag.stat().st_mtime
+        self.assertTrue(hook.busy(self.inbox, now + 1))
+        self.assertFalse(hook.busy(self.inbox, now + hook.BUSY_STALE + 1))
+        hook.set_busy(self.inbox, None)
+        self.assertFalse(hook.busy(self.inbox))
+
+    def test_a_wake_that_cannot_be_written_gives_the_message_back(self):
+        name = self.write("codeword GANNET")
+
+        class Gone:
+            def write(self, text):
+                raise BrokenPipeError("session gone")
+
+            def flush(self):
+                pass
+
+        self.assertEqual(hook.wait(self.inbox, err=Gone(), limit=1.0, poll=0.1), 0)
+        self.assertEqual((self.left(), self.delivered()), ([name], []))
 
     def test_a_malformed_file_does_not_wake(self):
         bad = self.write("", raw=b"garbage")

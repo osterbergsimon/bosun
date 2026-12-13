@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -24,6 +25,8 @@ def inbox_settings(script: Path, inbox: Path) -> dict:
         return shlex.join(["python3", str(script), *args])
     drain = lambda event: {"type": "command", "command": cmd("drain", event, str(inbox)), "timeout": 30}  # noqa: E731
     return {"hooks": {
+        "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd("mark", str(inbox)),
+                                                   "timeout": 30}]}],
         "PostToolUse": [{"matcher": "*", "hooks": [drain("PostToolUse")]}],
         "UserPromptSubmit": [{"hooks": [drain("UserPromptSubmit")]}],
         "Stop": [{"hooks": [{"type": "command", "command": cmd("wait", str(inbox)), "asyncRewake": True,
@@ -104,8 +107,12 @@ class ClaudeHarness:
     def inbox(self, request: LaneRequest, workspace: Workspace) -> bool:
         """Optional: the session reads its lane's inbox through hooks (`claude_inbox_hook.py`), placed
         with `spec.files`. Not for a lane in the main checkout, where the pipeline places no files, nor
-        for the coordinator, whose start places none either; their messages stay typed."""
-        return (request.tier in self.tiers() and workspace.mode != "none" and request.role != "coordinator")
+        for the coordinator, whose start places none either, nor on this machine without python3 to run
+        the script: their messages stay typed. On another machine python3 is not checked (see
+        docs/architecture.md)."""
+        if request.tier not in self.tiers() or workspace.mode == "none" or request.role == "coordinator":
+            return False
+        return workspace.machine is not None or shutil.which("python3") is not None
 
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec:
         entry = self._table.get(request.tier, "none")

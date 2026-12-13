@@ -498,6 +498,12 @@ class InboxCli(InboxProject):
         self.assertIn("within 0s", out)
         self.assertIn("waiting up to 0s", err)
 
+    def test_a_claude_lane_in_a_worktree_reads_its_inbox(self):
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")  # standard: claude
+        self.assertEqual(StateStore().read_lane("orchard", "abc-1").delivery, "inbox")
+        self.assertTrue((self.ws / ".bosun/lanes/abc-1/claude_inbox_hook.py").is_file())
+        self.assertTrue((self.ws / ".bosun/lanes/abc-1/inbox/delivered").is_dir())
+
     def test_a_terminal_lane_is_typed_as_before(self):
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "swift")  # a harness without an inbox
         self.assertEqual(StateStore().read_lane("orchard", "abc-1").delivery, "terminal")
@@ -578,7 +584,7 @@ class InboxAckCli(InboxProject):
         self.assertEqual(self.status()["projects"][0]["coordinator"]["pending"], 1)
 
     def test_a_terminal_lane_has_no_pending_count(self):
-        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "swift")  # no inbox
         self.assertIsNone(self.lane()["pending"])
 
     def test_wait_returns_when_the_message_is_claimed_and_records_when(self):
