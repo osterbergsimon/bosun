@@ -13,7 +13,9 @@ import subprocess
 import time
 import unicodedata
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Iterable
+from urllib.parse import quote
 
 from bosun.errors import PortError
 from bosun.model import AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
@@ -24,9 +26,10 @@ from .events import Seen, caller_lanes, diff
 PROGRAM = "orca-ide"
 TIMEOUT = 30.0  # seconds per call: a hung Orca must not hang bosun
 LIMIT = 10000  # `terminal list` gives 200 rows unless asked for more
-# Orca's error codes for a terminal that no longer exists: stopping it is done. Not
-# terminal_handle_stale: the terminal may still run under a new handle.
+# Orca's error codes for a terminal that no longer exists: stopping it is done.
 GONE = ("terminal_not_found", "terminal_gone")
+# Not in GONE: Orca says this for a closed tab and for a terminal that runs on under a new handle.
+STALE = "terminal_handle_stale"
 BLOCKED = "agent_prompt_blocked"  # Orca refuses a prompt while the agent shows a permission or trust menu
 READY_TIMEOUT = 60.0  # seconds `terminal wait` gives a starting agent
 SUBMIT_WAIT = 10  # seconds `terminal send` watches for the turn to start; it never resends
@@ -189,6 +192,7 @@ class OrcaOrchestrator:
                 self.send(handle, spec.task)
             except PortError as e:
                 self._undelivered[handle.address] = e.reason
+        self._record_pane(handle.address)  # last: by now Orca has had time to give the PTY its pane
         return handle
 
     def undelivered(self, handle: LaneHandle) -> str | None:
@@ -263,11 +267,12 @@ class OrcaOrchestrator:
         return [LaneStatus(LaneHandle("", address), status) for address, (status, _) in self._snapshot().items()]
 
     def stop(self, handle: LaneHandle) -> None:
-        """`terminal close --terminal <h> --tab`. A terminal Orca no longer has counts as stopped."""
+        """`terminal close --terminal <h> --tab`. A terminal Orca no longer has counts as stopped, also
+        behind a stale handle when neither its PTY nor its pane is listed any more."""
         try:
             self._run(["terminal", "close", "--terminal", handle.address, "--tab"])
         except OrcaError as e:
-            if e.code not in GONE:
+            if e.code not in GONE and not (e.code == STALE and self._closed(handle.address)):
                 raise
 
     def install_persona(self, role: str, tier: str, text: str, argv: Iterable[str]) -> str | None:
@@ -277,6 +282,48 @@ class OrcaOrchestrator:
 
     def _run(self, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
         return run_orca(self._runner, argv, timeout, any_exit)
+
+    def _pane_file(self, address: str) -> Path | None:
+        return None if self._store is None else self._store.root / "orca" / f"pane-{quote(address, safe='')}.json"
+
+    def _record_pane(self, address: str) -> None:
+        """Keep the terminal's `ptyId`, `tabId` and `leafId`, which outlast its handle, for `stop`. Nothing
+        is kept when Orca cannot tell them (a PTY with no pane yet is listed with `pty:<id>` as both), and
+        that never fails the spawn."""
+        path = self._pane_file(address)
+        if path is None:
+            return
+        try:
+            terminals = self._rows(self._run(["terminal", "list", "--limit", str(LIMIT)]), "terminals")
+            row = next((t for t in terminals if t.get("handle") == address), {})
+            pane = {key: row.get(key) for key in ("ptyId", "tabId", "leafId")}
+            if not all(isinstance(v, str) and v for v in pane.values()) or pane["tabId"].startswith("pty:"):
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.tmp")
+            tmp.write_text(json.dumps(pane) + "\n")
+            os.replace(tmp, path)
+        except (PortError, OSError):
+            pass  # `stop` then keeps a stale handle as an error
+
+    def _closed(self, address: str) -> bool:
+        """Whether a whole `terminal list` shows nothing of the terminal behind this stale handle: not the
+        handle, not its PTY (kept when Orca reissues a handle), not its pane (kept when the PTY is replaced).
+        False when that cannot be told."""
+        path = self._pane_file(address)
+        if path is None:
+            return False
+        try:
+            pane = json.loads(path.read_text())
+            pty, where = pane["ptyId"], (pane["tabId"], pane["leafId"])
+            result = self._run(["terminal", "list", "--limit", str(LIMIT)])
+            terminals = self._rows(result, "terminals")
+        except (PortError, OSError, ValueError, KeyError, TypeError):
+            return False
+        if result.get("truncated"):
+            return False
+        return not any(t.get("handle") == address or t.get("ptyId") == pty
+                       or (t.get("tabId"), t.get("leafId")) == where for t in terminals)
 
     def _snapshot(self) -> dict[str, tuple[AgentStatus, object]]:
         """address -> (status, the agent row's updatedAt) of every terminal."""
