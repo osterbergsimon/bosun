@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -56,10 +57,37 @@ def failed(code, message="no"):
     return OrcaResult(1, json.dumps({"id": "1", "ok": False, "error": {"code": code, "message": message}}))
 
 
+def answered(result, code=0):
+    """ok:true with an exit status: `wait` and `send` exit 1 when the answer is no."""
+    return OrcaResult(code, ok(result).stdout)
+
+
+def created(handle="term_9"):
+    return ok({"terminal": {"handle": handle, "worktreeId": "repo::/w/orchard", "title": "a"}})
+
+
+def waited(satisfied=True, **extra):
+    wait = {"handle": "term_9", "condition": "tui-idle", "satisfied": satisfied, "status": "running",
+            "exitCode": None, **extra}
+    return answered({"wait": wait}, 0 if satisfied else 1)
+
+
+def sent(accepted=True, observation="supported", **extra):
+    send = {"handle": "term_9", "accepted": accepted, "bytesWritten": 1 if accepted else 0, **extra}
+    if accepted:
+        send["prompt"] = {"requestId": "q1", "stages": ["input_accepted"], "observation": observation}
+    return answered({"send": send}, 0 if accepted else 1)
+
+
 class Fake:
-    def __init__(self, terminals=(), agents=(), close=None, truncated=(False, False)):
+    def __init__(self, terminals=(), agents=(), close=None, truncated=(False, False), create=None,
+                 wait=None, send=None):
         self.calls = []
+        self.timeouts = []
         self.answers = {
+            ("terminal", "create"): create or created(),
+            ("terminal", "wait"): wait or waited(),
+            ("terminal", "send"): send or sent(),
             ("terminal", "list"): ok({"terminals": list(terminals), "totalCount": len(terminals),
                                       "truncated": truncated[0]}),
             ("agent", "list"): ok({"agents": list(agents), "truncated": truncated[1]}),
@@ -68,6 +96,7 @@ class Fake:
 
     def __call__(self, argv, timeout):
         self.calls.append(list(argv))
+        self.timeouts.append(timeout)
         return self.answers[(argv[1], argv[2])]
 
 
@@ -112,14 +141,145 @@ class PortTest(Guarded):
 
     def test_what_is_not_built_raises(self):
         fake = Fake()
-        o = OrcaOrchestrator(fake)
-        spec = LaunchSpec(argv=("claude",), cwd=Path("/w/orchard"), name="demo")
-        for call, issue in ((lambda: o.spawn(spec), "ero.13"),
-                            (lambda: o.send(LaneHandle("a", "term_1"), "hi"), "ero.13"),
-                            (lambda: o.next_event(1), "ero.14")):
-            with self.assertRaisesRegex(PortError, f"not built yet.*{issue}"):
-                call()
+        with self.assertRaisesRegex(PortError, "not built yet.*ero.14"):
+            OrcaOrchestrator(fake).next_event(1)
         self.assertEqual(fake.calls, [])
+
+
+PERSONA = 'You are a "builder".\nDon\'t stop; say $HOME `x`.\n'
+TASK = "--- Read the brief's \"Goal\"\nthen do it."
+LANE = {"bosun.lane": "hka-3", "bosun.project": "orchard"}
+
+
+def spec(**extra):
+    base = dict(argv=("claude", "--append-system-prompt", PERSONA), cwd=Path("/w/my orchard"), name="hka-3",
+                labels=LANE, task=TASK)
+    return LaunchSpec(**{**base, **extra})
+
+
+def create_call(command, name="hka-3", cwd="/w/my orchard"):
+    return ["orca-ide", "terminal", "create", "--worktree", f"path:{cwd}", "--title", name,
+            "--command", command, "--keep-open", *LOCAL]
+
+
+WAIT = ["orca-ide", "terminal", "wait", "--terminal", "term_9", "--for", "tui-idle", "--timeout-ms", "60000", *LOCAL]
+
+
+def send_call(text, handle="term_9"):
+    return ["orca-ide", "terminal", "send", "--terminal", handle, f"--text={text}", "--enter",
+            "--wait-submit", "10", *LOCAL]
+
+
+class SpawnTest(Guarded):
+    def test_create_wait_send(self):
+        fake = Fake()
+        o = OrcaOrchestrator(fake)
+        handle = o.spawn(spec())
+        self.assertEqual(handle, LaneHandle("hka-3", "term_9"))
+        create, wait, send = fake.calls
+        self.assertEqual(create, create_call(shlex.join(["claude", "--append-system-prompt", PERSONA])))
+        self.assertEqual((wait, send), (WAIT, send_call(TASK)))
+        self.assertIsNone(o.undelivered(handle))
+        self.assertGreater(fake.timeouts[1], 60)  # outlives Orca's own wait
+
+    def test_env_goes_in_through_env_quoted_for_the_shell(self):
+        env = {"DEMO": "it's \"two\" words", "NOTES": "a\nb $HOME"}
+        fake = Fake()
+        OrcaOrchestrator(fake).spawn(spec(argv=("claude", "--model", "a b"), env=env))
+        command = fake.calls[0][fake.calls[0].index("--command") + 1]
+        words = ["env", "DEMO=it's \"two\" words", "NOTES=a\nb $HOME", "claude", "--model", "a b"]
+        self.assertEqual(command, shlex.join(words))
+        self.assertEqual(shlex.split(command), words)
+
+    def test_no_task_no_message(self):
+        fake = Fake()
+        o = OrcaOrchestrator(fake)
+        handle = o.spawn(spec(argv=("sh",), task="", labels={}))
+        self.assertEqual(handle.lane_id, "hka-3")  # the name, with no bosun.lane label
+        self.assertEqual(fake.calls, [create_call("sh")])
+        self.assertIsNone(o.undelivered(handle))
+
+    def test_a_create_that_fails_raises_and_names_the_setup(self):
+        fake = Fake(create=failed("selector_not_found", "No worktree"))
+        with self.assertRaisesRegex(PortError, "selector_not_found: No worktree.*orca-worktree.*orca-ide repo add"):
+            OrcaOrchestrator(fake).spawn(spec())
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_a_create_with_no_handle_raises(self):
+        fake = Fake(create=ok({"terminal": {}}))
+        with self.assertRaisesRegex(PortError, "no terminal handle"):
+            OrcaOrchestrator(fake).spawn(spec())
+
+    def test_a_lane_on_another_machine_is_refused(self):
+        fake = Fake()
+        with self.assertRaisesRegex(PortError, "this machine only"):
+            OrcaOrchestrator(fake).spawn(spec(machine="vps"))
+        self.assertEqual(fake.calls, [])
+
+    def test_a_failed_first_message_keeps_the_handle(self):
+        cases = (
+            (dict(wait=waited(False, blockedReason="agent-trust-prompt")), "agent-trust-prompt", 2),
+            (dict(wait=failed("timeout", "slow")), "timeout: slow", 2),
+            (dict(wait=OrcaResult(1, "", "boom")), "boom", 2),
+            (dict(send=failed("agent_prompt_blocked", "agent_prompt_blocked")), "agent_prompt_blocked", 3),
+            (dict(send=sent(False, refusedReason="not-writable")), "not-writable", 3),
+        )
+        for answers, says, calls in cases:
+            with self.subTest(says):
+                fake = Fake(**answers)
+                o = OrcaOrchestrator(fake)
+                handle = o.spawn(spec())
+                self.assertEqual(handle, LaneHandle("hka-3", "term_9"))
+                self.assertIn(says, o.undelivered(handle))
+                self.assertEqual(len(fake.calls), calls)  # no send into an agent that is not ready
+
+
+class SendTest(Guarded):
+    def test_argv(self):
+        for text in ("hi", "--enter", "a=b\n'c' \"d\""):
+            fake = Fake()
+            OrcaOrchestrator(fake).send(LaneHandle("a", "term_1"), text)
+            self.assertEqual(fake.calls, [send_call(text, "term_1")])
+
+    def test_a_turn_not_seen_starting_is_not_an_error(self):
+        for observation in ("supported", "unsupported"):
+            OrcaOrchestrator(Fake(send=sent(observation=observation))).send(LaneHandle("a", "term_1"), "hi")
+
+    def test_a_permission_menu_is_named(self):
+        for answer in (failed("agent_prompt_blocked"), failed("runtime_error", "agent_prompt_blocked"),
+                       sent(False, refusedReason="agent_prompt_blocked"), sent(observation="permission")):
+            with self.assertRaisesRegex(PortError, "agent_prompt_blocked.*term_1.*menu"):
+                OrcaOrchestrator(Fake(send=answer)).send(LaneHandle("a", "term_1"), "hi")
+
+    def test_other_refusals_raise(self):
+        for answer, says in ((failed("terminal_gone", "why"), "terminal_gone: why"),
+                             (sent(False), "did not accept"),
+                             (answered({}), "did not accept"),
+                             (OrcaResult(1, ok({"send": {"accepted": True}}).stdout), None)):
+            o = OrcaOrchestrator(Fake(send=answer))
+            if says is None:  # accepted is accepted, whatever the exit status
+                o.send(LaneHandle("a", "term_1"), "hi")
+                continue
+            with self.assertRaisesRegex(PortError, says):
+                o.send(LaneHandle("a", "term_1"), "hi")
+
+
+class CallerTest(Guarded):
+    def test_caller_address_is_the_terminal_handle(self):
+        o = OrcaOrchestrator(Fake())
+        with mock.patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "term_4"}):
+            self.assertEqual(o.caller_address(), "term_4")
+        for env in ({}, {"ORCA_TERMINAL_HANDLE": ""}):
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertIsNone(o.caller_address())
+
+    def test_the_core_finds_the_parent_by_it(self):
+        store = mock.Mock()
+        store.get_coordinator.return_value = {"lane_id": "orchard-coord", "address": "term_4"}
+        store.list_lanes.return_value = []
+        with mock.patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "term_4"}, clear=True):
+            got = cli.caller_handle("orchard", store, OrcaOrchestrator(Fake()))
+        self.assertEqual(got, LaneHandle("orchard-coord", "term_4"))
 
 
 class ListTest(Guarded):

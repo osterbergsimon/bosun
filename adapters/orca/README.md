@@ -1,10 +1,11 @@
 # bosun-orca
 
 The `Orchestrator` and `Workspace` ports over `orca-ide` (Orca IDE's CLI), written against Orca 1.4.308.
-The orchestrator is a first slice: `list` and `stop` work; **no lane can be started, messaged or waited for yet.** It has no capability flags.
+The orchestrator starts, messages, lists and stops lanes; **it cannot wait for one yet** (`next_event`). It has no capability flags.
+Lanes need the `orca-worktree` workspace (below).
 
 The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. bosun never picks
-this adapter by default (`never_default`, until `bosun-ero.13` and `bosun-ero.14` are done); set
+this adapter by default (`never_default`, until `bosun-ero.14` is done); set
 `orchestrator = "orca"` in `~/.config/bosun/config.toml` to choose it.
 
 ## Command map
@@ -13,17 +14,46 @@ this adapter by default (`never_default`, until `bosun-ero.13` and `bosun-ero.14
 |---|---|
 | `list()` | `orca-ide terminal list --limit 10000` and `orca-ide agent list` |
 | `stop(handle)` | `orca-ide terminal close --terminal <handle> --tab` |
-| `spawn(spec)` | not built yet (`bosun-ero.13`): PortError |
-| `send(handle, text)` | not built yet (`bosun-ero.13`): PortError |
+| `spawn(spec)` | `terminal create`, `terminal wait`, `terminal send` (below) |
+| `send(handle, text)` | `orca-ide terminal send --terminal <handle> --text=<text> --enter --wait-submit 10` |
 | `next_event(timeout)` | not built yet (`bosun-ero.14`): PortError |
 | `install_persona(...)` | none: gives None |
 | `capabilities()` | empty |
 | `requires()` | `orca-ide` |
+| `undelivered(handle)` (optional) | why spawn's first message did not arrive |
+| `caller_address()` (optional) | `$ORCA_TERMINAL_HANDLE`, so a coordinator in an Orca terminal is its lanes' parent |
 
 Every call goes through one `_run(argv)`, which adds `--environment local --json` (this machine's own
 Orca, whatever `ORCA_ENVIRONMENT` or `ORCA_PAIRING_CODE` say), reads Orca's `{ok, result, error.code}`
-answer and raises `PortError` for `ok: false`, output that is not JSON, a timeout (30 s) or a missing
-program.
+answer and raises `PortError` for `ok: false`, output that is not JSON, a timeout (30 s; 70 s for
+`terminal wait`) or a missing program. `terminal wait` and `send` exit 1 with `ok: true` to say no; their
+result says why.
+
+## spawn
+
+1. `terminal create --worktree path:<spec.cwd> --title <spec.name> --command <command> --keep-open`.
+   `<command>` is the argv, with `env K=V...` before it when the spec has env (the CLI has no env flag),
+   quoted for the shell. `--keep-open` keeps a lane alive after an Orca worker that started it closes.
+2. `terminal wait --terminal <handle> --for tui-idle --timeout-ms 60000`.
+3. `terminal send` with the task (no task: steps 2 and 3 are skipped).
+
+Once Orca has given a terminal, `spawn` returns its handle. If the agent does not get ready (a trust
+dialog, say) or the send fails, nothing more is sent and `undelivered(handle)` says why. A lane on another
+machine is refused.
+
+**The terminal Orca opens itself.** Orca opens a first terminal in each worktree it makes. bosun leaves it
+idle and does not use it: the only way in would be typing the command into its shell, and a terminal list
+does not tell it apart from one you opened. `stop` closes only the lane's own tab; removing the worktree
+closes the idle one with it.
+
+## send
+
+The text is typed into the lane's terminal (bracketed paste for an agent Orca recognises), so it can land in
+the middle of what you are typing there. At a permission or trust menu Orca refuses it
+(`agent_prompt_blocked`, a `PortError` naming it). Accepted input counts as sent even when Orca does not see
+the turn start within 10 s; `send` never resends.
+
+A lane has no parent in Orca: bosun records it itself, from `caller_address()`.
 
 ## list
 
