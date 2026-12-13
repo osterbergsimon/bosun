@@ -66,6 +66,9 @@ function rowBase(t, id, node, ui, flex = h_flex, peek = true) {
     .when(Boolean(node.address) && peek, (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ui.peek(node.address); }));
 }
 
+// The 1 px line that ends the "Needs you" group and sets one project, or "Other agents", apart from the one above.
+const divider = (t) => div().h(1).flex_none().mx(6).mt(4).bg(t.border ?? t.dim);
+
 // The right-click menu of a row: a popover anchored to the row, opened by the right button (left click
 // stays on the row). Escape or a press outside closes it (the popover owns both). The entries are frozen when
 // it opens (ui.menuSnap), so a refresh cannot change what is under the pointer. Mouse only: key events do not reach a popover's content (tried track_focus).
@@ -188,7 +191,7 @@ function needsRows(t, tree, ui) {
       .child(spacer()).child(div().w(14).flex_none())
       .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(quiet).child(more > 0 ? `${more} more` : "Show fewer")));
   }
-  return [header, ...rows, div().h(1).flex_none().mx(6).mt(4).bg(t.border ?? t.dim)];
+  return [header, ...rows, divider(t)];
 }
 
 // The Ready group under a project: a dim subheader, then one row per workable issue.
@@ -282,19 +285,21 @@ function projectRows(t, p, ui) {
   return rows;
 }
 
-function othersRows(t, others, ui) {
+// apart: there are projects above, so a line comes first and takes 2 px of the header's own top margin.
+function othersRows(t, others, ui, apart) {
   if (!others.length) return [];
   const key = "bs-others";
   const open = !ui.isFolded(key, true);
-  const header = h_flex().id("bs-oh").h(30).mt(6).px(6).gap(6).items_center().rounded(7)
+  const header = h_flex().id("bs-oh").h(30).mt(apart ? 4 : 6).px(6).gap(6).items_center().rounded(7)
     .cursor_pointer().hover((s) => s.bg(t.hover))
     .on_click((_e, cx) => { ui.toggle(key, true); cx.notify(); })
     .child(chevron(t, key, open, ui, true))
     .child(div().flex_1().text_size(11.5).font_medium().text_color(t.dim).child("Other agents"))
     .when(!open, (el) => el.child(dot(t, urgent(others.map((a) => ({ status: a.status }))), 6)))
     .child(div().text_size(11).text_color(t.dim).child(String(others.length)));
-  if (!open) return [header];
-  return [header, ...others.map((a) => rowBase(t, `bs-o-${a.address}`, a, ui).h(26).pl(6 + INDENT).pr(8)
+  const top = apart ? [divider(t), header] : [header];
+  if (!open) return top;
+  return [...top, ...others.map((a) => rowBase(t, `bs-o-${a.address}`, a, ui).h(26).pl(6 + INDENT).pr(8)
     .child(spacer()).child(dot(t, a.status))
     .child(div().flex_1().min_w(0).truncate().text_color(t.muted)
       .child([a.space_name, a.pane_name || a.title || a.program?.name].filter(Boolean).join(" · ") || a.address)))];
@@ -311,8 +316,9 @@ function railRows(t, tree, ui) {
       .on_click(() => ui.focus(node))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ui.peek(node.address); }))
     .child(dot(t, dotStatus(node), size));
-  for (const p of tree.projects) {
-    out.push(h_flex().id(`bs-rp-${p.name}`).h(22).mt(6).w_full().items_center().justify_center()
+  for (const [i, p] of tree.projects.entries()) {
+    if (i) out.push(divider(t));
+    out.push(h_flex().id(`bs-rp-${p.name}`).h(22).mt(i ? 4 : 6).w_full().items_center().justify_center()
       .text_size(11).font_semibold().text_color(p.ratchet?.on ? t.accent : t.dim)
       .tooltip([p.name, capacityBadge(p.capacity)?.tip].filter(Boolean).join("\n"))
       .child(p.name.slice(0, 2)));
@@ -336,7 +342,7 @@ export function renderSidebar(t, tree, ui) {
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(12)
       .child(v_flex().id("bs-rail").flex_1().min_h(0).px(4).overflow_y_scrollbar().children(railRows(t, tree, ui)));
   }
-  const rows = tree.projects.flatMap((p) => projectRows(t, p, ui));
+  const rows = tree.projects.flatMap((p, i) => [...(i ? [divider(t)] : []), ...projectRows(t, p, ui)]);
   const empty = !tree.projects.length;
   return v_flex().size_full().min_h(0).bg(t.chrome).text_size(12.5)
     .child(h_flex().h(30).flex_none().px(16).gap(6).items_center()
@@ -347,5 +353,5 @@ export function renderSidebar(t, tree, ui) {
       .tooltip("A project shows up here once its coordinator or a lane starts.")
       .child("No bosun projects yet · run bosun project init in a repo")))
     .child(v_flex().id("bs-list").flex_1().min_h(0).px(8).pb(8).overflow_y_scrollbar().mode("hover")
-      .children([...needsRows(t, tree, ui), ...rows, ...othersRows(t, tree.others, ui)]));
+      .children([...needsRows(t, tree, ui), ...rows, ...othersRows(t, tree.others, ui, !empty)]));
 }
