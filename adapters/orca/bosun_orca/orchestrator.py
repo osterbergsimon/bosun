@@ -22,6 +22,7 @@ from bosun.model import AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
 from bosun.state import StateStore
 
 from .events import Seen, caller_lanes, diff
+from .sidebar import Sidebar
 
 PROGRAM = "orca-ide"
 TIMEOUT = 30.0  # seconds per call: a hung Orca must not hang bosun
@@ -171,6 +172,7 @@ class OrcaOrchestrator:
         self._clock = clock
         self._store = store
         self._seen = Seen(store, self.caller_address())
+        self._sidebar = Sidebar(store, self._run)
         self._delay = FIRST_DELAY
         self._undelivered: dict[str, str] = {}  # address -> why spawn's first message did not arrive
 
@@ -187,6 +189,7 @@ class OrcaOrchestrator:
         spawn returns its handle whatever happens next: the failure is kept for `undelivered(handle)`."""
         if spec.machine is not None:
             raise PortError(f"orca: starts lanes on this machine only, not on {spec.machine}")
+        self._sidebar.sync()  # lanes that reported or merged since (see sidebar.py)
         address = self._create(spec, _command(spec))
         handle = LaneHandle(lane_id=spec.labels.get("bosun.lane") or spec.name, address=address)
         if spec.task:
@@ -242,6 +245,7 @@ class OrcaOrchestrator:
         done -> lane.reported, blocked or waiting -> lane.asked, terminal exited or gone -> lane.exited.
         With one lane, and that one working, `terminal wait --for tui-idle` blocks for it once; else it
         sleeps between looks, longer each time. Nothing is written while it blocks or sleeps."""
+        self._sidebar.sync()
         deadline = None if timeout is None else self._clock() + max(0.0, timeout)
         waited = False
         while True:
@@ -267,11 +271,13 @@ class OrcaOrchestrator:
     def list(self) -> list[LaneStatus]:
         """`terminal list` joined to `agent list` on the pane: an agent's `paneKey` is its terminal's
         `<tabId>:<leafId>`. A list Orca cut short is an error: a missing terminal reads as gone."""
+        self._sidebar.sync()
         return [LaneStatus(LaneHandle("", address), status) for address, (status, _) in self._snapshot().items()]
 
     def stop(self, handle: LaneHandle) -> None:
         """`terminal close --terminal <h> --tab`. A terminal Orca no longer has counts as stopped, also
         behind a stale handle when neither its PTY nor its pane is listed any more."""
+        self._sidebar.sync()  # a merged lane says so before its worktree goes
         try:
             self._run(["terminal", "close", "--terminal", handle.address, "--tab"])
         except OrcaError as e:

@@ -190,6 +190,40 @@ Orca chooses where its worktrees go (its own settings), not bosun's worktree roo
 
 The live check above ran with this provider.
 
+## Orca's sidebar
+
+Lanes in `orca-worktree` worktrees show in Orca's own sidebar through the worktree's metadata, with no
+plugin. A scout has no worktree of its own, so it shows nothing.
+
+| Lane | Comment | Board status |
+|---|---|---|
+| opened | `<issue> · <tier> · opened` | `in-progress` |
+| reported, with a `pr:` in its report (not a reviewer) | `... · in review` | `in-review` |
+| reported otherwise | `... · reported` | `in-review` |
+| sent back (`lane send`) | `... · working` | `in-progress` |
+| merged | `... · merged` | `completed` |
+| closed, worktree kept | `... · closed` | `completed` |
+
+- **Fields.** The display name is `<lane> · <role>`; the PR is `--pr` with the number under `## Result` in
+  the lane's report. Nesting is set once, by `worktree create --parent-worktree` (spawn, Workspaces below),
+  and never rewritten.
+- **The argv** is `worktree set --worktree path:<path>` with only the flags that change, among
+  `--display-name`, `--comment`, `--workspace-status` and `--pr`, after a `worktree show`.
+- **When.** At open, as soon as the worktree is made. Later changes are read from the lane record and
+  written the next time bosun calls the orchestrator: `lane wait`, `status` and `lane list` (live status),
+  `lane open` and `lane close`. So a report that `lane wait` has just returned shows from the next of these,
+  and so does a kept lane's `closed`. No port tells an adapter about these changes (bosun gives hooks no
+  `lane.reported`).
+- **Yours stays yours.** A field is written only while it holds what bosun last wrote there, or, before its
+  first write, what Orca gave the new worktree. Change one (or link a PR yourself) and bosun leaves that
+  field alone; the others still follow. This is per lane, in `<state dir>/orca/meta/<project>/<lane>.json`,
+  removed once a closed lane's worktree is gone. A worktree with no such file (opened by an earlier bosun,
+  or Orca did not answer the first `show`) is never written.
+- **Best effort.** A failure prints `bosun: warning: orca sidebar: ...` and never fails the command. It is
+  tried again on a later call, a minute on at the earliest (or at the next change). When Orca does not
+  answer at all, the other lanes are left for the next call.
+- Not yet run against a live Orca ([LIVE-CHECK.md](LIVE-CHECK.md), "Orca's sidebar").
+
 ## Tests
 
 `python -m unittest discover -s tests` uses an injected runner or a stub `orca-ide`; it never runs the
