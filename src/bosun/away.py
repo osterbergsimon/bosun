@@ -25,6 +25,10 @@ class AwayError(Exception):
     """A refusal, as one line."""
 
 
+class Conflict(AwayError):
+    """The trial merge did not merge cleanly."""
+
+
 def git(repo: Path, *args: str, timeout: float = GIT_TIMEOUT) -> str:
     try:
         p = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, timeout=timeout)
@@ -46,16 +50,21 @@ def fetch_commit(repo: Path, branch: str, sha: str) -> None:
 
 
 def away_tip(repo: Path, branch: str) -> str:
-    """The away branch's tip on origin, fetched now."""
+    """A branch's tip on origin, fetched now (the away branch, or the integration branch)."""
     git(repo, "fetch", "-q", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
     return git(repo, "rev-parse", f"refs/remotes/origin/{branch}")
+
+
+def lacks(repo: Path, tip: str, other: str) -> int:
+    """How many commits of `other` the commit `tip` does not have (0: it has them all)."""
+    return int(git(repo, "rev-list", "--count", other, "--not", tip))
 
 
 class Trial:
     """The away branch at `tip` with `sha` merged in, checked out in a temporary worktree (`path`).
     Remove it with `close()`."""
 
-    def __init__(self, repo: Path, tip: str, sha: str, message: str) -> None:
+    def __init__(self, repo: Path, tip: str, sha: str, message: str, conflict: str | None = None) -> None:
         self.repo, self.tip, self.sha = repo, tip, sha
         self.path = Path(tempfile.mkdtemp(prefix="bosun-away-"))
         try:
@@ -63,8 +72,8 @@ class Trial:
             try:
                 git(self.path, "merge", "-q", "--no-ff", "--no-edit", "-m", message, sha)
             except AwayError:
-                raise AwayError(f"{sha[:12]} does not merge cleanly onto the away branch at {tip[:12]}; "
-                                "merge the away branch into the lane and review again") from None
+                raise Conflict(conflict or f"{sha[:12]} does not merge cleanly onto the away branch at {tip[:12]}; "
+                               "merge the away branch into the lane and review again") from None
             self.merge = git(self.path, "rev-parse", "HEAD")
         except BaseException:
             self.close()

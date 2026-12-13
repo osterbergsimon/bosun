@@ -19,6 +19,7 @@ from bosun import away, ratchet  # noqa: E402
 from bosun.config import ConfigError, load_config  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
+import bosun_clifake  # noqa: E402,I001
 from test_ratchet import T0  # noqa: E402
 
 BRANCH = "away/2026-12-11"
@@ -353,6 +354,197 @@ class AwayMergeTest(CliCase):
         rc, _, err = self.run_cli("lane", "merge", "abc-2", "--head", sha)
         self.assertEqual(rc, 1)
         self.assertIn(f"PR #41 targets {BRANCH}; only a ratchet lane", err)
+
+    # -- keeping the away branch up with main, and the owner's work first (bosun-7qc.14)
+    def main_moves(self, name="later.txt", text="later\n", remove=()):
+        """A commit on origin's main that the away branch lacks: its sha."""
+        for r in remove:
+            git("rm", "-q", r, cwd=self.repo)
+        if name:
+            (self.repo / name).write_text(text)
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", f"main: {name or 'cleanup'}", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        return out_of("rev-parse", "HEAD", cwd=self.repo)
+
+    def away_commit(self, name, text):
+        other = self.tmp / "other"
+        if not other.exists():
+            git("clone", "-q", "-b", BRANCH, str(self.tmp / "origin.git"), str(other), cwd=self.tmp)
+        git("pull", "-q", "--no-rebase", "origin", BRANCH, cwd=other)
+        (other / name).write_text(text)
+        git("add", ".", cwd=other)
+        git("commit", "-q", "-m", f"away: {name}", cwd=other)
+        git("push", "-q", "origin", BRANCH, cwd=other)
+
+    def events(self, kind):
+        return [dict(e.data) for e, _ in self.store.read_events() if e.kind == kind]
+
+    def sync_refused(self):
+        tip = self.away_tip()
+        rc, out, err = self.run_cli("ratchet", "sync")
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertEqual(err.count("\n"), 1, err)
+        self.assertEqual(self.away_tip(), tip)  # nothing pushed
+        self.assertEqual(self.store.get_ratchet("orchard")["syncs"], [])
+        return err
+
+    def test_sync_lands_mains_commits_in_the_away_branch_after_the_checks_pass(self):
+        self.project()
+        self.ok("ratchet", "on", "--max-items", "1")
+        before = self.away_tip()
+        main = self.main_moves()
+        out = self.ok("ratchet", "sync")
+        tip = self.away_tip()
+        self.assertIn(f"synced main {main[:7]} (1 commit(s)) into {BRANCH} as {tip[:7]} (checks passed", out)
+        git("fetch", "-q", "origin", cwd=self.repo)
+        self.assertEqual(out_of("log", "-1", "--format=%P", tip, cwd=self.repo).split(), [before, main])
+        self.assertEqual(out_of("log", "-1", "--format=%s", tip, cwd=self.repo), "away: sync main")
+        self.assertEqual(out_of("rev-list", "--count", "main", "--not", tip, cwd=self.repo), "0")
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual([(s["from"], s["sha"]) for s in st["syncs"]], [(main, tip)])
+        self.assertEqual(self.events("ratchet.sync")[-1]["outcome"], "merged")
+        self.assertEqual(self.events("ratchet.sync")[-1]["sha"], tip)
+        # never lands in main
+        self.assertEqual(out_of("ls-remote", "origin", "refs/heads/main", cwd=self.repo).split()[0], main)
+        self.assertIn("nothing to sync", self.ok("ratchet", "sync"))
+
+    def test_the_sync_is_not_counted_toward_max_items(self):
+        self.project()
+        self.ok("ratchet", "on", "--max-items", "1")
+        self.main_moves()
+        self.ok("ratchet", "sync")
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual(st["merges"], [])
+        self.assertIsNone(ratchet.why_no_new_cycle(st))
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status", "--lane", "abc-1")
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        (ws / "feature.txt").write_text("fast\n")
+        git("add", ".", cwd=ws)
+        git("commit", "-q", "-m", "faster status", cwd=ws)
+        git("push", "-q", "origin", "HEAD:refs/heads/" + out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=ws), cwd=ws)
+        self.ok("ratchet", "cycle", "--phase", "review", "--lane", "abc-1-r1", "--pr", "41")
+        sha = out_of("rev-parse", "HEAD", cwd=ws)
+        self.set_pr(sha)
+        self.assertIn("items 1/1", self.ok("lane", "merge", "abc-1", "--head", sha))
+
+    def test_a_new_cycle_waits_for_the_sync_when_main_moved(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.main_moves()
+        for phase in (("scout",), ("build", "--item", "a")):
+            rc, _, err = self.run_cli("ratchet", "cycle", "--phase", *phase)
+            self.assertEqual(rc, 1)
+            self.assertIn(f"{BRANCH} lacks 1 commit(s) of main; run `bosun ratchet sync` first", err)
+        self.assertEqual(self.store.get_ratchet("orchard")["cycle"]["phase"], "idle")
+        self.ok("ratchet", "sync")
+        self.ok("ratchet", "cycle", "--phase", "scout")
+
+    def test_a_red_check_refuses_the_sync_and_blocks_new_cycles_until_one_lands(self):
+        self.project()
+        self.ok("ratchet", "on")
+        main = self.main_moves("red", "x\n")
+        err = self.sync_refused()
+        self.assertIn("sync refused, nothing pushed: check", err)
+        self.assertIn("failed (exit 1)", err)
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual((st["blocked"]["outcome"], st["blocked"]["from"]), ("red", main))
+        self.assertEqual(self.events("ratchet.sync")[-1]["outcome"], "red")
+        rc, _, err = self.run_cli("ratchet", "cycle", "--phase", "scout")
+        self.assertEqual(rc, 1)
+        self.assertIn("no new cycle: the away branch could not take in main (red:", err)
+        self.assertIn("sync red: no new cycle", self.ok("ratchet", "status"))
+        self.main_moves(None, remove=["red"])  # main is fixed
+        self.ok("ratchet", "sync")
+        self.assertIsNone(self.store.get_ratchet("orchard")["blocked"])
+        self.ok("ratchet", "cycle", "--phase", "scout")
+
+    def test_a_conflict_refuses_the_sync_and_drops_neither_side(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.away_commit("README.md", "away side\n")
+        self.main_moves("README.md", "main side\n")
+        err = self.sync_refused()
+        self.assertIn("main at", err)
+        self.assertIn(f"does not merge cleanly onto {BRANCH}", err)
+        self.assertIn("never resolve it by dropping either side", err)
+        self.assertEqual(self.store.get_ratchet("orchard")["blocked"]["outcome"], "conflict")
+        rc, _, err = self.run_cli("ratchet", "cycle", "--phase", "scout")
+        self.assertEqual(rc, 1)
+        self.assertIn("could not take in main (conflict:", err)
+        # the owner settles it on the away branch: the next sync finds it current and clears the block
+        other = self.tmp / "other"
+        git("fetch", "-q", "origin", "main", cwd=other)
+        subprocess.run(["git", "merge", "-q", "--no-edit", "origin/main"], cwd=other, capture_output=True)
+        (other / "README.md").write_text("away side\nmain side\n")
+        git("add", ".", cwd=other)
+        git("commit", "-q", "--no-edit", cwd=other)
+        git("push", "-q", "origin", BRANCH, cwd=other)
+        self.assertIn("block cleared", self.ok("ratchet", "sync"))
+        self.assertEqual(self.events("ratchet.sync")[-1]["outcome"], "current")
+        self.ok("ratchet", "cycle", "--phase", "scout")
+
+    def test_an_away_branch_that_moved_during_the_sync_is_not_overwritten(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.main_moves()
+        real = away.run_checks
+
+        def someone_pushes_meanwhile(*a, **kw):
+            self.away_commit("x.txt", "x\n")
+            return real(*a, **kw)
+
+        with mock.patch.object(away, "run_checks", someone_pushes_meanwhile):
+            rc, _, err = self.run_cli("ratchet", "sync")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"pushing {BRANCH} failed", err)
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual((st["syncs"], st["blocked"]), ([], None))  # a race, not a block: run it again
+        self.ok("ratchet", "sync")
+
+    def test_the_sync_runs_only_between_cycles_and_never_from_a_lane(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.main_moves()
+        with mock.patch.dict("os.environ", {"BOSUN_LANE": "abc-1"}):
+            rc, _, err = self.run_cli("ratchet", "sync")
+        self.assertEqual(rc, 1)
+        self.assertIn("lanes never run the ratchet", err)
+        self.store.update_ratchet("orchard", lambda st: (
+            {**st, "cycle": {**st["cycle"], "phase": "scout"}}, None))
+        rc, _, err = self.run_cli("ratchet", "sync")
+        self.assertEqual(rc, 1)
+        self.assertIn("a cycle is at scout", err)
+
+    def test_a_ratchet_lane_never_takes_an_issue_with_an_open_lane(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder", "--ratchet")
+        self.assertEqual(rc, 1)
+        self.assertIn("refused: orchard-abc.2 has an open lane (abc-2)", err)
+        self.assertEqual(len(self.status()["projects"][0]["lanes"]), 1)
+
+    def test_a_ratchet_lane_never_takes_a_claimed_issue(self):
+        self.project()
+        self.ok("ratchet", "on")
+        tracker = bosun_clifake.FakeTracker
+        i = tracker.issues["orchard-abc.3"]
+        tracker.issues["orchard-abc.3"] = type(i)(i.id, i.title, status="in_progress")
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.3", "--role", "builder", "--ratchet")
+        self.assertEqual(rc, 1)
+        self.assertIn("orchard-abc.3 is in_progress, not open: a claimed issue is someone's work", err)
+        self.assertNotIn(("claim", "orchard-abc.3", "abc-3"), tracker.log)
+
+    def test_a_ratchet_lane_leaves_ordinary_work_free_to_open(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
+        self.assertEqual(rc, 1)
+        self.assertIn("refused: orchard-abc.1 has an open lane (abc-1)", err)
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder")  # ordinary work is not held back
 
 
 class ChecksConfigTest(unittest.TestCase):

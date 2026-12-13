@@ -78,6 +78,10 @@ def check(state: Any) -> dict[str, Any]:
             raise RatchetError(f"ratchet.json has no {key}")
     if not isinstance(state.get("merges"), list):
         raise RatchetError("ratchet.json has no merges")
+    if not isinstance(state.get("syncs", []), list):
+        raise RatchetError("ratchet.json has syncs that are not a list")
+    if not isinstance(state.get("blocked") or {}, Mapping):
+        raise RatchetError("ratchet.json has blocked that is not an object")
     if state["cycle"].get("phase") not in CYCLE_PHASES:
         raise RatchetError(f"ratchet.json has cycle phase {state['cycle'].get('phase')!r}")
     for where, key, required in (("period", "started", True), ("period", "end", False),
@@ -110,7 +114,7 @@ def start(at: datetime, integration: str, start_sha: str, end: datetime | None, 
         "caps": {"max_items": max_items},
         "owner": {"focus": focus, "deny_paths": list(deny_paths)},
         "git": {"branch": away_branch(at), "integration": integration, "pr": None, "start_sha": start_sha},
-        "merges": [],
+        "merges": [], "syncs": [], "blocked": None,
         "cycle": idle_cycle(at),
     }
 
@@ -162,7 +166,53 @@ def cap_reached(state: Mapping[str, Any]) -> str | None:
 def why_no_new_cycle(state: Mapping[str, Any]) -> str | None:
     if state["phase"] != "on":
         return "the ratchet is draining"
+    blocked = state.get("blocked")
+    if blocked:
+        return (f"the away branch could not take in {state['git']['integration']} ({blocked['outcome']}: "
+                f"{blocked['reason']}); tell the owner, and run `bosun ratchet sync` once it is settled")
     return cap_reached(state)
+
+
+def starts_lane(state: Mapping[str, Any], phase: str) -> bool:
+    """Whether stepping the cycle to `phase` starts a new lane: a scout, or a build not after its own review."""
+    old = state["cycle"]["phase"]
+    return phase != old and (phase == "scout" or (phase == "build" and old != "review"))
+
+
+def why_no_sync(state: Mapping[str, Any]) -> str | None:
+    """Why the away branch may not take the integration branch in now, or None: only on, between cycles."""
+    if state["phase"] != "on":
+        return "the ratchet is draining; no new cycle needs the integration branch"
+    c = state["cycle"]
+    if c["phase"] != "idle":
+        return f"a cycle is at {c['phase']} ({c.get('item') or 'no item yet'}); sync between cycles"
+    return None
+
+
+def synced(state: Mapping[str, Any], at: datetime, integration_sha: str, sha: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Record the integration branch at `integration_sha` taken into the away branch as merge commit `sha`
+    (None: it already was), and clear a block. Never counts toward --max-items. Gives (new state, event data)."""
+    why = why_no_sync(state)
+    if why:
+        raise RatchetError(why)
+    syncs = list(state.get("syncs", []))
+    data: dict[str, Any] = {"outcome": "merged" if sha else "current", "branch": state["git"]["branch"],
+                            "integration": state["git"]["integration"], "from": integration_sha}
+    if sha:
+        data["sha"] = sha
+        syncs.append({"from": integration_sha, "sha": sha, "at": stamp(at)})
+    return {**state, "syncs": syncs, "blocked": None}, data
+
+
+def sync_blocked(state: Mapping[str, Any], at: datetime, outcome: str, reason: str,
+                 integration_sha: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Record a sync that could not land (`conflict` or `red`): no new cycle starts until a sync lands."""
+    if outcome not in ("conflict", "red"):
+        raise RatchetError(f"unknown sync outcome {outcome!r}; conflict or red")
+    blocked = {"outcome": outcome, "reason": reason, "from": integration_sha, "at": stamp(at)}
+    data = {"outcome": outcome, "branch": state["git"]["branch"], "integration": state["git"]["integration"],
+            "from": integration_sha, "reason": reason}
+    return {**state, "blocked": blocked}, data
 
 
 def step(state: Mapping[str, Any], at: datetime, phase: str, item: str | None = None, lane: str | None = None,
@@ -181,7 +231,7 @@ def step(state: Mapping[str, Any], at: datetime, phase: str, item: str | None = 
         allowed = ", ".join((*NEXT[old], "idle"))
         hint = " (close it: --close merged or parked)" if old == "merge" else ""
         raise RatchetError(f"the cycle is at {old}; next is {allowed}, not {phase}{hint}")
-    new_lane = phase != old and (phase == "scout" or (phase == "build" and old != "review"))
+    new_lane = starts_lane(state, phase)
     if new_lane:
         why = why_no_new_cycle(state)
         if why:
@@ -314,4 +364,7 @@ def describe(state: Mapping[str, Any]) -> str:
     why = cap_reached(state)
     if why:
         parts.append(f"cap: {why}")
+    blocked = state.get("blocked")
+    if blocked:
+        parts.append(f"sync {blocked['outcome']}: no new cycle")
     return " · ".join(parts)

@@ -44,6 +44,21 @@ class MachineTest(unittest.TestCase):
             with self.assertRaises(RatchetError):
                 ratchet.check(bad)
 
+    def test_a_file_from_before_sync_reads_as_never_synced_and_unblocked(self):
+        st = fresh()
+        old = {k: v for k, v in st.items() if k not in ("syncs", "blocked")}
+        self.assertEqual(ratchet.check(old), old)
+        self.assertIsNone(ratchet.why_no_new_cycle(old))
+        new, data = ratchet.synced(old, T0, "a" * 40, "b" * 40)
+        self.assertEqual((new["syncs"], new["merges"], data["outcome"]), ([{"from": "a" * 40, "sha": "b" * 40,
+                                                                             "at": ratchet.stamp(T0)}], [], "merged"))
+        blocked, _ = ratchet.sync_blocked(new, T0, "red", "check failed", "c" * 40)
+        self.assertIn("could not take in main (red: check failed)", ratchet.why_no_new_cycle(blocked))
+        with self.assertRaises(RatchetError):
+            ratchet.step(blocked, T0, "scout")
+        with self.assertRaises(RatchetError):
+            ratchet.check({**st, "syncs": {}})
+
     def test_until_takes_a_time_of_day_or_an_iso_time(self):
         self.assertEqual(ratchet.parse_until("07:30", T0), datetime(2026, 12, 12, 7, 30, tzinfo=TZ))
         self.assertEqual(ratchet.parse_until("23:15", T0), datetime(2026, 12, 11, 23, 15, tzinfo=TZ))
