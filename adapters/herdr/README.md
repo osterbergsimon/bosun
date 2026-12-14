@@ -14,9 +14,9 @@ coordinator on another machine open lanes on this one, see
   project prefix the id already has (`<project>-coord`) not repeated. The hash of project and lane id keeps
   two projects, or two ids that read the same after that, apart. Without a `bosun.project` label a name hc
   accepts is used as is. The real lane id is the `bosun.lane` label; bosun addresses terminals by address.
-  With the `bosun.prompt_flag` label (the program never reports a status, so hc would never send it a first
-  message) the launch is a plain one even with a template: the persona, read from the local template file, and
-  the task go in argv after that flag, env is accepted, and nothing is waited for or sent afterwards. No
+  With the `bosun.prompt_flag` label (the program may not report a status before its first message, so hc would
+  not send it one) the launch is a plain one even with a template: the persona, read from the local template
+  file, and the task go in argv after that flag, env is accepted, and nothing is waited for or sent afterwards. No
   terminal names that template, so a later open prunes it once it is an hour old.
 - On another machine (`spec.machine`, so `--on M`) hc looks `--parent` up on M, not here: a bare `tN`
   names whatever terminal has that id there, which would then hear the lane, and a qualified one is

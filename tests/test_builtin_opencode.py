@@ -1,16 +1,21 @@
+import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from bosun.builtin import opencode_launcher as launcher  # noqa: E402
 from bosun.builtin import register_builtins  # noqa: E402
 from bosun.builtin.git_worktree import GitWorktreeProvider  # noqa: E402
-from bosun.builtin.opencode import OpencodeHarness  # noqa: E402
+from bosun.builtin.opencode import LAUNCHER, OpencodeHarness  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import LaneRequest, Workspace  # noqa: E402
 from bosun.pipeline import _place_files, delivery_of  # noqa: E402
@@ -19,6 +24,7 @@ from bosun.registry import Registry  # noqa: E402
 
 TIERS = {"swift": "none", "standard": "claude:sonnet", "deep": "opencode:demo/big", "top": "opencode:big"}
 ENV = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+LAUNCHER_FILE = ".bosun/lanes/D-1/opencode_launcher.py"
 
 
 def git(cwd, *args):
@@ -46,8 +52,14 @@ def session_of(spec):
 
 
 class OpencodeTest(unittest.TestCase):
+    placed = ".bosun/lanes/D-1/opencode_launcher.py"
+
     def setUp(self):
         self.ws = Workspace(temp_repo(self), "b", "main")
+
+    def command(self, spec):
+        """What the launcher is told to start."""
+        return spec.argv[spec.argv.index("--") + 1:]
 
     def test_registered_with_its_own_tiers_only(self):
         reg = Registry()
@@ -56,14 +68,40 @@ class OpencodeTest(unittest.TestCase):
         h = OpencodeHarness(TIERS)
         self.assertIsInstance(h, Harness)
         self.assertEqual(h.tiers(), {"deep": "demo/big", "top": "big"})
-        self.assertEqual(h.requires(), ["opencode"])
+        self.assertEqual(h.requires(), ["opencode", "python3"])
         self.assertFalse(hasattr(h, "default_tiers"))  # no default model
 
-    def test_launch(self):
+    def test_a_lane_runs_the_full_interface_through_the_launcher_in_its_lane_folder(self):
         s = OpencodeHarness(TIERS).launch(req(), "", "do it", self.ws)
-        self.assertEqual(s.argv[:5], ("opencode", "mini", "--standalone", "--model", "demo/big"))
-        self.assertEqual(s.argv[5:], ("--session", session_of(s)))
+        self.assertEqual(s.argv, ("python3", str(self.ws.path / self.placed), "--model", "demo/big", "--",
+                                  "opencode", "--standalone", "--session", session_of(s)))
+        self.assertRegex(session_of(s), r"^ses_bosun_[0-9a-f]{32}$")
+        self.assertEqual(s.files[self.placed], LAUNCHER.read_text())
         self.assertEqual((s.task, s.cwd, s.name), ("do it", self.ws.path, "D-1"))
+        self.assertFalse(s.env)  # bosun sets no config variable; a herdr persona template refuses env
+        self.assertNotIn("\n", " ".join(s.argv))  # a template command must fit on one line
+
+    def test_in_the_main_checkout_no_file_is_placed_and_the_installed_launcher_runs(self):
+        h = OpencodeHarness(TIERS)
+        for request, ws in ((req(role="scout"), Workspace(self.ws.path, "", "main", mode="none")),
+                            (req(role="coordinator"), Workspace(self.ws.path, "main", "main"))):
+            with self.subTest(request.role):
+                s = h.launch(request, "", "do it", ws)
+                self.assertEqual((s.argv[1], dict(s.files)), (str(LAUNCHER), {}))
+                self.assertEqual(self.command(s)[:3], ("opencode", "--standalone", "--session"))
+        self.assertEqual(git(self.ws.path, "status", "--porcelain"), "")  # nothing written there
+
+    def test_on_another_machine_the_launcher_goes_with_the_lane(self):
+        ws = Workspace(Path("/there/D-1"), "b", "main", machine="attic")
+        s = OpencodeHarness(TIERS).launch(req(), "", "do it", ws)
+        self.assertEqual((s.argv[1], list(s.files)), (f"/there/D-1/{self.placed}", [self.placed]))
+
+    def test_the_users_config_content_is_nowhere_in_the_spec(self):
+        user = '{"provider": {"demo": {"options": {"apiKey": "not-a-real-key"}}}}'
+        with mock.patch.dict(os.environ, {"OPENCODE_CONFIG_CONTENT": user}):
+            s = OpencodeHarness(TIERS).launch(req(), "be good", "do it", self.ws)
+        self.assertFalse(s.env)
+        self.assertNotIn("not-a-real-key", json.dumps([s.argv, dict(s.files), s.task, dict(s.labels)]))
 
     def test_persona_leads_the_first_message(self):
         s = OpencodeHarness(TIERS).launch(req(brief="/b.md"), "be good\n", "do it", self.ws)
@@ -71,9 +109,14 @@ class OpencodeTest(unittest.TestCase):
         self.assertNotIn("be good\n", s.argv)
 
     def test_it_names_the_flag_that_takes_a_first_message(self):
-        # mini reports no status, so an orchestrator that waits for one has to start it with the message.
+        # The full TUI submits --prompt as the session opens; the orchestrator puts persona and task in argv
+        # instead of waiting for a status and sending afterwards. It lands after "--", on opencode.
         s = OpencodeHarness(TIERS).launch(req(), "", "do it", self.ws)
         self.assertEqual(s.labels["bosun.prompt_flag"], "--prompt")
+
+    def test_extra_args_go_to_opencode(self):
+        s = OpencodeHarness(TIERS, extra_args=["--log-level", "warn"]).launch(req(), "", "x", self.ws)
+        self.assertEqual(self.command(s)[-2:], ("--log-level", "warn"))
 
     def test_a_tier_without_a_provider_and_model_is_refused(self):
         for tier in ("top", "standard", "swift"):
@@ -82,12 +125,276 @@ class OpencodeTest(unittest.TestCase):
 
     def test_model_override(self):
         h = OpencodeHarness(TIERS)
-        r = LaneRequest("demo", "D-1", "builder", "swift", "D-1", model="opencode:demo/big")
+        r = LaneRequest("demo", "D-1", "builder", "swift", "D-1", model="opencode:demo/other")
         s = h.launch(r, "", "do it", self.ws)
-        self.assertEqual(s.argv[:5], ("opencode", "mini", "--standalone", "--model", "demo/big"))
+        self.assertEqual(s.argv[2:4], ("--model", "demo/other"))
         for bad in ("opencode:big", "claude:opus"):
             with self.subTest(model=bad), self.assertRaises(PortError):
                 h.launch(LaneRequest("demo", "D-1", "builder", "swift", "D-1", model=bad), "", "x", self.ws)
+
+
+class MergeTest(unittest.TestCase):
+    """What goes into OPENCODE_CONFIG_CONTENT."""
+
+    def merge(self, document):
+        return json.loads(launcher.merged(None if document is None else json.dumps(document), "demo/big"))
+
+    def test_without_a_document_only_the_model_keys(self):
+        want = {"model": "demo/big", "agents": {"build": {"model": "demo/big"}}}
+        self.assertEqual(self.merge(None), want)
+        self.assertEqual(json.loads(launcher.merged("  ", "demo/big")), want)
+
+    def test_the_users_keys_stay_and_only_the_model_keys_change(self):
+        user = {"permission": {"edit": "deny"}, "model": "user/own", "small_model": "user/small",
+                "agents": {"build": {"system": "s", "model": "user/own"}, "plan": {"model": "user/plan"}}}
+        self.assertEqual(self.merge(user), {**user, "model": "demo/big", "agents": {
+            "build": {"system": "s", "model": "demo/big"}, "plan": {"model": "user/plan"}}})
+
+    def test_the_default_agent_the_document_names_gets_the_model_too(self):
+        got = self.merge({"default_agent": "rev", "agents": {"rev": {"system": "r"}}})
+        self.assertEqual(got["agents"], {"rev": {"system": "r", "model": "demo/big"},
+                                         "build": {"model": "demo/big"}})
+
+    def test_an_agent_in_the_old_shape_is_changed_where_it_is(self):
+        # A new "agents" entry would replace the whole "agent" or "mode" entry of the same name.
+        user = {"agent": {"build": {"prompt": "p"}}, "mode": {"rev": {"prompt": "r"}}, "default_agent": "rev"}
+        got = self.merge(user)
+        self.assertEqual(got["agent"], {"build": {"prompt": "p", "model": "demo/big"}})
+        self.assertEqual(got["mode"], {"rev": {"prompt": "r", "model": "demo/big"}})
+        self.assertNotIn("agents", got)
+
+    def test_the_entry_that_wins_is_the_one_changed(self):
+        user = {"agents": {"build": {"a": 1}}, "mode": {"build": {"b": 2}}, "agent": {"build": {"c": 3}}}
+        got = self.merge(user)
+        self.assertEqual(got["agents"]["build"], {"a": 1, "model": "demo/big"})
+        self.assertEqual((got["mode"], got["agent"]), (user["mode"], user["agent"]))
+
+    def test_a_default_agent_the_document_does_not_define_is_not_made_up(self):
+        # It would be a new primary agent without the permission rules of the one opencode falls back to.
+        got = self.merge({"default_agent": "gone"})
+        self.assertEqual(got["agents"], {"build": {"model": "demo/big"}})
+
+    def test_non_ascii_text_stays_as_written(self):
+        # opencode reads {file:...} references from the document's text, so an escaped path is another path.
+        user = '{"permission": {"bash": "{file:/home/demo/\u00e9.txt}"}}'
+        self.assertIn("{file:/home/demo/\u00e9.txt}", launcher.merged(user, "demo/big"))
+
+    def test_text_that_cannot_go_into_the_environment_is_refused(self):
+        with self.assertRaises(launcher.Refused):
+            launcher.merged('{"k": "\\ud800"}', "demo/big")
+
+    def test_a_document_that_cannot_be_merged_is_refused_without_quoting_it(self):
+        for bad in ('{"apiKey": "not-a-real-key",', "[1]", '"text"', "null", '{"agents": "not-a-real-key"}',
+                    '{"agents": {"build": "not-a-real-key"}}', '// comment\n{"k": "not-a-real-key"}'):
+            with self.subTest(document=bad), self.assertRaises(launcher.Refused) as caught:
+                launcher.merged(bad, "demo/big")
+            self.assertNotIn("not-a-real-key", str(caught.exception))
+            self.assertIsNone(caught.exception.__cause__)
+
+
+def export(info=None, *answers):
+    """A `session export` as OpenCode 2.2.1 prints it."""
+    model = lambda name: {"providerID": name.partition("/")[0], "id": name.partition("/")[2], "variant": "default"}  # noqa: E731
+    messages = [{"type": "user", "text": "hi"}] + [{"type": "assistant", "model": model(a)} for a in answers]
+    return json.dumps({"info": {"id": "ses_x", **({"model": model(info)} if info else {})}, "messages": messages})
+
+
+class SessionModelsTest(unittest.TestCase):
+    def test_what_an_export_shows(self):
+        self.assertEqual(launcher.session_models(export()), ([], False))
+        self.assertEqual(launcher.session_models(export("demo/big")), (["demo/big"], False))
+        self.assertEqual(launcher.session_models(export("demo/a/b", "demo/other", "demo/late")),
+                         (["demo/a/b", "demo/other"], True))
+
+
+# Stands in for `opencode`. `session export` prints $EXPORT (absent: no such session yet). Otherwise it is the
+# interface: it records its argv and environment in $CALLS, holds while $HOLD exists and exits with 7. With
+# $STUBBORN there it ignores SIGTERM and SIGHUP.
+FAKE = f"""#!{sys.executable}
+import json, os, signal, sys, time
+if sys.argv[1:3] == ["session", "export"]:
+    try:
+        print(open(os.environ["EXPORT"]).read())
+    except OSError:
+        sys.exit(1)
+    sys.exit(0)
+if os.path.exists(os.environ["STUBBORN"]):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+with open(os.environ["CALLS"] + ".tmp", "w") as f:
+    json.dump({{"argv": sys.argv[1:], "content": os.environ.get("OPENCODE_CONFIG_CONTENT"), "pid": os.getpid()}}, f)
+os.replace(os.environ["CALLS"] + ".tmp", os.environ["CALLS"])
+while os.path.exists(os.environ["HOLD"]):
+    time.sleep(0.02)
+sys.exit(7)
+"""
+
+
+class LauncherTest(unittest.TestCase):
+    """The launcher as the lane terminal runs it, against the stand-in."""
+
+    def setUp(self):
+        self.tmp = temp_dir(self)
+        fake = self.tmp / "bin" / "opencode"
+        fake.parent.mkdir()
+        fake.write_text(FAKE)
+        fake.chmod(0o755)
+        self.hold, self.calls, self.export = self.tmp / "hold", self.tmp / "calls", self.tmp / "export"
+
+    def start(self, content=None):
+        env = {**os.environ, "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
+               "CALLS": str(self.calls), "HOLD": str(self.hold), "EXPORT": str(self.export),
+               "STUBBORN": str(self.tmp / "stubborn")}
+        env.pop("OPENCODE_CONFIG_CONTENT", None)
+        if content is not None:
+            env["OPENCODE_CONFIG_CONTENT"] = content
+        argv = [sys.executable, str(LAUNCHER), "--model", "demo/big", "--", "opencode", "--standalone",
+                "--session", "ses_x", "--prompt", "- be good"]
+        proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+
+        def end():
+            self.hold.unlink(missing_ok=True)
+            if proc.poll() is None:
+                proc.communicate(timeout=20)
+            proc.stdout.close()
+
+        self.addCleanup(end)
+        return proc
+
+    def call(self):
+        end = time.monotonic() + 20
+        while not self.calls.exists():
+            self.assertLess(time.monotonic(), end, "opencode never started")
+            time.sleep(0.02)
+        return json.loads(self.calls.read_text())
+
+    def test_opencode_gets_the_merged_document_and_its_exit_code_is_passed_on(self):
+        proc = self.start('{"permission": {"edit": "deny"}}')
+        out, _ = proc.communicate(timeout=20)
+        self.assertEqual((proc.returncode, out), (7, ""))  # nothing is printed over the interface
+        call = self.call()
+        self.assertEqual(call["argv"], ["--standalone", "--session", "ses_x", "--prompt", "- be good"])
+        self.assertEqual(json.loads(call["content"]), {"permission": {"edit": "deny"}, "model": "demo/big",
+                                                       "agents": {"build": {"model": "demo/big"}}})
+
+    def test_a_malformed_document_starts_nothing(self):
+        proc = self.start('{"apiKey": "not-a-real-key"')
+        out, _ = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("opencode was not started", out)
+        self.assertNotIn("not-a-real-key", out)
+        self.assertFalse(self.calls.exists())
+
+    def test_a_session_on_another_model_is_stopped(self):
+        self.hold.write_text("")
+        self.export.write_text(export("demo/big", "user/recent"))
+        proc = self.start('{"apiKey": "not-a-real-key"}')
+        out, _ = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 3)
+        self.assertIn("opencode ran user/recent, not the lane's model demo/big", out)
+        self.assertIn("\x1b]7501;state=error:app=opencode\x1b\\", out)
+        self.assertNotIn("not-a-real-key", out)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.call()["pid"], 0)
+
+    def test_a_session_on_the_lanes_model_goes_on(self):
+        self.hold.write_text("")
+        self.export.write_text(export("demo/big", "demo/big"))
+        proc = self.start()
+        self.call()
+        time.sleep(launcher.FIRST_LOOK + 1)
+        self.assertIsNone(proc.poll())
+        self.hold.unlink()
+        self.assertEqual(proc.wait(20), 7)
+
+    def test_a_second_signal_does_not_leave_a_slow_opencode_running(self):
+        self.hold.write_text("")
+        (self.tmp / "stubborn").write_text("")
+        proc = self.start()
+        child = self.call()["pid"]
+        proc.send_signal(signal.SIGHUP)
+        time.sleep(0.5)
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(20), 128 + signal.SIGHUP)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
+    def test_stopping_the_launcher_stops_opencode(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig.name):
+                self.calls.unlink(missing_ok=True)
+                self.hold.write_text("")
+                proc = self.start()
+                child = self.call()["pid"]
+                proc.send_signal(sig)
+                self.assertEqual(proc.wait(20), 128 + sig)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child, 0)
+
+
+class UnverifiedTest(unittest.TestCase):
+    def test_a_launcher_in_a_lane_folder_leaves_a_file_there(self):
+        folder = temp_dir(self) / ".bosun" / "lanes" / "D-1"
+        folder.mkdir(parents=True)
+        launcher.leave_trace(folder / "opencode_launcher.py")
+        self.assertIn("not verified", (folder / "model-unverified").read_text())
+
+    def test_the_installed_launcher_writes_nothing(self):
+        folder = temp_dir(self)
+        launcher.leave_trace(folder / "opencode_launcher.py")
+        self.assertEqual(list(folder.iterdir()), [])
+
+
+class WatchTest(unittest.TestCase):
+    """The looks at the session, without waiting between them."""
+
+    class Child:
+        args = ("opencode",)
+
+        def __init__(self, looks):
+            self.looks, self.waits = looks, []
+
+        def wait(self, timeout=None):
+            self.waits.append(timeout)
+            if timeout is None or len(self.waits) > self.looks:
+                return 0
+            raise subprocess.TimeoutExpired(self.args, timeout)
+
+    def watch(self, seen, model="demo/big"):
+        child = self.Child(len(seen) + 1)
+        self.unverified = []
+        with mock.patch.object(launcher, "look", side_effect=list(seen)) as look:
+            wrong = launcher.watch(child, "ses_x", model, lambda: self.unverified.append(True), first_look=2.0)
+        return wrong, look.call_count, child.waits
+
+    def test_it_looks_until_the_agent_answered_then_only_waits(self):
+        seen = [([], False), (["demo/big"], False), (["demo/big", "demo/big"], True)]
+        self.assertEqual(self.watch(seen), (None, 3, [2.0, 4.0, 8.0, None]))
+
+    def test_it_gives_up_after_some_minutes_and_says_the_model_was_never_seen(self):
+        wrong, looks, waits = self.watch([([], False)] * 40)
+        self.assertIsNone(wrong)
+        self.assertLess(looks, 20)
+        self.assertGreaterEqual(sum(waits[:-1]), launcher.GIVE_UP)
+        self.assertEqual((waits[-1], self.unverified), (None, [True]))  # then it only waits
+
+    def test_a_model_seen_without_an_answer_is_not_reported_as_unverified(self):
+        wrong, looks, waits = self.watch([(["demo/big"], False)] * 40)
+        self.assertLess(looks, 20)
+        self.assertEqual((waits[-1], self.unverified), (None, []))
+
+    def test_another_model_is_returned_at_once(self):
+        self.assertEqual(self.watch([(["user/recent"], False)])[0], "user/recent")
+
+    def test_a_variant_is_not_a_mismatch(self):
+        self.assertIsNone(self.watch([(["demo/big"], True)], "demo/big#high")[0])
+
+    def test_a_program_that_cannot_say_is_not_a_mismatch(self):
+        for broken in ("", "not json", "[]", '{"info": null}'):
+            done = subprocess.CompletedProcess([], 0, broken, "")
+            with self.subTest(broken), mock.patch.object(launcher.subprocess, "run", return_value=done):
+                self.assertEqual(launcher.look("opencode", "ses_x"), ([], False))
 
 
 class OpencodeInboxTest(unittest.TestCase):
@@ -102,9 +409,9 @@ class OpencodeInboxTest(unittest.TestCase):
             with self.subTest(mode=ws.mode):
                 self.assertEqual(delivery_of(h, req(), ws), "inbox")
                 spec = h.launch(req(), "", "do it", ws)
-                self.assertEqual(list(spec.files), [self.PLUGIN])
+                self.assertEqual(list(spec.files), [LAUNCHER_FILE, self.PLUGIN])
                 self.assertIn(session_of(spec), spec.files[self.PLUGIN])
-                self.assertFalse(spec.env)  # a herdr persona template refuses env
+                self.assertFalse(spec.env)
 
     def test_each_launch_has_its_own_session(self):
         h = OpencodeHarness(TIERS)
@@ -122,7 +429,9 @@ class OpencodeInboxTest(unittest.TestCase):
             with self.subTest(what):
                 self.assertEqual(delivery_of(h, request, ws), "terminal")
                 spec = h.launch(request, "", "do it", ws)
-                self.assertEqual((dict(spec.files), "--session" in spec.argv), ({}, False))
+                want = [] if what in ("no worktree", "coordinator") else [LAUNCHER_FILE]
+                self.assertEqual(list(spec.files), want)  # the launcher, but no plugin
+                self.assertFalse(spec.env)
 
     def test_its_reader_queues_so_a_lane_waits_for_the_seen_marker(self):
         from bosun.pipeline import queues_inbox
@@ -167,6 +476,8 @@ class OpencodePluginInGitTest(unittest.TestCase):
     def open(self, ws):
         h = OpencodeHarness(TIERS)
         spec = h.launch(req(), "", "do it", ws)
+        (ws.path / ".bosun/lanes").mkdir(parents=True, exist_ok=True)
+        (ws.path / ".bosun/lanes/.gitignore").write_text("*\n")  # as `lane open` does with the brief
         _place_files(spec.files, ws.path)
         return delivery_of(h, req(), ws), spec
 
@@ -175,7 +486,7 @@ class OpencodePluginInGitTest(unittest.TestCase):
             with self.subTest(what):
                 _, provider, ws = self.worktree(ignore)
                 delivery, spec = self.open(ws)
-                self.assertEqual((delivery, len(spec.files)), ("inbox", 1))
+                self.assertEqual((delivery, len(spec.files)), ("inbox", 2))
                 self.assertEqual(git(ws.path, "status", "--porcelain", "--untracked-files=all"), "")
                 git(ws.path, "add", "-A")
                 self.assertEqual(git(ws.path, "diff", "--cached", "--name-only"), "")
@@ -185,7 +496,7 @@ class OpencodePluginInGitTest(unittest.TestCase):
     def test_a_repo_whose_gitignore_shows_the_plugin_anyway_gets_no_inbox(self):
         _, provider, ws = self.worktree("!*.js\n")
         delivery, spec = self.open(ws)
-        self.assertEqual((delivery, dict(spec.files), "--session" in spec.argv), ("terminal", {}, False))
+        self.assertEqual((delivery, list(spec.files)), ("terminal", [LAUNCHER_FILE]))
         provider.remove(ws, force=False)
 
     def test_the_exclude_line_is_added_once_and_keeps_what_is_there(self):

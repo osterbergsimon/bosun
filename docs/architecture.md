@@ -180,26 +180,45 @@ stderr); the newest Stop's waiter takes over from an older one (`inbox/.waiter`,
 one waits, with a full wait from the latest turn's end. It claims nothing while a turn runs (`inbox/.busy`,
 written by `PreToolUse`, `PostToolUse` and `UserPromptSubmit`, removed by Stop, stale after 90 s, or 900 s
 after a `PreToolUse`, for a turn that ended without Stop). A message whose hand-over cannot be written goes
-back into the inbox; a file that is not a bosun message stays there, so bosun takes it back and types it. `opencode` runs `opencode mini --standalone --model <provider>/<model>`: interactive, with
+back into the inbox; a file that is not a bosun message stays there, so bosun takes it back and types it. `opencode` runs the full TUI, `opencode --standalone`: interactive, with
 a server of its own so the agent's commands run in the lane's terminal. bosun passes no `--auto`, but
 opencode's own permission config applies, and **its default runs shell commands without asking**: a lane or
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
 permissions. The model comes only from the tier table (no default tiers); a model not in
 `<provider>/<model>` form fails the open. It has no system prompt flag, so a persona leads the first
-message. `mini` reports no status (no OSC 7501, and Herdr's status plugin does not act under it), and an
-orchestrator that waits for a status before it sends a first message never would. The harness therefore labels
-its launch `bosun.prompt_flag=--prompt`, and the Herdr and Orca adapters pass persona and task in argv after
-that flag instead of waiting then sending: `mini` submits them as the session opens. An opencode lane still
-shows as working until it exits on Herdr, so no `lane.asked` or `lane.stuck` comes from it there; on Orca, where
-`next_event` reads the agent's state from `agent list`, an opencode lane that Orca's status plugin does not
-report under `mini` shows as `idle` (no agent row) rather than `working`, and its report is found by
-`lane wait`'s own scan of the report file, not from a `done` agent. For a lane on this machine its report still
-raises `lane.reported`; the report of an opencode lane on another machine is not picked up by `lane wait`,
-which reads it only after the orchestrator reports a turn end. Skills reach it through `~/.agents/skills`. A lane in a worktree on this machine has an
-inbox (below); the coordinator and a lane on another machine are typed to. Its argv carries `--session
-ses_bosun_<random>` (so an orchestrator with persona templates keeps one per launch), and `spec.files` places
-`.opencode/plugins/bosun-inbox-<lane>.js`, hidden from git by a line in the repo's `info/exclude`; where git
-would still show it, there is no inbox and no file. The plugin acts only in the program that reports events for
+message.
+
+**The model.** The full TUI has no `--model` flag (OpenCode 2.2.1), so the lane terminal runs
+`python3 opencode_launcher.py --model <provider>/<model> -- opencode --standalone --session ses_bosun_<random> ...`.
+The launcher (stdlib; the harness requires `python3` as well as `opencode`) is placed in the lane folder by `spec.files`; in the main checkout (the coordinator, a
+lane without a worktree) no file is placed and the installed one runs. It takes the `OPENCODE_CONFIG_CONTENT`
+it inherited, if any, which OpenCode ranks above the global and project config files, sets `model` and the
+model of the `build` agent and, when that document defines it, of its `default_agent`, keeps every other key,
+leaves non-ASCII text unescaped (`{file:...}` references are read from the document's text), and starts
+opencode with it. An agent written under the old `agent` or `mode` key is changed there, since a new `agents`
+entry would replace the whole old one. A document that is not strict JSON, or not an object, starts nothing.
+The document never goes on a command line, into `spec.env` or into a message; bosun sets no `OPENCODE_CONFIG`
+and writes no config file. OpenCode has been seen to start a session on another model (its upstream issues
+69769, 66110, 58216 and 28827), so the launcher then reads the session with `opencode session export` until its
+first answer, and on another model stops opencode, says so in the terminal (program status `error`) and exits
+3. This comes after the first message was sent. A `default_agent` with a model of its own in the user's or
+project's config files is such a case: the lane stops instead of running on it. A later change of model in the
+interface is not watched. After about five minutes without an answer it stops looking; if no model was ever
+seen (`export` failed or answered differently), it writes `model-unverified` in the lane folder and says so
+when OpenCode exits (in the main checkout, only the latter).
+
+The full TUI reports working, idle and blocked through OpenCode's program status (OSC 7501) and its
+TUI plugin host, which Herdr's and Orca's status plugins hook, so an opencode lane's state reaches both
+orchestrators (unlike `opencode mini`, which has no TUI plugin host and reports no status). The harness still
+labels its launch `bosun.prompt_flag=--prompt`, and the Herdr and Orca adapters pass persona and task in argv
+after that flag instead of waiting then sending: the full TUI submits them as the session opens. For a lane on
+this machine its report raises `lane.reported`; the report of an opencode lane on another machine is not
+picked up by `lane wait`, which reads it only after the orchestrator reports a turn end. Skills reach it
+through `~/.agents/skills`. A lane in a worktree on this machine has an
+inbox (below); the coordinator and a lane on another machine are typed to. Every launch's argv carries
+`--session ses_bosun_<random>` (so an orchestrator with persona templates keeps one per launch). For the inbox
+`spec.files` places `.opencode/plugins/bosun-inbox-<lane>.js`, hidden from git by a line in the repo's
+`info/exclude`; where git would still show it, there is no inbox and no plugin file. The plugin acts only in the program that reports events for
 that session (a session with no message yet reports none, so a message sent to it is typed), claims each message at once (during a turn too, so a long turn does not get it typed) and admits
 it with delivery `queue`, so the agent sees it as its next user turn when the current one ends; "taken" here
 means queued in OpenCode, not yet seen by the agent. It does so under a message id made from the file's name, so
