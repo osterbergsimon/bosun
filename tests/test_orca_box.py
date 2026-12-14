@@ -1,0 +1,863 @@
+"""The standalone box kit (adapters/orca/box): the host script against a fake docker/podman, the serve
+wrapper against a fake orca-ide. No engine, no Orca, no network."""
+
+import hashlib
+import io
+import json
+import os
+import pty
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from bosun.config import load_config  # noqa: E402
+
+BOX = ROOT / "adapters" / "orca" / "box"
+SCRIPT = BOX / "box"
+LINK = "orca://pair?code=SECRETCODE"
+
+# Logs its argv; answers `container inspect` from $FAKE_STATE (missing, running, stopped).
+ENGINE = f"""#!{sys.executable}
+import json, os, sys
+argv = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps([os.path.basename(sys.argv[0]), *argv]) + "\\n")
+if argv[:2] == ["container", "inspect"]:
+    state = os.environ.get("FAKE_STATE", "missing")
+    if state == "missing":
+        sys.exit(1)
+    print("true" if state == "running" else "false")
+elif argv[:1] == ["save"]:
+    with open(argv[argv.index("-o") + 1], "w") as f:
+        f.write("base image")
+elif "devices" in argv:
+    print("device d1  laptop  {LINK}")
+    print("web http://192.0.2.10:6768/#pairing=SECRETCODE")
+elif "pair" in argv[-1]:
+    print("{LINK}")
+elif argv[:1] == ["exec"] and "claude" in argv and "status" in argv:
+    print("someone@example.invalid")
+    sys.exit(int(os.environ.get("FAKE_CLAUDE_AUTH", "0")))
+"""
+
+TOOLS = ("bash", "sh", "env", "sed", "git", "dirname", "basename", "tr", "cat", "cut", "readlink", "uname", "id",
+         "tar", "gzip", "sha256sum", "mkdir", "rm", "cp", "mv", "ln", "ls", "chmod", "grep", "mktemp", "head")
+
+
+class BoxCase(unittest.TestCase):
+    engines = ("docker",)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.bin, self.tools, self.home = self.tmp / "bin", self.tmp / "tools", self.tmp / "home"
+        for folder in (self.bin, self.tools, self.home):
+            folder.mkdir()
+        for tool in TOOLS:  # a PATH with no real docker or podman on it
+            found = shutil.which(tool)
+            if found:
+                (self.tools / tool).symlink_to(found)
+        for engine in self.engines:
+            self.fake(engine, ENGINE)
+        self.log = self.tmp / "log"
+        self.env = {"PATH": f"{self.bin}{os.pathsep}{self.tools}", "HOME": str(self.home),
+                    "FAKE_LOG": str(self.log), "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def fake(self, name, text):
+        path = self.bin / name
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def box(self, *args, state="missing", **env):
+        return subprocess.run([str(self.tools / "bash"), str(SCRIPT), *args], text=True, capture_output=True,
+                              env={**self.env, "FAKE_STATE": state, **env}, stdin=subprocess.DEVNULL, timeout=30)
+
+    def ok(self, *args, **kw):
+        done = self.box(*args, **kw)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done
+
+    def calls(self, *head):
+        """Engine calls (without the engine's name) that start with `head`."""
+        lines = self.log.read_text().splitlines() if self.log.exists() else []
+        calls = [json.loads(line)[1:] for line in lines]
+        return [c for c in calls if c[:len(head)] == list(head)]
+
+    def engine_used(self):
+        return {json.loads(line)[0] for line in self.log.read_text().splitlines()}
+
+
+def after(argv, flag):
+    return [argv[i + 1] for i, a in enumerate(argv) if a == flag]
+
+
+class EngineTest(BoxCase):
+    engines = ("docker", "podman")
+
+    def test_podman_is_picked_when_both_are_there(self):
+        self.ok("down", state="running")
+        self.assertEqual(self.engine_used(), {"podman"})
+
+    def test_docker_is_picked_when_it_is_the_only_one(self):
+        (self.bin / "podman").unlink()
+        self.ok("down", state="running")
+        self.assertEqual(self.engine_used(), {"docker"})
+
+    def test_the_flag_and_the_variable_choose(self):
+        self.ok("--engine", "docker", "down", state="running")
+        self.ok("down", state="running", BOX_ENGINE="docker")
+        self.assertEqual(self.engine_used(), {"docker"})
+
+    def test_no_engine_is_an_error_that_says_what_to_install(self):
+        (self.bin / "podman").unlink()
+        (self.bin / "docker").unlink()
+        done = self.box("status")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("podman", done.stderr)
+        self.assertIn("docker", done.stderr)
+
+    def test_an_unknown_command_or_option_is_refused_before_the_engine(self):
+        for args in (("frob",), ("up", "--bind", "192.0.2.10", "--frob"), ("rm", "--frob"), ("up", "--bind")):
+            with self.subTest(args):
+                self.assertEqual(self.box(*args).returncode, 2)
+        self.assertEqual(self.calls(), [])
+
+
+class UpTest(BoxCase):
+    def test_up_builds_then_runs_with_volume_caps_port_and_restart(self):
+        done = self.ok("up", "--bind", "192.0.2.10", "--bosun-ref", "v9", "--memory", "6g", "--cpus", "3")
+        (build,), (run,) = self.calls("build"), self.calls("run")
+        self.assertIn("BOSUN_REF=v9", after(build, "--build-arg"))
+        self.assertIn("ORCA_VERSION=1.4.308", after(build, "--build-arg"))
+        self.assertEqual(build[-1], str(BOX))
+        self.assertEqual(after(run, "--name"), ["bosun-box"])
+        self.assertEqual(after(run, "--hostname"), ["bosun-box"])
+        self.assertEqual(after(run, "-v"), ["bosun-box-home:/home/box:Z"])
+        self.assertEqual(after(run, "-p"), ["192.0.2.10:6768:6768"])
+        self.assertEqual(after(run, "--memory"), ["6g"])
+        self.assertEqual(after(run, "--cpus"), ["3"])
+        self.assertEqual(after(run, "--restart"), ["unless-stopped"])
+        self.assertEqual(after(run, "-e"), ["BOX_PAIRING_ADDRESS=192.0.2.10"])
+        image = after(build, "-t")[0]
+        self.assertEqual(run[run.index(image) + 1:], [
+            "box-serve", "--bind", "0.0.0.0", "--port", "6768", "--pairing-address", "192.0.2.10",
+            "--refuse-public"])
+        self.assertIn("logins", done.stdout)
+        self.assertIn("firewall-cmd", done.stdout)
+
+    def test_up_needs_an_address(self):
+        done = self.box("up")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("--bind", done.stderr)
+        done = self.box("up", "--bind", "0.0.0.0")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("--pairing-address", done.stderr)
+        self.assertEqual(self.calls("build"), [])
+
+    def test_up_leaves_a_running_box_alone(self):
+        done = self.box("up", "--bind", "192.0.2.10", state="running")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("--recreate", done.stderr)
+        self.assertEqual(self.calls("build") + self.calls("run") + self.calls("rm"), [])
+
+    def test_recreate_and_a_stopped_box_replace_the_container_never_the_volume(self):
+        for state, args in (("running", ["--recreate"]), ("stopped", [])):
+            with self.subTest(state):
+                self.log.unlink(missing_ok=True)
+                self.ok("up", "--bind", "192.0.2.10", *args, state=state)
+                order = [c[0] for c in self.calls() if c[0] in ("build", "rm", "run", "volume")]
+                self.assertEqual(order, ["build", "rm", "run"])
+
+    def test_the_name_flag_names_container_volume_and_host(self):
+        self.ok("--name", "orchard", "up", "--bind", "192.0.2.10")
+        (run,) = self.calls("run")
+        self.assertEqual(after(run, "-v"), ["orchard-home:/home/box:Z"])
+        self.assertEqual(after(run, "--hostname"), ["orchard"])
+
+
+class LifeTest(BoxCase):
+    def test_down_stops_and_keeps_everything(self):
+        self.ok("down", state="running")
+        self.assertEqual(self.calls("stop"), [["stop", "bosun-box"]])
+        self.assertEqual(self.calls("rm") + self.calls("volume"), [])
+
+    def test_the_way_back_does_not_send_you_to_a_new_online_build(self):
+        for done in (self.ok("down", state="running"), self.box("status", state="stopped"),
+                     self.box("shell", state="stopped")):
+            out = done.stdout + done.stderr
+            if "status" not in done.args:
+                self.assertIn("docker start bosun-box", out)
+        done = self.ok("down", state="running")
+        self.assertIn("--offline", done.stdout)
+        done = self.box("shell", state="missing")
+        self.assertNotIn("docker start", done.stderr)
+        self.assertIn("--offline", done.stderr)
+
+    def test_rm_keeps_the_volume_unless_asked(self):
+        done = self.ok("rm", state="stopped")
+        self.assertEqual(self.calls("rm"), [["rm", "-f", "bosun-box"]])
+        self.assertEqual(self.calls("volume"), [])
+        self.assertIn("bosun-box-home", done.stdout)
+        self.ok("rm", "--volume", state="missing")
+        self.assertEqual(self.calls("volume"), [["volume", "rm", "bosun-box-home"]])
+
+
+class QuadletTest(BoxCase):
+    engines = ("podman",)
+
+    def unit(self):
+        folder = self.home / ".config" / "containers" / "systemd"
+        folder.mkdir(parents=True)
+        (folder / "bosun-box.container").write_text("")
+
+    def test_the_unit_runs_the_same_box(self):
+        done = self.ok("quadlet", "--bind", "192.0.2.10")
+        for line in ("ContainerName=bosun-box", "Image=localhost/bosun-box:local",
+                     "Volume=bosun-box-home:/home/box:Z", "PublishPort=192.0.2.10:6768:6768",
+                     "Environment=BOX_PAIRING_ADDRESS=192.0.2.10", "WantedBy=default.target",
+                     "PodmanArgs=--hostname=bosun-box --memory=4g --cpus=2 --init"):
+            self.assertIn(line, done.stdout.splitlines())
+        self.assertIn("enable-linger", done.stderr)
+        self.assertNotIn("enable-linger", done.stdout)
+
+    def test_under_systemd_down_and_rm_send_you_to_systemctl(self):
+        self.unit()
+        for command in ("down", "rm"):
+            with self.subTest(command):
+                done = self.box(command, state="running")
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("systemctl", done.stderr)
+        self.assertEqual(self.calls("stop") + self.calls("rm"), [])
+
+    def test_under_systemd_up_only_builds(self):
+        self.unit()
+        done = self.ok("up", "--bind", "192.0.2.10", state="running")
+        self.assertEqual(len(self.calls("build")), 1)
+        self.assertEqual(self.calls("run") + self.calls("rm"), [])
+        self.assertIn("systemctl --user restart bosun-box", done.stdout)
+
+    def test_under_systemd_up_says_which_options_it_did_not_apply(self):
+        self.unit()
+        out = self.ok("up", "--bind", "192.0.2.99", "--port", "7000", "--memory", "8g", "--cpus", "4",
+                      "--recreate", state="running").stdout
+        self.assertIn("NOT applied: --bind --port --memory --cpus --recreate", out)
+        self.assertIn("quadlet --bind 192.0.2.99 --port 7000 --memory 8g --cpus 4 > ", out)
+        self.assertIn(".config/containers/systemd/bosun-box.container", out)
+        self.assertIn("systemctl --user daemon-reload", out)
+
+    def test_under_systemd_a_stopped_box_is_started_with_systemctl(self):
+        self.unit()
+        done = self.box("logins", state="stopped")
+        self.assertIn("systemctl --user start bosun-box", done.stderr)
+
+
+class LoginsTest(BoxCase):
+    def test_an_internal_github_and_no_claude_sign_in(self):
+        self.ok("logins", "--git-name", "Ada", "--git-email", "ada@example.invalid",
+                "--gh-host", "github.example.invalid", "--skip-claude", state="running")
+        inside = [c[c.index("bosun-box") + 1:] for c in self.calls("exec")][2:]
+        self.assertEqual(inside, [
+            ["gh", "auth", "login", "--hostname", "github.example.invalid"],
+            ["gh", "auth", "setup-git", "--hostname", "github.example.invalid"]])
+
+    def test_logins_set_up_gh_git_and_claude(self):
+        self.ok("logins", "--git-name", "Ada O'Brien", "--git-email", "ada@example.invalid", state="running")
+        inside = [c[c.index("bosun-box") + 1:] for c in self.calls("exec")]
+        self.assertEqual(inside, [
+            ["git", "config", "--global", "user.name", "Ada O'Brien"],
+            ["git", "config", "--global", "user.email", "ada@example.invalid"],
+            ["gh", "auth", "login"], ["gh", "auth", "setup-git"], ["claude"]])
+        for call in self.calls("exec"):
+            if call[-1] == "claude" or call[-1] == "login":
+                self.assertIn("-it", call)
+
+    def test_the_identity_defaults_to_the_hosts(self):
+        (self.home / ".gitconfig").write_text("[user]\n\tname = Ada\n\temail = ada@example.invalid\n")
+        self.ok("logins", state="running")
+        sets = [c[c.index("bosun-box") + 1:] for c in self.calls("exec") if "config" in c]
+        self.assertEqual(sets[1][-1], "ada@example.invalid")
+
+    def test_no_identity_is_refused_before_any_login(self):
+        done = self.box("logins", state="running")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("--git-email", done.stderr)
+        self.assertEqual(self.calls("exec"), [])
+
+    def test_a_stopped_box_is_refused(self):
+        for command in (("logins",), ("trust", "orchard"), ("project", "orchard"), ("shell",)):
+            with self.subTest(command):
+                done = self.box(*command, state="stopped")
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("up", done.stderr)
+        self.assertEqual(self.calls("exec"), [])
+
+
+class PairTest(BoxCase):
+    def test_pair_prints_the_link_to_a_terminal(self):
+        leader, follower = pty.openpty()
+        self.addCleanup(os.close, leader)
+        done = subprocess.run([str(self.tools / "bash"), str(SCRIPT), "pair"], stdout=follower,
+                              stderr=subprocess.PIPE, env={**self.env, "FAKE_STATE": "running"},
+                              stdin=subprocess.DEVNULL, timeout=30, text=True)
+        os.close(follower)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(LINK, os.read(leader, 4096).decode())
+        (call,) = self.calls("exec")
+        self.assertIn('orca-ide pair --address "$BOX_PAIRING_ADDRESS"', call[-1])
+
+    def test_pair_refuses_to_write_the_link_to_a_file_or_pipe(self):
+        done = self.box("pair", state="running")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("SECRET", done.stdout + done.stderr)
+        self.assertEqual(self.calls("exec"), [])
+
+
+class StatusTest(BoxCase):
+    def test_status_shows_logins_and_no_secret(self):
+        done = self.ok("status", state="running", FAKE_CLAUDE_AUTH="1")
+        out = done.stdout + done.stderr
+        self.assertIn("gh login: yes", out)
+        self.assertIn("claude login: no", out)
+        self.assertIn("device d1", out)
+        self.assertNotIn("SECRET", out)
+        self.assertNotIn("someone@example.invalid", out)
+        inside = [" ".join(c) for c in self.calls("exec")]
+        for command in ("orca-ide status", "orca-ide pair devices", "bosun doctor"):
+            self.assertTrue(any(c.endswith(command) for c in inside), command)
+
+    def test_status_of_a_box_that_is_not_running_fails(self):
+        done = self.box("status", state="stopped")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("stopped", done.stdout)
+        self.assertEqual(self.calls("exec"), [])
+
+
+class ProjectTest(BoxCase):
+    def inside(self):
+        """The arguments the in-box script of `project` got."""
+        (call,) = [c for c in self.calls("exec") if "bash" in c]
+        return call[call.index("box-project") + 1:]
+
+    def test_a_url_is_cloned_under_projects(self):
+        self.ok("project", "https://git.example.invalid/acme/orchard.git", "--check", "make test; echo $x",
+                state="running")
+        self.assertEqual(self.inside(), [
+            "clone", "https://git.example.invalid/acme/orchard.git", "/home/box/projects/orchard", "ORC",
+            "make test; echo $x"])
+
+    def test_a_name_is_made_under_projects_and_the_key_can_be_given(self):
+        done = self.ok("project", "demo", "--key", "DMO", state="running")
+        self.assertEqual(self.inside(), ["init", "demo", "/home/box/projects/demo", "DMO"])
+        self.assertIn("trust /home/box/projects/demo", done.stdout)
+        self.assertIn("coordinator start demo", done.stdout)
+
+    def test_a_name_that_gives_no_key_or_is_unsafe_is_refused(self):
+        for args in (("123",), ("..",), ("demo", "--key", "a b")):
+            with self.subTest(args):
+                self.assertNotEqual(self.box("project", *args, state="running").returncode, 0)
+        self.assertEqual(self.calls("exec"), [])
+
+    def test_shell_passes_piped_input_to_the_box(self):
+        self.ok("shell", "cat", state="running")
+        self.assertEqual(self.calls("exec"), [["exec", "-i", "bosun-box", "cat"]])
+
+    def test_trust_runs_the_agent_in_the_folder(self):
+        self.ok("trust", "orchard", state="running")
+        (call,) = self.calls("exec")
+        self.assertEqual(call, ["exec", "-it", "-w", "/home/box/projects/orchard", "bosun-box", "claude"])
+
+
+class ServeTest(BoxCase):
+    def test_the_servers_output_carries_no_pairing_link(self):
+        self.fake("orca-ide", "#!/bin/sh\n"
+                  f'echo "args: $*"\necho "Pair: {LINK} now"\n'
+                  'echo "Web: http://192.0.2.10:6768/web#pairing=SECRETCODE" >&2\n'
+                  'echo "Listening on ws://0.0.0.0:6768"\n')
+        self.fake("bosun", f'#!/bin/sh\necho "$*" >> "{self.tmp}/bosun-calls"\n')
+        done = subprocess.run([str(self.tools / "bash"), str(BOX / "serve.sh"), "--bind", "0.0.0.0"],
+                              env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = done.stdout + done.stderr
+        self.assertIn("args: serve --bind 0.0.0.0", out)
+        self.assertIn("Listening on ws://0.0.0.0:6768", out)
+        self.assertNotIn("SECRET", out)
+        self.assertEqual((self.tmp / "bosun-calls").read_text(), "install\n")
+
+
+CURL = f"""#!{sys.executable}
+import os, shutil, sys
+url, out = sys.argv[-1], sys.argv[sys.argv.index("-o") + 1]
+with open(os.environ["FAKE_LOG"] + ".urls", "a") as f:
+    f.write(url + "\\n")
+name = url.rsplit("/", 1)[1]
+shutil.copy(os.path.join(os.environ["FIXTURES"], name), out)
+"""
+
+NODE = b'#!/bin/sh\necho v24.22.3\n'
+CLAUDE = b'#!/bin/sh\necho claude\n'
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def tarball(path, files):
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o755
+            tar.addfile(info, io.BytesIO(data))
+
+
+def sums(folder, listing, *names):
+    (folder / listing).write_text("".join(f"{sha((folder / n).read_bytes())}  {n}\n" for n in names))
+
+
+class BundleCase(BoxCase):
+    """Upstream downloads as small fixtures behind a fake curl; bosun from a local repo."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake("curl", CURL)
+        fx = self.fx = self.tmp / "fixtures"
+        fx.mkdir()
+        top = "orca-server-1.4.308-linux-x64"
+        tarball(fx / "orca-server-linux-x64.tar.gz", {
+            f"{top}/VERSION": b"orca 1.4.308\nnode 24.22.3\n",
+            f"{top}/bin/orca-ide": b"#!/bin/sh\necho orca\n",
+            f"{top}/runtimes/node-{sha(NODE)}/bin/node": NODE})
+        sums(fx, "orca-server-sha256sums.txt", "orca-server-linux-x64.tar.gz")
+        tarball(fx / "node-v24.22.3-linux-x64.tar.gz", {"node-v24.22.3-linux-x64/bin/node": NODE,
+                                                       "node-v24.22.3-linux-x64/bin/npm": b"npm"})
+        sums(fx, "SHASUMS256.txt", "node-v24.22.3-linux-x64.tar.gz")
+        tarball(fx / "beads_1.4.0_linux_amd64.tar.gz", {"bd": b"#!/bin/sh\necho bd\n"})
+        sums(fx, "checksums.txt", "beads_1.4.0_linux_amd64.tar.gz")
+        tarball(fx / "gh_2.107.0_linux_amd64.tar.gz", {"gh_2.107.0_linux_amd64/bin/gh": b"#!/bin/sh\necho gh\n"})
+        sums(fx, "gh_2.107.0_checksums.txt", "gh_2.107.0_linux_amd64.tar.gz")
+        (fx / "latest").write_text("9.9.9")
+        (fx / "claude").write_bytes(CLAUDE)
+        (fx / "manifest.json").write_text(json.dumps(
+            {"version": "9.9.9", "platforms": {"linux-arm64": {"checksum": "0" * 64},
+                                               "linux-x64": {"binary": "claude", "checksum": sha(CLAUDE)}}},
+            indent=2))
+        self.env["FIXTURES"] = str(fx)
+        self.repo = self.tmp / "bosun-repo"
+        (self.repo / "bin").mkdir(parents=True)
+        (self.repo / "bin" / "bosun").write_text('#!/bin/sh\necho "bosun $*"\n')
+        (self.repo / "bin" / "bosun").chmod(0o755)
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
+        self.dir = self.tmp / "bundle"
+
+    def bundle(self, *args):
+        return self.box("bundle", str(self.dir), "--bosun-repo", str(self.repo), *args)
+
+    def made(self, *args):
+        done = self.bundle(*args)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done
+
+
+class BundleTest(BundleCase):
+    def test_the_folder_has_everything_with_checksums_and_a_manifest(self):
+        done = self.made()
+        names = sorted(p.name for p in self.dir.iterdir())
+        for name in ("SHA256SUMS", "SHASUMS256.txt", "base.tar", "beads_1.4.0_linux_amd64.tar.gz",
+                     "bosun.tar.gz", "ca", "claude", "gh_2.107.0_linux_amd64.tar.gz", "kit", "manifest.txt",
+                     "node-v24.22.3-linux-x64.tar.gz", "orca-server-linux-x64.tar.gz",
+                     "orca-server-sha256sums.txt"):
+            self.assertIn(name, names)
+        manifest = (self.dir / "manifest.txt").read_text()
+        head = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+        for line in ("orca 1.4.308", "node 24.22.3", "bd 1.4.0", "gh 2.107.0", "claude 9.9.9", f"bosun {head}"):
+            self.assertIn(line, manifest.splitlines())
+        check = subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=self.dir, capture_output=True)
+        self.assertEqual(check.returncode, 0, check.stdout)
+        self.assertIn("  kit/box\n", (self.dir / "SHA256SUMS").read_text())
+        self.assertTrue(os.access(self.dir / "kit" / "box", os.X_OK))
+        self.assertIn(sha((self.dir / "SHA256SUMS").read_bytes()), done.stdout)
+        with tarfile.open(self.dir / "bosun.tar.gz") as tar:
+            self.assertIn("bosun/bin/bosun", tar.getnames())
+        (build,), (save,) = self.calls("build"), self.calls("save")
+        self.assertTrue(after(build, "-f")[0].endswith("Dockerfile.base"))
+        self.assertEqual(save[-1], after(build, "-t")[0])
+        urls = (self.tmp / "log.urls").read_text()
+        self.assertIn("https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.gz", urls)
+
+    def test_a_download_that_does_not_match_its_checksum_stops_the_bundle(self):
+        for name in ("orca-server-linux-x64.tar.gz", "node-v24.22.3-linux-x64.tar.gz",
+                     "beads_1.4.0_linux_amd64.tar.gz", "gh_2.107.0_linux_amd64.tar.gz", "claude"):
+            with self.subTest(name):
+                good = (self.fx / name).read_bytes()
+                (self.fx / name).write_bytes(good + b"x")
+                done = self.bundle("--no-image")
+                self.assertNotEqual(done.returncode, 0)
+                self.assertFalse((self.dir / "SHA256SUMS").exists())
+                (self.fx / name).write_bytes(good)
+                shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_a_node_that_is_not_the_one_orca_carries_is_refused(self):
+        tarball(self.fx / "node-v24.22.3-linux-x64.tar.gz", {"node-v24.22.3-linux-x64/bin/node": b"other"})
+        sums(self.fx, "SHASUMS256.txt", "node-v24.22.3-linux-x64.tar.gz")
+        done = self.bundle("--no-image")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Orca", done.stderr)
+
+    def test_a_failed_bundle_can_be_run_again(self):
+        good = (self.fx / "claude").read_bytes()
+        (self.fx / "claude").write_bytes(b"bad")
+        self.assertNotEqual(self.bundle("--no-image").returncode, 0)
+        self.assertEqual(list(self.dir.iterdir()), [])
+        (self.fx / "claude").write_bytes(good)
+        self.made("--no-image")
+
+    def test_the_next_steps_check_the_folder_before_running_anything_in_it(self):
+        out = self.made().stdout
+        check = f"(cd {self.dir} && sha256sum -c SHA256SUMS)"
+        self.assertIn(check, out)
+        self.assertLess(out.index(check), out.index("kit/box up"))
+
+    def test_a_folder_with_things_in_it_is_left_alone(self):
+        self.dir.mkdir()
+        (self.dir / "mine").write_text("keep")
+        self.assertNotEqual(self.bundle().returncode, 0)
+        self.assertEqual([p.name for p in self.dir.iterdir()], ["mine"])
+
+
+class FromTest(BundleCase):
+    """`bundle --from`: the files were downloaded by other means, under their upstream names."""
+
+    def setUp(self):
+        super().setUp()
+        self.src = self.tmp / "src"
+        shutil.copytree(self.fx, self.src)
+        (self.src / "base.tar").write_text("base image")
+        subprocess.run(["git", "-C", str(self.repo), "bundle", "create", str(self.src / "bosun.bundle"), "--all"],
+                       check=True, capture_output=True)
+
+    def from_src(self, *args, **env):
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.log.unlink(missing_ok=True)
+        (self.tmp / "log.urls").unlink(missing_ok=True)
+        return self.box("bundle", str(self.dir), "--from", str(self.src), *args, **env)
+
+    def refused(self, name, url, *args):
+        done = self.from_src(*args)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(name, done.stderr)
+        self.assertIn(url, done.stderr)
+        self.assertFalse((self.dir / "SHA256SUMS").exists())
+
+    def urls(self):
+        claude = "https://downloads.claude.ai/claude-code-releases"
+        orca = "https://github.com/stablyai/orca/releases/download/v1.4.308"
+        node = "https://nodejs.org/dist/v24.22.3"
+        bd = "https://github.com/gastownhall/beads/releases/download/v1.4.0"
+        gh = "https://github.com/cli/cli/releases/download/v2.107.0"
+        return {"orca-server-linux-x64.tar.gz": f"{orca}/orca-server-linux-x64.tar.gz",
+                "orca-server-sha256sums.txt": f"{orca}/orca-server-sha256sums.txt",
+                "node-v24.22.3-linux-x64.tar.gz": f"{node}/node-v24.22.3-linux-x64.tar.gz",
+                "SHASUMS256.txt": f"{node}/SHASUMS256.txt",
+                "beads_1.4.0_linux_amd64.tar.gz": f"{bd}/beads_1.4.0_linux_amd64.tar.gz",
+                "checksums.txt": f"{bd}/checksums.txt",
+                "gh_2.107.0_linux_amd64.tar.gz": f"{gh}/gh_2.107.0_linux_amd64.tar.gz",
+                "gh_2.107.0_checksums.txt": f"{gh}/gh_2.107.0_checksums.txt",
+                "latest": f"{claude}/latest",
+                "manifest.json": f"{claude}/9.9.9/manifest.json",
+                "claude": f"{claude}/9.9.9/linux-x64/claude"}
+
+    def test_a_complete_folder_gives_the_same_bundle_as_a_download(self):
+        self.made()
+        online = [(self.dir / n).read_text() for n in ("manifest.txt", "SHA256SUMS")]
+        done = self.from_src()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([(self.dir / n).read_text() for n in ("manifest.txt", "SHA256SUMS")], online)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.tmp / "log.urls").exists())
+
+    def test_a_missing_file_is_named_with_its_address(self):
+        for name, url in self.urls().items():
+            with self.subTest(name):
+                good = (self.src / name).read_bytes()
+                (self.src / name).unlink()
+                self.refused(name, url)
+                (self.src / name).write_bytes(good)
+
+    def test_a_file_that_does_not_match_its_checksum_is_named_with_its_address(self):
+        for name in ("orca-server-linux-x64.tar.gz", "node-v24.22.3-linux-x64.tar.gz",
+                     "beads_1.4.0_linux_amd64.tar.gz", "gh_2.107.0_linux_amd64.tar.gz", "claude"):
+            with self.subTest(name):
+                good = (self.src / name).read_bytes()
+                (self.src / name).write_bytes(good + b"x")
+                self.refused(name, self.urls()[name])
+                (self.src / name).write_bytes(good)
+
+    def test_the_node_identity_check_runs_on_the_folder_too(self):
+        tarball(self.src / "node-v24.22.3-linux-x64.tar.gz", {"node-v24.22.3-linux-x64/bin/node": b"other"})
+        sums(self.src, "SHASUMS256.txt", "node-v24.22.3-linux-x64.tar.gz")
+        self.refused("node-v24.22.3-linux-x64.tar.gz", self.urls()["node-v24.22.3-linux-x64.tar.gz"])
+
+    def test_files_of_another_version_are_refused(self):
+        claude = self.urls()["manifest.json"].replace("9.9.9", "9.9.8")
+        self.refused("manifest.json", claude, "--claude-version", "9.9.8")
+        url = self.urls()["orca-server-linux-x64.tar.gz"].replace("1.4.308", "1.4.309")
+        self.refused("orca-server-linux-x64.tar.gz", url, "--orca-version", "1.4.309")
+
+    def test_a_missing_bosun_bundle_says_how_to_make_one(self):
+        (self.src / "bosun.bundle").unlink()
+        self.refused("bosun.bundle", "git bundle create bosun.bundle")
+
+    def test_without_a_base_tar_the_engine_makes_one(self):
+        (self.src / "base.tar").unlink()
+        done = self.from_src()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.calls("save")), 1)
+        self.assertEqual(after(self.calls("build")[0], "--platform"), ["linux/amd64"])
+        (self.bin / "docker").unlink()
+        done = self.from_src()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("base-image none", (self.dir / "manifest.txt").read_text())
+        self.assertIn("no base image", done.stdout)
+        self.assertNotIn("up --offline <", done.stdout)
+
+    def test_from_takes_no_other_bosun(self):
+        done = self.from_src("--bosun-repo", str(self.repo))
+        self.assertEqual(done.returncode, 2, done.stderr)
+
+    def test_list_urls_names_what_a_download_fetches_and_runs_nothing(self):
+        done = self.ok("bundle", "--list-urls")
+        listed = dict(line.split() for line in done.stdout.splitlines() if not line.startswith("#"))
+        expected = {n: u.replace("9.9.9", "<CLAUDE>") for n, u in self.urls().items()}
+        self.assertEqual(listed, expected)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.tmp / "log.urls").exists())
+        self.assertIn("bosun.bundle", done.stdout)
+
+        pinned = self.ok("bundle", "--list-urls", "--claude-version", "9.9.9")
+        self.assertIn("--from <that folder> --claude-version 9.9.9", pinned.stdout)
+        listed = [line.split()[1] for line in pinned.stdout.splitlines() if not line.startswith("#")]
+        self.made("--claude-version", "9.9.9", "--no-image")
+        self.assertEqual(sorted(listed), sorted((self.tmp / "log.urls").read_text().splitlines()))
+
+    def test_list_urls_repeats_the_bosun_ref(self):
+        out = self.ok("bundle", "--list-urls", "--bosun-ref", "v9").stdout
+        self.assertIn("--from <that folder> --bosun-ref v9", out)
+
+    def test_list_urls_does_not_guess_the_node_of_another_orca(self):
+        out = self.ok("bundle", "--list-urls", "--orca-version", "1.4.309").stdout
+        self.assertIn("node-v<NODE>-linux-x64.tar.gz", out)
+        self.assertNotIn("24.22.3", out)
+
+
+class OfflineUpTest(BundleCase):
+    def up(self, *args):
+        self.log.unlink(missing_ok=True)
+        return self.box("up", "--offline", str(self.dir), "--bind", "192.0.2.10", *args)
+
+    def test_it_loads_the_base_and_builds_from_the_folder_without_a_network(self):
+        self.made()
+        done = self.up()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.calls("load"), [["load", "-i", f"{self.dir}/base.tar"]])
+        (build,), (run,) = self.calls("build"), self.calls("run")
+        self.assertEqual(after(build, "--network"), ["none"])
+        self.assertEqual(after(build, "-f"), [f"{self.dir}/kit/Dockerfile.offline"])
+        self.assertEqual(build[-1], str(self.dir))
+        self.assertNotIn("--build-arg", build)
+        self.assertEqual(after(run, "-p"), ["192.0.2.10:6768:6768"])
+
+    def test_a_changed_missing_or_unlisted_file_stops_before_the_engine(self):
+        self.made()
+        listing = (self.dir / "SHA256SUMS").read_text()
+
+        def changed():
+            (self.dir / "bosun.tar.gz").write_bytes(b"tampered")
+
+        def unlisted():
+            (self.dir / "SHA256SUMS").write_text(
+                "".join(l for l in listing.splitlines(True) if not l.endswith("  claude\n")))
+
+        def missing():
+            (self.dir / "base.tar").unlink()
+
+        saved = (self.dir / "bosun.tar.gz").read_bytes()
+        for spoil in (changed, unlisted, missing):
+            with self.subTest(spoil.__name__):
+                spoil()
+                done = self.up()
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(self.calls("load") + self.calls("build"), [])
+                (self.dir / "bosun.tar.gz").write_bytes(saved)
+                (self.dir / "SHA256SUMS").write_text(listing)
+
+    def test_a_file_nobody_listed_stops_before_the_engine(self):
+        self.made()
+        for name in ("kit/extra.sh", "node-v0.0.0-linux-x64.tar.gz", ".hidden"):
+            with self.subTest(name):
+                (self.dir / name).write_text("added")
+                done = self.up()
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(name, done.stderr)
+                self.assertEqual(self.calls("load") + self.calls("build"), [])
+                (self.dir / name).unlink()
+
+    def test_it_names_the_certificates_it_will_trust(self):
+        self.made()
+        self.assertNotIn("certificate", self.up().stdout)
+        (self.dir / "ca" / "extra.crt").write_text("pem")
+        done = self.up()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("ca/extra.crt", done.stdout)
+
+    def test_offline_takes_no_versions(self):
+        done = self.box("up", "--offline", str(self.tmp), "--bind", "192.0.2.10", "--bosun-ref", "v1")
+        self.assertEqual(done.returncode, 2)
+
+
+class NativeTest(BundleCase):
+    engines = ()
+
+    def native(self, *args):
+        return self.box("native", str(self.dir), *args)
+
+    def setUp(self):
+        super().setUp()
+        (self.tools / "python3").symlink_to(sys.executable)
+        self.made("--no-image")
+        self.local = self.home / ".local" / "bin"
+
+    def test_it_installs_from_the_folder_and_writes_a_user_unit(self):
+        done = self.native("--bind", "192.0.2.10")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for program in ("orca-ide", "bosun", "bd", "gh", "claude", "node", "npm"):
+            self.assertTrue((self.local / program).exists(), program)
+        unit = (self.home / ".config" / "systemd" / "user" / "bosun-box.service").read_text()
+        self.assertIn("/.local/share/bosun-box/kit/serve.sh --bind 192.0.2.10 --port 6768 "
+                      "--pairing-address 192.0.2.10 --refuse-public", unit)
+        self.assertIn("KillMode=process", unit)
+        self.assertTrue((self.home / ".local" / "share" / "bosun-box" / "kit" / "serve.sh").exists())
+        self.assertIn('orchestrator = "orca"', (self.home / ".config" / "bosun" / "config.toml").read_text())
+        self.assertIn("enable-linger", done.stdout)
+        self.assertEqual(self.native("--bind", "192.0.2.10").returncode, 0)  # again: an update
+
+    def test_the_hosts_own_node_is_used_and_compared(self):
+        self.fake("node", NODE.decode())
+        done = self.native()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse((self.local / "node").exists())
+        self.assertIn("same binary", done.stdout)
+        self.fake("node", "#!/bin/sh\necho v18.0.0\n")
+        self.assertIn("v18.0.0", self.native().stdout)
+
+    def test_your_own_files_are_kept(self):
+        self.local.mkdir(parents=True)
+        (self.local / "claude").write_text("mine")
+        (self.home / ".config" / "bosun").mkdir(parents=True)
+        (self.home / ".config" / "bosun" / "config.toml").write_text("mine")
+        done = self.native()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.local / "claude").read_text(), "mine")
+        self.assertEqual((self.home / ".config" / "bosun" / "config.toml").read_text(), "mine")
+
+    def old_python(self):
+        (self.tools / "python3").unlink()
+        (self.tools / "python3").write_text("#!/bin/sh\nexit 1\n")
+        (self.tools / "python3").chmod(0o755)
+        self.fake("python3.11", "#!/bin/sh\nexit 0\n")
+
+    def test_a_newer_python_is_linked_when_the_hosts_is_old(self):
+        self.old_python()
+        done = self.native()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(os.readlink(self.local / "python3"), str(self.bin / "python3.11"))
+        self.assertEqual(self.native().returncode, 0)
+
+    def test_your_own_python3_is_never_replaced(self):
+        self.old_python()
+        self.local.mkdir(parents=True)
+        own = self.local / "python3"
+        own.write_text("#!/bin/sh\nexit 1\n")
+        own.chmod(0o755)
+        done = self.native()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(str(own), done.stderr)
+        self.assertFalse(own.is_symlink())
+        own.write_text("#!/bin/sh\nexit 0\n")
+        self.assertEqual(self.native().returncode, 0)
+        self.assertFalse(own.is_symlink())
+
+    def test_a_changed_file_installs_nothing(self):
+        (self.dir / "claude").write_bytes(b"tampered")
+        self.assertNotEqual(self.native().returncode, 0)
+        self.assertFalse(self.local.exists())
+
+
+class GuideTest(unittest.TestCase):
+    def setUp(self):
+        self.guide = (BOX / "README.md").read_text()
+
+    def test_no_command_starts_a_server_that_would_print_a_pairing_link(self):
+        lines = [l for l in self.guide.splitlines() if "--reclaim-stale-lock" in l]
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertNotIn("orca-ide serve", line)
+            self.assertIn("--no-pairing --reclaim-stale-lock", line)
+
+    def test_the_base_image_is_built_for_the_targets_architecture(self):
+        for line in self.guide.splitlines():
+            if " build " in line and "Dockerfile.base" in line:
+                self.assertIn("--platform linux/amd64", line)
+
+    def test_the_folder_is_checked_before_anything_in_it_runs(self):
+        check = "(cd ~/box-bundle && sha256sum -c SHA256SUMS)"
+        air = self.guide[self.guide.index("## Air-gapped"):]
+        self.assertLess(air.index(check), air.index("kit/box up --offline"))
+        self.assertIn("(cd new-bundle && sha256sum -c SHA256SUMS)", air)
+
+    def test_the_bundle_needs_no_file_outside_itself_to_follow_the_guide(self):
+        self.assertNotIn("](../README.md#a-first-lane)", self.guide[self.guide.index("## Air-gapped"):])
+
+    def test_the_report_and_pitfall_lists(self):
+        unsent = self.guide[self.guide.index("**Do not send**"):self.guide.index("## Pitfalls")]
+        self.assertIn("bosun-box.env", unsent)
+        pitfalls = self.guide[self.guide.index("## Pitfalls"):self.guide.index("## Upgrade")]
+        self.assertIn('gates = ["clean-checkout", "lane-cap"]', pitfalls)
+        self.assertIn('hooks = ["ledger"]', pitfalls)
+
+
+class ImageTest(unittest.TestCase):
+    def test_the_machine_config_chooses_orca_and_keeps_the_gates_and_hooks(self):
+        cfg = load_config(machine_path=BOX / "config.toml")
+        self.assertEqual(cfg.orchestrator, "orca")
+        self.assertEqual(tuple(cfg.gates), ("clean-checkout", "lane-cap"))
+        self.assertEqual(tuple(cfg.hooks), ("ledger",))
+
+    def test_the_image_checks_what_it_downloads_and_runs_as_a_user(self):
+        text = (BOX / "Dockerfile").read_text()
+        self.assertIn("sha256sum -c --ignore-missing orca-server-sha256sums.txt", text)
+        self.assertIn("sha256sum -c --ignore-missing checksums.txt", text)
+        self.assertIn("ARG ORCA_VERSION=1.4.308", text)
+        self.assertIn("\nUSER box\n", text)
+
+    def test_the_offline_image_fetches_nothing_and_has_the_online_packages(self):
+        offline = (BOX / "Dockerfile.offline").read_text()
+        for word in ("curl ", "apt-get", "http://", "https://", "git fetch", "ADD "):
+            self.assertNotIn(word, offline)
+        online, base = (BOX / "Dockerfile").read_text(), (BOX / "Dockerfile.base").read_text()
+        packages = "ca-certificates curl git python3 tmux procps less openssh-client"
+        self.assertIn(packages, online)
+        self.assertIn(packages, base)
+
+
+if __name__ == "__main__":
+    unittest.main()

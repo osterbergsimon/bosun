@@ -18,8 +18,11 @@ With no `workspace` configured it then uses `orca-worktree` (below); with anothe
 
 A box that runs Orca without a window or display, bosun, the coordinator and its lanes. It is meant to keep
 working when your own machine is off; you watch and drive it from the Orca on your machine, over pairing.
-Lanes were run this way on one machine ([what works](#what-works-and-what-does-not)); pairing, a second
-machine and `bosun coordinator start` were not.
+Lanes were run this way on one machine, and a first box in a container was paired and ran a coordinator
+([what works](#what-works-and-what-does-not)).
+
+**The short way is the [box kit](box/README.md):** a Dockerfile and one script for podman or docker, and a
+guide for testing it. The rest of this section is what the kit does, by hand.
 
 ### Get the headless server
 
@@ -107,7 +110,8 @@ up with the same handles. To end a lane, `bosun lane close` it.
 
 ### Pair your own machine, for the UI
 
-These steps are from `orca-ide ... --help`; **they have not been run**.
+These steps are from `orca-ide ... --help`. A desktop was paired with a first box on 2026-12-14;
+`pair devices` and `revoke` have not been run.
 
 1. Run `serve` bound to an address your machine can reach (not 127.0.0.1), without `--no-pairing`.
 2. Take the access link it prints, or run `orca-ide pair --address 100.64.1.20` on the box.
@@ -132,7 +136,7 @@ first lane's terminal instead, and the next lane did not ask.
 
 ```sh
 bosun doctor                                         # orchestrator: orca, environment: local
-bosun coordinator start <project>                    # then type to it in its Orca terminal (not run on a box)
+bosun coordinator start <project>                    # then type to it in its Orca terminal
 ```
 
 Or open a lane yourself: `bosun lane open <issue> --role builder`, then `bosun lane wait`.
@@ -143,10 +147,10 @@ Or open a lane yourself: `bosun lane open <issue> --role builder`, then `bosun l
 |---|---|
 | Lanes on the box's own Orca (desktop app) | run live on 2026-12-13 ([LIVE-CHECK.md](LIVE-CHECK.md)), except the steps noted above |
 | Lanes on a headless server, both routes above | run on 2026-12-14, Orca 1.4.308, Claude agents; details below |
-| Pairing, and what a paired desktop shows | not run |
-| `bosun coordinator start`, `bosun lane merge`, the ratchet, on a box | not run |
+| Pairing a desktop Orca, and a coordinator on the box | worked on a first box in a container, 2026-12-14; not scripted |
+| `bosun lane merge` and the ratchet, on a box | not run |
 | OpenCode lanes on a headless server | not run |
-| A second machine, another user, a permanent profile, `serve --supervise` | not run |
+| `serve --supervise`, restarting a box's container | not run |
 | An `environment` other than `local` | passed through and tested against a fake; not run live, and only for an Orca on this machine |
 | An Orca server on another machine as `environment` | does not work (above) |
 | `bosun lane open --machine <name>` | refused: this adapter starts lanes on this machine only |

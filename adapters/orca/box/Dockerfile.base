@@ -1,0 +1,6 @@
+# What an air-gapped build starts from. `box bundle` builds this on a machine with internet and saves it as
+# base.tar; Dockerfile.offline adds the rest without a network.
+FROM docker.io/library/debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl git python3 tmux procps less openssh-client \
+ && rm -rf /var/lib/apt/lists/*
