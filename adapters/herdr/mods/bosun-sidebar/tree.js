@@ -105,20 +105,21 @@ const shortId = (project, id) => {
 };
 
 // Line 2 of a row. The issue id leads, unless it already is the title or the parent row above shows
-// it for this reviewer. Phase before tier: when the line truncates, the tier goes first. A report
+// it for this reviewer. Phase before model: when the line truncates, the model goes first. A report
 // mark says more than "reported", so it takes that phase's place (ahead of this text). With a mark
-// and a PR there is no room for both id and tier: the id stays, the tooltip has the tier.
-// A lane on another machine says "on <machine>" after the id, so truncation takes the phase and tier first.
+// and a PR there is no room for both id and model: the id stays, the tooltip has the tier. A lane the
+// status file predates the model label still shows its tier here.
+// A lane on another machine says "on <machine>" after the id, so truncation takes the phase and model first.
 // With a mark and its own PR badge there is no room for id and machine: the machine stays.
-// With an age on the line, the tier goes and the id loses the project's prefix, so the line is not cut sooner.
+// With an age on the line, the model goes and the id loses the project's prefix, so the line is not cut sooner.
 export function rowMeta(l, parent, aged = false) {
   const parentHasId = parent && REVIEWERS.includes(l.role) && parent.issue === l.issue;
   const badged = l.mark && l.pr && !sharesPr(l, parent);
   const id = parentHasId || rowTitle(l, parent) === l.issue || (l.machine && badged) ? null : l.issue;
   const on = l.machine && `on ${l.machine}`;
   const phase = l.phase === "started" || (l.mark && l.phase === "reported") ? null : l.phase;
-  const tier = badged && (id || l.machine) ? null : l.tier;
-  return (aged ? [id && shortId(l.project, id), on, phase] : [id, on, phase, tier]).filter(Boolean).join(" · ");
+  const model = badged && (id || l.machine) ? null : (l.model ?? l.tier);
+  return (aged ? [id && shortId(l.project, id), on, phase] : [id, on, phase, model]).filter(Boolean).join(" · ");
 }
 
 // The words of line 2: the mark (red), the rest, and a working row's age, which ends the line and is never
@@ -132,10 +133,11 @@ export function lineTwo(l, parent, now) {
   return { mark: words ? `${words} · ${a}` : a, meta };
 }
 
-// The end of the coordinator's one line: the age while it works or waits, else its tier.
+// The end of the coordinator's one line: the age while it works or waits, else its model (its tier for
+// a coordinator from before the model label).
 export function coordinatorLine(c, now) {
   const a = shownAge(c, now);
-  if (!a) return c.tier;
+  if (!a) return c.model ?? c.tier;
   return dotStatus(c) === "blocked" ? `needs you · ${a}` : a;
 }
 
@@ -203,6 +205,7 @@ function laneFromFile(project, l) {
     issue_title: str(l.issue_title),
     role: str(l.role) ?? "builder",
     tier: str(l.tier),
+    model: str(l.model), // the status file's model; mergeTerminal can still fill it from the label
     branch: str(l.branch),
     pr: l.pr && typeof l.pr.number === "number" ? l.pr : null,
     doc: l.doc && typeof l.doc.path === "string" ? { name: l.doc.name === "brief" ? "brief" : "report", path: l.doc.path } : null,
@@ -229,6 +232,7 @@ function laneFromLabels(project, t) {
     issue_title: null,
     role: str(lb["bosun.role"]) ?? "builder",
     tier: str(lb["bosun.tier"]),
+    model: str(lb["bosun.model"]),
     branch: null,
     pr: null,
     doc: null,
@@ -251,6 +255,7 @@ function mergeTerminal(lane, t) {
   if (!lane.termParent) lane.termParent = str(t.parent);
   const lb = t.labels ?? {};
   lane.tier ??= str(lb["bosun.tier"]);
+  lane.model ??= str(lb["bosun.model"]);
   lane.issue ??= str(lb["bosun.issue"]);
 }
 
