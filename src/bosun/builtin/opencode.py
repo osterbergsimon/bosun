@@ -1,21 +1,24 @@
-"""Harness for opencode: its full interactive TUI (`opencode`), never `run`, never `--auto`. That does
-not make it ask: opencode's own permission config applies, and its default runs shell commands unprompted.
+"""Harness for opencode: its full interactive interface (`opencode`), never `run`, never `--auto`. That
+does not make it ask: opencode's own permission config applies, and its default runs shell commands unprompted.
 
-The full TUI reports working, idle and blocked through OpenCode's program status (OSC 7501) and its TUI
+The interface reports working, idle and blocked through OpenCode's program status (OSC 7501) and its TUI
 plugin host, which status-reporting orchestrators hook. `--standalone` gives the session its own server:
 with the shared background service the agent's commands would run outside the lane's terminal, without its
-environment or any wrapper. The root command has no `--model` flag in OpenCode 2.2.1, so the model is in a
-per-lane config file named by `OPENCODE_CONFIG` (layered over the user's config, which stays intact; the
-lane file's `model` key sets it).
+environment or any wrapper.
+
+The interface has no `--model` flag, so the lane terminal runs `opencode_launcher.py`, which puts the model
+into the `OPENCODE_CONFIG_CONTENT` it inherited and stops opencode when the session runs another. It is placed
+in the lane folder (`spec.files`); in the main checkout (the coordinator, a lane without a worktree) no file is
+placed and the installed one runs. bosun puts no config into `spec.env` and writes none.
 
 There is no default model: it comes only from a tier's "opencode:<provider>/<model>". There is no
 system prompt flag, so a persona leads the first message. The launch's `bosun.prompt_flag` label names
 `--prompt`, the flag that takes that message in argv and submits it as the session opens.
 
-A lane in a worktree of this machine reads its inbox: the session gets an id made here, and
-`opencode_inbox.js`, placed in the worktree's `.opencode/plugins/`, queues each message in that session: the
-agent sees it when its current turn ends, and the plugin then writes the message's seen marker
-(`inbox_queues`). git is told to ignore that file in the repo's `info/exclude`. The id
+The session gets an id made here, which the launcher's check and the inbox use. A lane in a worktree of this
+machine reads its inbox: `opencode_inbox.js`, placed in the worktree's `.opencode/plugins/`, queues each
+message in that session: the agent sees it when its current turn ends, and the plugin then writes the
+message's seen marker (`inbox_queues`). git is told to ignore that file in the repo's `info/exclude`. The id
 is in argv, so an orchestrator with persona templates keeps one template per launch."""
 
 from __future__ import annotations
@@ -28,19 +31,16 @@ from typing import Mapping, Sequence
 
 from ..errors import PortError
 from ..model import LaneHandle, LaneRequest, LaunchSpec, Workspace
+from ..pipeline import LANE_DIR
 from ..ports import PROMPT_FLAG
 
 INBOX_PLUGIN = Path(__file__).with_name("opencode_inbox.js")
+LAUNCHER = Path(__file__).with_name("opencode_launcher.py")
 EXCLUDE = ".opencode/plugins/bosun-inbox-*.js"
-CONFIG_EXCLUDE = ".bosun/lanes/*/opencode.json"
 
 
 def _plugin_path(lane_id: str) -> str:
     return EXCLUDE.replace("*", lane_id)
-
-
-def _config_path(lane_id: str) -> str:
-    return (Path(".bosun") / "lanes" / lane_id / "opencode.json").as_posix()
 
 
 def _git(cwd: Path, *args: str) -> str | None:
@@ -53,24 +53,20 @@ def _git(cwd: Path, *args: str) -> str | None:
 
 
 def _hide(worktree: Path, lane_id: str) -> bool:
-    """Make git ignore the lane's plugin and config, through the repo's own `info/exclude` (never committed,
-    shared by its worktrees): an untracked file would stop the close, or be committed. False when the plugin
-    would still show, as under a `.gitignore` that re-includes it."""
+    """Make git ignore the lane's plugin, through the repo's own `info/exclude` (never committed, shared by
+    its worktrees): an untracked file would stop the close, or be committed. False when it would still show,
+    as under a `.gitignore` that re-includes it."""
     found = _git(worktree, "rev-parse", "--git-path", "info/exclude")
     if found is None:
         return False
     exclude = worktree / found
     try:
         text = exclude.read_bytes() if exclude.exists() else b""
-        lines = text.splitlines()
-        for pattern in (EXCLUDE, CONFIG_EXCLUDE):
-            if pattern.encode() not in lines:
-                exclude.parent.mkdir(parents=True, exist_ok=True)
-                gap = b"\n" if text and not text.endswith(b"\n") else b""
-                with exclude.open("ab") as out:
-                    out.write(gap + pattern.encode() + b"\n")
-                text = exclude.read_bytes()
-                lines = text.splitlines()
+        if EXCLUDE.encode() not in text.splitlines():
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            gap = b"\n" if text and not text.endswith(b"\n") else b""
+            with exclude.open("ab") as out:
+                out.write(gap + EXCLUDE.encode() + b"\n")
     except OSError:
         return False
     return _git(worktree, "check-ignore", "-q", _plugin_path(lane_id)) is not None
@@ -87,7 +83,7 @@ class OpencodeHarness:
 
     def requires(self) -> list[str]:
         """Optional: the programs `bosun doctor` checks for."""
-        return ["opencode"]
+        return ["opencode", "python3"]
 
     def tiers(self) -> dict[str, str]:
         out = {}
@@ -125,31 +121,22 @@ class OpencodeHarness:
         first = f"Read {request.brief} and do what it says." if request.brief else task
         if persona.strip():
             first = f"{persona.rstrip()}\n\n{first}"
-        argv = ["opencode", "--standalone"]
-        config_path = _config_path(request.lane_id)
-        config = json.dumps({"model": model})
-        files = {} if workspace.mode == "none" else {config_path: config}
+        files = {}
+        script = LAUNCHER
+        if workspace.mode != "none" and request.role != "coordinator":  # spec.files are placed
+            rel = LANE_DIR / request.lane_id / LAUNCHER.name
+            files[rel.as_posix()] = LAUNCHER.read_text()
+            script = Path(workspace.path) / rel
+        session = f"ses_bosun_{uuid.uuid4().hex}"  # created if it does not exist
         if self.inbox(request, workspace):
-            session = f"ses_bosun_{uuid.uuid4().hex}"
-            argv += ["--session", session]  # created if it does not exist
             inbox_config = json.dumps({"lane": request.lane_id, "session": session, "every": 1000,
                                        "patience": 30000})
             files[_plugin_path(request.lane_id)] = (
                 INBOX_PLUGIN.read_text().replace("__BOSUN_CONFIG__", inbox_config))
-        if workspace.machine is None and workspace.path.is_dir() and (
-                workspace.mode == "none" or request.role == "coordinator"):
-            # These launches do not place spec.files: the pipeline refuses them for the main checkout, and
-            # coordinator start spawns directly. Write the lane's small, non-secret config here instead.
-            try:
-                target = workspace.path / config_path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(config)
-            except OSError as e:
-                raise PortError(f"opencode: cannot write lane config {config_path}: {e}") from None
-            _hide(workspace.path, request.lane_id)
-        env = {"OPENCODE_CONFIG": config_path}
-        return LaunchSpec(argv=(*argv, *self._extra), cwd=workspace.path, env=env, name=request.lane_id,
-                          files=files, machine=workspace.machine, task=first, parent=request.parent,
+        argv = ("python3", str(script), "--model", model, "--", "opencode", "--standalone", "--session", session,
+                *self._extra)
+        return LaunchSpec(argv=argv, cwd=workspace.path, name=request.lane_id, files=files,
+                          machine=workspace.machine, task=first, parent=request.parent,
                           labels={PROMPT_FLAG: "--prompt"})
 
     def resume(self, handle: LaneHandle) -> LaunchSpec | None:

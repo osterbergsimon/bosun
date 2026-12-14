@@ -1630,13 +1630,11 @@ class HarnessPerTierTest(CliCase):
         self.doctor_line(out, "opencode")
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "deep")
         spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
-        self.assertEqual(spec.argv[:3], ("opencode", "--standalone", "--session"))
-        self.assertRegex(spec.argv[3], r"^ses_bosun_[0-9a-f]{32}$")
-        self.assertEqual(len(spec.argv), 4)
-        self.assertEqual(set(spec.env), {"OPENCODE_CONFIG"})
-        config_path = spec.env["OPENCODE_CONFIG"]
-        self.assertRegex(config_path, r"^\.bosun/lanes/.+/opencode\.json$")
-        self.assertEqual(json.loads(spec.files[config_path]), {"model": "demo/big"})
+        self.assertEqual(spec.argv[0], "python3")
+        self.assertTrue(spec.argv[1].endswith("/opencode_launcher.py"), spec.argv[1])
+        self.assertEqual(spec.argv[2:8], ("--model", "demo/big", "--", "opencode", "--standalone", "--session"))
+        self.assertRegex(spec.argv[8], r"^ses_bosun_[0-9a-f]{32}$")
+        self.assertEqual((len(spec.argv), dict(spec.env)), (9, {}))
 
     def test_init_tiers_takes_a_model_name_project_toml_takes(self):
         self.init_tiers("deep=claude:opus[1m]")
