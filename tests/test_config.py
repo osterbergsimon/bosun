@@ -75,6 +75,11 @@ class LoadTest(ConfigCase):
         with self.assertRaisesRegex(ConfigError, "no Lessons named 'basic-memory'"):
             build_registry(c, check=True)
 
+    def test_shared_lessons_must_name_a_store_and_a_target(self):
+        for bad in ("basic-memory", ":shared", "basic-memory:"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, 'must be "<store>:<where>"'):
+                self.load(machine=f'shared_lessons = "{bad}"\n' + MACHINE)
+
     def test_accepted_homes_from_another_machines_config(self):
         self.assertEqual(accepted_homes('machine = "box1"\naccept_lanes_from = ["hub"]', "box1:cfg"), ("hub",))
         self.assertEqual(accepted_homes(MACHINE, "box1:cfg"), ())

@@ -296,6 +296,10 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
                           "machine-wide (projects never share a lessons store)")
     lessons = ""
     shared_lessons = _str(mdata, "shared_lessons", mpath)
+    if shared_lessons:
+        kind, sep, target = shared_lessons.partition(":")
+        if not (sep and kind and target):
+            raise ConfigError(f'{mpath}: shared_lessons = {shared_lessons!r} must be "<store>:<where>"')
     project_key, tiers = "", {}
     checks: tuple[tuple[str, ...], ...] = ()
     checks_timeout = CHECKS_TIMEOUT

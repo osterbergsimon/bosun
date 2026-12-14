@@ -50,17 +50,28 @@ _KEY_VALUE = re.compile(
 _USERINFO = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]+:(?P<value>[^\s/@]+)@")
 _NO_VALUE = re.compile(r"[<$*{\[%]|\.\.\.|…|x{4,}|(?i:redacted|changeme|example)")
 _KEY_BLOCK = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")
-# An absolute path: a "/" that starts a path (not after a word char, a ":" or "/", so a URL's `://` and
-# `https://host/path` pass, and a "/" after "=" or a space names one). Home paths (`~/x`, `/home/<name>`,
-# `$HOME/x`) are private data already, and `~/.config` stays allowed: it is every machine's tool config.
-_ABS_PATH = re.compile(r"(?<![\w:/$~{}])/[\w.-]")
-# A hostname: dotted, with an alphabetic top label that is a real or private/local TLD, so a filename
-# like `README.md` or a version like `1.2.3` is no host. A scan, no proof: names found by kind, never value.
-_TLDS = frozenset(("com", "net", "org", "io", "dev", "app", "cloud", "co", "uk", "us", "eu", "de", "fr",
-                    "se", "ca", "au", "nz", "jp", "info", "me", "xyz", "site", "online", "tech", "internal",
-                    "local", "lan", "home", "corp", "example", "test", "invalid"))
-_DOTTED_HOST = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}"
+# An absolute path: a POSIX path of at least two segments (`/etc/hosts`; a lone `/compact` is a slash
+# command and a closing tag `</p>` is markup), a `file:` URL (a local path by another name), a path
+# right after a colon (`path:/etc/hosts`), or a Windows drive or UNC path. A URL with a host
+# (`https://host/path`) passes: its path follows a word character and its slashes follow `:` and `/`.
+# Home paths (`~/x`, `/home/<name>`, `$HOME/x`) are private data already, and `~/.config` stays allowed:
+# it is every machine's tool config.
+_FILE_URL = re.compile(r"(?i)(?<![\w])file:/")
+_POSIX_PATH = re.compile(r"(?<![\w.~$}{<>/-])(?:/[A-Za-z0-9._~+-]+){2,}/?")
+_DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`<>|]*")
+_UNC_PATH = re.compile(r"\\\\[A-Za-z0-9._$-]+\\[A-Za-z0-9._$-]+")
+# A hostname: any dotted name whose top label is alphabetic (two or more letters), so every TLD and
+# ccTLD is covered without a list, except a top label that is a common file extension (`README.md`,
+# `test.py`). `localhost` is caught on its own; other single-label names (`buildserver`) are ordinary
+# words and pass. Versions like `1.2.3` have a numeric top label. A scan, no proof: names found by
+# kind, never value.
+_FILE_EXTS = frozenset(("md", "txt", "py", "json", "toml", "yaml", "yml", "html", "htm", "css", "js",
+                        "jsx", "tsx", "xml", "csv", "pdf", "png", "jpg", "jpeg", "gif", "svg", "log",
+                        "conf", "cfg", "ini", "lock", "go", "java", "c", "h", "cpp", "rb", "php",
+                        "sql", "rst", "adoc"))
+_DOTTED_HOST = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,60}[A-Za-z0-9])?\.)+[A-Za-z]{2,}"
                           r"(?![\w-])")
+_LOCALHOST = re.compile(r"(?<![\w.-])localhost(?![\w-])", re.IGNORECASE)
 
 
 def _private_ip(text: str) -> bool:
@@ -121,10 +132,9 @@ def shared_data(text: str, project_names: tuple[str, ...]) -> list[str]:
         if re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", text, re.IGNORECASE):
             found.append(PROJECT_NAME)
             break
-    if _ABS_PATH.search(text):
+    if any(rx.search(text) for rx in (_FILE_URL, _POSIX_PATH, _DRIVE_PATH, _UNC_PATH)):
         found.append(ABSOLUTE_PATH)
-    for m in _DOTTED_HOST.finditer(text):
-        if m.group(0).rsplit(".", 1)[1].lower() in _TLDS:
-            found.append(HOST)
-            break
+    if _LOCALHOST.search(text) or any(
+            m.group(0).rsplit(".", 1)[1].lower() not in _FILE_EXTS for m in _DOTTED_HOST.finditer(text)):
+        found.append(HOST)
     return found

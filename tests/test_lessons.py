@@ -137,6 +137,11 @@ class LessonsCliCase(CliCase):
         text = "\n".join(l for l in path.read_text().splitlines() if not l.startswith("shared_lessons"))
         path.write_text(text.replace("[extensions]", f'shared_lessons = "{value}"\n[extensions]'))
 
+    def without_lessons(self, repo):
+        toml = repo / ".bosun" / "project.toml"
+        toml.write_text("\n".join(l for l in toml.read_text().splitlines()
+                                  if not l.startswith("lessons =")) + "\n")
+
     def second_project(self, name="demo"):
         origin = self.tmp / f"{name}.git"
         git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.tmp)
@@ -397,18 +402,31 @@ class SharedDataTest(unittest.TestCase):
                            ("See the DEMO deploy.", PROJECT_NAME),
                            ("Run /usr/local/bin/tool.", ABSOLUTE_PATH),
                            ("Point it at --file=/etc/hosts.", ABSOLUTE_PATH),
+                           ("See file:///etc/passwd for details.", ABSOLUTE_PATH),
+                           ("Use path:/etc/hosts.", ABSOLUTE_PATH),
+                           ("Check C:\\Users\\bob\\notes.txt.", ABSOLUTE_PATH),
+                           ("Open \\\\server\\share\\file.", ABSOLUTE_PATH),
                            ("Deploy to box1.internal.", HOST),
-                           ("The API lives at api.example.com.", HOST)):
+                           ("The API lives at api.example.com.", HOST),
+                           ("Run it on gpu01.ai.", HOST),
+                           ("Read docs.rs and run foo.sh.", HOST),
+                           ("Mail admin@uni.example.edu.", HOST),
+                           ("Run on localhost.", HOST)):
             with self.subTest(text=text):
                 self.assertEqual(shared_data(text, names), [kind])
         self.assertEqual(shared_data("orchard, /etc/hosts and db.lan", names),
                          [PROJECT_NAME, ABSOLUTE_PATH, HOST])
 
+    def test_an_ordinary_url_is_not_an_absolute_path(self):
+        # The host is still refused, but the path in a URL with a host is no path of this machine.
+        self.assertEqual(shared_data("See https://example.com/home/docs.", ()), [HOST])
+
     def test_generic_text_passes(self):
         names = ("orchard", "demo")
         for text in ("Pin the parser.", "Write the README.md first.", "Run python3 -m unittest.",
                      "See version 1.2.3.", "Edit ~/.config/bosun/config.toml, then rerun.",
-                     "orchardist picks apples."):
+                     "orchardist picks apples.", "Use the /compact command to shorten context.",
+                     "Run </p> to close the tag.", "Run on buildserver."):
             with self.subTest(text=text):
                 self.assertEqual(shared_data(text, names), [])
 
@@ -451,12 +469,27 @@ class SharedLessonsTest(LessonsCliCase):
     def test_add_shared_refuses_project_names_paths_and_hosts(self):
         for body, kind in (("The orchard parser drops rows.", "a registered project's name"),
                            ("Run /usr/local/bin/tool.", "an absolute path"),
-                           ("Deploy to box1.internal.", "a host")):
+                           ("See file:///etc/passwd.", "an absolute path"),
+                           ("Check C:\\Users\\bob\\notes.txt.", "an absolute path"),
+                           ("Run it on gpu01.ai.", "a host"),
+                           ("Mail admin@uni.example.edu.", "a host"),
+                           ("Run on localhost.", "a host")):
             with self.subTest(body=body):
                 rc, out, err = self.add_shared("A lesson", body)
                 self.assertEqual(rc, 1)
                 self.assertIn(f"not written: the note holds {kind} in the body (not shown)", err)
         self.assertEqual(self.bm.calls("write"), [])
+
+    def test_only_the_shared_store_works_when_the_projects_own_is_off(self):
+        self.ok("lessons", "add", "--shared", "--title", "Probe lesson", "A shared note.")
+        self.without_lessons(self.repo)
+        self.assertEqual(self.ok("lessons", "search", "probe").splitlines(),
+                         ["shared  probe-lesson  Probe lesson", "    A shared note."])
+        self.assertEqual(self.ok("lessons", "read", "probe-lesson", "--shared").splitlines()[0], "# Probe lesson")
+        self.ok("lessons", "add", "--shared", "--title", "Another lesson", "Another note.")
+        rc, _, err = self.run_cli("lessons", "add", "--title", "Own", "A lesson.")
+        self.assertEqual(rc, 1)
+        self.assertIn("lessons are off for orchard", err)
 
     def test_add_shared_still_refuses_private_data(self):
         rc, _, err = self.add_shared("A lesson", "The fixtures live in /home/someone/code.")
@@ -472,6 +505,12 @@ class SharedLessonsTest(LessonsCliCase):
         rc, out, _ = self.run_cli("doctor")
         self.assertEqual(rc, 1)
         self.assertIn("shared lessons error: no Lessons store named 'nope'", out)
+
+    def test_doctor_rejects_a_malformed_shared_setting(self):
+        self.set_shared("basic-memory")
+        rc, out, _ = self.run_cli("doctor")
+        self.assertEqual(rc, 1)
+        self.assertIn('must be "<store>:<where>"', out)
 
 
 class BasicMemoryExtensionTest(unittest.TestCase):

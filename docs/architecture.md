@@ -502,13 +502,17 @@ no record at `lane close`).
   name the same store. The machine file may name one shared store with `shared_lessons =
   "<store>:<where>"` (only the machine file sets it; the project file is refused a value), which `search`
   reads beside the project's own. No path is hard-coded anywhere: a store is named by backend and name,
-  and the backend resolves where it lives. Unset: lessons are off for the project, and every
-  `bosun lessons` command says so on stderr and exits 1. `bosun doctor` shows each project's setting
-  (or `off`) and the shared store (or `off`), and errors when a setting names no registered store.
+  and the backend resolves where it lives. Unset: the project's own store is off; a command that needs it
+  (`read` or `add` without `--shared`, and every `bosun lessons` command when no shared store is set)
+  says so on stderr and exits 1. With a shared store set, `search`, `read --shared` and `add --shared`
+  still work. A `shared_lessons` value needs both a store and a target (`"<store>:<where>"`), or the
+  config is refused. `bosun doctor` shows each project's setting (or `off`) and the shared store (or
+  `off`), and errors when a setting names no registered store.
 - **Addressed by store.** `search` reaches the store of the project it runs in (or of `--project`) and,
-  when a shared store is set, that store too, marking each hit with its store (`own` or `shared`). `read`
-  reaches the project's own store (or of `--project`), or the shared store with `--shared`. `add` has no
-  `--project`: it writes to the store of the project it runs in, or the shared store with `--shared`.
+  when a shared store is set, that store too; each hit is then marked with its store (`own` or `shared`),
+  and without a shared store the output is unmarked as before. `read` reaches the project's own store (or
+  of `--project`), or the shared store with `--shared`. `add` has no `--project`: it writes to the store
+  of the project it runs in, or the shared store with `--shared`.
 - **add** refuses, writing nothing, when the caller is a lane: `$BOSUN_LANE` names anything but the
   project's coordinator, the current folder is in an open lane's workspace on this machine (a lane
   without a worktree works in the main checkout, as the coordinator does), or the orchestrator's
@@ -521,8 +525,12 @@ no record at `lane close`).
   and the documentation ranges pass), a token (known prefixes, a JWT, an Authorization scheme, a
   secret-named key or flag with a value, a password in a URL's `user:<password>@`) or a private key block. A scan is no proof.
   `add --shared` also refuses, naming each kind, a note that names a registered project (a word equal to
-  one of this machine's project names), an absolute path, or a host (a dotted name whose top label is a
-  TLD; a filename like `README.md` is no host): a shared lesson must read the same on every machine.
+  one of this machine's project names), an absolute path (a POSIX path of two or more segments such as
+  `/etc/hosts`, a `file:` URL, a path after a colon, a Windows drive path or a UNC path; a slash command
+  like `/compact` and a closing tag like `</p>` pass), or a host (any dotted name whose top label is
+  alphabetic, so every TLD and ccTLD is covered, except common file extensions such as `README.md` and
+  `test.py`; `localhost` is caught, while other single-label host names pass as ordinary words): a
+  shared lesson must read the same on every machine. A scan is no proof.
 - **basic-memory** (`extensions/basic-memory/`, loaded through `[extensions]`): `target` is a Basic Memory
   project; notes go in its `lessons/` folder and a lesson's id is its permalink there. It runs the pinned
   `uvx basic-memory@1.0.0 tool <verb> --project=<target> --json` with a 900 s timeout and
@@ -615,7 +623,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun lane close <lane> --outcome merged\|abandoned\|kept [--force] [--reason R]` | the close pipeline (the outcome is kept on the lane record; a `kept` lane whose PR is open is listed under `parked` in `status --json`); exit 1 if a step failed (each is printed) |
 | `bosun lane merge <lane> --head <sha> [--project P] [--reason R] [--json]` | the merge gate: refuses a lane with no branch (a reviewer's or scout's detached or absent checkout; merge the builder's lane), finds the lane's PR (`gh pr view <branch>`) and refuses, one line and exit 1, unless it is open, not a draft, still at `<sha>` (the reviewed commit), every check success/skipped/neutral, and mergeable and not behind its base. Then squash-merges pinned to `<sha>` (`--match-head-commit`, no `--admin`) and deletes the branch; if gh fails its error is printed and the lane stays open. It also refuses a PR into an `away/*` branch, and a head that carries any commit of an away branch on origin (`rev-list`, against `origin/<base>`; one it cannot read refuses): ratchet work reaches the base only through the owner's summary PR. On success: `lane.merged`, then the close pipeline (`--outcome merged`), then a fast-forward pull of the main checkout when it is clean and on the base branch. Prints `merged <lane> PR #<n> <sha7>`. A ratchet lane (cut from an `away/*` branch) takes the away merge instead (see "The ratchet", Away merge) and prints `merged <lane> PR #<n> <sha7> into <away branch> as <merge7> (items <n>/<max>; checks passed; <CI as read>)` |
 | `bosun status [--json]` | every project; `--json` is `docs/status-json.md` |
-| `bosun lessons search <words>... [--limit N] [--project P]` | the lessons that match (default 5 from each store), from the project's own store and, when the machine config names one, the shared store, each hit marked with its store (`own` or `shared`) and shown as `<id>  <title>` with an indented first line; `no lessons in <project> match: …` when none. See "Lessons" |
+| `bosun lessons search <words>... [--limit N] [--project P]` | the lessons that match (default 5 from each store), from the project's own store and, when the machine config names one, the shared store; each hit is marked with its store (`own` or `shared`) when a shared store is set and shown as `<id>  <title>` with an indented first line; `no lessons in <project> match: …` when none. See "Lessons" |
 | `bosun lessons read <id> [--project P] [--shared]` | one lesson in full, `# <title>`, a blank line and its body, from the project's own store (`--project P`: another project's) or the shared store (`--shared`); exit 1 when there is no such lesson |
 | `bosun lessons add --title T [<body>] [--shared]` | records a new lesson in the store of the project it runs in (`--shared`: the shared store; no `--project`: other stores are read only) (body from stdin when left out) and prints its id; refused from a lane, for private data, for a shared note naming a registered project, an absolute path or a host, and for a taken title |
 | `bosun ratchet on [--until T] [--max-items N] [--focus TEXT] [--deny-paths GLOBS] [--continue] [--project P]` | starts a period (see "The ratchet"): pushes `away/<date>` to origin, cut from `origin/<integration>` plus one empty commit `away: start <date>`, without touching the main checkout, opens the draft summary PR into the integration branch (if gh fails: a warning, and `drained` opens it), writes `ratchet.json`. Refused from a lane, while a period runs (`--continue` changes what it is given and keeps the rest), when origin already has that branch, and over an unreadable `ratchet.json` |
