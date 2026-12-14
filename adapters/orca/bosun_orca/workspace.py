@@ -43,12 +43,13 @@ class _Checks(GitWorktreeProvider):
 
 class OrcaWorktreeProvider:
     def __init__(self, repo: str | Path, base: str = "main", runner: Runner | None = None,
-                 store: StateStore | None = None) -> None:
+                 store: StateStore | None = None, environment: str = "") -> None:
         self._repo = Path(repo).expanduser()
         self._base = base
         self._runner = runner or subprocess_runner
+        self._environment = environment or "local"
         self._local = GitWorktreeProvider(self._repo, base=base)  # for its git helpers
-        self._sidebar = Sidebar(store, self._orca)
+        self._sidebar = Sidebar(store, self._orca, self._environment)
 
     # -- Workspace port ----------------------------------------------------
     def create(self, request: LaneRequest) -> Workspace:
@@ -118,7 +119,9 @@ class OrcaWorktreeProvider:
         return self._local._git(*args, cwd=cwd)
 
     def _orca(self, argv: list[str], timeout: float | None = None) -> dict:
-        return run_orca(self._runner, argv) if timeout is None else run_orca(self._runner, argv, timeout)
+        if timeout is None:
+            return run_orca(self._runner, argv, environment=self._environment)
+        return run_orca(self._runner, argv, timeout, environment=self._environment)
 
     def _require_repo(self) -> None:
         try:

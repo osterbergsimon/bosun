@@ -48,6 +48,8 @@ class Ports:
     # commands on the lane use the same ones; "" = not given (the machine's).
     orchestrator_name: str = ""
     workspace_name: str = ""
+    # The environment the orchestrator drives (the adapter's own name), kept on the lane record the same way.
+    environment: str = ""
 
 
 @dataclass(frozen=True)
@@ -750,7 +752,8 @@ def open_lane(
                                     delivery=delivery,
                                     seen_marker=delivery == "inbox" and queues_inbox(ports.harness),
                                     orchestrator=ports.orchestrator_name,
-                                    workspace_provider=ports.workspace_name))
+                                    workspace_provider=ports.workspace_name,
+                                    environment=ports.environment))
         undo.append(("lane record", lambda: state.update_phase(request.project, request.lane_id, "failed")))
         undo.append(("claim", lambda: (claimed or others)
                      and _unclaim(ports, state, request.project, request.lane_id, request.issue)))

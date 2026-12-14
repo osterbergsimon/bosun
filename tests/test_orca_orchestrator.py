@@ -24,6 +24,7 @@ from bosun.registry import Registry
 from bosun.state import LaneRecord, StateStore
 from bosun_orca import OrcaOrchestrator, OrcaResult, register, subprocess_runner
 from bosun_orca import orchestrator as module
+from bosun_orca.events import caller_lanes, diff
 
 REAL_RUN = subprocess.run
 LOCAL = ["--environment", "local", "--json"]  # ends every call: this machine's own Orca
@@ -194,6 +195,118 @@ class DoctorTest(Guarded):
         self.assertIn("orchestrator: headless\n", out)
         self.assertIn("workspace: git-worktree\n", out)
         self.assertEqual(self.warnings(out), [])
+
+    def test_the_orca_environment_is_shown(self):
+        known = OrcaResult(0, json.dumps({"ok": True, "result": {}}))
+        for config, shown in ((None, "local"), ('orchestrator = "orca"\n', "local"),
+                              ('orchestrator = "orca"\nenvironment = "box"\n', "box")):
+            with self.subTest(config=config):
+                with mock.patch.object(module, "subprocess_runner", return_value=known):
+                    _, out = self.doctor(config)
+                self.assertIn(f"environment: {shown}\n", out)
+                self.assertEqual(self.warnings(out), [])
+
+    def test_an_environment_orca_does_not_know_is_warned_about(self):
+        with mock.patch.object(module, "subprocess_runner", return_value=UNKNOWN_ENVIRONMENT):
+            rc, out = self.doctor('orchestrator = "orca"\nenvironment = "box"\n')
+        self.assertIn("environment: box\n", out)
+        [warning] = self.warnings(out)
+        self.assertIn("Unknown environment: box", warning)
+        self.assertIn("environment list", warning)
+        self.assertEqual(rc, 0, out)  # a warning, not a failed check
+
+
+UNKNOWN_ENVIRONMENT = OrcaResult(1, json.dumps({"ok": False, "error": {"code": "invalid_argument",
+                                                                       "message": "Unknown environment: box"}}))
+
+
+class EnvironmentTest(Guarded):
+    """The environment the adapter drives: configurable, and each lane keeps the one it was opened on."""
+
+    def check(self, runner, environment="box"):
+        with mock.patch.object(module, "subprocess_runner", runner):
+            return OrcaOrchestrator.check_environment(environment)
+
+    def test_a_custom_environment_is_passed_through(self):
+        fake = running()
+        OrcaOrchestrator(fake, sleep=lambda s: None, environment="box").spawn(spec())
+        self.assertEqual({tuple(c[-3:]) for c in fake.calls}, {("--environment", "box", "--json")})
+
+    def test_local_is_the_default_and_is_never_asked_about(self):
+        def boom(argv, timeout):
+            raise AssertionError(argv)
+        for env in ("", "local"):
+            self.assertEqual(self.check(boom, env), ("local", None))
+
+    def test_another_environment_is_asked_about_read_only(self):
+        seen = []
+
+        def runner(argv, timeout):
+            seen.append(argv)
+            return OrcaResult(0, json.dumps({"ok": True, "result": {}}))
+
+        self.assertEqual(self.check(runner), ("box", None))
+        self.assertEqual(seen, [["orca-ide", "environment", "show", "--environment", "box", "--json"]])
+
+    def test_a_check_that_cannot_run_says_so(self):
+        def boom(argv, timeout):
+            raise PortError("orca: `orca-ide environment show` timed out")
+        self.assertIn("timed out", self.check(boom)[1])
+        self.assertIn("cannot check", self.check(lambda argv, timeout: OrcaResult(1, "no json"))[1])
+
+    def test_the_answer_itself_is_never_passed_on(self):
+        said = OrcaResult(1, "orca://pair?code=SECRET", "orca://pair?code=SECRET")
+        self.assertNotIn("SECRET", self.check(lambda argv, timeout: said)[1])
+
+    def test_two_environments_keep_their_own_seen_events(self):
+        store = StateStore(Path(tempfile.mkdtemp(prefix="bosun-env-")))
+        for lane, address, environment in (("L1", "term_a", ""), ("L2", "term_b", "box")):
+            store.write_lane(LaneRecord(LaneRequest("demo", "i", "builder", "standard", lane), phase="started",
+                                        handle=LaneHandle(lane, address), environment=environment))
+        with mock.patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "term_me"}):
+            local, box = (OrcaOrchestrator(lambda *a: None, store=store, environment=e) for e in ("", "box"))
+        with local._seen.locked() as seen:
+            diff(seen, caller_lanes(store, None, "local"), {"term_a": (AgentStatus.WORKING, 1)})
+        with box._seen.locked() as seen:
+            diff(seen, caller_lanes(store, None, "box"), {"term_b": (AgentStatus.WORKING, 1)})
+        with local._seen.locked() as seen:
+            event = diff(seen, caller_lanes(store, None, "local"), {"term_a": (AgentStatus.DONE, 2)})
+        self.assertEqual((event.kind, event.lane_id), ("lane.reported", "L1"))
+
+
+class WaitAcrossSpellingsTest(Guarded):
+    """`lane wait` when a lane's record and its project's setting spell `local` differently ("" and "local")."""
+
+    def wait(self, recorded, configured):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        repo = root / "demo"
+        (repo / ".bosun").mkdir(parents=True)
+        (repo / ".bosun" / "project.toml").write_text(
+            'key = "DEMO"\n' + (f'environment = "{configured}"\n' if configured else ""))
+        (root / "config" / "bosun").mkdir(parents=True)
+        (root / "config" / "bosun" / "config.toml").write_text('orchestrator = "orca"\n')
+        (root / "config" / "bosun" / "projects.toml").write_text(f'[projects]\ndemo = "{repo}"\n')
+        env = {"HOME": str(root), "XDG_CONFIG_HOME": str(root / "config"), "XDG_STATE_HOME": str(root / "state"),
+               "ORCA_TERMINAL_HANDLE": "term_me"}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(module, "subprocess_runner", Fake([terminal(1)], [agent(1, "blocked")])):
+            StateStore().write_lane(LaneRecord(
+                LaneRequest("demo", "i", "builder", "standard", "L1"), phase="started",
+                handle=LaneHandle("L1", "term_1"), orchestrator="orca", workspace_provider="orca-worktree",
+                environment=recorded))
+            rc = cli.main(["lane", "wait", "--project", "demo", "--timeout", "1"])
+        return rc, out.getvalue()
+
+    def test_an_event_is_not_lost(self):
+        for recorded, configured in (("", "local"), ("local", "")):
+            with self.subTest(recorded=recorded, configured=configured):
+                rc, out = self.wait(recorded, configured)
+                self.assertEqual((rc, out.strip()), (0, "lane.asked L1 demo"))
+
 
 PERSONA = 'You are a "builder".\nDon\'t stop; say $HOME `x`.\n'
 TASK = "--- Read the brief's \"Goal\"\nthen do it."

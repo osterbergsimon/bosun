@@ -303,23 +303,26 @@ def context(name: str, repo: Path, cfg: Config, store: StateStore, reg: Registry
             lenient: bool = False) -> dict[str, Any]:
     tiers = {**default_tiers(reg, cfg, lenient), **cfg.tiers}
     return {"repo": repo, "project": name, "store": store, "tiers": tiers, "base": default_base(repo),
-            "root": worktree_root()}
+            "root": worktree_root(), "environment": cfg.environment}
 
 
 def build_orchestrator(cfg: Config, store: StateStore, reg: Registry | None = None) -> Any:
     reg = reg or make_registry(cfg)
-    return create(reg, "Orchestrator", cfg.orchestrator, {"store": store})
+    return create(reg, "Orchestrator", cfg.orchestrator, {"store": store, "environment": cfg.environment})
 
 
 def lane_config(cfg: Config, rec: LaneRecord) -> Config:
     """`cfg` (the lane's project's) with the orchestrator and workspace provider the lane was opened with, so
     a project that changed its settings since still reaches it. A record from before they were kept: the
-    machine's."""
+    machine's. The environment never falls back to the current setting: a lane stays on the server that
+    issued its terminal handles ("" reads as the adapter's default, as at open)."""
     if rec.orchestrator and rec.workspace_provider:
-        return dataclasses.replace(cfg, orchestrator=rec.orchestrator, workspace=rec.workspace_provider)
+        return dataclasses.replace(cfg, orchestrator=rec.orchestrator, workspace=rec.workspace_provider,
+                                   environment=rec.environment)
     machine = load(None)
     return dataclasses.replace(cfg, orchestrator=rec.orchestrator or machine.orchestrator,
-                               workspace=rec.workspace_provider or machine.workspace)
+                               workspace=rec.workspace_provider or machine.workspace,
+                               environment=rec.environment)
 
 
 class Orchestrators:
@@ -330,8 +333,8 @@ class Orchestrators:
     def __init__(self, store: StateStore):
         self.store = store
         self._machine: Config | None = None
-        self._built: dict[str, Any] = {}
-        self._live: dict[str | None, dict[str, AgentStatus]] = {}
+        self._built: dict[tuple[str, str], Any] = {}
+        self._live: dict[tuple[str, str], dict[str, AgentStatus]] = {}
 
     def machine(self) -> Config:
         if self._machine is None:
@@ -342,28 +345,34 @@ class Orchestrators:
         own = rec.orchestrator if isinstance(rec, LaneRecord) else str(rec.get("orchestrator") or "")
         return own or self.machine().orchestrator
 
-    def get(self, name: str) -> Any:
-        if name not in self._built:
-            self._built[name] = build_orchestrator(dataclasses.replace(self.machine(), orchestrator=name),
-                                                   self.store)
-        return self._built[name]
+    def environment_of(self, rec: LaneRecord | Mapping[str, Any]) -> str:
+        """The environment the lane (or coordinator) was opened on. Never the machine's current setting:
+        a lane stays on the server that issued its terminal handles ("" reads as the adapter's default)."""
+        return rec.environment if isinstance(rec, LaneRecord) else str(rec.get("environment") or "")
+
+    def get(self, name: str, environment: str = "") -> Any:
+        key = (name, environment)
+        if key not in self._built:
+            cfg = dataclasses.replace(self.machine(), orchestrator=name, environment=environment)
+            self._built[key] = build_orchestrator(cfg, self.store)
+        return self._built[key]
 
     def of(self, rec: LaneRecord | Mapping[str, Any]) -> Any:
-        return self.get(self.name_of(rec))
+        return self.get(self.name_of(rec), self.environment_of(rec))
 
     def live(self, rec: LaneRecord | Mapping[str, Any]) -> Mapping[str, AgentStatus]:
-        """address -> status from the orchestrator `rec` runs on, asked once per orchestrator; {} (warned
-        once) when it cannot be built or cannot list."""
-        name = None  # the machine config could not be read: no orchestrator to ask
+        """address -> status from the orchestrator `rec` runs on, asked once per orchestrator and
+        environment; {} (warned once) when it cannot be built or cannot list."""
+        key = None  # the machine config could not be read: no orchestrator to ask
         try:
-            name = self.name_of(rec)
-            if name not in self._live:
-                self._live[name] = live_status(self.get(name))
+            key = (self.name_of(rec), self.environment_of(rec))
+            if key not in self._live:
+                self._live[key] = live_status(self.get(*key))
         except (ConfigError, ApiMismatch, PortError) as e:
-            if name not in self._live:
+            if key not in self._live:
                 warn(f"no live status: {e}")
-            self._live[name] = {}
-        return self._live[name]
+            self._live[key] = {}
+        return self._live[key]
 
 
 def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str | None = None,
@@ -391,6 +400,7 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
         hooks=tuple(create(reg, "Hook", h, ctx) for h in cfg.hooks),
         model=model or (ctx["tiers"].get(tier, "") if tier else ""),
         orchestrator_name=cfg.orchestrator, workspace_name=cfg.workspace,
+        environment=cfg.environment,
     )
 
 
@@ -627,6 +637,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                   f"(registered: {', '.join(reg.names('Lessons')) or 'none'})")
             ok = False
         orch_requires += orchestrator_check(reg, cfg, path)
+        for line in environment_lines(reg, cfg):
+            print(line)
         harnesses, problems = harnesses_in_use(cfg, reg)
         print(f"harnesses in use: {', '.join(harnesses) or 'none'}")
         for problem in problems:
@@ -685,6 +697,8 @@ def doctor_project_orchestrator(reg: Registry, machine: Config, cfg: Config, rep
     own = (cfg.orchestrator, cfg.workspace) != (machine.orchestrator, machine.workspace)
     print(f"    orchestrator: {cfg.orchestrator or 'MISSING'}   workspace: {cfg.workspace}"
           + ("   (the project's own)" if own else ""))
+    for line in environment_lines(reg, cfg, "    "):
+        print(line)
     ok = bool(cfg.orchestrator)
     if own:
         for port, value in (("Orchestrator", cfg.orchestrator), ("Workspace", cfg.workspace)):
@@ -708,6 +722,18 @@ def orchestrator_check(reg: Registry, cfg: Config, path: Path, indent: str = "")
               f"{' or '.join(workspaces)}, not {cfg.workspace}: set workspace = "
               f'"{workspaces[0]}" in {path}')
     return optional(factory, "requires")
+
+
+def environment_lines(reg: Registry, cfg: Config, indent: str = "") -> list[str]:
+    """`bosun doctor`'s lines for the environment `cfg`'s orchestrator drives, from its optional
+    `check_environment`; [] for an orchestrator without one. What the name means is the adapter's."""
+    if cfg.orchestrator not in reg.names("Orchestrator"):
+        return []
+    check = getattr(reg.factory("Orchestrator", cfg.orchestrator), "check_environment", None)
+    if not callable(check):
+        return []
+    shown, problem = check(cfg.environment)
+    return [f"{indent}environment: {shown}"] + ([f"{indent}  warning: {problem}"] if problem else [])
 
 
 def parse_tiers(items: Sequence[str] | None, defaults: Mapping[str, str]) -> dict[str, str]:
@@ -868,7 +894,8 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
     # The terminal exists from here on: record it before anything else can fail.
     store.put_coordinator(name, {"lane_id": lane_id, "address": handle.address, "machine": handle.machine,
                                  "tier": tier, "model": args.model, "started_at": time.time(),
-                                 "delivery": delivery, "orchestrator": cfg.orchestrator})
+                                 "delivery": delivery, "orchestrator": cfg.orchestrator,
+                                 "environment": cfg.environment})
     emit(store, ports.hooks, "coordinator.started", lane_id, project=name, address=handle.address)
     problem = undelivered(orch, handle)
     if problem:
@@ -997,7 +1024,7 @@ def cmd_coordinator_stop(args: argparse.Namespace) -> int:
     cfg = load(repo)
     reg = make_registry(cfg)
     ctx = context(name, repo, cfg, store, reg, lenient=True)
-    orch = create(reg, "Orchestrator", Orchestrators(store).name_of(rec), ctx)  # the one it was started on
+    orch = Orchestrators(store).of(rec)  # the one it was started on, and its environment
     hooks = [create(reg, "Hook", h, ctx) for h in cfg.hooks]
     try:
         orch.stop(LaneHandle(rec["lane_id"], rec["address"], rec.get("machine")))
@@ -2109,16 +2136,18 @@ def adopt(event: Event, store: StateStore, projects: Sequence[str], orch: Any = 
     return Event(event.kind, event.lane_id, event.at, data)
 
 
-def project_orchestrator(project: str, orchs: Orchestrators) -> str:
-    """The orchestrator a registered project's settings name (the machine's when the project names none)."""
+def project_runtime(project: str, orchs: Orchestrators) -> tuple[str, str]:
+    """The orchestrator and environment a registered project's settings name (the machine's when the
+    project names none)."""
     repo = read_projects().get(project)
     if repo is None or not repo.is_dir():
-        return orchs.machine().orchestrator
+        return orchs.machine().orchestrator, ""
     try:
-        return load(repo).orchestrator
+        cfg = load(repo)
+        return cfg.orchestrator, cfg.environment
     except ConfigError as e:
         warn(f"{project}: {e}; waiting on the machine's orchestrator for it")
-        return orchs.machine().orchestrator
+        return orchs.machine().orchestrator, ""
 
 
 def format_event(e: Event) -> str:
@@ -2145,19 +2174,22 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
             projects = sorted(read_projects())
     store = StateStore()
     orchs = Orchestrators(store)
-    configured = [project_orchestrator(p, orchs) for p in projects] or [orchs.machine().orchestrator]
-    broken: set[str] = set()  # orchestrators warned about once already
+    configured = [project_runtime(p, orchs) for p in projects] or [(orchs.machine().orchestrator, "")]
+    broken: set[tuple[str, str]] = set()  # orchestrators warned about once already
 
-    def failed(name: str, e: Exception) -> None:
-        if name not in broken:
-            broken.add(name)
-            warn(f"orchestrator {name or '(none)'}: {e.reason if isinstance(e, PortError) else e}; "
+    def shown(key: tuple[str, str]) -> str:
+        return key[0] + (f" ({key[1]})" if key[1] else "")
+
+    def failed(key: tuple[str, str], e: Exception) -> None:
+        if key not in broken:
+            broken.add(key)
+            warn(f"orchestrator {shown(key) or '(none)'}: {e.reason if isinstance(e, PortError) else e}; "
                  "waiting on the others")
 
     errors: list[Exception] = []
-    for name in dict.fromkeys(configured):
+    for key in dict.fromkeys(configured):
         try:
-            orchs.get(name)
+            orchs.get(*key)
         except (ConfigError, ApiMismatch) as e:
             errors.append(e)
     if len(errors) == len(dict.fromkeys(configured)):
@@ -2173,27 +2205,31 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
             remaining = None if deadline is None else deadline - time.monotonic()
             slice_ = WAIT_SLICE if remaining is None else max(0.0, min(WAIT_SLICE, remaining))
             started = time.monotonic()
-            # Every orchestrator the waited projects use (their settings and their open lanes, which keep the
-            # one they were opened with), each asked in turn for its share of the slice; the one after the
-            # last asked goes first next time. One that fails is warned about and the others still asked;
-            # the wait fails only when all of them do.
-            names = list(dict.fromkeys(configured + [orchs.name_of(r) for p in projects for r in open_lanes(store, p)]))
+            # Every orchestrator (and environment) the waited projects use - their settings and their open
+            # lanes, which keep the one they were opened on - each asked in turn for its share of the slice;
+            # the one after the last asked goes first next time. One that fails is warned about and the
+            # others still asked; the wait fails only when all of them do.
+            keys = list(dict.fromkeys(
+                configured + [(orchs.name_of(r), orchs.environment_of(r))
+                              for p in projects for r in open_lanes(store, p)]))
             raw = None
             errors = []
-            for i in range(len(names)):
-                name = names[(turn + i) % len(names)]
+            for i in range(len(keys)):
+                key = keys[(turn + i) % len(keys)]
                 try:
-                    orch = orchs.get(name)
-                    raw = orch.next_event(timeout=slice_ / len(names))
+                    orch = orchs.get(*key)
+                    raw = orch.next_event(timeout=slice_ / len(keys))
                 except (ConfigError, ApiMismatch, PortError) as e:
                     errors.append(e)
-                    failed(name, e)
+                    failed(key, e)
                     continue
                 if raw is not None:
-                    turn = (turn + i + 1) % len(names)
-                    event = adopt(raw, store, projects, orch, lambda rec, n=name: orchs.name_of(rec) == n)
+                    turn = (turn + i + 1) % len(keys)
+                    # By name only: which environment strings are the same one is the adapter's to know, and it
+                    # reports only its own lanes. An event refused here is already taken, so it would be lost.
+                    event = adopt(raw, store, projects, orch, lambda rec, n=key[0]: orchs.name_of(rec) == n)
                     break
-            if len(errors) == len(names):
+            if len(errors) == len(keys):
                 raise errors[0]
             if event is None and raw is None:
                 left = slice_ - (time.monotonic() - started)

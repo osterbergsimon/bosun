@@ -83,6 +83,19 @@ class LoadTest(ConfigCase):
         with self.assertRaisesRegex(ConfigError, "box1:cfg: unknown key 'accept'"):
             accepted_homes('accept = ["hub"]', "box1:cfg")
 
+    def test_environment_defaults_to_unset_and_a_project_overrides_it(self):
+        self.assertEqual(self.load().environment, "")
+        self.assertEqual(self.load(machine='environment = "box"\n' + MACHINE).environment, "box")
+        self.assertEqual(self.load(machine='environment = "box"\n' + MACHINE,
+                                   project='environment = "other"\n').environment, "other")
+        self.assertEqual(self.load(machine='environment = "box"\n' + MACHINE, project='key = "BSN"\n').environment,
+                         "box")
+        # Another orchestrator does not inherit the machine's: the name means something only to its own.
+        got = self.load(machine='environment = "box"\n' + MACHINE, project='orchestrator = "demo"\n')
+        self.assertEqual((got.orchestrator, got.environment), ("demo", ""))
+        with self.assertRaisesRegex(ConfigError, "environment must be a string"):
+            self.load(machine='environment = 1\n')
+
     def test_unknown_machine_key(self):
         with self.assertRaisesRegex(ConfigError, "unknown key 'colour'"):
             self.load(machine='colour = "red"')

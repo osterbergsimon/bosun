@@ -152,7 +152,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()`; optional `requires() → [program]` (needed on the machine a lane is placed on) | `git-worktree`; for a request that names a machine, the remote worktree (below) | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?`, `inbox(request, workspace) → bool` (its program reads the lane's inbox; see "Messages to a lane"), `inbox_queues = True` (a class attribute: its reader queues and writes seen markers; see "Delivered time and report freshness") | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
-| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `never_default = True` (a class attribute: never that default), `workspaces() → [name]` (a class staticmethod: the Workspace providers it can run lanes in, preferred first; the first is used when no `workspace` is configured, and `doctor` warns when the configured one is not among them; none declared: any, and `git-worktree` by default), `read_file(machine, path) → str?` (a file on another machine, an absolute path or one from the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot; must not block indefinitely: time out and raise PortError) | `herdr` (`hc`); `orca` (`orca-ide`; `next_event` polls) | `tmux`, `headless` (tests) |
+| **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `requires() → [program]` (a class staticmethod: the default when none is configured), `never_default = True` (a class attribute: never that default), `check_environment(environment) → (shown, warning?)` (a class staticmethod: what `doctor` shows for the `environment` setting, and why it cannot be driven), `workspaces() → [name]` (a class staticmethod: the Workspace providers it can run lanes in, preferred first; the first is used when no `workspace` is configured, and `doctor` warns when the configured one is not among them; none declared: any, and `git-worktree` by default), `read_file(machine, path) → str?` (a file on another machine, an absolute path or one from the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot; must not block indefinitely: time out and raise PortError) | `herdr` (`hc`); `orca` (`orca-ide`; `next_event` polls) | `tmux`, `headless` (tests) |
 | **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | notifications, metrics |
 | **Lessons** (API 2) | `search(query, limit=5) → [Lesson]` (a body may be an excerpt), `read(id) → Lesson?` (None: no such note), `record(lesson) → id` (PortError when the title is taken; never replaces a note) | none (off) | `basic-memory` (`extensions/basic-memory/`) |
 
@@ -393,6 +393,7 @@ orchestrator = "herdr"                # default when unset: the first (alphabeti
 harness = "claude"                    # the default harness: its default_tiers() fill a project's unset tiers
 tracker = "beads"                     # default
 workspace = "git-worktree"            # default when unset: the orchestrator's first `workspaces()`, else git-worktree
+environment = ""                      # which server the orchestrator drives, in its adapter's words; unset: the adapter's default
 gates = ["clean-checkout", "lane-cap"]
 wrappers = []                         # e.g. ["sandbox-srt"]
 hooks = ["ledger"]
@@ -423,6 +424,7 @@ required = true
 key = "BSN"
 orchestrator = "orca"                 # this project's own; unset: the machine's (see "Per-project orchestrator")
 workspace = "orca-worktree"           # unset: the machine's, or the project orchestrator's first `workspaces()`
+environment = "local"                 # unset: the machine's (see "Environment")
 tiers = { swift = "none", standard = "claude:sonnet", deep = "opencode:demo/big", top = "claude:opus" }
 wrappers = ["+sandbox-srt"]           # + adds to the machine's list, - removes (not for required ones)
 lessons = "basic-memory:orchard-lessons"  # this project's own lessons store; unset: off (see "Lessons")
@@ -452,6 +454,14 @@ without a report) of a lane on another orchestrator. So `lane open` refuses whil
 record names another orchestrator than the project's current one (restart the coordinator, or set the
 project back), and `coordinator start` refuses while open lanes of the project run on another (finish and
 close them, or set the project back). Lanes opened with no coordinator recorded are not checked.
+
+**Environment.** `environment` is a name the core only passes on: to the adapter's orchestrator and
+workspace provider, whose constructors may take it. What it means is the adapter's (`orca`: the
+`--environment` of every call; `adapters/orca/README.md`); an adapter that takes none ignores it. A project's
+wins over the machine's, and, like `workspace`, the machine's is not used by a project on another
+orchestrator. The lane and coordinator records keep the one they were opened with, "" when unset, and every
+later command on them uses the record's, never the current setting. `lane wait` and `status` ask each
+orchestrator and environment pair in use.
 
 **Roles.** `[roles.<role>]` names the `skills` and `tools` a lane role is told to use; only config names
 them, never a persona, skill or template (the one rule). Any lane role may have one (`coordinator` may not:
@@ -575,8 +585,8 @@ took a little longer.
 | `~/.config/bosun/projects.toml` | the machine's projects: `[projects]` `name = "/path/to/main/checkout"`. Written by `bosun project init`; `bosun status` lists exactly these. |
 | `<repo>/.bosun/project.toml` | the project's key (lane id prefix) and tier table; committed |
 | `<workspace>/.bosun/lanes/<lane>/` | the lane's `brief.md` (copied in by `bosun lane open`, report path filled in), `report-template.md` (a copy of `templates/report.md`), `report.md` (written by the lane) and, for an `inbox` lane, `inbox/` (messages; `inbox/delivered/` once its reader took them). Gitignored: `.bosun/lanes/` in the repo's `.gitignore`, and the folder ignores itself. |
-| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), orchestrator and workspace_provider (the registry names it was opened with; `""` in a record from before them: the machine's), times (`sent`, `delivered`, ...). Written atomically. |
-| `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier, model (the `--model` override, or null), delivery, orchestrator (the one it was started on; absent: the machine's). Not a lane, so the lane cap does not count it. |
+| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), orchestrator and workspace_provider (the registry names it was opened with; `""` in a record from before them: the machine's), environment (as it was opened with; `""`: the adapter's default), times (`sent`, `delivered`, ...). Written atomically. |
+| `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier, model (the `--model` override, or null), delivery, orchestrator (the one it was started on; absent: the machine's), environment (absent or `""`: the adapter's default). Not a lane, so the lane cap does not count it. |
 | `~/.local/state/bosun/<project>/issues.json` | issue id → title, recorded at `lane open`, for `bosun status` |
 | `~/.local/state/bosun/pr-cache.json` | `gh pr list` results per repo and branch, reused for 60 s |
 | `~/.local/state/bosun/<project>/ratchet.json` | ratchet state (one file, not five) |

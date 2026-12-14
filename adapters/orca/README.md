@@ -4,7 +4,8 @@ The `Orchestrator` and `Workspace` ports over `orca-ide` (Orca IDE's CLI). Teste
 The orchestrator starts, messages, watches, lists and stops lanes. It has no capability flags.
 [LIVE-CHECK.md](LIVE-CHECK.md) first ran on 2026-12-13 against a live Orca, from a terminal outside Orca:
 steps 0-5, 7, 9 and 10 passed and 8 (an Orca restart) was skipped. In step 6 an exit was seen only within
-one `wait`, and closing a lane whose tab was already closed failed; that is fixed, but not rerun live.
+one `wait`, and closing a lane whose tab was already closed failed; that was fixed and passed in the
+headless rerun on 2026-12-14 ([below](#what-works-and-what-does-not)).
 Lanes need the `orca-worktree` workspace (below).
 
 The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. With no
@@ -12,6 +13,171 @@ The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen rea
 by name (`herdr`) is usable; `orchestrator = "orca"` in `~/.config/bosun/config.toml` always chooses it.
 With no `workspace` configured it then uses `orca-worktree` (below); with another one configured,
 `bosun doctor` warns.
+
+## Guide: a standalone box
+
+A box that runs Orca without a window or display, bosun, the coordinator and its lanes. It is meant to keep
+working when your own machine is off; you watch and drive it from the Orca on your machine, over pairing.
+Lanes were run this way on one machine ([what works](#what-works-and-what-does-not)); pairing, a second
+machine and `bosun coordinator start` were not.
+
+### Get the headless server
+
+There are two routes. Both ran LIVE-CHECK with Orca 1.4.308, with `DISPLAY` and `WAYLAND_DISPLAY` unset.
+
+| Route | The box needs | The server is started with |
+|---|---|---|
+| **Server tarball (recommended)** | nothing from Orca but the tarball: it ships its own Node and `bin/orca-ide`. No Electron | `orca-ide serve` |
+| Orca desktop install | the whole install: its `orca-ide` runs the Electron binary as plain Node | `ORCA_SERVE_RUNTIME=orcad orca-ide serve` |
+
+For the tarball, download `orca-server-linux-x64.tar.gz` and `orca-server-sha256sums.txt` from the Orca
+release, then check and unpack it:
+
+```sh
+sha256sum -c --ignore-missing orca-server-sha256sums.txt
+mkdir -p ~/orca-server && tar -xzf orca-server-linux-x64.tar.gz -C ~/orca-server
+```
+
+Put the unpacked `bin/orca-ide` on PATH. Do not use the `orcad-template` folder inside a desktop install:
+it is not a usable server by itself.
+
+### Set up the box
+
+1. Install git, `bd`, `gh` (signed in), Python 3.11 or newer and your agent program (signed in).
+2. **Put the agent on your login shell's PATH.** Orca's terminals run your login shell, not the server's
+   PATH, so a shell config that rebuilds PATH can hide it. Check in a new login shell (`type -a claude`).
+3. Install bosun ([INSTALL.md](../../INSTALL.md)):
+
+```sh
+git clone https://github.com/osterbergsimon/bosun.git
+bosun/bin/bosun install
+```
+
+### Choose Orca
+
+bosun picks Orca when `orca-ide` is on PATH and `hc` (Herdr) is not usable. To say so whatever is installed:
+
+```toml
+# ~/.config/bosun/config.toml
+orchestrator = "orca"
+```
+
+The workspace then defaults to [`orca-worktree`](#workspaces-orca-worktree), which lanes on Orca need.
+
+### The environment setting
+
+`environment` names the Orca that bosun drives, and is passed to every call as `--environment`.
+
+```toml
+# ~/.config/bosun/config.toml (or a project's own .bosun/project.toml)
+environment = "local"   # the default when unset: this user's Orca on this machine
+```
+
+- Any other value is the id or name of a saved environment (`orca-ide environment list`). `ORCA_ENVIRONMENT`
+  and `ORCA_PAIRING_CODE` are overridden either way.
+- **It must be an Orca on this same machine.** bosun reads worktrees and reports from the local disk, so a
+  server on another machine does not work: the worktree would be made there. A saved environment is for an
+  Orca on this machine that `local` does not reach, say one running under another data folder; pair with it
+  (`orca-ide environment add --name <name> --pairing-code <code>`). That case is not checked either.
+- A project's own `environment` wins over the machine's. A project on another orchestrator than the
+  machine's does not inherit the machine's.
+- Each lane and coordinator keeps the environment it was opened on, and `send`, `wait`, `close`, `merge`,
+  `list`, `status` and the sidebar use that one, so changing the setting never points an open lane at another
+  server. A record made before the setting means `local`.
+- `bosun doctor` shows it, and warns when Orca does not know it (`orca-ide environment show`).
+
+### Run the headless server
+
+```sh
+orca-ide serve --bind 100.64.1.20 --pairing-address 100.64.1.20   # the box's address on your VPN or LAN
+orca-ide status                                                   # from another shell on the box
+```
+
+With the desktop install, put `ORCA_SERVE_RUNTIME=orcad` before `orca-ide serve`. Run `serve` and bosun as
+the same user, with the same `ORCA_USER_DATA_PATH` and `XDG_CONFIG_HOME`: that is how `local` (below) finds
+the server. Keep the profile out of a temporary folder: there the server's log warns that credentials are
+stored unencrypted (a permanent profile was not tried).
+
+`serve` runs in the foreground, on port 6768 unless `--port` says otherwise. For a service manager there is
+`orca-ide serve --supervise` (not run). Read `orca-ide serve --help` before you expose it beyond your VPN or
+LAN. The check bound only 127.0.0.1, with `--no-pairing --refuse-public`.
+
+**Stopping `serve` does not stop lanes.** Their terminals and agents run on, and the next `serve` picks them
+up with the same handles. To end a lane, `bosun lane close` it.
+
+### Pair your own machine, for the UI
+
+These steps are from `orca-ide ... --help`; **they have not been run**.
+
+1. Run `serve` bound to an address your machine can reach (not 127.0.0.1), without `--no-pairing`.
+2. Take the access link it prints, or run `orca-ide pair --address 100.64.1.20` on the box.
+3. On your machine, in Orca: Settings, Remote Orca Servers, Add Server, and paste the link.
+
+**A paired client can open terminals on the box**, so treat the link as a password. `orca-ide pair devices`
+lists clients and `orca-ide pair revoke <id>` removes one. bosun on the box needs no pairing of its own.
+
+### A first lane
+
+Once per project, on the box, in its main checkout:
+
+```sh
+orca-ide repo add --path "$PWD"                      # bosun never does this
+bosun project init "$PWD" --key ORC --check "<your test command>"
+```
+
+If the project has a setup script, add [the trap line](#setup) to `orca.yaml`. Commit what `init` and you
+changed. Then **run your agent once in the main checkout and accept its folder trust**, before the first
+lane: `bosun lane send` cannot answer that prompt (`agent_prompt_blocked`). The check answered it in the
+first lane's terminal instead, and the next lane did not ask.
+
+```sh
+bosun doctor                                         # orchestrator: orca, environment: local
+bosun coordinator start <project>                    # then type to it in its Orca terminal (not run on a box)
+```
+
+Or open a lane yourself: `bosun lane open <issue> --role builder`, then `bosun lane wait`.
+
+### What works and what does not
+
+| | |
+|---|---|
+| Lanes on the box's own Orca (desktop app) | run live on 2026-12-13 ([LIVE-CHECK.md](LIVE-CHECK.md)), except the steps noted above |
+| Lanes on a headless server, both routes above | run on 2026-12-14, Orca 1.4.308, Claude agents; details below |
+| Pairing, and what a paired desktop shows | not run |
+| `bosun coordinator start`, `bosun lane merge`, the ratchet, on a box | not run |
+| OpenCode lanes on a headless server | not run |
+| A second machine, another user, a permanent profile, `serve --supervise` | not run |
+| An `environment` other than `local` | passed through and tested against a fake; not run live, and only for an Orca on this machine |
+| An Orca server on another machine as `environment` | does not work (above) |
+| `bosun lane open --machine <name>` | refused: this adapter starts lanes on this machine only |
+
+The headless run, the same on both routes unless said:
+
+- **Passed:** steps 0, 1, 3-7, 9 and 10, and the persona arriving whole. Step 2 passed after one manual
+  step: the first lane stopped at folder trust, which was answered in its terminal.
+- **Step 8** was run by stopping and starting `serve`: terminals and agents kept running, `lane close`
+  worked and `live-b` took a new message and reported.
+- **Setup:** `worktree create --setup run` ran the project's setup script and its status line was written.
+- **Sidebar:** the fields for opened, working and reported, the nesting and a hand-edited comment
+  staying were right. The PR link and merged were skipped.
+- **Skipped:** the send at a permission menu (the agent never asked), and a timed-out send was not forced.
+  A failing setup was not tried.
+
+### Troubleshooting
+
+| You see | Do |
+|---|---|
+| `doctor`: `orchestrator: MISSING` | put `orca-ide` on PATH, or check `orchestrator` in the config |
+| `doctor`: `Orca does not know the environment` | `orca-ide environment list`; fix or remove `environment` |
+| `orca: ... gave no JSON`, or a timeout | `orca-ide status` as the same user; is `serve` running? |
+| `status` says `not_running` while `serve` runs | `serve` and your shell differ in user, `ORCA_USER_DATA_PATH` or `XDG_CONFIG_HOME` |
+| `serve` exits with code 3 | another Orca already serves this profile |
+| `set workspace = "orca-worktree" and add the project` | `orca-ide repo add --path <main checkout>` |
+| the first message is reported undelivered | look at the lane's terminal: a trust or permission menu, or no agent listed (`orca-ide agent hooks status`). A trust menu is answered there, not with `lane send` |
+| no agent starts in a lane's terminal | the agent is not on your login shell's PATH |
+| `lane wait` misses a finished turn | see [next_event](#next_event) |
+
+# Reference
 
 ## Command map
 
@@ -29,8 +195,8 @@ With no `workspace` configured it then uses `orca-worktree` (below); with anothe
 | `undelivered(handle)` (optional) | why spawn's first message did not arrive |
 | `caller_address()` (optional) | `$ORCA_TERMINAL_HANDLE`, so a coordinator in an Orca terminal is its lanes' parent |
 
-Every call goes through one `_run(argv)`, which adds `--environment local --json` (this machine's own
-Orca, whatever `ORCA_ENVIRONMENT` or `ORCA_PAIRING_CODE` say), reads Orca's `{ok, result, error.code}`
+Every call goes through one `_run(argv)`, which adds `--environment <environment> --json` (`local` unless
+[set](#the-environment-setting), whatever `ORCA_ENVIRONMENT` or `ORCA_PAIRING_CODE` say), reads Orca's `{ok, result, error.code}`
 answer and raises `PortError` for `ok: false`, output that is not JSON, a timeout (30 s; 70 s for
 `terminal wait`) or a missing program. `terminal wait` and `send` exit 1 with `ok: true` to say no; their
 result says why.
@@ -100,9 +266,11 @@ Orca cannot wait for several terminals, so `next_event` (`bosun lane wait`) look
 
 - **Whose lanes.** Orca keeps no labels or parents on a terminal, so they come from bosun's own lane
   records: open lanes on this machine opened by the caller's terminal or by the owner (no parent), and every
-  lane of a project whose coordinator the caller is. From a shell outside Orca: every open lane.
+  lane of a project whose coordinator the caller is. From a shell outside Orca: every open lane. Only lanes
+  of the environment being asked; `bosun lane wait` asks each one in turn.
 - **Once.** What each lane was last seen as is kept in `<state dir>/orca/seen-<caller terminal>.json`
-  (written atomically, under a lock), so a new `lane wait` does not repeat an event. A terminal first seen
+  (`seen-<caller terminal>@<environment>.json` for an environment other than
+  `local`; written atomically, under a lock), so a new `lane wait` does not repeat an event. A terminal first seen
   already `done` or exited is only recorded; first seen `blocked`, it is reported. No agent row, a cut
   agent list or a state bosun does not know changes nothing.
 - **After a send.** `send` marks the lane in the sender's file, with the agent row's `updatedAt` from just
@@ -141,7 +309,7 @@ A lane's address is its Orca terminal handle. An agent is matched to its termina
 | terminal connected, no agent | `idle` |
 | anything else (also: no agent row while the agent list is cut short) | `unknown` |
 
-Every terminal of this machine's Orca is listed, with no lane id, labels or parent: Orca keeps none on a
+Every terminal of the environment's Orca is listed, with no lane id, labels or parent: Orca keeps none on a
 terminal. A terminal list that Orca cut short is an error.
 
 ## OpenCode lanes
@@ -250,8 +418,8 @@ scripts:
   killed while waiting records no lane and leaves the worktree behind.
 - **It runs without Orca's approval prompt.** `--setup run` runs the `orca.yaml` of the commit the worktree
   is at; for a reviewer that is the commit under review.
-- Not yet run against a live Orca. That Orca starts the setup for a CLI `worktree create`, and keeps the
-  script's lines as written in its runner, is read from 1.4.308's code.
+- **Run headless on 1.4.308** (2026-12-14, both routes): Orca ran the setup for a CLI `worktree create`, and
+  the line wrote status 0. A failing setup was not run live.
 
 ## Orca's sidebar
 
@@ -285,7 +453,8 @@ plugin. A scout has no worktree of its own, so it shows nothing.
 - **Best effort.** A failure prints `bosun: warning: orca sidebar: ...` and never fails the command. It is
   tried again on a later call, a minute on at the earliest (or at the next change). When Orca does not
   answer at all, the other lanes are left for the next call.
-- Not yet run against a live Orca ([LIVE-CHECK.md](LIVE-CHECK.md), "Orca's sidebar").
+- Run live on headless servers on 2026-12-14, except the PR link and merged
+  ([above](#what-works-and-what-does-not)).
 
 ## Tests
 
