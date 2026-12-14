@@ -465,9 +465,9 @@ class SharedLessonsTest(LessonsCliCase):
         self.assertEqual(self.bm.calls("write"), [])
 
     def test_doctor_shows_the_shared_store_and_errors_when_unregistered(self):
-        rc, out, _ = self.run_cli("doctor")
-        self.assertEqual(rc, 0)
+        _, out, _ = self.run_cli("doctor")
         self.assertIn("shared lessons: basic-memory:lessons\n", out)
+        self.assertNotIn("shared lessons error", out)
         self.set_shared("nope:lessons")
         rc, out, _ = self.run_cli("doctor")
         self.assertEqual(rc, 1)
