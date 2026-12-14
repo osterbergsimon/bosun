@@ -73,7 +73,8 @@ Things a person can add to their own setup, outside bosun's default install
 - Coordinator liveness detection by process tree, person-only command gates, relay, broker and
   `lane-wait`. The orchestrator's parent/child events replace them.
 - Generated per-project settings files, `AGENTS.lane-control.md` sections and project additions. A
-  project has one `.bosun/project.toml` and its own AGENTS.md.
+  project has one `.bosun/project.toml` and its own AGENTS.md, which holds its project facts, per-role
+  additions (under a heading per role) and path routing.
 - Compatibility names, old-path symlinks and the versioned install tree. `bosun install` symlinks the
   skills and puts the CLI on PATH.
 - The lane ledger's promotion and demotion rules, until data shows they're needed.
