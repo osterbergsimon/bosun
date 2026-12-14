@@ -30,7 +30,7 @@ from .builtin.remote_worktree import MachineWorkspaces, RemoteWorktreeProvider
 from .config import (Config, ConfigError, RoleKit, _checks, build_registry, check_model, check_tiers,
                      load_config, tier_harness)
 from .errors import ApiMismatch, PortError
-from .lessons import private_data
+from .lessons import private_data, shared_data
 from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Lesson,
                     Queue, Workspace)
 from .pipeline import (LANE_DIR, OUTCOMES, Ports, SendResult, close_lane, delivery_of, file_persona_loader,
@@ -621,6 +621,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"gates: {', '.join(cfg.gates) or 'none'}   wrappers: {', '.join(cfg.wrappers) or 'none'}"
               f"   hooks: {', '.join(cfg.hooks) or 'none'}")
         reg = make_registry(cfg)
+        print(f"shared lessons: {cfg.shared_lessons or 'off'}")
+        if cfg.shared_lessons and cfg.shared_lessons.partition(":")[0] not in reg.names("Lessons"):
+            print(f"shared lessons error: no Lessons store named {cfg.shared_lessons.partition(':')[0]!r} "
+                  f"(registered: {', '.join(reg.names('Lessons')) or 'none'})")
+            ok = False
         orch_requires += orchestrator_check(reg, cfg, path)
         harnesses, problems = harnesses_in_use(cfg, reg)
         print(f"harnesses in use: {', '.join(harnesses) or 'none'}")
@@ -2523,15 +2528,36 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 # -- lessons -------------------------------------------------------------------------------------
 
+def lessons_off_error(name: str) -> CliError:
+    return CliError(f"lessons are off for {name}: it has no lessons store "
+                    f'(set lessons = "<store>:<where>" in its .bosun/project.toml)')
+
+
+def _store_from(setting: str, name: str, repo: Path, cfg: Config) -> Any:
+    """The Lessons implementation a `"<store>:<where>"` setting names, with <where> as `target`."""
+    kind, _, target = setting.partition(":")
+    return create(make_registry(cfg), "Lessons", kind, {"repo": repo, "project": name, "target": target})
+
+
 def lessons_store(name: str, repo: Path, cfg: Config) -> Any:
-    """The project's own lessons store, built from its `lessons` setting ("<store>:<where>"): the
-    Lessons implementation named <store> gets <where> as `target`, plus `project` and `repo`. Unset:
+    """The project's own lessons store, built from its `lessons` setting ("<store>:<where>"). Unset:
     lessons are off for the project, and every lessons command says so and fails."""
     if not cfg.lessons:
-        raise CliError(f"lessons are off for {name}: it has no lessons store "
-                       f'(set lessons = "<store>:<where>" in its .bosun/project.toml)')
-    kind, _, target = cfg.lessons.partition(":")
-    return create(make_registry(cfg), "Lessons", kind, {"repo": repo, "project": name, "target": target})
+        raise lessons_off_error(name)
+    return _store_from(cfg.lessons, name, repo, cfg)
+
+
+def shared_store(name: str, repo: Path, cfg: Config) -> Any | None:
+    """The machine's shared lessons store (its `shared_lessons` setting), or None when none is
+    configured: then only the project's own store is reached, exactly as before."""
+    if not cfg.shared_lessons:
+        return None
+    return _store_from(cfg.shared_lessons, name, repo, cfg)
+
+
+def _no_shared() -> CliError:
+    return CliError('no shared lessons store is configured '
+                    '(set shared_lessons = "<store>:<where>" in the machine config)')
 
 
 def lane_caller(project: str, cfg: Config, store: StateStore) -> str | None:
@@ -2579,11 +2605,21 @@ def cmd_lessons_search(args: argparse.Namespace) -> int:
         raise CliError("lessons search needs words to search for")
     if args.limit < 1:
         raise CliError("--limit must be 1 or more")
-    found = lessons_store(name, repo, load(repo)).search(query, args.limit)
-    if not found:
+    cfg = load(repo)
+    own = lessons_store(name, repo, cfg) if cfg.lessons else None
+    shared = shared_store(name, repo, cfg)
+    if own is None and shared is None:
+        raise lessons_off_error(name)
+    hits = [(False, lesson) for lesson in (own.search(query, args.limit) if own else ())]
+    if shared is not None:
+        hits += [(True, lesson) for lesson in shared.search(query, args.limit)]
+    if not hits:
         print(f"no lessons in {name} match: {query}")
-    for lesson in found:
-        print(f"{lesson.id}  {lesson.title}")
+        return EXIT_OK
+    mark = shared is not None  # only when a shared store is set is each hit marked with its store
+    for is_shared, lesson in hits:
+        label = f"{'shared' if is_shared else 'own'}  " if mark else ""
+        print(f"{label}{lesson.id}  {lesson.title}")
         excerpt = first_line(lesson.body)
         if excerpt:
             print(f"    {excerpt}")
@@ -2592,9 +2628,18 @@ def cmd_lessons_search(args: argparse.Namespace) -> int:
 
 def cmd_lessons_read(args: argparse.Namespace) -> int:
     name, repo = resolve_project(args.project)
-    lesson = lessons_store(name, repo, load(repo)).read(args.id)
-    if lesson is None:
-        raise CliError(f"no lesson {args.id!r} in {name}'s lessons store")
+    cfg = load(repo)
+    if args.shared:
+        store = shared_store(name, repo, cfg)
+        if store is None:
+            raise _no_shared()
+        lesson = store.read(args.id)
+        if lesson is None:
+            raise CliError(f"no lesson {args.id!r} in the shared lessons store")
+    else:
+        lesson = lessons_store(name, repo, cfg).read(args.id)
+        if lesson is None:
+            raise CliError(f"no lesson {args.id!r} in {name}'s lessons store")
     print(f"# {lesson.title}\n\n{lesson.body.strip()}")
     return EXIT_OK
 
@@ -2602,7 +2647,12 @@ def cmd_lessons_read(args: argparse.Namespace) -> int:
 def cmd_lessons_add(args: argparse.Namespace) -> int:
     name, repo = resolve_project(None)  # only the caller's own project: no --project (other stores are read only)
     cfg = load(repo)
-    lessons = lessons_store(name, repo, cfg)
+    if args.shared:
+        store = shared_store(name, repo, cfg)
+        if store is None:
+            raise _no_shared()
+    else:
+        store = lessons_store(name, repo, cfg)
     why = lane_caller(name, cfg, StateStore())
     if why:
         raise CliError(f"not written: lanes never write lessons ({why}). Put the lesson in your report; "
@@ -2620,9 +2670,13 @@ def cmd_lessons_add(args: argparse.Namespace) -> int:
         raise CliError("the note's body is empty")
     hits = [f"{kind} in the {where}" for where, text in (("title", title), ("body", body))
             for kind in private_data(text)]
+    if args.shared:
+        names = tuple(read_projects())
+        hits += [f"{kind} in the {where}" for where, text in (("title", title), ("body", body))
+                 for kind in shared_data(text, names)]
     if hits:
         raise CliError(f"not written: the note holds {'; '.join(hits)} (not shown). Say it without them")
-    print(lessons.record(Lesson(title, body.strip() + "\n")))
+    print(store.record(Lesson(title, body.strip() + "\n")))
     return EXIT_OK
 
 
@@ -3250,20 +3304,22 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_lane_merge)
 
-    les = sub.add_parser("lessons", help="search, read and add to the project's own lessons store").add_subparsers(
+    les = sub.add_parser("lessons", help="search, read and add to this project's lessons store and the shared one").add_subparsers(
         dest="sub", required=True, metavar="SUBCOMMAND")
-    p = les.add_parser("search", help="the project's lessons that match some words")
+    p = les.add_parser("search", help="this project's and the shared store's lessons that match some words")
     p.add_argument("words", nargs="+")
-    p.add_argument("--limit", type=int, default=5, help="at most this many (default 5)")
+    p.add_argument("--limit", type=int, default=5, help="at most this many from each store (default 5)")
     p.add_argument("--project")
     p.set_defaults(fn=cmd_lessons_search)
     p = les.add_parser("read", help="one lesson in full, by the id search prints")
     p.add_argument("id")
     p.add_argument("--project")
+    p.add_argument("--shared", action="store_true", help="read from the shared store, not this project's")
     p.set_defaults(fn=cmd_lessons_read)
     p = les.add_parser("add", help="record a new lesson (coordinators only; refused from a lane)")
     p.add_argument("--title", required=True, help="one line")
     p.add_argument("body", nargs="?", help="the note (Markdown); read from stdin when left out")
+    p.add_argument("--shared", action="store_true", help="write to the shared store, not this project's")
     p.set_defaults(fn=cmd_lessons_add)
 
     rat = sub.add_parser("ratchet", help="unattended improvement on an away/<date> branch").add_subparsers(

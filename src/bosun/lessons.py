@@ -14,6 +14,11 @@ HOME_PATH = "a path under a home folder"
 PRIVATE_IP = "a private IP address"
 TOKEN = "a token"
 KEY_BLOCK = "a private key block"
+# What a note in the shared store may not hold, beyond private data (docs/architecture.md, Lessons): a
+# shared lesson must read the same on every machine, so it names no project, no path and no host.
+PROJECT_NAME = "a registered project's name"
+ABSOLUTE_PATH = "an absolute path"
+HOST = "a host"
 
 # /home/<name>, /var/home/<name>, /Users/<name>, /root; ~/<folder> and $HOME/<folder>, except a dot folder
 # (~/.config is every machine's tool config). Only where a path starts, or after file:// : a URL's /home/
@@ -45,6 +50,17 @@ _KEY_VALUE = re.compile(
 _USERINFO = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]+:(?P<value>[^\s/@]+)@")
 _NO_VALUE = re.compile(r"[<$*{\[%]|\.\.\.|…|x{4,}|(?i:redacted|changeme|example)")
 _KEY_BLOCK = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")
+# An absolute path: a "/" that starts a path (not after a word char, a ":" or "/", so a URL's `://` and
+# `https://host/path` pass, and a "/" after "=" or a space names one). Home paths (`~/x`, `/home/<name>`,
+# `$HOME/x`) are private data already, and `~/.config` stays allowed: it is every machine's tool config.
+_ABS_PATH = re.compile(r"(?<![\w:/$~{}])/[\w.-]")
+# A hostname: dotted, with an alphabetic top label that is a real or private/local TLD, so a filename
+# like `README.md` or a version like `1.2.3` is no host. A scan, no proof: names found by kind, never value.
+_TLDS = frozenset(("com", "net", "org", "io", "dev", "app", "cloud", "co", "uk", "us", "eu", "de", "fr",
+                    "se", "ca", "au", "nz", "jp", "info", "me", "xyz", "site", "online", "tech", "internal",
+                    "local", "lan", "home", "corp", "example", "test", "invalid"))
+_DOTTED_HOST = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}"
+                          r"(?![\w-])")
 
 
 def _private_ip(text: str) -> bool:
@@ -91,4 +107,24 @@ def private_data(text: str) -> list[str]:
         found.append(TOKEN)
     if _KEY_BLOCK.search(text):
         found.append(KEY_BLOCK)
+    return found
+
+
+def shared_data(text: str, project_names: tuple[str, ...]) -> list[str]:
+    """What `bosun lessons add --shared` refuses beyond private data, in a fixed order, each once.
+
+    A note in the shared store is read beside every project, so it must not name a registered project
+    (a word equal to one of `project_names`, any case), an absolute path or a host. Names each kind it
+    found, never the value; a scan, no proof (a coordinator still reads its note before it adds it)."""
+    found = []
+    for name in project_names:
+        if re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", text, re.IGNORECASE):
+            found.append(PROJECT_NAME)
+            break
+    if _ABS_PATH.search(text):
+        found.append(ABSOLUTE_PATH)
+    for m in _DOTTED_HOST.finditer(text):
+        if m.group(0).rsplit(".", 1)[1].lower() in _TLDS:
+            found.append(HOST)
+            break
     return found

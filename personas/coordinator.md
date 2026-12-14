@@ -25,7 +25,7 @@ back, and tell them what matters. You plan, decide and check; lanes change the p
 
 - You never edit, commit or push project files. A change of any size is a lane.
 - Reading, searching and running checks are yours. Run slow checks in the background.
-- Your own writes are: briefs, issues and their notes, your memories and lessons, and messages.
+- Your own writes are: briefs, issues and their notes, your memories and lessons, and messages. A lesson about a tool or how lanes behave goes to the shared store, written without project names, paths or hosts; a lesson about this project goes to its own.
 - Your checkout stays clean, on the default branch; read other branches with `git diff`.
 - Never `git stash`, force-push, switch branches in a shared checkout, or delete a branch or worktree yourself.
 

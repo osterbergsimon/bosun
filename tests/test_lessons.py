@@ -23,7 +23,8 @@ import bosun_basic_memory  # noqa: E402
 import bosun_clifake  # noqa: E402
 from bosun.config import ConfigError, load_config  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
-from bosun.lessons import HOME_PATH, KEY_BLOCK, PRIVATE_IP, TOKEN, private_data  # noqa: E402
+from bosun.lessons import (ABSOLUTE_PATH, HOME_PATH, HOST, KEY_BLOCK, PRIVATE_IP, PROJECT_NAME, TOKEN,  # noqa: E402
+                           private_data, shared_data)
 from bosun.model import Lesson  # noqa: E402
 from bosun.ports import API, Lessons  # noqa: E402
 from bosun.registry import Registry  # noqa: E402
@@ -131,6 +132,11 @@ class LessonsCliCase(CliCase):
         git("commit", "-q", "-am", "lessons", cwd=repo)
         git("push", "-q", cwd=repo)
 
+    def set_shared(self, value):
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        text = "\n".join(l for l in path.read_text().splitlines() if not l.startswith("shared_lessons"))
+        path.write_text(text.replace("[extensions]", f'shared_lessons = "{value}"\n[extensions]'))
+
     def second_project(self, name="demo"):
         origin = self.tmp / f"{name}.git"
         git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.tmp)
@@ -149,6 +155,9 @@ class LessonsCliCase(CliCase):
 
     def add(self, title, body, cwd=None):
         return self.run_cli("lessons", "add", "--title", title, body, cwd=cwd)
+
+    def add_shared(self, title, body, cwd=None):
+        return self.run_cli("lessons", "add", "--shared", "--title", title, body, cwd=cwd)
 
 
 class LessonsOffTest(LessonsCliCase):
@@ -379,6 +388,90 @@ class LessonsPrivateDataTest(LessonsCliCase):
         self.assertEqual(private_data("a ~/notes/x path at 100.100.1.2"), [HOME_PATH, PRIVATE_IP])
         self.assertEqual(private_data("Bearer abcdef0123456789"), [TOKEN])
         self.assertEqual(private_data("-----BEGIN RSA PRIVATE KEY-----"), [KEY_BLOCK])
+
+
+class SharedDataTest(unittest.TestCase):
+    def test_it_names_the_kind_it_found(self):
+        names = ("orchard", "demo")
+        for text, kind in (("The orchard parser drops rows.", PROJECT_NAME),
+                           ("See the DEMO deploy.", PROJECT_NAME),
+                           ("Run /usr/local/bin/tool.", ABSOLUTE_PATH),
+                           ("Point it at --file=/etc/hosts.", ABSOLUTE_PATH),
+                           ("Deploy to box1.internal.", HOST),
+                           ("The API lives at api.example.com.", HOST)):
+            with self.subTest(text=text):
+                self.assertEqual(shared_data(text, names), [kind])
+        self.assertEqual(shared_data("orchard, /etc/hosts and db.lan", names),
+                         [PROJECT_NAME, ABSOLUTE_PATH, HOST])
+
+    def test_generic_text_passes(self):
+        names = ("orchard", "demo")
+        for text in ("Pin the parser.", "Write the README.md first.", "Run python3 -m unittest.",
+                     "See version 1.2.3.", "Edit ~/.config/bosun/config.toml, then rerun.",
+                     "orchardist picks apples."):
+            with self.subTest(text=text):
+                self.assertEqual(shared_data(text, names), [])
+
+
+class SharedLessonsTest(LessonsCliCase):
+    def setUp(self):
+        super().setUp()
+        self.set_lessons(self.repo, "basic-memory:orchard-lessons")
+        self.set_shared("basic-memory:lessons")
+
+    def test_search_reads_both_and_marks_each_hit(self):
+        self.ok("lessons", "add", "--title", "CSV import needs the streaming parser",
+                "Large CSV files run out of memory.")
+        self.ok("lessons", "add", "--shared", "--title", "Pin the parser", "The new parser drops rows.")
+        self.assertEqual(self.bm.notes("orchard-lessons"), ["csv-import-needs-the-streaming-parser"])
+        self.assertEqual(self.bm.notes("lessons"), ["pin-the-parser"])
+        self.assertEqual(self.ok("lessons", "search", "parser").splitlines(), [
+            "own  csv-import-needs-the-streaming-parser  CSV import needs the streaming parser",
+            "    Large CSV files run out of memory.",
+            "shared  pin-the-parser  Pin the parser",
+            "    The new parser drops rows.",
+        ])
+
+    def test_read_shared_reads_from_the_shared_store(self):
+        self.ok("lessons", "add", "--shared", "--title", "Pin the parser", "The new parser drops rows.")
+        self.assertEqual(self.ok("lessons", "read", "pin-the-parser", "--shared"),
+                         "# Pin the parser\n\nThe new parser drops rows.\n")
+        rc, _, err = self.run_cli("lessons", "read", "pin-the-parser")
+        self.assertEqual(rc, 1)
+        self.assertIn("no lesson 'pin-the-parser' in orchard's lessons store", err)
+
+    def test_add_shared_writes_only_to_the_shared_store(self):
+        out = self.ok("lessons", "add", "--shared", "--title", "Lanes stall", "A lane stalls on a missing tool.")
+        self.assertEqual(out.strip(), "lanes-stall")
+        self.assertEqual(self.bm.notes("lessons"), ["lanes-stall"])
+        self.assertEqual(self.bm.notes("orchard-lessons"), [])
+        (write,) = self.bm.calls("write")
+        self.assertIn("--project=lessons", write["argv"])
+
+    def test_add_shared_refuses_project_names_paths_and_hosts(self):
+        for body, kind in (("The orchard parser drops rows.", "a registered project's name"),
+                           ("Run /usr/local/bin/tool.", "an absolute path"),
+                           ("Deploy to box1.internal.", "a host")):
+            with self.subTest(body=body):
+                rc, out, err = self.add_shared("A lesson", body)
+                self.assertEqual(rc, 1)
+                self.assertIn(f"not written: the note holds {kind} in the body (not shown)", err)
+        self.assertEqual(self.bm.calls("write"), [])
+
+    def test_add_shared_still_refuses_private_data(self):
+        rc, _, err = self.add_shared("A lesson", "The fixtures live in /home/someone/code.")
+        self.assertEqual(rc, 1)
+        self.assertIn("a path under a home folder in the body", err)
+        self.assertEqual(self.bm.calls("write"), [])
+
+    def test_doctor_shows_the_shared_store_and_errors_when_unregistered(self):
+        rc, out, _ = self.run_cli("doctor")
+        self.assertEqual(rc, 0)
+        self.assertIn("shared lessons: basic-memory:lessons\n", out)
+        self.set_shared("nope:lessons")
+        rc, out, _ = self.run_cli("doctor")
+        self.assertEqual(rc, 1)
+        self.assertIn("shared lessons error: no Lessons store named 'nope'", out)
 
 
 class BasicMemoryExtensionTest(unittest.TestCase):

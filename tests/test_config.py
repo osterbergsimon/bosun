@@ -63,6 +63,18 @@ class LoadTest(ConfigCase):
         with self.assertRaisesRegex(ConfigError, "accept_lanes_from must be a list of names"):
             self.load(machine='accept_lanes_from = "hub"')
 
+    def test_shared_lessons_is_machine_only(self):
+        c = self.load(machine='shared_lessons = "basic-memory:shared"\n' + MACHINE)
+        self.assertEqual(c.shared_lessons, "basic-memory:shared")
+        self.assertEqual(self.load().shared_lessons, "")
+        with self.assertRaisesRegex(ConfigError, "unknown key 'shared_lessons'"):
+            self.load(project='shared_lessons = "basic-memory:x"\n')
+
+    def test_shared_lessons_names_are_checked_against_the_registry(self):
+        c = self.load(machine='gates = []\nwrappers = []\nhooks = []\nshared_lessons = "basic-memory:shared"\n')
+        with self.assertRaisesRegex(ConfigError, "no Lessons named 'basic-memory'"):
+            build_registry(c, check=True)
+
     def test_accepted_homes_from_another_machines_config(self):
         self.assertEqual(accepted_homes('machine = "box1"\naccept_lanes_from = ["hub"]', "box1:cfg"), ("hub",))
         self.assertEqual(accepted_homes(MACHINE, "box1:cfg"), ())
