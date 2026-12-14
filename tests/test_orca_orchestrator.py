@@ -274,6 +274,40 @@ class EnvironmentTest(Guarded):
         self.assertEqual((event.kind, event.lane_id), ("lane.reported", "L1"))
 
 
+class WaitAcrossSpellingsTest(Guarded):
+    """`lane wait` when a lane's record and its project's setting spell `local` differently ("" and "local")."""
+
+    def wait(self, recorded, configured):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        repo = root / "demo"
+        (repo / ".bosun").mkdir(parents=True)
+        (repo / ".bosun" / "project.toml").write_text(
+            'key = "DEMO"\n' + (f'environment = "{configured}"\n' if configured else ""))
+        (root / "config" / "bosun").mkdir(parents=True)
+        (root / "config" / "bosun" / "config.toml").write_text('orchestrator = "orca"\n')
+        (root / "config" / "bosun" / "projects.toml").write_text(f'[projects]\ndemo = "{repo}"\n')
+        env = {"HOME": str(root), "XDG_CONFIG_HOME": str(root / "config"), "XDG_STATE_HOME": str(root / "state"),
+               "ORCA_TERMINAL_HANDLE": "term_me"}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(module, "subprocess_runner", Fake([terminal(1)], [agent(1, "blocked")])):
+            StateStore().write_lane(LaneRecord(
+                LaneRequest("demo", "i", "builder", "standard", "L1"), phase="started",
+                handle=LaneHandle("L1", "term_1"), orchestrator="orca", workspace_provider="orca-worktree",
+                environment=recorded))
+            rc = cli.main(["lane", "wait", "--project", "demo", "--timeout", "1"])
+        return rc, out.getvalue()
+
+    def test_an_event_is_not_lost(self):
+        for recorded, configured in (("", "local"), ("local", "")):
+            with self.subTest(recorded=recorded, configured=configured):
+                rc, out = self.wait(recorded, configured)
+                self.assertEqual((rc, out.strip()), (0, "lane.asked L1 demo"))
+
+
 PERSONA = 'You are a "builder".\nDon\'t stop; say $HOME `x`.\n'
 TASK = "--- Read the brief's \"Goal\"\nthen do it."
 LANE = {"bosun.lane": "hka-3", "bosun.project": "orchard"}

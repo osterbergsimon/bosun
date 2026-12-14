@@ -2220,8 +2220,9 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
                     continue
                 if raw is not None:
                     turn = (turn + i + 1) % len(keys)
-                    event = adopt(raw, store, projects, orch,
-                                  lambda rec, k=key: (orchs.name_of(rec), orchs.environment_of(rec)) == k)
+                    # By name only: which environment strings are the same one is the adapter's to know, and it
+                    # reports only its own lanes. An event refused here is already taken, so it would be lost.
+                    event = adopt(raw, store, projects, orch, lambda rec, n=key[0]: orchs.name_of(rec) == n)
                     break
             if len(errors) == len(keys):
                 raise errors[0]
