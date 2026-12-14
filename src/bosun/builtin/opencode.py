@@ -1,14 +1,15 @@
-"""Harness for opencode: an interactive session (`opencode mini`), never `run`, never `--auto`. That does
+"""Harness for opencode: its full interactive TUI (`opencode`), never `run`, never `--auto`. That does
 not make it ask: opencode's own permission config applies, and its default runs shell commands unprompted.
 
-`mini` is the interactive interface that takes a model on the command line. `--standalone` gives the
-session its own server: with the shared background service the agent's commands would run outside the
-lane's terminal, without its environment or any wrapper.
+The full TUI reports working, idle and blocked through OpenCode's program status (OSC 7501) and its TUI
+plugin host, which status-reporting orchestrators hook. `--standalone` gives the session its own server:
+with the shared background service the agent's commands would run outside the lane's terminal, without its
+environment or any wrapper. The root command has no `--model` flag in OpenCode 2.2.1, so the model is set in
+`OPENCODE_CONFIG_CONTENT` (`{"model": "..."}`), inherited by the private server.
 
 There is no default model: it comes only from a tier's "opencode:<provider>/<model>". There is no
-system prompt flag, so a persona leads the first message. `mini` reports no status, so an orchestrator
-that sends a first message only to an agent it sees ready never would: the launch's `bosun.prompt_flag`
-label names the flag that takes the message in argv instead, submitted as the session opens.
+system prompt flag, so a persona leads the first message. The launch's `bosun.prompt_flag` label names
+`--prompt`, the flag that takes that message in argv and submits it as the session opens.
 
 A lane in a worktree of this machine reads its inbox: the session gets an id made here, and
 `opencode_inbox.js`, placed in the worktree's `.opencode/plugins/`, queues each message in that session: the
@@ -114,7 +115,7 @@ class OpencodeHarness:
         first = f"Read {request.brief} and do what it says." if request.brief else task
         if persona.strip():
             first = f"{persona.rstrip()}\n\n{first}"
-        argv = ["opencode", "mini", "--standalone", "--model", model]
+        argv = ["opencode", "--standalone"]
         files = {}
         if self.inbox(request, workspace):
             session = f"ses_bosun_{uuid.uuid4().hex}"
@@ -123,8 +124,9 @@ class OpencodeHarness:
                                  "patience": 30000})
             files[_plugin_path(request.lane_id)] = (
                 INBOX_PLUGIN.read_text().replace("__BOSUN_CONFIG__", config))
-        return LaunchSpec(argv=(*argv, *self._extra), cwd=workspace.path, name=request.lane_id, files=files,
-                          machine=workspace.machine, task=first, parent=request.parent,
+        env = {"OPENCODE_CONFIG_CONTENT": json.dumps({"model": model})}
+        return LaunchSpec(argv=(*argv, *self._extra), cwd=workspace.path, env=env, name=request.lane_id,
+                          files=files, machine=workspace.machine, task=first, parent=request.parent,
                           labels={PROMPT_FLAG: "--prompt"})
 
     def resume(self, handle: LaneHandle) -> LaunchSpec | None:

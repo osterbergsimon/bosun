@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -61,8 +62,12 @@ class OpencodeTest(unittest.TestCase):
 
     def test_launch(self):
         s = OpencodeHarness(TIERS).launch(req(), "", "do it", self.ws)
-        self.assertEqual(s.argv[:5], ("opencode", "mini", "--standalone", "--model", "demo/big"))
-        self.assertEqual(s.argv[5:], ("--session", session_of(s)))
+        self.assertEqual(s.argv[:3], ("opencode", "--standalone", "--session"))
+        self.assertRegex(s.argv[3], r"^ses_bosun_[0-9a-f]{32}$")
+        self.assertEqual(len(s.argv), 4)
+        self.assertNotIn("mini", s.argv)
+        self.assertNotIn("--model", s.argv)
+        self.assertEqual(json.loads(s.env["OPENCODE_CONFIG_CONTENT"]), {"model": "demo/big"})
         self.assertEqual((s.task, s.cwd, s.name), ("do it", self.ws.path, "D-1"))
 
     def test_persona_leads_the_first_message(self):
@@ -71,7 +76,8 @@ class OpencodeTest(unittest.TestCase):
         self.assertNotIn("be good\n", s.argv)
 
     def test_it_names_the_flag_that_takes_a_first_message(self):
-        # mini reports no status, so an orchestrator that waits for one has to start it with the message.
+        # The full TUI submits --prompt as the session opens; the orchestrator puts persona and task in argv
+        # instead of waiting for a status and sending afterwards.
         s = OpencodeHarness(TIERS).launch(req(), "", "do it", self.ws)
         self.assertEqual(s.labels["bosun.prompt_flag"], "--prompt")
 
@@ -84,7 +90,8 @@ class OpencodeTest(unittest.TestCase):
         h = OpencodeHarness(TIERS)
         r = LaneRequest("demo", "D-1", "builder", "swift", "D-1", model="opencode:demo/big")
         s = h.launch(r, "", "do it", self.ws)
-        self.assertEqual(s.argv[:5], ("opencode", "mini", "--standalone", "--model", "demo/big"))
+        self.assertEqual(s.argv[:3], ("opencode", "--standalone", "--session"))
+        self.assertEqual(json.loads(s.env["OPENCODE_CONFIG_CONTENT"]), {"model": "demo/big"})
         for bad in ("opencode:big", "claude:opus"):
             with self.subTest(model=bad), self.assertRaises(PortError):
                 h.launch(LaneRequest("demo", "D-1", "builder", "swift", "D-1", model=bad), "", "x", self.ws)
@@ -104,7 +111,7 @@ class OpencodeInboxTest(unittest.TestCase):
                 spec = h.launch(req(), "", "do it", ws)
                 self.assertEqual(list(spec.files), [self.PLUGIN])
                 self.assertIn(session_of(spec), spec.files[self.PLUGIN])
-                self.assertFalse(spec.env)  # a herdr persona template refuses env
+                self.assertEqual(json.loads(spec.env["OPENCODE_CONFIG_CONTENT"]), {"model": "demo/big"})
 
     def test_each_launch_has_its_own_session(self):
         h = OpencodeHarness(TIERS)
@@ -122,7 +129,8 @@ class OpencodeInboxTest(unittest.TestCase):
             with self.subTest(what):
                 self.assertEqual(delivery_of(h, request, ws), "terminal")
                 spec = h.launch(request, "", "do it", ws)
-                self.assertEqual((dict(spec.files), "--session" in spec.argv), ({}, False))
+                self.assertEqual((dict(spec.files), spec.argv), ({}, ("opencode", "--standalone")))
+                self.assertEqual(json.loads(spec.env["OPENCODE_CONFIG_CONTENT"]), {"model": "demo/big"})
 
     def test_its_reader_queues_so_a_lane_waits_for_the_seen_marker(self):
         from bosun.pipeline import queues_inbox
