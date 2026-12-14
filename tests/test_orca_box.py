@@ -189,6 +189,18 @@ class LifeTest(BoxCase):
         self.assertEqual(self.calls("stop"), [["stop", "bosun-box"]])
         self.assertEqual(self.calls("rm") + self.calls("volume"), [])
 
+    def test_the_way_back_does_not_send_you_to_a_new_online_build(self):
+        for done in (self.ok("down", state="running"), self.box("status", state="stopped"),
+                     self.box("shell", state="stopped")):
+            out = done.stdout + done.stderr
+            if "status" not in done.args:
+                self.assertIn("docker start bosun-box", out)
+        done = self.ok("down", state="running")
+        self.assertIn("--offline", done.stdout)
+        done = self.box("shell", state="missing")
+        self.assertNotIn("docker start", done.stderr)
+        self.assertIn("--offline", done.stderr)
+
     def test_rm_keeps_the_volume_unless_asked(self):
         done = self.ok("rm", state="stopped")
         self.assertEqual(self.calls("rm"), [["rm", "-f", "bosun-box"]])
@@ -231,6 +243,20 @@ class QuadletTest(BoxCase):
         self.assertEqual(len(self.calls("build")), 1)
         self.assertEqual(self.calls("run") + self.calls("rm"), [])
         self.assertIn("systemctl --user restart bosun-box", done.stdout)
+
+    def test_under_systemd_up_says_which_options_it_did_not_apply(self):
+        self.unit()
+        out = self.ok("up", "--bind", "192.0.2.99", "--port", "7000", "--memory", "8g", "--cpus", "4",
+                      "--recreate", state="running").stdout
+        self.assertIn("NOT applied: --bind --port --memory --cpus --recreate", out)
+        self.assertIn("quadlet --bind 192.0.2.99 --port 7000 --memory 8g --cpus 4 > ", out)
+        self.assertIn(".config/containers/systemd/bosun-box.container", out)
+        self.assertIn("systemctl --user daemon-reload", out)
+
+    def test_under_systemd_a_stopped_box_is_started_with_systemctl(self):
+        self.unit()
+        done = self.box("logins", state="stopped")
+        self.assertIn("systemctl --user start bosun-box", done.stderr)
 
 
 class LoginsTest(BoxCase):
@@ -487,6 +513,20 @@ class BundleTest(BundleCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("Orca", done.stderr)
 
+    def test_a_failed_bundle_can_be_run_again(self):
+        good = (self.fx / "claude").read_bytes()
+        (self.fx / "claude").write_bytes(b"bad")
+        self.assertNotEqual(self.bundle("--no-image").returncode, 0)
+        self.assertEqual(list(self.dir.iterdir()), [])
+        (self.fx / "claude").write_bytes(good)
+        self.made("--no-image")
+
+    def test_the_next_steps_check_the_folder_before_running_anything_in_it(self):
+        out = self.made().stdout
+        check = f"(cd {self.dir} && sha256sum -c SHA256SUMS)"
+        self.assertIn(check, out)
+        self.assertLess(out.index(check), out.index("kit/box up"))
+
     def test_a_folder_with_things_in_it_is_left_alone(self):
         self.dir.mkdir()
         (self.dir / "mine").write_text("keep")
@@ -582,6 +622,7 @@ class FromTest(BundleCase):
         done = self.from_src()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(len(self.calls("save")), 1)
+        self.assertEqual(after(self.calls("build")[0], "--platform"), ["linux/amd64"])
         (self.bin / "docker").unlink()
         done = self.from_src()
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -607,6 +648,10 @@ class FromTest(BundleCase):
         listed = [line.split()[1] for line in pinned.stdout.splitlines() if not line.startswith("#")]
         self.made("--claude-version", "9.9.9", "--no-image")
         self.assertEqual(sorted(listed), sorted((self.tmp / "log.urls").read_text().splitlines()))
+
+    def test_list_urls_repeats_the_bosun_ref(self):
+        out = self.ok("bundle", "--list-urls", "--bosun-ref", "v9").stdout
+        self.assertIn("--from <that folder> --bosun-ref v9", out)
 
     def test_list_urls_does_not_guess_the_node_of_another_orca(self):
         out = self.ok("bundle", "--list-urls", "--orca-version", "1.4.309").stdout
@@ -654,6 +699,25 @@ class OfflineUpTest(BundleCase):
                 self.assertEqual(self.calls("load") + self.calls("build"), [])
                 (self.dir / "bosun.tar.gz").write_bytes(saved)
                 (self.dir / "SHA256SUMS").write_text(listing)
+
+    def test_a_file_nobody_listed_stops_before_the_engine(self):
+        self.made()
+        for name in ("kit/extra.sh", "node-v0.0.0-linux-x64.tar.gz", ".hidden"):
+            with self.subTest(name):
+                (self.dir / name).write_text("added")
+                done = self.up()
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(name, done.stderr)
+                self.assertEqual(self.calls("load") + self.calls("build"), [])
+                (self.dir / name).unlink()
+
+    def test_it_names_the_certificates_it_will_trust(self):
+        self.made()
+        self.assertNotIn("certificate", self.up().stdout)
+        (self.dir / "ca" / "extra.crt").write_text("pem")
+        done = self.up()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("ca/extra.crt", done.stdout)
 
     def test_offline_takes_no_versions(self):
         done = self.box("up", "--offline", str(self.tmp), "--bind", "192.0.2.10", "--bosun-ref", "v1")
@@ -705,10 +769,70 @@ class NativeTest(BundleCase):
         self.assertEqual((self.local / "claude").read_text(), "mine")
         self.assertEqual((self.home / ".config" / "bosun" / "config.toml").read_text(), "mine")
 
+    def old_python(self):
+        (self.tools / "python3").unlink()
+        (self.tools / "python3").write_text("#!/bin/sh\nexit 1\n")
+        (self.tools / "python3").chmod(0o755)
+        self.fake("python3.11", "#!/bin/sh\nexit 0\n")
+
+    def test_a_newer_python_is_linked_when_the_hosts_is_old(self):
+        self.old_python()
+        done = self.native()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(os.readlink(self.local / "python3"), str(self.bin / "python3.11"))
+        self.assertEqual(self.native().returncode, 0)
+
+    def test_your_own_python3_is_never_replaced(self):
+        self.old_python()
+        self.local.mkdir(parents=True)
+        own = self.local / "python3"
+        own.write_text("#!/bin/sh\nexit 1\n")
+        own.chmod(0o755)
+        done = self.native()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(str(own), done.stderr)
+        self.assertFalse(own.is_symlink())
+        own.write_text("#!/bin/sh\nexit 0\n")
+        self.assertEqual(self.native().returncode, 0)
+        self.assertFalse(own.is_symlink())
+
     def test_a_changed_file_installs_nothing(self):
         (self.dir / "claude").write_bytes(b"tampered")
         self.assertNotEqual(self.native().returncode, 0)
         self.assertFalse(self.local.exists())
+
+
+class GuideTest(unittest.TestCase):
+    def setUp(self):
+        self.guide = (BOX / "README.md").read_text()
+
+    def test_no_command_starts_a_server_that_would_print_a_pairing_link(self):
+        lines = [l for l in self.guide.splitlines() if "--reclaim-stale-lock" in l]
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertNotIn("orca-ide serve", line)
+            self.assertIn("--no-pairing --reclaim-stale-lock", line)
+
+    def test_the_base_image_is_built_for_the_targets_architecture(self):
+        for line in self.guide.splitlines():
+            if " build " in line and "Dockerfile.base" in line:
+                self.assertIn("--platform linux/amd64", line)
+
+    def test_the_folder_is_checked_before_anything_in_it_runs(self):
+        check = "(cd ~/box-bundle && sha256sum -c SHA256SUMS)"
+        air = self.guide[self.guide.index("## Air-gapped"):]
+        self.assertLess(air.index(check), air.index("kit/box up --offline"))
+        self.assertIn("(cd new-bundle && sha256sum -c SHA256SUMS)", air)
+
+    def test_the_bundle_needs_no_file_outside_itself_to_follow_the_guide(self):
+        self.assertNotIn("](../README.md#a-first-lane)", self.guide[self.guide.index("## Air-gapped"):])
+
+    def test_the_report_and_pitfall_lists(self):
+        unsent = self.guide[self.guide.index("**Do not send**"):self.guide.index("## Pitfalls")]
+        self.assertIn("bosun-box.env", unsent)
+        pitfalls = self.guide[self.guide.index("## Pitfalls"):self.guide.index("## Upgrade")]
+        self.assertIn('gates = ["clean-checkout", "lane-cap"]', pitfalls)
+        self.assertIn('hooks = ["ledger"]', pitfalls)
 
 
 class ImageTest(unittest.TestCase):

@@ -27,6 +27,7 @@ list_urls() {
         value=${option%:*}_version
         [ "${!value}" = "${option#*:}" ] || flags="$flags --${option%:*}-version ${!value}"
     done
+    [ "$bosun_ref" = main ] || flags="$flags --bosun-ref $bosun_ref"
     [ "$orca_version" = "$pinned_orca" ] || node="<NODE>"
     [ "$claude" != latest ] || claude="<CLAUDE>"
     echo "# Put these files, under these names, in one folder: then \`box bundle DIR --from <that folder>$flags\`."
@@ -77,6 +78,13 @@ check() {
 orca_node_version() { tar -xzOf "$1" --wildcards '*/VERSION' | grep '^node ' | cut -d' ' -f2; }
 orca_node_digest() { tar -tzf "$1" | grep -oE 'runtimes/node-[0-9a-f]{64}/bin/node$' | grep -oE '[0-9a-f]{64}'; }
 
+# A bundle that did not finish leaves its folder empty, so the same command can be run again.
+partial="" scratch=""
+discard() {
+    [ -z "$partial" ] || rm -rf -- "${partial:?}"/* "${partial:?}"/.[!.]*
+    [ -z "$scratch" ] || rm -rf -- "$scratch"
+}
+
 # bundle <dir>; reads the version variables, `engine` (empty: no base image), `ca` is left for the user.
 bundle() {
     local dir=$1 url node node_dir claude want commit tmp file tools="git tar sha256sum"
@@ -86,6 +94,8 @@ bundle() {
     mkdir -p "$dir"
     [ -z "$(ls -A "$dir")" ] || die "$dir is not empty; bundle into a new folder"
     dir=$(cd "$dir" && pwd)
+    partial=$dir  # it was empty, so all that is in it from here on is ours
+    trap discard EXIT
 
     echo "Orca $orca_version"
     url=$(orca_base)/orca-server-linux-x64.tar.gz
@@ -151,6 +161,7 @@ bundle() {
             "https://github.com/osterbergsimon/bosun.git\`, then \`git bundle create bosun.bundle $bosun_ref\` in it"
     fi
     tmp=$(mktemp -d)
+    scratch=$tmp
     git init -q --bare "$tmp"
     git -C "$tmp" fetch -q ${depth[@]+"${depth[@]}"} "$source" "$bosun_ref" \
         || die "could not fetch bosun $bosun_ref from $source"
@@ -170,7 +181,7 @@ bundle() {
         base=$base_image
     elif [ -n "$engine" ]; then
         echo "base image (with $engine)"
-        "$engine" build -t "$base_image" -f "$here/Dockerfile.base" "$dir/ca" \
+        "$engine" build --platform linux/amd64 -t "$base_image" -f "$here/Dockerfile.base" "$dir/ca" \
             || die "could not build the base image: put a base.tar in the --from folder, or pass --no-image"
         "$engine" save -o "$dir/base.tar" "$base_image"
         base=$base_image
@@ -196,10 +207,13 @@ bundle() {
 
 The bundle is in $dir. Its SHA256SUMS file has this hash; carry it separately and compare on the other side:
   $(digest "$dir/SHA256SUMS")
-Copy the whole folder to the air-gapped host, then there:
+Copy the whole folder to the air-gapped host. There, compare that hash (\`sha256sum <the folder>/SHA256SUMS\`),
+check every file against it, and only then run anything from the folder:
+  (cd $dir && sha256sum -c SHA256SUMS)
 NEXT
     [ "$base" = none ] || echo "  $dir/kit/box up --offline <the folder> --bind ADDR     (container)"
     echo "  $dir/kit/box native <the folder> --bind ADDR           (without a container)"
+    partial=""
 }
 
 # The folder is a complete bundle and nothing in it has changed. This finds damage and mistakes; it does not
@@ -211,6 +225,22 @@ verify() {
         grep -qE "^[0-9a-f]{64} [ *]$pattern\$" "$dir/SHA256SUMS" || die "SHA256SUMS lists no file like $pattern"
     done
     (cd "$dir" && sha256sum -c --quiet SHA256SUMS >&2) || die "the files in $dir do not match SHA256SUMS"
+    # Nothing but what is listed, ca/ aside: the image and `native` pick some files by pattern.
+    local file
+    while IFS= read -r file; do
+        cut -c67- "$dir/SHA256SUMS" | grep -qxF -- "$file" \
+            || die "$dir/$file is not listed in SHA256SUMS: remove it, or make the bundle again"
+    done < <(cd "$dir" && shopt -s globstar dotglob nullglob && for file in **; do
+        { [ -d "$file" ] && [ ! -L "$file" ]; } || case $file in ca/*|SHA256SUMS) ;; *) echo "$file" ;; esac
+    done)
+}
+
+# Each certificate in ca/ becomes an authority the image trusts, and no checksum covers it: say which.
+name_certificates() {
+    local certificates
+    certificates=$(cd "$1" && shopt -s globstar dotglob nullglob && for file in ca/**/*.crt; do echo "  $file"; done)
+    [ -z "$certificates" ] || printf 'The image will trust these certificate authorities from %s:\n%s\n' \
+        "$1" "$certificates"
 }
 
 # --- without a container ------------------------------------------------------------------------------
@@ -261,7 +291,12 @@ native() {
     if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
         python=$(command -v python3.13 || command -v python3.12 || command -v python3.11 || true)
         [ -n "$python" ] || die "bosun needs Python 3.11 or newer: install python3.11 from your internal mirror"
-        ln -sfn "$python" "$bin/python3"
+        if [ -e "$bin/python3" ] || [ -L "$bin/python3" ]; then
+            "$bin/python3" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null \
+                || die "$bin/python3 is yours and is not Python 3.11 or newer: move it away, then run this again"
+        else
+            ln -s "$python" "$bin/python3"
+        fi
     fi
 
     orca=$(grep '^orca ' "$dir/manifest.txt" | cut -d' ' -f2)

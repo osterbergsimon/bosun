@@ -188,7 +188,14 @@ state() {
 }
 
 need_running() {
-    [ "$(state)" = running ] || die "the box $name is not running; start it with \`$box up --bind ADDR\`"
+    local now ctl
+    now=$(state)
+    [ "$now" != running ] || return 0
+    if ctl=$(systemd); then die "the box $name is not running; start it with \`$ctl start $name\`"; fi
+    [ "$now" != stopped ] || die "the box $name is stopped; start it with \`$engine start $name\`, or repeat your \`up\`" \
+        "command with all its options (\`--offline DIR\` too)"
+    die "there is no box $name; create it with your \`up\` command (\`$box up --bind ADDR\`, plus" \
+        "\`--offline DIR\` for a bundle)"
 }
 
 # The systemctl that runs the box, when a Quadlet unit for it is installed (podman only).
@@ -234,12 +241,37 @@ up)
         verify "$offline"
         [ -f "$offline/base.tar" ] || die "$offline has no base image (made with --no-image): use \`native\`"
         offline=$(cd "$offline" && pwd)
+        name_certificates "$offline"
     fi
     now=$(state)
     if ctl=$(systemd); then
         build
-        echo "Image built. systemd runs this box, so restart it there (this stops running lanes):"
-        echo "  $ctl restart $name"
+        unit=/etc/containers/systemd/$name.container
+        [ "$ctl" = systemctl ] || unit=${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd/$name.container
+        ignored="" again=""
+        for option in ${used[@]+"${used[@]}"}; do
+            case $option in
+                --bind) again="$again --bind $bind" ;;
+                --pairing-address) again="$again --pairing-address $pairing" ;;
+                --port) again="$again --port $port" ;;
+                --memory) again="$again --memory $memory" ;;
+                --cpus) again="$again --cpus $cpus" ;;
+                --recreate) ;;
+                *) continue ;;
+            esac
+            ignored="$ignored $option"
+        done
+        cat <<NEXT
+Image built. systemd runs this box from $unit, which \`up\` does not change.
+NOT applied:$ignored
+To change what the box runs with, write the unit again with every option it should have (one you leave out
+goes back to its default), then reload:
+  $box quadlet$again > $unit
+  $ctl daemon-reload && $ctl restart $name
+To run the new image with the unit as it is:
+  $ctl restart $name
+Either restart stops running lanes.
+NEXT
         exit 0
     fi
     if [ "$now" = running ] && [ -z "$recreate" ]; then
@@ -399,7 +431,8 @@ down)
     if ctl=$(systemd); then die "systemd runs this box: \`$ctl stop $name\`"; fi
     if [ "$(state)" = running ]; then
         "$engine" stop "$name" >/dev/null
-        echo "Stopped $name (its lanes too). The home volume $volume is kept; \`$box up --bind ADDR\` starts it again."
+        echo "Stopped $name (its lanes too). The home volume $volume is kept."
+        echo "\`$engine start $name\` starts it again; so does your \`up\` command with all its options (\`--offline DIR\` too)."
     else
         echo "$name is not running."
     fi

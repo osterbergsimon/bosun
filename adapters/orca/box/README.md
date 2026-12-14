@@ -86,7 +86,10 @@ loginctl enable-linger "$USER"   # rootless: run without you logged in, and afte
 ```
 
 From then on `systemctl --user stop|restart bosun-box` stops and starts it, `./box down` and `./box rm` say
-so instead of acting, and `./box up` only rebuilds the image. **Stopping or restarting the container stops
+so instead of acting, and `./box up` only rebuilds the image: it does not apply `--bind`, `--port`,
+`--memory` or other run options. To change those, write the unit again with `./box quadlet`, then
+`systemctl --user daemon-reload` and restart. Give `quadlet` every `--memory`, `--cpus`, `--port` and
+`--pairing-address` you want to keep; one you leave out takes its default. **Stopping or restarting the container stops
 its lanes.** For rootful podman, run `box` with `sudo`, save the unit under `/etc/containers/systemd/` and
 use `systemctl` without `--user` (no linger needed).
 
@@ -125,7 +128,8 @@ Send:
   it, and the bosun commit (`git rev-parse HEAD`).
 
 **Do not send** a pairing link or anything `./box pair` printed, a GitHub or Claude token or sign-in code,
-the home volume or files from it (`~/.claude*`, `~/.config/gh`, `~/.config/orca`), or a screenshot that
+the home volume or files from it (`~/.claude*`, `~/.config/gh`, `~/.config/orca`), `~/.config/bosun-box.env` (it may hold your model
+endpoint's token), or a screenshot that
 shows any of these. If a link got out: `./box shell orca-ide pair devices`, then
 `./box shell orca-ide pair revoke <id>`.
 
@@ -140,9 +144,10 @@ shows any of these. If a link got out: `./box shell orca-ide pair devices`, then
 | `Permission denied` on a folder you mounted yourself, SELinux enforcing | add `:Z` (this container only) or `:z` (shared) to the mount. The kit's own volume has `:Z` |
 | Rootless podman: `controller cpu is not available` | your user may not set CPU caps. As root, put `[Service]` and `Delegate=cpu cpuset io memory pids` in `/etc/systemd/system/user@.service.d/delegate.conf`, run `systemctl daemon-reload` and log in again |
 | The box is gone after a reboot (podman) | see [Keep it running](#keep-it-running) |
-| The log ends with `serve` exiting with code 3 | Orca thinks another server holds this profile. With the box stopped: `podman run --rm --hostname bosun-box -v bosun-box-home:/home/box:Z localhost/bosun-box:local orca-ide serve --reclaim-stale-lock` and follow what it says |
+| The log ends with `serve` exiting with code 3 | Orca thinks another server holds this profile. With the box stopped: `podman run --rm --init --hostname bosun-box -v bosun-box-home:/home/box:Z localhost/bosun-box:local box-serve --bind 127.0.0.1 --no-pairing --reclaim-stale-lock`, follow what it says, then Ctrl-C. `docker run` takes the same words. With `--name orchard` it is `orchard` for `bosun-box` in all three places. `box-serve` keeps pairing links out of the output; do not start the server any other way |
 | `claude` or `gh` is missing in an Orca terminal | terminals run a login shell; check `./box shell bash -lc "type -a claude gh"` |
-| A lane is slow or killed | the box is capped at 4 GB and 2 CPUs: `./box up --bind ... --memory 8g --cpus 4 --recreate` (stops running lanes) |
+| A lane is slow or killed | the box is capped at 4 GB and 2 CPUs: `./box up --bind ... --memory 8g --cpus 4 --recreate` (stops running lanes). Under systemd `up` does not apply these: write the unit again, `./box quadlet --bind ... --memory 8g --cpus 4 > ~/.config/containers/systemd/bosun-box.container`, then `systemctl --user daemon-reload && systemctl --user restart bosun-box` |
+| bosun on a box runs without its gates or ledger | a `~/.config/bosun/config.toml` that names no `gates` or `hooks` turns them off. A config you keep yourself (`native` leaves yours) needs `gates = ["clean-checkout", "lane-cap"]` and `hooks = ["ledger"]` |
 
 ## Upgrade, stop, remove
 
@@ -244,9 +249,16 @@ publisher's checksums, saves the base image as `base.tar`, copies this kit into 
 `manifest.txt` (versions) and `SHA256SUMS`. For a host without an engine, `--no-image` leaves `base.tar` out.
 `--orca-version`, `--bd-version`, `--gh-version` and `--claude-version` pick others.
 
-**Write down the hash it prints** and carry it apart from the folder. On the other side,
-`sha256sum ~/box-bundle/SHA256SUMS` must show the same: the checks inside the folder find damage, not who
-made it.
+**Write down the hash it prints** and carry it apart from the folder. On the other side, **before you run
+anything from the folder**:
+
+```sh
+sha256sum ~/box-bundle/SHA256SUMS                        # the same hash as the one you wrote down
+(cd ~/box-bundle && sha256sum -c SHA256SUMS)             # every line OK
+```
+
+The first shows that the list is the one that was made, the second that the files are the ones it lists.
+`kit/box` checks again, but it is itself one of those files.
 
 ### Or: collect from files you downloaded
 
@@ -268,8 +280,9 @@ tarball. Put all the files, under the names in the list, in one folder, say `~/d
   It has no publisher checksum, so you trust whoever made it.
 - **`base.tar`**, the container's base image, if the machine that runs the next step cannot make it. On any
   machine with internet and an engine, in this folder of the kit (`bosun/adapters/orca/box`):
-  `podman build -t localhost/bosun-box-base:local -f Dockerfile.base .` then
-  `podman save -o base.tar localhost/bosun-box-base:local`.
+  `podman build --platform linux/amd64 -t localhost/bosun-box-base:local -f Dockerfile.base .` then
+  `podman save -o base.tar localhost/bosun-box-base:local` (`docker build` and `docker save` take the same
+  words). The box is x86_64: on an arm64 machine the build also needs x86_64 emulation (qemu).
 
 Then, on any x86_64 Linux machine with bash, git, tar and this kit (the air-gapped host itself will do;
 `git clone -b main bosun.bundle bosun` gets you the kit from the bundle):
@@ -279,13 +292,18 @@ bosun/adapters/orca/box/box bundle ~/box-bundle --from ~/downloads --claude-vers
 ```
 
 It fetches no release file: it runs the same checksum and Node checks on yours and writes the same folder.
-A missing or wrong file stops it, with the file's name and address. Without a `base.tar` it builds the base
+A missing or wrong file stops it, with the file's name and address; put that right and run the same command
+again. **With `--from` you trust whoever filled the folder, for every file.** The checksum files and
+`manifest.json` come out of it too, so the checks show that the files agree with each other, not that a
+publisher made them, and `base.tar` is taken as it is, unchecked. Without a `base.tar` it builds the base
 image with your engine, **which downloads from Debian**; with no engine, or with `--no-image`, the folder is
 for `native` only. Go on with 2a below, or with [native](#without-a-container-air-gapped).
 
 ### 2a. The container, on the air-gapped host
 
 The host needs podman or docker, and nothing else.
+
+After the two checks above:
 
 ```sh
 cd ~/box-bundle
@@ -297,12 +315,14 @@ It checks every file, loads `base.tar` and builds with `--network none`. The bas
 manager. If you bring your own base instead, tag it `localhost/bosun-box-base:local` and give it those, plus
 bash, `tar`, `useradd`, `update-ca-certificates` and Python 3.11 or newer.
 
-- **An internal certificate authority:** put its `*.crt` files in `~/box-bundle/ca/` before `up`.
+- **An internal certificate authority:** put its `*.crt` files in `~/box-bundle/ca/` before `up`. No
+  checksum covers `ca/`, so `up` names every certificate the image will trust: stop if one is not yours.
+  Anywhere else in the folder, a file that `SHA256SUMS` does not list stops `up` and `native`.
 - **Sign in:** `kit/box logins --git-name "Your Name" --git-email you@example.com --gh-host
   github.example.internal --skip-claude`, pasting a token at gh's prompt.
-- **Point Claude Code at your endpoint**, with a `settings.json` you write:
+- **Point Claude Code at your endpoint**, with a `settings.json` you write outside the bundle folder:
   ```sh
-  kit/box shell sh -c 'mkdir -p ~/.claude && cat > ~/.claude/settings.json' < settings.json
+  kit/box shell sh -c 'mkdir -p ~/.claude && cat > ~/.claude/settings.json' < ~/settings.json
   kit/box shell claude -p 'say ok'       # must answer before you go on
   ```
   ```json
@@ -318,9 +338,11 @@ Claude Code in this image does not update itself or send optional traffic. For p
 ### Without a container, air-gapped
 
 On Rocky, CentOS or Fedora. First, from your internal mirror: `git`, `tar` and Python 3.11 or newer
-(`sudo dnf install git tar python3.11`). Then, as the box's own user:
+(`sudo dnf install git tar python3.11`). Then, as the box's own user, after comparing the hash
+([step 1](#1-collect-on-a-machine-with-internet)):
 
 ```sh
+(cd ~/box-bundle && sha256sum -c SHA256SUMS)             # before anything from the folder runs
 ~/box-bundle/kit/box native ~/box-bundle --bind 192.0.2.10
 ```
 
@@ -344,12 +366,14 @@ Settings for your endpoint and CA: the `env` block of `~/.claude/settings.json`,
 store (`sudo cp ca.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust`); if Claude Code still
 refuses it, set `NODE_EXTRA_CA_CERTS=/etc/pki/tls/certs/ca-bundle.crt` there. Then
 `gh auth login --hostname ...`, `gh auth setup-git --hostname ...`, your git identity, `orca-ide pair
---address 192.0.2.10`, and [A first lane](../README.md#a-first-lane).
+--address 192.0.2.10`, and the steps of "A first lane" in bosun's `adapters/orca/README.md` (the bundle
+holds it: `~/.local/share/bosun-box/bosun/adapters/orca/README.md` after `native`,
+`/opt/bosun/adapters/orca/README.md` inside the container).
 
 ### Update an air-gapped box
 
 Make a **new** bundle folder with internet (`git pull` first, so the kit is current), carry it over, compare
-the hash, then:
+the hash, run `(cd new-bundle && sha256sum -c SHA256SUMS)`, then:
 
 - container: `new-bundle/kit/box up --offline new-bundle --bind 192.0.2.10 --recreate`. This stops running
   lanes; the home volume with logins, settings and projects stays;
