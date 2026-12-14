@@ -211,7 +211,7 @@ Without internet, use [`box native`](#without-a-container-air-gapped), which doe
    Reach the user's systemd through a real login (`ssh box@host`), not `su`.
 7. Open the firewall port ([above](#the-firewall)). Then sign in (`gh auth login`, `gh auth setup-git`,
    `claude`), set your git identity, run `orca-ide pair --address 192.0.2.10`, and add a project as in
-   [A first lane](../README.md#a-first-lane).
+   "A first lane" in bosun's `adapters/orca/README.md` (`~/bosun/adapters/orca/README.md` from step 3).
 
 ## Air-gapped
 
