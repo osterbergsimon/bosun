@@ -701,6 +701,20 @@ class LaneFlowTest(CliCase):
         self.assertEqual(spec.argv[1:3], ("--model", "opus"))
         self.assertEqual(spec.labels["bosun.tier"], "swift")  # the tier is still recorded
 
+    def test_lane_carries_its_model_label_and_record(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
+        self.assertEqual((spec.labels["bosun.tier"], spec.labels["bosun.model"]), ("standard", "sonnet"))
+        rec = json.loads((self.tmp / "state" / "bosun" / "orchard" / "lanes" / "abc-1.json").read_text())
+        self.assertEqual(rec["request"]["model"], "claude:sonnet")
+
+    def test_model_override_label_shows_the_model_part_on_the_default_harness(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--model", "claude:opus")
+        spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
+        self.assertEqual((spec.labels["bosun.tier"], spec.labels["bosun.model"]), ("standard", "opus"))
+
     def test_model_override_with_an_unregistered_harness_is_refused(self):
         self.init_project()
         rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--model", "codex:foo")
@@ -1372,8 +1386,15 @@ class CoordinatorTest(CliCase):
         self.ok("coordinator", "start", "orchard", "--model", "claude:opus")
         spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
         self.assertEqual(spec.argv[1:3], ("--model", "opus"))
+        self.assertEqual(spec.labels["bosun.model"], "opus")
         coord = json.loads((self.tmp / "state" / "bosun" / "orchard" / "coordinator.json").read_text())
         self.assertEqual((coord.get("tier"), coord.get("model")), ("deep", "claude:opus"))
+
+    def test_coordinator_carries_its_model_label(self):
+        self.init_project()
+        self.ok("coordinator", "start", "orchard")
+        spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
+        self.assertEqual((spec.labels["bosun.tier"], spec.labels["bosun.model"]), ("deep", "opus"))
 
     def test_send_and_list_know_the_coordinator(self):
         self.init_project()
@@ -1430,6 +1451,18 @@ class HarnessPerTierTest(CliCase):
         self.assertEqual(self.argv_of(1)[0], "claude")
         self.ok("coordinator", "start", "orchard", "--tier", "deep")
         self.assertEqual(self.argv_of(2), ("fakeagent", "big"))
+
+    def test_lane_and_coordinator_labels_carry_the_model_of_the_harness_that_ran_them(self):
+        self.init_tiers("deep=fakeagent:big")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "standard")
+        self.assertEqual(bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle).labels["bosun.model"],
+                         "sonnet")  # the project's default harness: the model part only
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder", "--tier", "deep")
+        self.assertEqual(bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[1].handle).labels["bosun.model"],
+                         "fakeagent:big")  # another harness: harness:model
+        self.ok("coordinator", "start", "orchard", "--tier", "deep")
+        self.assertEqual(bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[2].handle).labels["bosun.model"],
+                         "fakeagent:big")
 
     def test_a_none_tier_opens_no_lane(self):
         self.init_tiers("swift=none")

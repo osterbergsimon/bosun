@@ -113,6 +113,12 @@ class PhaseTest(Case):
                                                      "--comment", "bosun-hka.3 · standard · opened",
                                                      "--workspace-status", "in-progress")])
 
+    def test_comment_shows_the_model_in_place_of_the_tier(self):
+        self.open(model="claude:opus")
+        self.assertEqual(self.sets(), [self.set_argv("--display-name", "hka-3 · builder",
+                                                     "--comment", "bosun-hka.3 · claude:opus · opened",
+                                                     "--workspace-status", "in-progress")])
+
     def test_reviewer_worktree(self):
         self.ws = self.review()
         self.assertEqual(self.sets(), [self.set_argv("--display-name", "hka-3-r1 · reviewer",

@@ -428,16 +428,17 @@ plugin. A scout has no worktree of its own, so it shows nothing.
 
 | Lane | Comment | Board status |
 |---|---|---|
-| opened | `<issue> · <tier> · opened` | `in-progress` |
+| opened | `<issue> · <model> · opened` | `in-progress` |
 | reported, with a `pr:` in its report (not a reviewer) | `... · in review` | `in-review` |
 | reported otherwise | `... · reported` | `in-review` |
 | sent back (`lane send`) | `... · working` | `in-progress` |
 | merged | `... · merged` | `completed` |
 | closed, worktree kept | `... · closed` | `completed` |
 
-- **Fields.** The display name is `<lane> · <role>`; the PR is `--pr` with the number under `## Result` in
-  the lane's report. Nesting is set once, by `worktree create --parent-worktree` (spawn, Workspaces below),
-  and never rewritten.
+- **Fields.** The display name is `<lane> · <role>`; `<model>` is the `harness:model` that ran the lane
+  from its record (the tier's mapping or the `--model` override), or its tier for a lane from before that was
+  recorded; the PR is `--pr` with the number under `## Result` in the lane's report. Nesting is set once, by
+  `worktree create --parent-worktree` (spawn, Workspaces below), and never rewritten.
 - **The argv** is `worktree set --worktree path:<path>` with only the flags that change, among
   `--display-name`, `--comment`, `--workspace-status` and `--pr`, after a `worktree show`.
 - **When.** At open, as soon as the worktree is made. Later changes are read from the lane record and

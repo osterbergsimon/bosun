@@ -134,8 +134,8 @@ def _unclaim(ports: Ports, state: StateStore, project: str, lane_id: str, issue_
 
 
 def model_label(model: str, default_harness: str | None = None) -> str:
-    """The model a lane's `bosun.model` label and its record show: `model` is the "harness:model" that ran
-    it. When its harness is the project's default, just the model name (a harness that names a provider, as
+    """The value of a lane's `bosun.model` label: `model` is the "harness:model" that ran it. When its
+    harness is the project's default, just the model name (a harness that names a provider, as
     `harness:provider/model`, leaves the provider off), so the common case reads short; a lane on another
     harness keeps the full "harness:model", so it reads apart from the default."""
     harness, sep, rest = model.partition(":")
@@ -765,9 +765,9 @@ def open_lane(
         others = _held(state, request.project, request.lane_id, request.issue)
         claimed = False
         now = time.time()
-        # The record carries the model that ran the lane (the display form, as the label and the Orca
-        # sidebar show it), in place of the request's --model override, which the harness already used.
-        state.write_lane(LaneRecord(replace(request, model=model or None), ws, handle, "started",
+        # The record carries the "harness:model" that ran the lane (the tier's mapping or the owner's
+        # --model override), so later commands and the sidebar show what ran it.
+        state.write_lane(LaneRecord(replace(request, model=ports.model or None), ws, handle, "started",
                                     {"requested": now, "started": now},
                                     delivery=delivery,
                                     seen_marker=delivery == "inbox" and queues_inbox(ports.harness),

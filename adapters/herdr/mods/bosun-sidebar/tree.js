@@ -133,10 +133,11 @@ export function lineTwo(l, parent, now) {
   return { mark: words ? `${words} · ${a}` : a, meta };
 }
 
-// The end of the coordinator's one line: the age while it works or waits, else its tier.
+// The end of the coordinator's one line: the age while it works or waits, else its model (its tier for
+// a coordinator from before the model label).
 export function coordinatorLine(c, now) {
   const a = shownAge(c, now);
-  if (!a) return c.tier;
+  if (!a) return c.model ?? c.tier;
   return dotStatus(c) === "blocked" ? `needs you · ${a}` : a;
 }
 
@@ -204,7 +205,6 @@ function laneFromFile(project, l) {
     issue_title: str(l.issue_title),
     role: str(l.role) ?? "builder",
     tier: str(l.tier),
-    model: str(l.model),  // the `bosun.model` label; the status file does not carry it
     branch: str(l.branch),
     pr: l.pr && typeof l.pr.number === "number" ? l.pr : null,
     doc: l.doc && typeof l.doc.path === "string" ? { name: l.doc.name === "brief" ? "brief" : "report", path: l.doc.path } : null,

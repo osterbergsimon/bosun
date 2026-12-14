@@ -575,13 +575,13 @@ took a little longer.
 | `~/.config/bosun/projects.toml` | the machine's projects: `[projects]` `name = "/path/to/main/checkout"`. Written by `bosun project init`; `bosun status` lists exactly these. |
 | `<repo>/.bosun/project.toml` | the project's key (lane id prefix) and tier table; committed |
 | `<workspace>/.bosun/lanes/<lane>/` | the lane's `brief.md` (copied in by `bosun lane open`, report path filled in), `report-template.md` (a copy of `templates/report.md`), `report.md` (written by the lane) and, for an `inbox` lane, `inbox/` (messages; `inbox/delivered/` once its reader took them). Gitignored: `.bosun/lanes/` in the repo's `.gitignore`, and the folder ignores itself. |
-| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), orchestrator and workspace_provider (the registry names it was opened with; `""` in a record from before them: the machine's), environment (as it was opened with; `""`: the adapter's default), times (`sent`, `delivered`, ...). Written atomically. |
+| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request (its `model` is the `harness:model` that ran it: the tier's mapping or the `--model` override; null in a record from before), workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), orchestrator and workspace_provider (the registry names it was opened with; `""` in a record from before them: the machine's), environment (as it was opened with; `""`: the adapter's default), times (`sent`, `delivered`, ...). Written atomically. |
 | `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier, model (the `--model` override, or null), delivery, orchestrator (the one it was started on; absent: the machine's), environment (absent or `""`: the adapter's default). Not a lane, so the lane cap does not count it. |
 | `~/.local/state/bosun/<project>/issues.json` | issue id → title, recorded at `lane open`, for `bosun status` |
 | `~/.local/state/bosun/pr-cache.json` | `gh pr list` results per repo and branch, reused for 60 s |
 | `~/.local/state/bosun/<project>/ratchet.json` | ratchet state (one file, not five) |
 | `~/.local/state/bosun/events.jsonl` | every event, appended; the sidebar and hooks read it |
-| orchestrator labels | `bosun.project`, `bosun.role`, `bosun.lane`, `bosun.issue`, `bosun.tier`, `bosun.parent` (UI only; never the source of truth) |
+| orchestrator labels | `bosun.project`, `bosun.role`, `bosun.lane`, `bosun.issue`, `bosun.tier`, `bosun.model`, `bosun.parent` (UI only; never the source of truth). `bosun.model` is the model the lane or coordinator runs, set by the core from the tier's mapping or the `--model` override: the model part alone (e.g. `deepseek-v4-pro`, without the harness or provider) when its harness is the project's default (the harness of its `standard` tier), else `harness:model` (e.g. `claude:opus`). Lanes from before the label have none; UIs show their tier instead |
 
 ## The CLI
 
@@ -827,7 +827,8 @@ leaves out: a lane outside the ratchet has no `review_rounds`.
   a lane opened by hand) runs with `--no-parent`, so it never ends with the shell that ran `bosun`, and gets
   the labels `herdr.space=bosun-<project>` and `herdr.tab=<project>.<lane>`, which Herdr adopts as a space and tab.
 - **mods/bosun-sidebar**: a sidebar showing projects → coordinator → lanes → each lane's reviewers, nested.
-  Each row shows live status (working, blocked, done, idle), issue, tier, branch and PR state. Each project
+  Each row shows live status (working, blocked, done, idle), issue, the lane's model label (`bosun.model`; its
+  tier in the tooltip, and the tier itself for a lane from before the label), branch and PR state. Each project
   shows its count of workable ready issues (a fold-out list, each opening `bd show`) and a ratchet badge. Clicking focuses the terminal; right-clicking a lane row opens a menu (peek, open, show the report, open the PR, copy the branch or lane id);
   a lane with a parent starts without a pane, so the first click labels it as above, which gives it a pane,
   then focuses it. A lane's PR badge (or its report mark, on a lane with no PR) opens a dialog with the

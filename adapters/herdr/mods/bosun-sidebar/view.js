@@ -103,6 +103,7 @@ function coordinatorRow(t, p, ui, depth) {
   const c = p.coordinator;
   const cid = `bs-c-${p.name}`;
   const end = coordinatorLine(c, ui.now);
+  const model = c.model ?? c.tier;
   const tip = [`Coordinator · ${WORD[c.status] ?? c.status}`, LIVE.includes(c.status) && ageText(c.since, ui.now), c.address]
     .filter(Boolean).join(" · ");
   const row = rowBase(t, cid, c, ui, h_flex, false).h(26).pl(6 + depth * INDENT).pr(8)
@@ -111,7 +112,7 @@ function coordinatorRow(t, p, ui, depth) {
     .child(dot(t, c.status))
     .child(div().flex_1().min_w(0).truncate().text_color(titleColor(t, c)).child("coordinator"))
     .when(Boolean(end), (el) => el.child(div().flex_none().text_size(11)
-      .text_color(end === c.tier ? t.dim : end.startsWith("needs you") ? markColor(t.blocked, t.foreground) : quietColor(t)).child(end)));
+      .text_color(end === model ? t.dim : end.startsWith("needs you") ? markColor(t.blocked, t.foreground) : quietColor(t)).child(end)));
   return withMenu(t, cid, p, c, ui, row, depth);
 }
 

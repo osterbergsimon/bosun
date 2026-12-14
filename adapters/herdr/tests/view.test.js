@@ -326,6 +326,33 @@ for (const size of [8, 6]) {
   });
 }
 
+test("a lane row shows the model on line 2 and the tier in its tooltip", () => {
+  const term = (address, labels) => ({ address, labels, parent: null, state: "live", status: "idle" });
+  const tree = buildTree(null, [
+    term("t3", { "bosun.project": "demo", "bosun.role": "coordinator", "bosun.lane": "demo-coord", "bosun.tier": "deep" }),
+    term("t4", { "bosun.project": "demo", "bosun.role": "builder", "bosun.lane": "a", "bosun.issue": "demo-1",
+      "bosun.tier": "standard", "bosun.model": "deepseek-v4-pro" }),
+  ], []);
+  const { root } = draw(tree);
+  const row = byId(root, "bs-row-demo/a");
+  assert.ok(texts(row).includes("deepseek-v4-pro"));
+  assert.ok(!texts(row).includes("standard"));
+  assert.match(call(row, "tooltip")[1], /^tier standard$/m);
+});
+
+test("a coordinator row shows the model and keeps the tier in its tooltip", () => {
+  const tree = buildTree(null, [{
+    address: "t3", parent: null, state: "live", status: "idle",
+    labels: { "bosun.project": "demo", "bosun.role": "coordinator", "bosun.lane": "demo-coord",
+      "bosun.tier": "deep", "bosun.model": "claude:opus" },
+  }], []);
+  const { root } = draw(tree);
+  const row = byId(root, "bs-c-demo");
+  assert.ok(texts(row).includes("claude:opus"));
+  assert.ok(!texts(row).includes("deep"));
+  assert.match(call(row, "tooltip")[1], /^tier deep$/m);
+});
+
 test("the arc is in the mod, drawn in the current color", () => {
   const arc = readFileSync(new URL("../mods/bosun-sidebar/spinner.svg", import.meta.url), "utf8");
   assert.match(arc, /stroke="currentColor"/);

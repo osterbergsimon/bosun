@@ -399,7 +399,7 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
         wrappers=tuple(create(reg, "Wrapper", w, ctx) for w in cfg.wrappers),
         hooks=tuple(create(reg, "Hook", h, ctx) for h in cfg.hooks),
         model=model or (ctx["tiers"].get(tier, "") if tier else ""),
-        default_harness=tier_harness(ctx["tiers"], "standard") or "",
+        default_harness=tier_harness(ctx["tiers"], "standard") or cfg.harness,
         orchestrator_name=cfg.orchestrator, workspace_name=cfg.workspace,
         environment=cfg.environment,
     )
