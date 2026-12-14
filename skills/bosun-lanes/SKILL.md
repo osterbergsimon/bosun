@@ -59,7 +59,7 @@ what to ask the owner, is your coordinator persona. A ratchet item's lanes also 
 Before a close or a merge (the report goes with the worktree): if it holds something a later lane of this
 project would need, and a search finds no note saying it, record it: `bosun lessons add --title '<title>'`,
 the note on stdin in a quoted heredoc, in three short parts: when it applies (the cue), the lesson, and the
-evidence (lane, PR or finding). Lanes never write lessons. If "lessons are off", skip every lesson step.
+evidence (lane, PR or finding). Lanes never write lessons. A tool or lane-behaviour lesson goes to the shared store (`--shared`), written without project names, paths or hosts; a lesson about this project goes to its own. If "lessons are off", skip every lesson step.
 
 | Outcome | Branch worktree | Issue |
 |---|---|---|

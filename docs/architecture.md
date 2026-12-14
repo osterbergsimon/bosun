@@ -397,6 +397,7 @@ environment = ""                      # which server the orchestrator drives, in
 gates = ["clean-checkout", "lane-cap"]
 wrappers = []                         # e.g. ["sandbox-srt"]
 hooks = ["ledger"]
+shared_lessons = "basic-memory:lessons"  # one shared store, beside each project's own (see "Lessons"); unset: none
 machine = "box1"                      # this machine's name, as the machines it places lanes on know it; unset by default
 accept_lanes_from = ["hub"]           # remote homes whose coordinators may place lanes here; default [] (none)
 send_timeout = 30                     # seconds an inbox lane has to take a `lane send` before it is typed (0-3600)
@@ -489,19 +490,29 @@ Lessons store `target` (what its setting gives after the colon).
 ### Lessons
 
 Each project has its own lessons store: notes its coordinator wrote about what lanes taught it, read back
-before a later brief where they help. Lanes never write them, and nothing searches or records them on its
-own (no fill at `lane open`, no record at `lane close`).
+before a later brief where they help. The machine config may also name one **shared** store, beside each
+project's own, for a lesson about a tool or how lanes behave (written without project names, paths or
+hosts). Lanes never write them, and nothing searches or records them on its own (no fill at `lane open`,
+no record at `lane close`).
 
 - **Setting.** `lessons = "<store>:<where>"` in the project's `.bosun/project.toml`: the Lessons
   implementation registered as `<store>` gets `<where>` as `target`, plus `project` and `repo`. Only the
   project file sets it: the machine file may leave `lessons` empty and is refused a value, so two
   projects never share a store through it; `bosun doctor` reports an error when two registered projects
-  name the same store. Unset: lessons are off for the project, and every
-  `bosun lessons` command says so on stderr and exits 1. `bosun doctor` shows each project's setting,
-  or `off`.
-- **Addressed by project.** `search` and `read` reach the store of the project they run in, or of
-  `--project`: a coordinator may read another project's lessons. `add` has no `--project`: it writes
-  only to the store of the project it runs in.
+  name the same store. The machine file may name one shared store with `shared_lessons =
+  "<store>:<where>"` (only the machine file sets it; the project file is refused a value), which `search`
+  reads beside the project's own. No path is hard-coded anywhere: a store is named by backend and name,
+  and the backend resolves where it lives. Unset: the project's own store is off; a command that needs it
+  (`read` or `add` without `--shared`, and every `bosun lessons` command when no shared store is set)
+  says so on stderr and exits 1. With a shared store set, `search`, `read --shared` and `add --shared`
+  still work. A `shared_lessons` value needs both a store and a target (`"<store>:<where>"`), or the
+  config is refused. `bosun doctor` shows each project's setting (or `off`) and the shared store (or
+  `off`), and errors when a setting names no registered store.
+- **Addressed by store.** `search` reaches the store of the project it runs in (or of `--project`) and,
+  when a shared store is set, that store too; each hit is then marked with its store (`own` or `shared`),
+  and without a shared store the output is unmarked as before. `read` reaches the project's own store (or
+  of `--project`), or the shared store with `--shared`. `add` has no `--project`: it writes to the store
+  of the project it runs in, or the shared store with `--shared`.
 - **add** refuses, writing nothing, when the caller is a lane: `$BOSUN_LANE` names anything but the
   project's coordinator, the current folder is in an open lane's workspace on this machine (a lane
   without a worktree works in the main checkout, as the coordinator does), or the orchestrator's
@@ -513,6 +524,13 @@ own (no fill at `lane open`, no record at `lane close`).
   private IP address (10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16, fc00::/7, fe80::/10; loopback
   and the documentation ranges pass), a token (known prefixes, a JWT, an Authorization scheme, a
   secret-named key or flag with a value, a password in a URL's `user:<password>@`) or a private key block. A scan is no proof.
+  `add --shared` also refuses, naming each kind, a note that names a registered project (a word equal to
+  one of this machine's project names), an absolute path (a POSIX path of two or more segments such as
+  `/etc/hosts`, a `file:` URL, a path after a colon, a Windows drive path or a UNC path; a slash command
+  like `/compact` and a closing tag like `</p>` pass), or a host (any dotted name whose top label is
+  alphabetic, so every TLD and ccTLD is covered, except common file extensions such as `README.md` and
+  `test.py`; `localhost` is caught, while other single-label host names pass as ordinary words): a
+  shared lesson must read the same on every machine. A scan is no proof.
 - **basic-memory** (`extensions/basic-memory/`, loaded through `[extensions]`): `target` is a Basic Memory
   project; notes go in its `lessons/` folder and a lesson's id is its permalink there. It runs the pinned
   `uvx basic-memory@1.0.0 tool <verb> --project=<target> --json` with a 900 s timeout and
@@ -592,7 +610,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | Command | Does |
 |---|---|
 | `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there, and each `skills/<name>` into the `skill_dirs()` of the harnesses in use (those the registered projects' tiers name; with no project, the default tiers') and `~/.agents/skills` (idempotent; a project that starts using another harness needs `bosun install` again). It checks every target first and changes nothing when one is refused: a file or folder that is not a symlink, a link that bosun did not make (a skill link not pointing at `<a bosun checkout>/skills/<name>`, or a `bin/bosun` link not pointing at `<a bosun checkout>/bin/bosun`, a dangling one from a moved checkout included), or a skills folder that cannot be made |
-| `bosun doctor` | prints the configuration, each project's `orchestrator: <name>   workspace: <name>` (`(the project's own)` when it differs from the machine's, then an error for a name not registered and the workspace warning as for the machine's), the harnesses in use (as for `install`) and which of git, bd, gh, the programs every orchestrator in use (the machine's and the projects' own) `require()` and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); the skill folders (as for `install`), the bosun skills not installed in one of them, and per role (`[roles]`, then each project whose roles differ, as `[<project>] <role>`) its skills and tools, the skills found in no skill folder by folder name, and the skills a harness in use cannot see: each harness is checked against its own `skill_dirs()` (one without any: `~/.agents/skills`). A project's table also counts the same folders below its repo (e.g. `<repo>/.claude/skills`). Tools are listed, not checked. Missing skills never fail it: a harness may load skills from places bosun cannot see (a plugin). Per project, `lessons: <setting>` or `lessons: off`, and an error when no Lessons store has that name. Exit 1 if something needed is missing, a project is untrusted or its lessons setting is wrong |
+| `bosun doctor` | prints the configuration, each project's `orchestrator: <name>   workspace: <name>` (`(the project's own)` when it differs from the machine's, then an error for a name not registered and the workspace warning as for the machine's), the harnesses in use (as for `install`) and which of git, bd, gh, the programs every orchestrator in use (the machine's and the projects' own) `require()` and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); the skill folders (as for `install`), the bosun skills not installed in one of them, and per role (`[roles]`, then each project whose roles differ, as `[<project>] <role>`) its skills and tools, the skills found in no skill folder by folder name, and the skills a harness in use cannot see: each harness is checked against its own `skill_dirs()` (one without any: `~/.agents/skills`). A project's table also counts the same folders below its repo (e.g. `<repo>/.claude/skills`). Tools are listed, not checked. Missing skills never fail it: a harness may load skills from places bosun cannot see (a plugin). Per project, `lessons: <setting>` or `lessons: off`, and an error when no Lessons store has that name. It also shows the shared store (`shared lessons: <setting>` or `off`) and errors when it names no registered store. Exit 1 if something needed is missing, a project is untrusted or its lessons setting is wrong |
 | `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--check CMD]... [--force]` | writes `.bosun/project.toml` (tiers the `--tiers` do not set come from the default harness's `default_tiers()`; for `claude`: `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`); each `--check` is a command line written to `checks` in the order given (none: no `checks` line), and one the config loader would refuse is refused before the file is written; adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |
 | `bosun coordinator start <project> [--tier T] [--model HARNESS:MODEL]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. `--model` runs it on that harness and model instead of the tier's mapping (the tier is still recorded); a harness not registered, or a model the harness rejects, is refused before it starts. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |
@@ -605,9 +623,9 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun lane close <lane> --outcome merged\|abandoned\|kept [--force] [--reason R]` | the close pipeline (the outcome is kept on the lane record; a `kept` lane whose PR is open is listed under `parked` in `status --json`); exit 1 if a step failed (each is printed) |
 | `bosun lane merge <lane> --head <sha> [--project P] [--reason R] [--json]` | the merge gate: refuses a lane with no branch (a reviewer's or scout's detached or absent checkout; merge the builder's lane), finds the lane's PR (`gh pr view <branch>`) and refuses, one line and exit 1, unless it is open, not a draft, still at `<sha>` (the reviewed commit), every check success/skipped/neutral, and mergeable and not behind its base. Then squash-merges pinned to `<sha>` (`--match-head-commit`, no `--admin`) and deletes the branch; if gh fails its error is printed and the lane stays open. It also refuses a PR into an `away/*` branch, and a head that carries any commit of an away branch on origin (`rev-list`, against `origin/<base>`; one it cannot read refuses): ratchet work reaches the base only through the owner's summary PR. On success: `lane.merged`, then the close pipeline (`--outcome merged`), then a fast-forward pull of the main checkout when it is clean and on the base branch. Prints `merged <lane> PR #<n> <sha7>`. A ratchet lane (cut from an `away/*` branch) takes the away merge instead (see "The ratchet", Away merge) and prints `merged <lane> PR #<n> <sha7> into <away branch> as <merge7> (items <n>/<max>; checks passed; <CI as read>)` |
 | `bosun status [--json]` | every project; `--json` is `docs/status-json.md` |
-| `bosun lessons search <words>... [--limit N] [--project P]` | the project's lessons that match (default 5), each as `<id>  <title>` and an indented first line; `no lessons in <project> match: …` when none. See "Lessons" |
-| `bosun lessons read <id> [--project P]` | one lesson in full, `# <title>`, a blank line and its body; exit 1 when there is no such lesson |
-| `bosun lessons add --title T [<body>]` | records a new lesson in the store of the project it runs in (no `--project`: other stores are read only) (body from stdin when left out) and prints its id; refused from a lane, for private data and for a taken title |
+| `bosun lessons search <words>... [--limit N] [--project P]` | the lessons that match (default 5 from each store), from the project's own store and, when the machine config names one, the shared store; each hit is marked with its store (`own` or `shared`) when a shared store is set and shown as `<id>  <title>` with an indented first line; `no lessons in <project> match: …` when none. See "Lessons" |
+| `bosun lessons read <id> [--project P] [--shared]` | one lesson in full, `# <title>`, a blank line and its body, from the project's own store (`--project P`: another project's) or the shared store (`--shared`); exit 1 when there is no such lesson |
+| `bosun lessons add --title T [<body>] [--shared]` | records a new lesson in the store of the project it runs in (`--shared`: the shared store; no `--project`: other stores are read only) (body from stdin when left out) and prints its id; refused from a lane, for private data, for a shared note naming a registered project, an absolute path or a host, and for a taken title |
 | `bosun ratchet on [--until T] [--max-items N] [--focus TEXT] [--deny-paths GLOBS] [--continue] [--project P]` | starts a period (see "The ratchet"): pushes `away/<date>` to origin, cut from `origin/<integration>` plus one empty commit `away: start <date>`, without touching the main checkout, opens the draft summary PR into the integration branch (if gh fails: a warning, and `drained` opens it), writes `ratchet.json`. Refused from a lane, while a period runs (`--continue` changes what it is given and keeps the rest), when origin already has that branch, and over an unreadable `ratchet.json` |
 | `bosun ratchet off [--project P]` | drains: no new cycle; the running one still lands. Already draining or off: says so, exit 0 |
 | `bosun ratchet cycle [--phase P] [--item T] [--lane ID] [--pr N] [--budget-min M] [--blocked] [--close merged\|parked] [--sha S] [--findings F] [--project P]` | records the cycle's next step, or closes it (`merged` at the merge phase with the merge commit's `--sha`; `parked` with `--findings`, at most 4000 characters). No flags: prints the cycle as JSON |
