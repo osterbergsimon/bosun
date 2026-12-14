@@ -5,6 +5,11 @@ reruns: each step, and what it should show. It opens up to three real agents in 
 `standard`) on a scratch repo, and removes the lanes and the repo again; step 10 says what stays behind.
 Your own bosun config and state are not touched.
 
+It was also run headless on 2026-12-14 with Orca 1.4.308, both ways: from the server tarball and from a
+desktop install with `ORCA_SERVE_RUNTIME=orcad` (results in
+[README.md](README.md#what-works-and-what-does-not)). Headless, there is no sidebar to look at, and step 8
+is stopping and starting `orca-ide serve`.
+
 Run it in bash or zsh, all in one Orca terminal (so your own terminal's handle is checked too), with Orca
 running and agent hooks on (`orca-ide agent hooks --help`).
 
@@ -191,7 +196,7 @@ bo lane wait --timeout 600        # lane.reported live-c orchard status=done
 
 In Orca's sidebar, `live-c`'s worktree is nested under `live-b`'s.
 
-**Orca's sidebar** (not yet run). `live-c`'s worktree shows the name `live-c · builder`, the comment
+**Orca's sidebar.** `live-c`'s worktree shows the name `live-c · builder`, the comment
 `demo-... · standard · reported` and the board status in review. Note the comment and status `live-b` shows,
 then change `live-b`'s comment by hand in Orca, run `bo lane send live-b 'Say ok and end your turn.'`,
 `bo lane wait --timeout 600` and `bo status`: your comment stays.

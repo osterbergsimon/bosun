@@ -230,6 +230,19 @@ class CreateTest(Case):
             self.provider.create(request(machine="box1"))
         self.assertEqual(self.orca.calls, [])
 
+    def test_the_environment_is_passed_through(self):
+        seen = []
+
+        def runner(argv, timeout):
+            seen.append(argv)
+            raise PortError("stop")
+
+        provider = OrcaWorktreeProvider(self.repo, runner=runner, environment="box")
+        with self.assertRaises(PortError):
+            provider.create(request())
+        self.assertEqual(seen[0][:3], ["orca-ide", "repo", "show"])
+        self.assertEqual(seen[0][-3:], ["--environment", "box", "--json"])
+
 
 class RemoveTest(Case):
     def test_clean_branch_worktree_goes_with_its_branch(self):
