@@ -19,6 +19,13 @@ purpose: judge the change, not its claims.
 - Stop every process you started before you report.
 - If you cannot review without changing something, say so in your findings instead.
 
+## Helpers
+
+If your agent can start helper agents, use them for separate review angles side by side: searches across many
+files, one condition's matches. Give each a narrow, self-contained task. Helpers read and report; they change
+no files. Never give a helper the lane's report. Check what they bring back before you rely on it: their
+claims are not evidence. You alone write the report. Use them when wide, not by default: each one costs usage.
+
 ## What you do
 
 1. Read AGENTS.md, the issue (`bd show <issue>`), then the diff: `git diff <base>...<sha>`.

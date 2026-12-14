@@ -337,6 +337,35 @@ class PipelineTest(unittest.TestCase):
         for line in lines:
             self.assertEqual({k: line["data"].get(k) for k in ran}, ran)
 
+    def test_the_model_label_is_the_model_part_on_the_default_harness_and_harness_model_otherwise(self):
+        from bosun.pipeline import model_label
+        cases = [
+            ("opencode:opencode-go/deepseek-v4-pro", "opencode", "deepseek-v4-pro"),
+            ("opencode:opencode-go/deepseek-v4.1-flash", "opencode", "deepseek-v4.1-flash"),
+            ("claude:opus", "opencode", "claude:opus"),
+            ("claude:opus", "claude", "opus"),
+            ("opencode:deepseek-v4-pro", "opencode", "deepseek-v4-pro"),
+            ("opencode:opencode-go/deepseek-v4-pro", "", "opencode:opencode-go/deepseek-v4-pro"),
+        ]
+        for model, default, shown in cases:
+            with self.subTest(model=model, default=default):
+                self.assertEqual(model_label(model, default), shown)
+
+    def test_every_lane_carries_the_model_label_and_records_the_full_model(self):
+        p = self.ports(model="opencode:opencode-go/deepseek-v4-pro", default_harness="opencode")
+        self.assertTrue(open_lane(self.request(), p, self.state, self.persona).ok)
+        spec = p.orchestrator.spec(p.orchestrator.list()[0].handle)
+        self.assertEqual(spec.labels["bosun.model"], "deepseek-v4-pro")
+        self.assertEqual(spec.labels["bosun.tier"], "standard")
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").request.model,
+                         "opencode:opencode-go/deepseek-v4-pro")
+
+    def test_a_lane_on_another_harness_keeps_the_harness_prefix(self):
+        p = self.ports(model="claude:opus", default_harness="opencode")
+        self.assertTrue(open_lane(self.request(), p, self.state, self.persona).ok)
+        spec = p.orchestrator.spec(p.orchestrator.list()[0].handle)
+        self.assertEqual(spec.labels["bosun.model"], "claude:opus")
+
     def test_persona_sha_follows_the_persona_text(self):
         for lane, text in (("A", "be brief"), ("B", "be brief"), ("C", "be thorough")):
             request = replace(self.request(), lane_id=lane)

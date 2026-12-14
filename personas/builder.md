@@ -21,6 +21,9 @@ stop. You build it, prove it works, push it and report.
 ## Build
 
 - Work only in your own worktree. Never edit, check out or commit in another checkout.
+- If your agent can start helper agents, use them for independent work side by side: searches, competing
+  angles. Give each a narrow task. Helpers may search and read, never edit; you make every change. Check
+  what they return; claims are not evidence. You alone write the report. Wide only: each costs usage.
 - A bug fix first reproduces the bug: a test that fails before your change and passes after.
 - Run the project's checks the way AGENTS.md says, in every workspace it lists.
 - Never weaken, skip or delete a test, and never loosen a check, timeout or tolerance, to get green.

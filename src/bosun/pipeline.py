@@ -44,6 +44,9 @@ class Ports:
     wrappers: tuple[Wrapper, ...] = ()
     hooks: tuple[Hook, ...] = ()
     model: str = ""  # the tier's "harness:model", for the record of what ran the lane; "" = not given
+    # The project's default harness (the standard tier's), so the model label can leave that harness off;
+    # "" = not known.
+    default_harness: str = ""
     # The registry names of the orchestrator and workspace provider, kept on the lane record so later
     # commands on the lane use the same ones; "" = not given (the machine's).
     orchestrator_name: str = ""
@@ -130,18 +133,31 @@ def _unclaim(ports: Ports, state: StateStore, project: str, lane_id: str, issue_
         drop(issue_id, lane_id)
 
 
-def lane_labels(request: LaneRequest) -> dict[str, str]:
+def model_label(model: str, default_harness: str | None = None) -> str:
+    """The value of a lane's `bosun.model` label: `model` is the "harness:model" that ran it. When its
+    harness is the project's default, just the model name (a harness that names a provider, as
+    `harness:provider/model`, leaves the provider off), so the common case reads short; a lane on another
+    harness keeps the full "harness:model", so it reads apart from the default."""
+    harness, sep, rest = model.partition(":")
+    if sep and harness and default_harness and harness == default_harness:
+        return rest.rsplit("/", 1)[-1]
+    return model
+
+
+def lane_labels(request: LaneRequest, model: str = "") -> dict[str, str]:
     labels = {
         "bosun.project": request.project, "bosun.role": request.role, "bosun.lane": request.lane_id,
         "bosun.issue": request.issue, "bosun.tier": request.tier,
     }
+    if model:
+        labels["bosun.model"] = model
     if request.parent is not None:
         labels["bosun.parent"] = request.parent.address
     return labels
 
 
-def _stamp(spec: LaunchSpec, request: LaneRequest) -> LaunchSpec:
-    return replace(spec, labels={**spec.labels, **lane_labels(request)}, parent=request.parent)
+def _stamp(spec: LaunchSpec, request: LaneRequest, model: str = "") -> LaunchSpec:
+    return replace(spec, labels={**spec.labels, **lane_labels(request, model)}, parent=request.parent)
 
 
 def _task(issue: Issue, request: LaneRequest) -> str:
@@ -668,13 +684,17 @@ def open_lane(
         if ports.harness is None:
             raise PortError(f'tier {request.tier!r} is "none": no lane runs on it')
         persona = persona_loader(request.role)
+        resolved_model = ports.model or request.model
+        model = model_label(ports.model, ports.default_harness)
         # A lane asked for on another machine: that machine's opt-in, the orchestrator's reach and the
         # programs the lane needs there are checked before anything is created on it.
         problem = remote_problem(request, ports, home)
         if problem:
             run.emit("lane.denied", request.lane_id, reason=problem, step=4)
             return OpenResult("denied", request, reason=problem, step=4, errors=tuple(run.errors))
-        workspace = ports.workspace.create(request)
+        # The workspace provider gets the request with the model that will run the lane: a provider that
+        # writes the lane on first sight (a sidebar comment) needs it before the record exists.
+        workspace = ports.workspace.create(replace(request, model=resolved_model))
         ws = workspace
         if ws.created:
             undo.append(("workspace", lambda: ports.workspace.remove(ws, force=False)))
@@ -698,12 +718,12 @@ def open_lane(
         delivery = delivery_of(ports.harness, request, ws)
 
         step = 6
-        spec = _stamp(spec, request)
+        spec = _stamp(spec, request, model)
         for wrapper in ports.wrappers:
             undo.append((f"wrapper {type(wrapper).__name__}", lambda w=wrapper: w.teardown(request.lane_id)))
             wrapper.prepare(request, ws)
             spec = wrapper.wrap(spec, request, ws)
-        spec = _stamp(spec, request)
+        spec = _stamp(spec, request, model)
 
         step = 7
         # Before anything reaches the orchestrator: a placement it cannot do, or that the target machine
@@ -748,7 +768,10 @@ def open_lane(
         others = _held(state, request.project, request.lane_id, request.issue)
         claimed = False
         now = time.time()
-        state.write_lane(LaneRecord(request, ws, handle, "started", {"requested": now, "started": now},
+        # The record carries the "harness:model" that ran the lane (the tier's mapping or the owner's
+        # --model override), so later commands and the sidebar show what ran it.
+        state.write_lane(LaneRecord(replace(request, model=resolved_model or None), ws, handle, "started",
+                                    {"requested": now, "started": now},
                                     delivery=delivery,
                                     seen_marker=delivery == "inbox" and queues_inbox(ports.harness),
                                     orchestrator=ports.orchestrator_name,

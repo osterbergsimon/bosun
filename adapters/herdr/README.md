@@ -14,9 +14,9 @@ coordinator on another machine open lanes on this one, see
   project prefix the id already has (`<project>-coord`) not repeated. The hash of project and lane id keeps
   two projects, or two ids that read the same after that, apart. Without a `bosun.project` label a name hc
   accepts is used as is. The real lane id is the `bosun.lane` label; bosun addresses terminals by address.
-  With the `bosun.prompt_flag` label (the program never reports a status, so hc would never send it a first
-  message) the launch is a plain one even with a template: the persona, read from the local template file, and
-  the task go in argv after that flag, env is accepted, and nothing is waited for or sent afterwards. No
+  With the `bosun.prompt_flag` label (the program may not report a status before its first message, so hc would
+  not send it one) the launch is a plain one even with a template: the persona, read from the local template
+  file, and the task go in argv after that flag, env is accepted, and nothing is waited for or sent afterwards. No
   terminal names that template, so a later open prunes it once it is an hour old.
 - On another machine (`spec.machine`, so `--on M`) hc looks `--parent` up on M, not here: a bare `tN`
   names whatever terminal has that id there, which would then hear the lane, and a qualified one is
@@ -140,10 +140,13 @@ Other agents                                  3
   issue id and the title. Click an issue to read `bd show` for it in a dialog (Esc or ✕ closes it).
 - Each project shows while the ratchet is on, a badge with its phase.
 - Each lane shows a status mark (working a spinning arc, needs-you and done a dot, idle a ring, a grey ring
-  when exited or not seen) and its title; on the second line its issue id, phase when not plain "started", tier, and its PR
+  when exited or not seen) and its title; on the second line its issue id, phase when not plain "started", its
+  model from the status file (or the terminal's `bosun.model` label), and its PR
   number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch and phase are in the
-  row's tooltip, with the tier. A lane's reviewers nest under it, beside a 1 px guide line in the border color (each
-  level of project, coordinator, lane and reviewer is indented 10 px), and leave the issue id to the row above. A marked row with a PR leaves the tier
+  row's tooltip, with the tier. The model is the model part alone (`deepseek-v4-pro`) on the project's default
+  harness (the harness of its `standard` tier), else `harness:model` (`claude:opus`); a lane from before the label
+  shows its tier instead. A lane's reviewers nest under it, beside a 1 px guide line in the border color (each
+  level of project, coordinator, lane and reviewer is indented 10 px), and leave the issue id to the row above. A marked row with a PR leaves the model
   off line 2 when the issue id is there.
 - A lane's title, and the word "coordinator", are muted while idle, done, exited or not seen, and in the text color
   while working or needs-you. The muted color is the theme's with a little of the text color mixed in, to
@@ -157,9 +160,9 @@ Other agents                                  3
   machine reads the same way, connected or not. A local lane, the coordinator, a closed lane under "Open PRs" and the view without the CLI say nothing about machines.
 - **Time in state:** how long a lane or coordinator has been as its terminal says, as "45s", "12m", "3h" or
   "2d". A working row's line 2 ends with it, never cut; a blocked one's starts "needs you · 12m", or the report's mark with
-  the age (with a PR badge and no mark, the age alone). On such a line the tier is left off and the issue id
+  the age (with a PR badge and no mark, the age alone). On such a line the model is left off and the issue id
   drops the project's prefix, so the line is not cut sooner. The coordinator says it at the end of its one
-  line, in place of its tier. Idle and done rows say it in the tooltip only, "Needs you" rows next to their
+  line, in place of its model (its tier from before the label). Idle and done rows say it in the tooltip only, "Needs you" rows next to their
   mark. An exited or unseen lane, or one whose time nothing knows, shows none. The time is Herdr's
   (`agents()`'s `since`); a lane with no pane yet is not there, so the sidebar asks `hc get` for its
   `status_ms` when its status changes and every 45 s. A state that left and came back between two looks keeps

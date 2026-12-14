@@ -218,11 +218,11 @@ result says why.
    `<state dir>/orca/pane-<handle>.json`.
 
 **A program Orca cannot see ready.** With the `bosun.prompt_flag` label (a harness sets it when its program
-never reports a status, so `terminal wait --for tui-idle` may never be satisfied and `agent list` may never
-show it — OpenCode under `mini --standalone`), steps 2 to 4 are skipped: the task goes in argv after that flag,
-`<flag> <message>`, the program is started from argv, and nothing is waited for or sent afterwards. The
-`--prompt` flag makes `mini` submit the message as the session opens, which also starts the turn the inbox
-plugin waits for (below).
+may not report a status before the first message, so `terminal wait --for tui-idle` may never be satisfied and
+`agent list` may never show it — OpenCode's full TUI under `--standalone`), steps 2 to 4 are skipped: the task
+goes in argv after that flag, `<flag> <message>`, the program is started from argv, and nothing is waited for or
+sent afterwards. The `--prompt` flag makes the full TUI submit the message as the session opens, which also
+starts the turn the inbox plugin waits for (below).
 
 **The command** is `sh -c '<argv>'`, with `env K=V...` before the argv when the spec has env (the CLI has no
 env flag). Orca types it into your login shell, so it is quoted to read the same in sh, bash, zsh and fish. A
@@ -318,24 +318,25 @@ terminal. A terminal list that Orca cut short is an error.
 
 ## OpenCode lanes
 
-An `opencode` tier lane runs `opencode mini --standalone`, which may not report a status to Orca (its status
-plugin is the user's `~/.config/opencode/plugins/orca-opencode*-status.js`, read-only to bosun, and whether it
-acts under `mini --standalone` is what the live check confirms). What Orca can and cannot say about such a lane:
+An `opencode` tier lane runs the full TUI, `opencode --standalone` (started by the harness's launcher, which
+sets the model; see [the harness](../../docs/architecture.md)), which reports its state through OpenCode's
+TUI plugin host (Orca's status plugin is the user's `~/.config/opencode/plugins/orca-opencode*-status.js`,
+read-only to bosun) and OpenCode's program status (OSC 7501). What Orca can and cannot say about such a lane:
 
 | Orca says | What it means for an opencode lane |
 |---|---|
 | terminal not connected, with an `exitCause`, or gone from `terminal list` | `exited` — from the terminal, not the agent, so this still works |
-| agent `working` / `done` / `blocked` or `waiting` | only when Orca's status plugin reports the agent; under `mini --standalone` it may not, in which case the lane reads `idle` (connected, no agent row) instead of `working` |
+| agent `working` / `done` / `blocked` or `waiting` | when Orca's status plugin reports the full TUI's state; if it does not, the lane reads `idle` (connected, no agent row) instead of `working` |
 
 - **First message** does not depend on any of this: the `bosun.prompt_flag` path (above) puts persona and task
   in argv, so `bosun lane open` reaches the agent without a manual send.
 - **`bosun lane send`** goes through the lane's inbox (the opencode harness places `.opencode/plugins/bosun-inbox-<lane>.js`
   in the worktree), so it works whether or not Orca sees the agent. The plugin arms once the session reports its
   first event, which the `--prompt` first message starts.
-- **Report.** `next_event` gives `lane.reported` only from a `done` agent; when the plugin does not report one,
-  `bosun lane wait` still finds the written `report.md` by its own scan (the report file is newer than the last
-  message), so `lane.reported status=...` arrives all the same. `lane.asked` (blocked) and `lane.stuck` do not
-  come from an opencode lane Orca does not see.
+- **Report.** `next_event` gives `lane.reported` only from a `done` agent; when Orca's status plugin does not
+  report one, `bosun lane wait` still finds the written `report.md` by its own scan (the report file is newer
+  than the last message), so `lane.reported status=...` arrives all the same. `lane.asked` (blocked) and
+  `lane.stuck` come from an opencode lane when Orca reports its blocked/error state.
 
 ## stop
 
@@ -432,16 +433,17 @@ plugin. A scout has no worktree of its own, so it shows nothing.
 
 | Lane | Comment | Board status |
 |---|---|---|
-| opened | `<issue> · <tier> · opened` | `in-progress` |
+| opened | `<issue> · <model> · opened` | `in-progress` |
 | reported, with a `pr:` in its report (not a reviewer) | `... · in review` | `in-review` |
 | reported otherwise | `... · reported` | `in-review` |
 | sent back (`lane send`) | `... · working` | `in-progress` |
 | merged | `... · merged` | `completed` |
 | closed, worktree kept | `... · closed` | `completed` |
 
-- **Fields.** The display name is `<lane> · <role>`; the PR is `--pr` with the number under `## Result` in
-  the lane's report. Nesting is set once, by `worktree create --parent-worktree` (spawn, Workspaces below),
-  and never rewritten.
+- **Fields.** The display name is `<lane> · <role>`; `<model>` is the `harness:model` that ran the lane
+  from its record (the tier's mapping or the `--model` override), or its tier for a lane from before that was
+  recorded; the PR is `--pr` with the number under `## Result` in the lane's report. Nesting is set once, by
+  `worktree create --parent-worktree` (spawn, Workspaces below), and never rewritten.
 - **The argv** is `worktree set --worktree path:<path>` with only the flags that change, among
   `--display-name`, `--comment`, `--workspace-status` and `--pr`, after a `worktree show`.
 - **When.** At open, as soon as the worktree is made. Later changes are read from the lane record and

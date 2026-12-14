@@ -180,26 +180,45 @@ stderr); the newest Stop's waiter takes over from an older one (`inbox/.waiter`,
 one waits, with a full wait from the latest turn's end. It claims nothing while a turn runs (`inbox/.busy`,
 written by `PreToolUse`, `PostToolUse` and `UserPromptSubmit`, removed by Stop, stale after 90 s, or 900 s
 after a `PreToolUse`, for a turn that ended without Stop). A message whose hand-over cannot be written goes
-back into the inbox; a file that is not a bosun message stays there, so bosun takes it back and types it. `opencode` runs `opencode mini --standalone --model <provider>/<model>`: interactive, with
+back into the inbox; a file that is not a bosun message stays there, so bosun takes it back and types it. `opencode` runs the full TUI, `opencode --standalone`: interactive, with
 a server of its own so the agent's commands run in the lane's terminal. bosun passes no `--auto`, but
 opencode's own permission config applies, and **its default runs shell commands without asking**: a lane or
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
 permissions. The model comes only from the tier table (no default tiers); a model not in
 `<provider>/<model>` form fails the open. It has no system prompt flag, so a persona leads the first
-message. `mini` reports no status (no OSC 7501, and Herdr's status plugin does not act under it), and an
-orchestrator that waits for a status before it sends a first message never would. The harness therefore labels
-its launch `bosun.prompt_flag=--prompt`, and the Herdr and Orca adapters pass persona and task in argv after
-that flag instead of waiting then sending: `mini` submits them as the session opens. An opencode lane still
-shows as working until it exits on Herdr, so no `lane.asked` or `lane.stuck` comes from it there; on Orca, where
-`next_event` reads the agent's state from `agent list`, an opencode lane that Orca's status plugin does not
-report under `mini` shows as `idle` (no agent row) rather than `working`, and its report is found by
-`lane wait`'s own scan of the report file, not from a `done` agent. For a lane on this machine its report still
-raises `lane.reported`; the report of an opencode lane on another machine is not picked up by `lane wait`,
-which reads it only after the orchestrator reports a turn end. Skills reach it through `~/.agents/skills`. A lane in a worktree on this machine has an
-inbox (below); the coordinator and a lane on another machine are typed to. Its argv carries `--session
-ses_bosun_<random>` (so an orchestrator with persona templates keeps one per launch), and `spec.files` places
-`.opencode/plugins/bosun-inbox-<lane>.js`, hidden from git by a line in the repo's `info/exclude`; where git
-would still show it, there is no inbox and no file. The plugin acts only in the program that reports events for
+message.
+
+**The model.** The full TUI has no `--model` flag (OpenCode 2.2.1), so the lane terminal runs
+`python3 opencode_launcher.py --model <provider>/<model> -- opencode --standalone --session ses_bosun_<random> ...`.
+The launcher (stdlib; the harness requires `python3` as well as `opencode`) is placed in the lane folder by `spec.files`; in the main checkout (the coordinator, a
+lane without a worktree) no file is placed and the installed one runs. It takes the `OPENCODE_CONFIG_CONTENT`
+it inherited, if any, which OpenCode ranks above the global and project config files, sets `model` and the
+model of the `build` agent and, when that document defines it, of its `default_agent`, keeps every other key,
+leaves non-ASCII text unescaped (`{file:...}` references are read from the document's text), and starts
+opencode with it. An agent written under the old `agent` or `mode` key is changed there, since a new `agents`
+entry would replace the whole old one. A document that is not strict JSON, or not an object, starts nothing.
+The document never goes on a command line, into `spec.env` or into a message; bosun sets no `OPENCODE_CONFIG`
+and writes no config file. OpenCode has been seen to start a session on another model (its upstream issues
+69769, 66110, 58216 and 28827), so the launcher then reads the session with `opencode session export` until its
+first answer, and on another model stops opencode, says so in the terminal (program status `error`) and exits
+3. This comes after the first message was sent. A `default_agent` with a model of its own in the user's or
+project's config files is such a case: the lane stops instead of running on it. A later change of model in the
+interface is not watched. After about five minutes without an answer it stops looking; if no model was ever
+seen (`export` failed or answered differently), it writes `model-unverified` in the lane folder and says so
+when OpenCode exits (in the main checkout, only the latter).
+
+The full TUI reports working, idle and blocked through OpenCode's program status (OSC 7501) and its
+TUI plugin host, which Herdr's and Orca's status plugins hook, so an opencode lane's state reaches both
+orchestrators (unlike `opencode mini`, which has no TUI plugin host and reports no status). The harness still
+labels its launch `bosun.prompt_flag=--prompt`, and the Herdr and Orca adapters pass persona and task in argv
+after that flag instead of waiting then sending: the full TUI submits them as the session opens. For a lane on
+this machine its report raises `lane.reported`; the report of an opencode lane on another machine is not
+picked up by `lane wait`, which reads it only after the orchestrator reports a turn end. Skills reach it
+through `~/.agents/skills`. A lane in a worktree on this machine has an
+inbox (below); the coordinator and a lane on another machine are typed to. Every launch's argv carries
+`--session ses_bosun_<random>` (so an orchestrator with persona templates keeps one per launch). For the inbox
+`spec.files` places `.opencode/plugins/bosun-inbox-<lane>.js`, hidden from git by a line in the repo's
+`info/exclude`; where git would still show it, there is no inbox and no plugin file. The plugin acts only in the program that reports events for
 that session (a session with no message yet reports none, so a message sent to it is typed), claims each message at once (during a turn too, so a long turn does not get it typed) and admits
 it with delivery `queue`, so the agent sees it as its next user turn when the current one ends; "taken" here
 means queued in OpenCode, not yet seen by the agent. It does so under a message id made from the file's name, so
@@ -597,13 +616,13 @@ took a little longer.
 | `~/.config/bosun/projects.toml` | the machine's projects: `[projects]` `name = "/path/to/main/checkout"`. Written by `bosun project init`; `bosun status` lists exactly these. |
 | `<repo>/.bosun/project.toml` | the project's key (lane id prefix) and tier table; committed |
 | `<workspace>/.bosun/lanes/<lane>/` | the lane's `brief.md` (copied in by `bosun lane open`, report path filled in), `report-template.md` (a copy of `templates/report.md`), `report.md` (written by the lane) and, for an `inbox` lane, `inbox/` (messages; `inbox/delivered/` once its reader took them). Gitignored: `.bosun/lanes/` in the repo's `.gitignore`, and the folder ignores itself. |
-| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request, workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), orchestrator and workspace_provider (the registry names it was opened with; `""` in a record from before them: the machine's), environment (as it was opened with; `""`: the adapter's default), times (`sent`, `delivered`, ...). Written atomically. |
-| `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier, model (the `--model` override, or null), delivery, orchestrator (the one it was started on; absent: the machine's), environment (absent or `""`: the adapter's default). Not a lane, so the lane cap does not count it. |
+| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request (its `model` is the `harness:model` that ran it: the tier's mapping or the `--model` override; null in a record from before), workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), orchestrator and workspace_provider (the registry names it was opened with; `""` in a record from before them: the machine's), environment (as it was opened with; `""`: the adapter's default), times (`sent`, `delivered`, ...). Written atomically. |
+| `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier, model (the `harness:model` that ran it: the tier's mapping or the `--model` override; null in one recorded before), delivery, orchestrator (the one it was started on; absent: the machine's), environment (absent or `""`: the adapter's default). Not a lane, so the lane cap does not count it. |
 | `~/.local/state/bosun/<project>/issues.json` | issue id → title, recorded at `lane open`, for `bosun status` |
 | `~/.local/state/bosun/pr-cache.json` | `gh pr list` results per repo and branch, reused for 60 s |
 | `~/.local/state/bosun/<project>/ratchet.json` | ratchet state (one file, not five) |
 | `~/.local/state/bosun/events.jsonl` | every event, appended; the sidebar and hooks read it |
-| orchestrator labels | `bosun.project`, `bosun.role`, `bosun.lane`, `bosun.issue`, `bosun.tier`, `bosun.parent` (UI only; never the source of truth) |
+| orchestrator labels | `bosun.project`, `bosun.role`, `bosun.lane`, `bosun.issue`, `bosun.tier`, `bosun.model`, `bosun.parent` (UI only; never the source of truth). `bosun.model` is the model the lane or coordinator runs, set by the core from the tier's mapping or the `--model` override: the model part alone (e.g. `deepseek-v4-pro`, without the harness or provider) when its harness is the project's default (the harness of its `standard` tier), else `harness:model` (e.g. `claude:opus`). Lanes from before the label have none; UIs show their tier instead |
 
 ## The CLI
 
@@ -849,7 +868,8 @@ leaves out: a lane outside the ratchet has no `review_rounds`.
   a lane opened by hand) runs with `--no-parent`, so it never ends with the shell that ran `bosun`, and gets
   the labels `herdr.space=bosun-<project>` and `herdr.tab=<project>.<lane>`, which Herdr adopts as a space and tab.
 - **mods/bosun-sidebar**: a sidebar showing projects → coordinator → lanes → each lane's reviewers, nested.
-  Each row shows live status (working, blocked, done, idle), issue, tier, branch and PR state. Each project
+  Each row shows live status (working, blocked, done, idle), issue, the lane's model label (`bosun.model`; its
+  tier in the tooltip, and the tier itself for a lane from before the label), branch and PR state. Each project
   shows its count of workable ready issues (a fold-out list, each opening `bd show`) and a ratchet badge. Clicking focuses the terminal; right-clicking a lane row opens a menu (peek, open, show the report, open the PR, copy the branch or lane id);
   a lane with a parent starts without a pane, so the first click labels it as above, which gives it a pane,
   then focuses it. A lane's PR badge (or its report mark, on a lane with no PR) opens a dialog with the

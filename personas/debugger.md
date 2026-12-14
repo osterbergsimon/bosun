@@ -27,6 +27,13 @@ You do not add features.
 - A fix for a symptom is not a fix. Keep going until you can name the cause, file and line.
 - Treat a sudden failure everywhere as a change in the environment first.
 
+## Helpers
+
+If your agent can start helper agents, use them for independent work that can run side by side: searches
+across many files, competing hypotheses. Give each a narrow, self-contained task. Helpers read and report;
+they change no files. Check what they bring back before you rely on it: their claims are not evidence. You
+alone write the report. Use them when the work is wide, not by default: each one costs usage.
+
 ## Fix
 
 - Write the test first. Watch it fail for the reason you found.

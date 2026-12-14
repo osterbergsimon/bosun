@@ -1,19 +1,24 @@
-"""Harness for opencode: an interactive session (`opencode mini`), never `run`, never `--auto`. That does
-not make it ask: opencode's own permission config applies, and its default runs shell commands unprompted.
+"""Harness for opencode: its full interactive interface (`opencode`), never `run`, never `--auto`. That
+does not make it ask: opencode's own permission config applies, and its default runs shell commands unprompted.
 
-`mini` is the interactive interface that takes a model on the command line. `--standalone` gives the
-session its own server: with the shared background service the agent's commands would run outside the
-lane's terminal, without its environment or any wrapper.
+The interface reports working, idle and blocked through OpenCode's program status (OSC 7501) and its TUI
+plugin host, which status-reporting orchestrators hook. `--standalone` gives the session its own server:
+with the shared background service the agent's commands would run outside the lane's terminal, without its
+environment or any wrapper.
+
+The interface has no `--model` flag, so the lane terminal runs `opencode_launcher.py`, which puts the model
+into the `OPENCODE_CONFIG_CONTENT` it inherited and stops opencode when the session runs another. It is placed
+in the lane folder (`spec.files`); in the main checkout (the coordinator, a lane without a worktree) no file is
+placed and the installed one runs. bosun puts no config into `spec.env` and writes none.
 
 There is no default model: it comes only from a tier's "opencode:<provider>/<model>". There is no
-system prompt flag, so a persona leads the first message. `mini` reports no status, so an orchestrator
-that sends a first message only to an agent it sees ready never would: the launch's `bosun.prompt_flag`
-label names the flag that takes the message in argv instead, submitted as the session opens.
+system prompt flag, so a persona leads the first message. The launch's `bosun.prompt_flag` label names
+`--prompt`, the flag that takes that message in argv and submits it as the session opens.
 
-A lane in a worktree of this machine reads its inbox: the session gets an id made here, and
-`opencode_inbox.js`, placed in the worktree's `.opencode/plugins/`, queues each message in that session: the
-agent sees it when its current turn ends, and the plugin then writes the message's seen marker
-(`inbox_queues`). git is told to ignore that file in the repo's `info/exclude`. The id
+The session gets an id made here, which the launcher's check and the inbox use. A lane in a worktree of this
+machine reads its inbox: `opencode_inbox.js`, placed in the worktree's `.opencode/plugins/`, queues each
+message in that session: the agent sees it when its current turn ends, and the plugin then writes the
+message's seen marker (`inbox_queues`). git is told to ignore that file in the repo's `info/exclude`. The id
 is in argv, so an orchestrator with persona templates keeps one template per launch."""
 
 from __future__ import annotations
@@ -26,9 +31,11 @@ from typing import Mapping, Sequence
 
 from ..errors import PortError
 from ..model import LaneHandle, LaneRequest, LaunchSpec, Workspace
+from ..pipeline import LANE_DIR
 from ..ports import PROMPT_FLAG
 
 INBOX_PLUGIN = Path(__file__).with_name("opencode_inbox.js")
+LAUNCHER = Path(__file__).with_name("opencode_launcher.py")
 EXCLUDE = ".opencode/plugins/bosun-inbox-*.js"
 
 
@@ -76,7 +83,7 @@ class OpencodeHarness:
 
     def requires(self) -> list[str]:
         """Optional: the programs `bosun doctor` checks for."""
-        return ["opencode"]
+        return ["opencode", "python3"]
 
     def tiers(self) -> dict[str, str]:
         out = {}
@@ -114,16 +121,21 @@ class OpencodeHarness:
         first = f"Read {request.brief} and do what it says." if request.brief else task
         if persona.strip():
             first = f"{persona.rstrip()}\n\n{first}"
-        argv = ["opencode", "mini", "--standalone", "--model", model]
         files = {}
+        script = LAUNCHER
+        if workspace.mode != "none" and request.role != "coordinator":  # spec.files are placed
+            rel = LANE_DIR / request.lane_id / LAUNCHER.name
+            files[rel.as_posix()] = LAUNCHER.read_text()
+            script = Path(workspace.path) / rel
+        session = f"ses_bosun_{uuid.uuid4().hex}"  # created if it does not exist
         if self.inbox(request, workspace):
-            session = f"ses_bosun_{uuid.uuid4().hex}"
-            argv += ["--session", session]  # created if it does not exist
-            config = json.dumps({"lane": request.lane_id, "session": session, "every": 1000,
-                                 "patience": 30000})
+            inbox_config = json.dumps({"lane": request.lane_id, "session": session, "every": 1000,
+                                       "patience": 30000})
             files[_plugin_path(request.lane_id)] = (
-                INBOX_PLUGIN.read_text().replace("__BOSUN_CONFIG__", config))
-        return LaunchSpec(argv=(*argv, *self._extra), cwd=workspace.path, name=request.lane_id, files=files,
+                INBOX_PLUGIN.read_text().replace("__BOSUN_CONFIG__", inbox_config))
+        argv = ("python3", str(script), "--model", model, "--", "opencode", "--standalone", "--session", session,
+                *self._extra)
+        return LaunchSpec(argv=argv, cwd=workspace.path, name=request.lane_id, files=files,
                           machine=workspace.machine, task=first, parent=request.parent,
                           labels={PROMPT_FLAG: "--prompt"})
 

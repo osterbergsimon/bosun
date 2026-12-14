@@ -20,7 +20,7 @@ const stubs = {
     const g = () => globalThis.fakeHerdr;
     export const exec = (...a) => g().exec(...a), props = () => g().props, readTextFile = (p) => g().read(p);
     export const checking = () => false, agents = () => [], terminals = () => [], panes = () => [], theme = () => ({});
-    export const focused = () => null, home = () => "/home/demo", window = () => null, setAgentOrder = () => {};
+    export const focused = () => g().focused ?? null, home = () => "/home/demo", window = () => null, setAgentOrder = () => {};
     export const watchFolder = async () => [], hc = async () => ({}), run = () => {}, notify = () => {};
     export const openOverlay = () => {}, closeOverlay = () => {};`,
 };
@@ -35,11 +35,12 @@ globalThis.localStorage = { getItem: () => null, setItem: () => {} };
 const { default: BosunSidebar } = await import("../mods/bosun-sidebar/main.js");
 
 // A sidebar whose `bosun status` returns when the test says so.
-function start(props = {}) {
+function start(props = {}, focused = null) {
   let settle;
   const status = new Promise((resolve, reject) => { settle = { resolve, reject }; });
   globalThis.fakeHerdr = {
     props,
+    focused,
     exec: (cmd) => (cmd === "bosun" ? status : Promise.resolve({ code: 1, stdout: "", stderr: "" })),
     read: () => status,
   };
@@ -86,4 +87,11 @@ test("an unreadable fixture ends the loading too", async () => {
   const ui = await s.done();
   assert.equal(ui.loading, false);
   assert.match(ui.hint, /^Fixture unreadable/);
+});
+
+test("the focused terminal, not focused().agent, is the row address highlighted", async () => {
+  const s = start({}, { agent: "t-coord", terminal: "t-lane" });
+  s.resolve(answer(0, '{"projects":[]}'));
+  const ui = await s.done();
+  assert.equal(ui.focusedAddr, "t-lane");
 });

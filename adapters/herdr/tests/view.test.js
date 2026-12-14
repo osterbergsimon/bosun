@@ -33,7 +33,7 @@ export const resolve = (spec, ctx, next) => spec.startsWith("gpui-")
 const { dot, renderSidebar } = await import("../mods/bosun-sidebar/view.js");
 const { buildTree, markColor, QUIET_SHARE, TITLE_SHARE } = await import("../mods/bosun-sidebar/tree.js");
 
-const theme = { blocked: "#c93c2c", foreground: "#1b1b1e", muted: "#69696b" };
+const theme = { blocked: "#c93c2c", foreground: "#1b1b1e", muted: "#69696b", selected: "#e8e8ee" };
 const cx = { notify: () => {}, stop_propagation: () => {} };
 
 // An element's parts are its children and whatever it was handed (a popover's trigger and content).
@@ -274,6 +274,17 @@ for (const [id, pl] of [["bs-c-demo", 16], ["bs-row-demo/a", 26], ["bs-row-demo/
   });
 }
 
+test("the focused terminal highlights its lane row and not the coordinator's", () => {
+  const tree = buildTree({ projects: [{
+    name: "demo",
+    coordinator: { lane_id: "demo-coord", address: "t-c", status: "idle" },
+    lanes: [lane("working")],
+  }] }, [], []);
+  const { root } = draw(tree, { focusedAddr: "t-a" });
+  assert.equal(call(byId(root, "bs-row-demo/a"), "bg")?.[1], theme.selected);
+  assert.equal(call(byId(root, "bs-c-demo"), "bg"), undefined);
+});
+
 test("a 1 px guide line runs beside a nested reviewer, under its lane's chevron, and beside no other row", () => {
   const root = drawNested();
   const guides = (id) => all(byId(root, id)).filter(isGuide);
@@ -325,6 +336,49 @@ for (const size of [8, 6]) {
     assert.deepEqual(mark("unknown", size), faint);
   });
 }
+
+test("a lane row shows the model on line 2 and the tier in its tooltip", () => {
+  const term = (address, labels) => ({ address, labels, parent: null, state: "live", status: "idle" });
+  const tree = buildTree(null, [
+    term("t3", { "bosun.project": "demo", "bosun.role": "coordinator", "bosun.lane": "demo-coord", "bosun.tier": "deep" }),
+    term("t4", { "bosun.project": "demo", "bosun.role": "builder", "bosun.lane": "a", "bosun.issue": "demo-1",
+      "bosun.tier": "standard", "bosun.model": "deepseek-v4-pro" }),
+  ], []);
+  const { root } = draw(tree);
+  const row = byId(root, "bs-row-demo/a");
+  assert.ok(texts(row).includes("deepseek-v4-pro"));
+  assert.ok(!texts(row).includes("standard"));
+  assert.match(call(row, "tooltip")[1], /^tier standard$/m);
+});
+
+test("a coordinator row shows the model and keeps the tier in its tooltip", () => {
+  const tree = buildTree(null, [{
+    address: "t3", parent: null, state: "live", status: "idle",
+    labels: { "bosun.project": "demo", "bosun.role": "coordinator", "bosun.lane": "demo-coord",
+      "bosun.tier": "deep", "bosun.model": "claude:opus" },
+  }], []);
+  const { root } = draw(tree);
+  const row = byId(root, "bs-c-demo");
+  assert.ok(texts(row).includes("claude:opus"));
+  assert.ok(!texts(row).includes("deep"));
+  assert.match(call(row, "tooltip")[1], /^tier deep$/m);
+});
+
+test("a long coordinator model label truncates instead of overflowing the row", () => {
+  const model = "opencode:opencode-go/deepseek-v4.1-flash";
+  const tree = buildTree(null, [{
+    address: "t3", parent: null, state: "live", status: "idle",
+    labels: { "bosun.project": "demo", "bosun.role": "coordinator", "bosun.lane": "demo-coord",
+      "bosun.tier": "deep", "bosun.model": model },
+  }], []);
+  const { root } = draw(tree);
+  const row = byId(root, "bs-c-demo");
+  const end = all(row).find((n) => n.kids.includes(model));
+  assert.ok(end, "the coordinator's end text is drawn");
+  assert.equal(call(end, "min_w")?.[1], 0);
+  assert.ok(call(end, "truncate"), "the end text can ellipsize");
+  assert.equal(call(end, "flex_none"), undefined);
+});
 
 test("the arc is in the mod, drawn in the current color", () => {
   const arc = readFileSync(new URL("../mods/bosun-sidebar/spinner.svg", import.meta.url), "utf8");
