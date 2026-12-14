@@ -3,6 +3,7 @@
 A box is a Linux host that runs Orca without a display, bosun, a project's coordinator and its lanes. It
 keeps working when your own machine is off; you watch and drive it from your desktop Orca, over pairing.
 This guide takes you from a host with podman or docker to a coordinator you talk to from your desktop.
+**No internet on that host? Start at [Air-gapped](#air-gapped).**
 
 **It is a test setup, not a hardened service.** A paired desktop, and anyone who holds a pairing link, can
 open terminals in the box, and the agents in it push with your GitHub login.
@@ -157,6 +158,7 @@ Rocky, CentOS and Fedora run glibc programs, so the Orca server tarball can also
 **Prefer the container**: it works on any Linux, NixOS included, keeps the agents away from the host's
 files and needs one script. Go native when the lanes must use tools or hardware of the host that you cannot
 put in an image, or when no container engine is allowed. **This route has not been run on these systems.**
+Without internet, use [`box native`](#without-a-container-air-gapped), which does most of this.
 
 1. Make a user for the box, and do the rest as that user (`sudo useradd -m box`).
 2. Install git, `gh` ([its dnf repository](https://github.com/cli/cli/blob/trunk/docs/install_linux.md)),
@@ -205,3 +207,119 @@ put in an image, or when no container engine is allowed. **This route has not be
 7. Open the firewall port ([above](#the-firewall)). Then sign in (`gh auth login`, `gh auth setup-git`,
    `claude`), set your git identity, run `orca-ide pair --address 192.0.2.10`, and add a project as in
    [A first lane](../README.md#a-first-lane).
+
+## Air-gapped
+
+For a host with no internet, at build time or at run time. You collect everything on a machine that has
+internet, carry one folder across, and build or install from that folder alone.
+
+**Tried so far:** `bundle --no-image` against the real releases (every checksum matched), and the image's
+unpack commands on those files. **Not run:** saving and loading the base image, the offline image build,
+`box native` on a real host, and anything on a network without internet.
+
+### What must still be reachable while it runs
+
+The box does not work without these. **None of them is verified, and this kit provides none of them.**
+
+| Requirement | Why | Notes |
+|---|---|---|
+| **A model endpoint for Claude Code** | every coordinator and lane is an agent that calls a model | what your site offers, and how to sign in to it, is yours to find out. Claude Code reads settings such as `ANTHROPIC_BASE_URL` from its `env` settings. It must serve the models in the project's `tiers` (`.bosun/project.toml`), or change those |
+| **A GitHub server** (GitHub Enterprise Server) | lanes push branches and open pull requests with `gh` | a plain Git server takes the pushes, but `gh` cannot open a pull request there |
+| Package mirrors for your project | your checks install and build | only what your project needs |
+| A route from your desktop to the box, port 6768 | pairing and the UI | your desktop also needs Orca, installed your usual way; the bundle does not hold it |
+
+### 1. Collect, on a machine with internet
+
+It needs x86_64 Linux with bash, git, curl, tar, and podman or docker (the same one as the air-gapped host
+uses, if you can).
+
+```sh
+git clone https://github.com/osterbergsimon/bosun.git
+bosun/adapters/orca/box/box bundle ~/box-bundle          # about 500 MB, plus the base image
+```
+
+It downloads the Orca server tarball, the Node that tarball carries (from nodejs.org, checked to be the same
+binary), bosun at `--bosun-ref` (default `main`), `bd`, `gh` and Claude Code, checks each against its
+publisher's checksums, saves the base image as `base.tar`, copies this kit into `kit/`, and writes
+`manifest.txt` (versions) and `SHA256SUMS`. For a host without an engine, `--no-image` leaves `base.tar` out.
+`--orca-version`, `--bd-version`, `--gh-version` and `--claude-version` pick others.
+
+**Write down the hash it prints** and carry it apart from the folder. On the other side,
+`sha256sum ~/box-bundle/SHA256SUMS` must show the same: the checks inside the folder find damage, not who
+made it.
+
+### 2a. The container, on the air-gapped host
+
+The host needs podman or docker, and nothing else.
+
+```sh
+cd ~/box-bundle
+kit/box up --offline ~/box-bundle --bind 192.0.2.10
+```
+
+It checks every file, loads `base.tar` and builds with `--network none`. The base image is Debian slim with
+`ca-certificates curl git python3 tmux procps less openssh-client`; the build adds nothing from a package
+manager. If you bring your own base instead, tag it `localhost/bosun-box-base:local` and give it those, plus
+bash, `tar`, `useradd`, `update-ca-certificates` and Python 3.11 or newer.
+
+- **An internal certificate authority:** put its `*.crt` files in `~/box-bundle/ca/` before `up`.
+- **Sign in:** `kit/box logins --git-name "Your Name" --git-email you@example.com --gh-host
+  github.example.internal --skip-claude`, pasting a token at gh's prompt.
+- **Point Claude Code at your endpoint**, with a `settings.json` you write:
+  ```sh
+  kit/box shell sh -c 'mkdir -p ~/.claude && cat > ~/.claude/settings.json' < settings.json
+  kit/box shell claude -p 'say ok'       # must answer before you go on
+  ```
+  ```json
+  { "env": { "ANTHROPIC_BASE_URL": "https://models.example.internal" } }
+  ```
+  The key or token it needs goes there too, if that is how your endpoint signs you in. The file stays in the
+  home volume; treat it as a secret.
+- Then go on from step 3 of [Set it up](#set-it-up), with `kit/box`; `project` takes your internal URL.
+
+Claude Code in this image does not update itself or send optional traffic. For podman after a reboot, see
+[Keep it running](#keep-it-running); `kit/box quadlet` works the same.
+
+### Without a container, air-gapped
+
+On Rocky, CentOS or Fedora. First, from your internal mirror: `git`, `tar` and Python 3.11 or newer
+(`sudo dnf install git tar python3.11`). Then, as the box's own user:
+
+```sh
+~/box-bundle/kit/box native ~/box-bundle --bind 192.0.2.10
+```
+
+It checks every file, installs under `~/.local/share/bosun-box/` with links in `~/.local/bin/`, writes
+`~/.config/bosun/config.toml` if there is none, and writes the user unit
+`~/.config/systemd/user/bosun-box.service`. It runs nothing as root and starts nothing: run the `systemctl`
+and `loginctl` lines it prints. Your own `node`, `bd`, `gh` or `claude` is kept when you have one.
+
+**Node.** Orca runs the Node inside its server tarball, never yours. The host's Node is for your projects;
+`native` installs the bundle's only when the host has none, and says how yours compares. To check by hand:
+
+```sh
+grep '^node ' ~/.local/share/bosun-box/orca-*/VERSION           # the version Orca carries
+node --version                                                  # yours
+ls ~/.local/share/bosun-box/orca-*/runtimes/                    # node-<sha256 of Orca's binary>
+sha256sum "$(readlink -f "$(command -v node)")"                 # the same hash: the same binary
+```
+
+Settings for your endpoint and CA: the `env` block of `~/.claude/settings.json`, or lines like
+`NAME=value` in `~/.config/bosun-box.env`, which the unit reads (then restart it). Add your CA to the host's
+store (`sudo cp ca.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust`); if Claude Code still
+refuses it, set `NODE_EXTRA_CA_CERTS=/etc/pki/tls/certs/ca-bundle.crt` there. Then
+`gh auth login --hostname ...`, `gh auth setup-git --hostname ...`, your git identity, `orca-ide pair
+--address 192.0.2.10`, and [A first lane](../README.md#a-first-lane).
+
+### Update an air-gapped box
+
+Make a **new** bundle folder with internet (`git pull` first, so the kit is current), carry it over, compare
+the hash, then:
+
+- container: `new-bundle/kit/box up --offline new-bundle --bind 192.0.2.10 --recreate`. This stops running
+  lanes; the home volume with logins, settings and projects stays;
+- native: `new-bundle/kit/box native new-bundle --bind 192.0.2.10`, then
+  `systemctl --user daemon-reload && systemctl --user restart bosun-box`. Old versions stay in
+  `~/.local/share/bosun-box/` until you delete them.
+
+`manifest.txt` in each folder says what it holds; send it with a problem report.

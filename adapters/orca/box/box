@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Set up and drive a standalone Orca box for bosun in a container. The host needs podman or docker, nothing
-# else. Guide: README.md next to this script.
+# Set up and drive a standalone Orca box for bosun. For the container the host needs podman or docker,
+# nothing else. Guide: README.md next to this script; its air-gapped half is in offline.sh.
 set -euo pipefail
 
 usage() {
@@ -10,8 +10,15 @@ usage: box [--engine podman|docker] [--name NAME] <command>
   up --bind ADDR [--pairing-address HOST] [--port 6768] [--memory 4g] [--cpus 2]
      [--orca-version V] [--bosun-ref REF] [--bosun-repo URL] [--no-cache] [--recreate]
                           build the image and run the box
+  up --offline DIR --bind ADDR ...
+                          the same from a bundle folder, without a network
+  bundle DIR [--orca-version V] [--bosun-ref REF] [--bosun-repo URL] [--bd-version V]
+     [--gh-version V] [--claude-version V] [--no-image]
+                          with internet: collect everything an air-gapped host needs into DIR
+  native DIR [--bind ADDR] [--pairing-address HOST] [--port 6768]
+                          install from a bundle without a container; --bind writes a systemd user unit
   quadlet --bind ADDR ... print a systemd (Quadlet) unit for the box; podman only, takes `up`'s options
-  logins [--git-name N] [--git-email E]
+  logins [--git-name N] [--git-email E] [--gh-host HOST] [--skip-claude]
                           set git's identity and sign gh and claude in
   pair                    print a pairing link for your desktop Orca (a password: terminal only)
   project <url|name|path> [--key KEY] [--check CMD]...
@@ -31,11 +38,13 @@ bad() { echo "box: $*" >&2; echo "box: see \`box --help\`" >&2; exit 2; }
 
 here=$(dirname "$(readlink -f "$0")")
 . "$here/redact.sh"
+. "$here/offline.sh"
 
 engine=${BOX_ENGINE:-}
 name=${BOX_NAME:-bosun-box}
 bind="" pairing="" port=6768 memory=4g cpus=2 orca_version=1.4.308 bosun_ref=main bosun_repo=""
 no_cache="" recreate="" git_name="" git_email="" volume_too="" key="" cmd=""
+offline="" bd_version=1.4.0 gh_version=2.107.0 claude_version=latest no_image="" gh_host="" skip_claude=""
 checks=() args=() used=()
 
 while [ $# -gt 0 ]; do
@@ -44,6 +53,8 @@ while [ $# -gt 0 ]; do
         --no-cache) no_cache=1; used+=("$1"); shift ;;
         --recreate) recreate=1; used+=("$1"); shift ;;
         --volume) volume_too=1; used+=("$1"); shift ;;
+        --no-image) no_image=1; used+=("$1"); shift ;;
+        --skip-claude) skip_claude=1; used+=("$1"); shift ;;
         --*)
             [ $# -ge 2 ] || bad "$1 needs a value"
             case $1 in
@@ -61,6 +72,11 @@ while [ $# -gt 0 ]; do
                 --git-email) git_email=$2 ;;
                 --key) key=$2 ;;
                 --check) checks+=("$2") ;;
+                --offline) offline=$2 ;;
+                --bd-version) bd_version=$2 ;;
+                --gh-version) gh_version=$2 ;;
+                --claude-version) claude_version=$2 ;;
+                --gh-host) gh_host=$2 ;;
                 *) bad "unknown option $1" ;;
             esac
             case $1 in --engine|--name) ;; *) used+=("$1") ;; esac
@@ -79,8 +95,12 @@ done
 up_options="--bind --pairing-address --port --memory --cpus --orca-version --bosun-ref --bosun-repo --no-cache --recreate"
 takes=0
 case $cmd in
-    up|quadlet) options=$up_options ;;
-    logins) options="--git-name --git-email" ;;
+    up) options="$up_options --offline" ;;
+    quadlet) options=$up_options ;;
+    bundle) options="--orca-version --bosun-ref --bosun-repo --bd-version --gh-version --claude-version --no-image"
+        takes=1 ;;
+    native) options="--bind --pairing-address --port"; takes=1 ;;
+    logins) options="--git-name --git-email --gh-host --skip-claude" ;;
     rm) options="--volume" ;;
     project) options="--key --check"; takes=1 ;;
     trust) options=""; takes=1 ;;
@@ -95,9 +115,15 @@ if [ "$cmd" != shell ]; then
     [ ${#args[@]} -eq "$takes" ] || bad "$cmd takes $takes argument(s)"
 fi
 
+if [ -n "$offline" ]; then
+    for option in "${used[@]}"; do
+        case $option in --orca-version|--bosun-ref|--bosun-repo) bad "--offline takes its versions from the bundle, not $option" ;; esac
+    done
+fi
+
 case $cmd in
-    up|quadlet)
-        [ -n "$bind" ] || bad "$cmd needs --bind ADDR: the host address the box's port is published on"
+    up|quadlet|native)
+        [ -n "$bind" ] || [ "$cmd" = native ] || bad "$cmd needs --bind ADDR: the host address the box's port is published on"
         if [ -z "$pairing" ]; then
             [ "$bind" != 0.0.0.0 ] || bad "--bind 0.0.0.0 needs --pairing-address: the address your desktop dials"
             pairing=$bind
@@ -117,6 +143,10 @@ case $cmd in
         fi
         [[ $key =~ ^[A-Za-z][A-Za-z0-9]{0,9}$ ]] || bad "give --key: a short word of letters and digits, like ORC" ;;
 esac
+
+# These two need no engine: the native install, and a bundle for it.
+if [ "$cmd" = native ]; then native "${args[0]}"; exit; fi
+if [ "$cmd" = bundle ] && [ -n "$no_image" ]; then engine=""; bundle "${args[0]}"; exit; fi
 
 if [ -z "$engine" ]; then
     for candidate in podman docker; do
@@ -163,6 +193,15 @@ inside() { "$engine" exec "$name" "$@"; }
 interactive() { "$engine" exec -it "$name" "$@"; }
 
 build() {
+    if [ -n "$offline" ]; then
+        # podman would otherwise look for a newer base image.
+        local pull=()
+        [ "$engine" != podman ] || pull=(--pull=never)
+        [ -z "$no_cache" ] || pull+=(--no-cache)
+        "$engine" load -i "$offline/base.tar"
+        "$engine" build --network none ${pull[@]+"${pull[@]}"} -t "$image" -f "$offline/kit/Dockerfile.offline" "$offline"
+        return
+    fi
     local build_args=(--build-arg "ORCA_VERSION=$orca_version" --build-arg "BOSUN_REF=$bosun_ref")
     [ -z "$bosun_repo" ] || build_args+=(--build-arg "BOSUN_REPO=$bosun_repo")
     [ -z "$no_cache" ] || build_args+=(--no-cache)
@@ -173,7 +212,15 @@ build() {
 serve=(box-serve --bind 0.0.0.0 --port "$port" --pairing-address "$pairing" --refuse-public)
 
 case $cmd in
+bundle)
+    bundle "${args[0]}"
+    ;;
 up)
+    if [ -n "$offline" ]; then
+        verify "$offline"
+        [ -f "$offline/base.tar" ] || die "$offline has no base image (made with --no-image): use \`native\`"
+        offline=$(cd "$offline" && pwd)
+    fi
     now=$(state)
     if ctl=$(systemd); then
         build
@@ -246,11 +293,15 @@ logins)
         || die "this host has no git identity; pass --git-name and --git-email (commits on the box carry it)"
     inside git config --global user.name "$git_name"
     inside git config --global user.email "$git_email"
-    echo "GitHub: follow gh's prompts (choose HTTPS and the browser code)."
-    interactive gh auth login
-    inside gh auth setup-git
-    echo "Claude: sign in (/login if it does not ask), then leave with /exit."
-    interactive claude
+    host=()
+    [ -z "$gh_host" ] || host=(--hostname "$gh_host")
+    echo "GitHub: follow gh's prompts (choose HTTPS and the browser code, or paste a token)."
+    interactive gh auth login ${host[@]+"${host[@]}"}
+    inside gh auth setup-git ${host[@]+"${host[@]}"}
+    if [ -z "$skip_claude" ]; then
+        echo "Claude: sign in (/login if it does not ask), then leave with /exit."
+        interactive claude
+    fi
     echo "Next: $box pair, then $box project <url>"
     ;;
 pair)
@@ -306,10 +357,10 @@ trust)
     ;;
 shell)
     need_running
-    tty=()
-    [ ! -t 0 ] || tty=(-it)
+    tty=-i  # piped input reaches the command
+    [ ! -t 0 ] || tty=-it
     [ ${#args[@]} -gt 0 ] || args=(bash -l)
-    "$engine" exec ${tty[@]+"${tty[@]}"} "$name" "${args[@]}"
+    "$engine" exec "$tty" "$name" "${args[@]}"
     ;;
 status)
     now=$(state)
