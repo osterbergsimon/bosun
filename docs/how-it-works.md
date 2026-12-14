@@ -75,9 +75,8 @@ This depends on the [orchestrator adapter](architecture.md#layers).
 
 **Orca** pairs. The box runs `orca-ide serve`, and your desktop Orca adds it with an access link. A paired
 client can open terminals on the box, so treat the link as a password. The steps are in
-[the standalone box guide](../adapters/orca/README.md#guide-a-standalone-box). Lanes have been run on a
-headless server; **pairing a desktop to it has not been run**, so what the paired desktop shows is not
-verified.
+[the standalone box guide](../adapters/orca/README.md#guide-a-standalone-box). A desktop Orca has been
+paired to a headless box, and the coordinator there started and driven from it (2026-12-14).
 
 **Herdr** (here herdr-core, `hc`, and its desktop app `herdr-app`) has no pairing link. Your desktop reaches
 the box over ssh. From hc's and herdr-app's own help, **not run with bosun on a box**:
