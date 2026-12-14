@@ -213,8 +213,8 @@ Without internet, use [`box native`](#without-a-container-air-gapped), which doe
 For a host with no internet, at build time or at run time. You collect everything on a machine that has
 internet, carry one folder across, and build or install from that folder alone.
 
-**Tried so far:** `bundle --no-image` against the real releases (every checksum matched), and the image's
-unpack commands on those files. **Not run:** saving and loading the base image, the offline image build,
+**Tried so far:** `bundle --no-image` against the real releases (every checksum matched), the same from a
+folder filled from the `--list-urls` addresses, and the image's unpack commands on those files. **Not run:** saving and loading the base image, the offline image build,
 `box native` on a real host, and anything on a network without internet.
 
 ### What must still be reachable while it runs
@@ -247,6 +247,41 @@ publisher's checksums, saves the base image as `base.tar`, copies this kit into 
 **Write down the hash it prints** and carry it apart from the folder. On the other side,
 `sha256sum ~/box-bundle/SHA256SUMS` must show the same: the checks inside the folder find damage, not who
 made it.
+
+### Or: collect from files you downloaded
+
+For when the machine with internet cannot run this script, say a download desk fetches files for you. Get
+the list, with the exact address of each file, and hand it over:
+
+```sh
+bosun/adapters/orca/box/box bundle --list-urls --claude-version 2.1.346
+```
+
+It runs nothing and needs no network. `latest` at
+`https://downloads.claude.ai/claude-code-releases/latest` says which Claude Code version is current; without
+`--claude-version` the list has `latest` in it and `<CLAUDE>` where the version goes. For an `--orca-version`
+other than this kit's, the Node version is `<NODE>`: the `node` line of the `VERSION` file in the Orca
+tarball. Put all the files, under the names in the list, in one folder, say `~/downloads`, and add:
+
+- **`bosun.bundle`**, which is not a download. Where there is git:
+  `git clone https://github.com/osterbergsimon/bosun.git && git -C bosun bundle create ../bosun.bundle main`.
+  It has no publisher checksum, so you trust whoever made it.
+- **`base.tar`**, the container's base image, if the machine that runs the next step cannot make it. On any
+  machine with internet and an engine, in this folder of the kit (`bosun/adapters/orca/box`):
+  `podman build -t localhost/bosun-box-base:local -f Dockerfile.base .` then
+  `podman save -o base.tar localhost/bosun-box-base:local`.
+
+Then, on any x86_64 Linux machine with bash, git, tar and this kit (the air-gapped host itself will do;
+`git clone -b main bosun.bundle bosun` gets you the kit from the bundle):
+
+```sh
+bosun/adapters/orca/box/box bundle ~/box-bundle --from ~/downloads --claude-version 2.1.346
+```
+
+It fetches no release file: it runs the same checksum and Node checks on yours and writes the same folder.
+A missing or wrong file stops it, with the file's name and address. Without a `base.tar` it builds the base
+image with your engine, **which downloads from Debian**; with no engine, or with `--no-image`, the folder is
+for `native` only. Go on with 2a below, or with [native](#without-a-container-air-gapped).
 
 ### 2a. The container, on the air-gapped host
 

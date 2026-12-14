@@ -494,6 +494,126 @@ class BundleTest(BundleCase):
         self.assertEqual([p.name for p in self.dir.iterdir()], ["mine"])
 
 
+class FromTest(BundleCase):
+    """`bundle --from`: the files were downloaded by other means, under their upstream names."""
+
+    def setUp(self):
+        super().setUp()
+        self.src = self.tmp / "src"
+        shutil.copytree(self.fx, self.src)
+        (self.src / "base.tar").write_text("base image")
+        subprocess.run(["git", "-C", str(self.repo), "bundle", "create", str(self.src / "bosun.bundle"), "--all"],
+                       check=True, capture_output=True)
+
+    def from_src(self, *args, **env):
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.log.unlink(missing_ok=True)
+        (self.tmp / "log.urls").unlink(missing_ok=True)
+        return self.box("bundle", str(self.dir), "--from", str(self.src), *args, **env)
+
+    def refused(self, name, url, *args):
+        done = self.from_src(*args)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(name, done.stderr)
+        self.assertIn(url, done.stderr)
+        self.assertFalse((self.dir / "SHA256SUMS").exists())
+
+    def urls(self):
+        claude = "https://downloads.claude.ai/claude-code-releases"
+        orca = "https://github.com/stablyai/orca/releases/download/v1.4.308"
+        node = "https://nodejs.org/dist/v24.22.3"
+        bd = "https://github.com/gastownhall/beads/releases/download/v1.4.0"
+        gh = "https://github.com/cli/cli/releases/download/v2.107.0"
+        return {"orca-server-linux-x64.tar.gz": f"{orca}/orca-server-linux-x64.tar.gz",
+                "orca-server-sha256sums.txt": f"{orca}/orca-server-sha256sums.txt",
+                "node-v24.22.3-linux-x64.tar.gz": f"{node}/node-v24.22.3-linux-x64.tar.gz",
+                "SHASUMS256.txt": f"{node}/SHASUMS256.txt",
+                "beads_1.4.0_linux_amd64.tar.gz": f"{bd}/beads_1.4.0_linux_amd64.tar.gz",
+                "checksums.txt": f"{bd}/checksums.txt",
+                "gh_2.107.0_linux_amd64.tar.gz": f"{gh}/gh_2.107.0_linux_amd64.tar.gz",
+                "gh_2.107.0_checksums.txt": f"{gh}/gh_2.107.0_checksums.txt",
+                "latest": f"{claude}/latest",
+                "manifest.json": f"{claude}/9.9.9/manifest.json",
+                "claude": f"{claude}/9.9.9/linux-x64/claude"}
+
+    def test_a_complete_folder_gives_the_same_bundle_as_a_download(self):
+        self.made()
+        online = [(self.dir / n).read_text() for n in ("manifest.txt", "SHA256SUMS")]
+        done = self.from_src()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([(self.dir / n).read_text() for n in ("manifest.txt", "SHA256SUMS")], online)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.tmp / "log.urls").exists())
+
+    def test_a_missing_file_is_named_with_its_address(self):
+        for name, url in self.urls().items():
+            with self.subTest(name):
+                good = (self.src / name).read_bytes()
+                (self.src / name).unlink()
+                self.refused(name, url)
+                (self.src / name).write_bytes(good)
+
+    def test_a_file_that_does_not_match_its_checksum_is_named_with_its_address(self):
+        for name in ("orca-server-linux-x64.tar.gz", "node-v24.22.3-linux-x64.tar.gz",
+                     "beads_1.4.0_linux_amd64.tar.gz", "gh_2.107.0_linux_amd64.tar.gz", "claude"):
+            with self.subTest(name):
+                good = (self.src / name).read_bytes()
+                (self.src / name).write_bytes(good + b"x")
+                self.refused(name, self.urls()[name])
+                (self.src / name).write_bytes(good)
+
+    def test_the_node_identity_check_runs_on_the_folder_too(self):
+        tarball(self.src / "node-v24.22.3-linux-x64.tar.gz", {"node-v24.22.3-linux-x64/bin/node": b"other"})
+        sums(self.src, "SHASUMS256.txt", "node-v24.22.3-linux-x64.tar.gz")
+        self.refused("node-v24.22.3-linux-x64.tar.gz", self.urls()["node-v24.22.3-linux-x64.tar.gz"])
+
+    def test_files_of_another_version_are_refused(self):
+        claude = self.urls()["manifest.json"].replace("9.9.9", "9.9.8")
+        self.refused("manifest.json", claude, "--claude-version", "9.9.8")
+        url = self.urls()["orca-server-linux-x64.tar.gz"].replace("1.4.308", "1.4.309")
+        self.refused("orca-server-linux-x64.tar.gz", url, "--orca-version", "1.4.309")
+
+    def test_a_missing_bosun_bundle_says_how_to_make_one(self):
+        (self.src / "bosun.bundle").unlink()
+        self.refused("bosun.bundle", "git bundle create bosun.bundle")
+
+    def test_without_a_base_tar_the_engine_makes_one(self):
+        (self.src / "base.tar").unlink()
+        done = self.from_src()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.calls("save")), 1)
+        (self.bin / "docker").unlink()
+        done = self.from_src()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("base-image none", (self.dir / "manifest.txt").read_text())
+        self.assertIn("no base image", done.stdout)
+        self.assertNotIn("up --offline <", done.stdout)
+
+    def test_from_takes_no_other_bosun(self):
+        done = self.from_src("--bosun-repo", str(self.repo))
+        self.assertEqual(done.returncode, 2, done.stderr)
+
+    def test_list_urls_names_what_a_download_fetches_and_runs_nothing(self):
+        done = self.ok("bundle", "--list-urls")
+        listed = dict(line.split() for line in done.stdout.splitlines() if not line.startswith("#"))
+        expected = {n: u.replace("9.9.9", "<CLAUDE>") for n, u in self.urls().items()}
+        self.assertEqual(listed, expected)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.tmp / "log.urls").exists())
+        self.assertIn("bosun.bundle", done.stdout)
+
+        pinned = self.ok("bundle", "--list-urls", "--claude-version", "9.9.9")
+        self.assertIn("--from <that folder> --claude-version 9.9.9", pinned.stdout)
+        listed = [line.split()[1] for line in pinned.stdout.splitlines() if not line.startswith("#")]
+        self.made("--claude-version", "9.9.9", "--no-image")
+        self.assertEqual(sorted(listed), sorted((self.tmp / "log.urls").read_text().splitlines()))
+
+    def test_list_urls_does_not_guess_the_node_of_another_orca(self):
+        out = self.ok("bundle", "--list-urls", "--orca-version", "1.4.309").stdout
+        self.assertIn("node-v<NODE>-linux-x64.tar.gz", out)
+        self.assertNotIn("24.22.3", out)
+
+
 class OfflineUpTest(BundleCase):
     def up(self, *args):
         self.log.unlink(missing_ok=True)
