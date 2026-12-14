@@ -505,7 +505,8 @@ no record at `lane close`).
   and the backend resolves where it lives. Unset: the project's own store is off; a command that needs it
   (`read` or `add` without `--shared`, and every `bosun lessons` command when no shared store is set)
   says so on stderr and exits 1. With a shared store set, `search`, `read --shared` and `add --shared`
-  still work. A `shared_lessons` value needs both a store and a target (`"<store>:<where>"`), or the
+  still work. A `shared_lessons` value needs both a store and a target (`"<store>:<where>"`) after
+  trimming surrounding whitespace (an empty or whitespace-only store or target is refused), or the
   config is refused. `bosun doctor` shows each project's setting (or `off`) and the shared store (or
   `off`), and errors when a setting names no registered store.
 - **Addressed by store.** `search` reaches the store of the project it runs in (or of `--project`) and,
@@ -526,11 +527,14 @@ no record at `lane close`).
   secret-named key or flag with a value, a password in a URL's `user:<password>@`) or a private key block. A scan is no proof.
   `add --shared` also refuses, naming each kind, a note that names a registered project (a word equal to
   one of this machine's project names), an absolute path (a POSIX path of two or more segments such as
-  `/etc/hosts`, a `file:` URL, a path after a colon, a Windows drive path or a UNC path; a slash command
-  like `/compact` and a closing tag like `</p>` pass), or a host (any dotted name whose top label is
-  alphabetic, so every TLD and ccTLD is covered, except common file extensions such as `README.md` and
-  `test.py`; `localhost` is caught, while other single-label host names pass as ordinary words): a
-  shared lesson must read the same on every machine. A scan is no proof.
+  `/etc/hosts`, a single-segment path under a common root (`/tmp`, `/home`, `/etc`, `/var`, `/opt`,
+  `/srv`, `/mnt`, `/root`, `/Users`), a `file:` URL, a path after a colon, a Windows drive path or a UNC
+  path (`\\server\share` or `//server/share/file`); a URL with a host such as `https://host/path`, a
+  slash command like `/compact` and a closing tag like `</p>` pass), or a host (any dotted name whose top
+  label is alphabetic, so every TLD and ccTLD is covered, unless that top label is a known file extension
+  such as `README.md`, `test.py`, `app.ts` or `config.env`; `sh`, `pl`, `zip` and `rs` are treated as file
+  extensions too, so a host on such a TLD passes; `localhost` is caught, while other single-label host
+  names pass as ordinary words): a shared lesson must read the same on every machine. A scan is no proof.
 - **basic-memory** (`extensions/basic-memory/`, loaded through `[extensions]`): `target` is a Basic Memory
   project; notes go in its `lessons/` folder and a lesson's id is its permalink there. It runs the pinned
   `uvx basic-memory@1.0.0 tool <verb> --project=<target> --json` with a 900 s timeout and

@@ -51,24 +51,36 @@ _USERINFO = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]+:(?P<value>[^\s/@]+)
 _NO_VALUE = re.compile(r"[<$*{\[%]|\.\.\.|…|x{4,}|(?i:redacted|changeme|example)")
 _KEY_BLOCK = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")
 # An absolute path: a POSIX path of at least two segments (`/etc/hosts`; a lone `/compact` is a slash
-# command and a closing tag `</p>` is markup), a `file:` URL (a local path by another name), a path
-# right after a colon (`path:/etc/hosts`), or a Windows drive or UNC path. A URL with a host
+# command and a closing tag `</p>` is markup), a single-segment path under a common root (`/tmp`,
+# `/home`, `/etc`, `/var`, `/opt`, `/srv`, `/mnt`, `/root`, `/Users`), a `file:` URL (a local path by
+# another name), a path right after a colon (`path:/etc/hosts`), or a Windows drive or UNC path (both
+# `\\server\share` and `//server/share`, where a URL's `//` follows `:`). A URL with a host
 # (`https://host/path`) passes: its path follows a word character and its slashes follow `:` and `/`.
 # Home paths (`~/x`, `/home/<name>`, `$HOME/x`) are private data already, and `~/.config` stays allowed:
 # it is every machine's tool config.
 _FILE_URL = re.compile(r"(?i)(?<![\w])file:/")
 _POSIX_PATH = re.compile(r"(?<![\w.~$}{<>/-])(?:/[A-Za-z0-9._~+-]+){2,}/?")
+_ROOT_PATH = re.compile(r"(?<![\w.~$}{<>/-])/(?:tmp|home|etc|var|opt|srv|mnt|root|Users)(?![\w-]|\.\w)/?")
 _DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`<>|]*")
-_UNC_PATH = re.compile(r"\\\\[A-Za-z0-9._$-]+\\[A-Za-z0-9._$-]+")
+_UNC_PATH = re.compile(r"\\\\[A-Za-z0-9._$-]+\\[A-Za-z0-9._$-]+"
+                       r"|(?<![\w:])//[A-Za-z0-9._$-]+/[A-Za-z0-9._$-]+")
 # A hostname: any dotted name whose top label is alphabetic (two or more letters), so every TLD and
-# ccTLD is covered without a list, except a top label that is a common file extension (`README.md`,
-# `test.py`). `localhost` is caught on its own; other single-label names (`buildserver`) are ordinary
-# words and pass. Versions like `1.2.3` have a numeric top label. A scan, no proof: names found by
-# kind, never value.
-_FILE_EXTS = frozenset(("md", "txt", "py", "json", "toml", "yaml", "yml", "html", "htm", "css", "js",
-                        "jsx", "tsx", "xml", "csv", "pdf", "png", "jpg", "jpeg", "gif", "svg", "log",
-                        "conf", "cfg", "ini", "lock", "go", "java", "c", "h", "cpp", "rb", "php",
-                        "sql", "rst", "adoc"))
+# ccTLD is covered without a list, except a top label that is a known file extension (`README.md`,
+# `test.py`, `app.ts`, `config.env`). File extensions that collide with TLDs (`rs`, `sh`, `pl`, `zip`
+# and `md`, `py`) are treated as extensions, so a host on such a TLD passes. `localhost` is caught on
+# its own; other single-label names (`buildserver`) are ordinary words and pass. Versions like `1.2.3`
+# have a numeric top label. A scan, no proof: names found by kind, never value.
+_FILE_EXTS = frozenset((
+    "7z", "adoc", "asc", "avi", "bak", "bash", "bat", "bin", "bmp", "bz2", "c", "cfg", "cjs", "class",
+    "cmd", "conf", "cpp", "crt", "cs", "csv", "css", "der", "diff", "dll", "doc", "docx", "dylib",
+    "env", "eot", "eps", "exe", "fish", "fs", "gif", "go", "graphql", "gz", "h", "hcl", "hpp", "htm",
+    "html", "ico", "ini", "ipynb", "jar", "java", "jpeg", "jpg", "js", "jsx", "json", "kt", "kts",
+    "less", "lock", "log", "lua", "markdown", "md", "mjs", "mkv", "mov", "mp3", "mp4", "odp", "ods",
+    "odt", "otf", "out", "p12", "patch", "pdf", "pem", "pfx", "php", "pl", "png", "ppt", "pptx",
+    "proto", "ps1", "psd", "rar", "rb", "rs", "rst", "rtf", "sass", "scss", "sh", "sql", "svg",
+    "svelte", "swift", "tar", "tex", "tf", "tif", "tiff", "tmp", "toml", "ts", "tsv", "tsx", "ttf",
+    "txt", "vue", "wasm", "wav", "webm", "webp", "whl", "woff", "woff2", "xls", "xlsx", "xml", "xz",
+    "yaml", "yml", "zip", "zsh"))
 _DOTTED_HOST = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,60}[A-Za-z0-9])?\.)+[A-Za-z]{2,}"
                           r"(?![\w-])")
 _LOCALHOST = re.compile(r"(?<![\w.-])localhost(?![\w-])", re.IGNORECASE)
@@ -132,7 +144,7 @@ def shared_data(text: str, project_names: tuple[str, ...]) -> list[str]:
         if re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", text, re.IGNORECASE):
             found.append(PROJECT_NAME)
             break
-    if any(rx.search(text) for rx in (_FILE_URL, _POSIX_PATH, _DRIVE_PATH, _UNC_PATH)):
+    if any(rx.search(text) for rx in (_FILE_URL, _POSIX_PATH, _ROOT_PATH, _DRIVE_PATH, _UNC_PATH)):
         found.append(ABSOLUTE_PATH)
     if _LOCALHOST.search(text) or any(
             m.group(0).rsplit(".", 1)[1].lower() not in _FILE_EXTS for m in _DOTTED_HOST.finditer(text)):

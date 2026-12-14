@@ -406,10 +406,11 @@ class SharedDataTest(unittest.TestCase):
                            ("Use path:/etc/hosts.", ABSOLUTE_PATH),
                            ("Check C:\\Users\\bob\\notes.txt.", ABSOLUTE_PATH),
                            ("Open \\\\server\\share\\file.", ABSOLUTE_PATH),
+                           ("Open //server/share/file.", ABSOLUTE_PATH),
+                           ("Keep builds in /tmp.", ABSOLUTE_PATH),
                            ("Deploy to box1.internal.", HOST),
                            ("The API lives at api.example.com.", HOST),
                            ("Run it on gpu01.ai.", HOST),
-                           ("Read docs.rs and run foo.sh.", HOST),
                            ("Mail admin@uni.example.edu.", HOST),
                            ("Run on localhost.", HOST)):
             with self.subTest(text=text):
@@ -420,6 +421,23 @@ class SharedDataTest(unittest.TestCase):
     def test_an_ordinary_url_is_not_an_absolute_path(self):
         # The host is still refused, but the path in a URL with a host is no path of this machine.
         self.assertEqual(shared_data("See https://example.com/home/docs.", ()), [HOST])
+
+    def test_single_segment_common_roots_are_absolute_paths(self):
+        for root in ("/tmp", "/home", "/etc", "/var", "/opt", "/srv", "/mnt", "/root", "/Users"):
+            with self.subTest(root=root):
+                self.assertEqual(shared_data(f"Keep builds in {root}.", ()), [ABSOLUTE_PATH])
+                self.assertEqual(shared_data(f"Keep builds in {root}/work.", ()), [ABSOLUTE_PATH])
+
+    def test_standalone_common_filenames_pass(self):
+        names = ("orchard", "demo")
+        for text in ("Edit app.ts and run npm test.", "Unzip release.zip and check config.env.",
+                     "Open notes.markdown in the viewer.", "Run notebook.ipynb in the kernel.",
+                     "Build Program.cs with main.swift and app.kt.", "Try script.lua before paper.tex.",
+                     "Attach report.docx, sheet.xlsx and deck.pptx.", "Load cert.pem and apply fix.patch.",
+                     "Review changes.diff and install package.whl and app.jar.",
+                     "Read docs.rs and run foo.sh and notes.pl."):
+            with self.subTest(text=text):
+                self.assertEqual(shared_data(text, names), [])
 
     def test_generic_text_passes(self):
         names = ("orchard", "demo")
@@ -471,6 +489,8 @@ class SharedLessonsTest(LessonsCliCase):
                            ("Run /usr/local/bin/tool.", "an absolute path"),
                            ("See file:///etc/passwd.", "an absolute path"),
                            ("Check C:\\Users\\bob\\notes.txt.", "an absolute path"),
+                           ("Open //server/share/file.", "an absolute path"),
+                           ("Keep builds in /tmp.", "an absolute path"),
                            ("Run it on gpu01.ai.", "a host"),
                            ("Mail admin@uni.example.edu.", "a host"),
                            ("Run on localhost.", "a host")):
