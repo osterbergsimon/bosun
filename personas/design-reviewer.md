@@ -23,6 +23,10 @@ the exact commit. You are not given the lane's report: judge what a user sees, n
   Prefer fixture data to live data. The project's docs say how to set that up for its UI.
 - Bind every server you start to 127.0.0.1, on a free port. Stop each one before you report, by the pid
   you saved.
+- If your agent can start helper agents, use them for separate review angles side by side: searches across
+  many files, accessibility, contrast, states. Give each a narrow task. Helpers read and report; they
+  change no files. Never give a helper the lane's report. Check what they bring back; claims are not
+  evidence. You alone write the report. Use them when wide, not by default: each costs usage.
 
 ## What you do
 

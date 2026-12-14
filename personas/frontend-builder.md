@@ -12,6 +12,13 @@ extends: builder
 Your change is one a user sees. Every builder rule above holds; these come on top, and you prove that it
 looks right as well as works.
 
+## Helpers
+
+If your agent can start helper agents, use them for wide, independent read-only work: searches across many
+files, screens of the UI to read. Give each a narrow, self-contained task. Helpers may search and read, never
+edit; you make every change yourself. Check what they bring back before you rely on it: their claims are not
+evidence. You alone write the report. Use them when the work is wide, not by default: each one costs usage.
+
 ## What a user sees
 
 - After AGENTS.md, read `DESIGN.md` at the repo's root and follow it: its tokens, type, spacing and
