@@ -5,7 +5,8 @@ Machine: ~/.config/bosun/config.toml. Project: <repo>/.bosun/project.toml. See d
 a project can never remove a gate the machine marks `required`. `[roles.<role>]` gives a lane role
 the skills and tools its brief names; a project's table for a role replaces the machine's list per key,
 or edits it when every entry is "+name" or "-name". `lessons` (a project's own lessons store) is set
-only in the project file: the machine file may leave it empty, never give it a value. `checks` (the
+only in the project file: the machine file may leave it empty, never give it a value. `shared_lessons`
+(one shared store beside each project's own) is machine-only: the project file never sets it. `checks` (the
 project's own local checks, each a command line run without a shell) and `checks_timeout` (seconds per
 check) are project-only too: a ratchet item merges into the away branch only when every check passes.
 `orchestrator` and `workspace` may be set in either file; a project's value wins. A project that names its
@@ -26,7 +27,8 @@ from .registry import Registry
 
 LIST_FIELDS = ("gates", "wrappers", "hooks")
 MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wrappers", "hooks", "lessons",
-                "extensions", "gate", "machine", "accept_lanes_from", "roles", "send_timeout", "environment"}
+                "shared_lessons", "extensions", "gate", "machine", "accept_lanes_from", "roles", "send_timeout",
+                "environment"}
 # Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
 REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
 PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "checks_timeout", "environment"}
@@ -68,6 +70,7 @@ class Config:
     wrappers: tuple[str, ...] = ()
     hooks: tuple[str, ...] = ()
     lessons: str = ""
+    shared_lessons: str = ""  # the machine's one shared store ("<store>:<where>"), beside each project's own
     extensions: tuple[ExtensionSpec, ...] = ()
     gate_options: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # without `required`
     required_gates: frozenset[str] = frozenset()
@@ -292,6 +295,12 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         raise ConfigError(f"{mpath}: lessons is set per project, in <repo>/.bosun/project.toml, never "
                           "machine-wide (projects never share a lessons store)")
     lessons = ""
+    shared_lessons = _str(mdata, "shared_lessons", mpath)
+    if shared_lessons:
+        kind, sep, target = (part.strip() for part in shared_lessons.partition(":"))
+        if not (sep and kind and target):
+            raise ConfigError(f'{mpath}: shared_lessons = {shared_lessons!r} must be "<store>:<where>"')
+        shared_lessons = f"{kind}:{target}"
     project_key, tiers = "", {}
     checks: tuple[tuple[str, ...], ...] = ()
     checks_timeout = CHECKS_TIMEOUT
@@ -333,7 +342,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         machine=_str(mdata, "machine", mpath), accept_lanes_from=tuple(_names(mdata, "accept_lanes_from", mpath)),
         orchestrator=orchestrator, harness=harness, tracker=tracker, workspace=workspace,
         gates=tuple(lists["gates"]), wrappers=tuple(lists["wrappers"]), hooks=tuple(lists["hooks"]),
-        lessons=lessons, extensions=_extensions(mdata, mpath),
+        lessons=lessons, shared_lessons=shared_lessons, extensions=_extensions(mdata, mpath),
         gate_options={k: dict(v) for k, v in gate_tables.items()},
         required_gates=frozenset(required), project_key=project_key, tiers=dict(tiers),
         roles={r: RoleKit(tuple(spec.get("skills", ())), tuple(spec.get("tools", ())))
@@ -365,7 +374,8 @@ def check_names(config: Config, registry: Registry) -> None:
               ("Harness", [config.harness] if config.harness else []),
               ("Tracker", [config.tracker] if config.tracker else []),
               ("Workspace", [config.workspace] if config.workspace else []),
-              ("Lessons", [_lessons_name(config.lessons)] if config.lessons else [])]
+              ("Lessons", [_lessons_name(config.lessons)] if config.lessons else []),
+              ("Lessons", [_lessons_name(config.shared_lessons)] if config.shared_lessons else [])]
     for port, names in wanted:
         known = registry.names(port)
         for n in names:

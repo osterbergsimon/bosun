@@ -25,8 +25,8 @@ Change the contract in the same commit as the code that needs it.
 - **Issues:** beads. `.beads` is a gitignored symlink to `~/code/bosun-beads/.beads` (a separate repo,
   so beads churn stays out of this history). Never commit `.beads`. Backup: `cd ~/code/bosun-beads &&
   git push && bd dolt push`.
-- **Knowledge:** Basic Memory project `bosun` (`~/code/knowledge/bosun`, private): design rationale,
-  research notes, decisions and their why. Search it before re-researching something:
+- **Knowledge:** Basic Memory project `bosun` (private): design rationale, research notes, decisions and
+  their why. Search it before re-researching something:
   `uvx basic-memory@1.0.0 tool search --project bosun "<query>"`; record with `tool write --project bosun`.
   Short operational facts go in `bd remember`. Public contracts go in `docs/`, not Basic Memory.
 
