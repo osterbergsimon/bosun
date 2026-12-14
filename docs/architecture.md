@@ -193,7 +193,8 @@ message.
 The launcher (stdlib; the harness requires `python3` as well as `opencode`) is placed in the lane folder by `spec.files`; in the main checkout (the coordinator, a
 lane without a worktree) no file is placed and the installed one runs. It takes the `OPENCODE_CONFIG_CONTENT`
 it inherited, if any, which OpenCode ranks above the global and project config files, sets `model` and the
-model of the `build` agent and of the `default_agent` that document names, keeps every other key, and starts
+model of the `build` agent and, when that document defines it, of its `default_agent`, keeps every other key,
+leaves non-ASCII text unescaped (`{file:...}` references are read from the document's text), and starts
 opencode with it. An agent written under the old `agent` or `mode` key is changed there, since a new `agents`
 entry would replace the whole old one. A document that is not strict JSON, or not an object, starts nothing.
 The document never goes on a command line, into `spec.env` or into a message; bosun sets no `OPENCODE_CONFIG`
@@ -202,7 +203,9 @@ and writes no config file. OpenCode has been seen to start a session on another 
 first answer, and on another model stops opencode, says so in the terminal (program status `error`) and exits
 3. This comes after the first message was sent. A `default_agent` with a model of its own in the user's or
 project's config files is such a case: the lane stops instead of running on it. A later change of model in the
-interface is not watched, and a session that `export` cannot show is not checked.
+interface is not watched. After about five minutes without an answer it stops looking; if no model was ever
+seen (`export` failed or answered differently), it writes `model-unverified` in the lane folder and says so
+when OpenCode exits (in the main checkout, only the latter).
 
 The full TUI reports working, idle and blocked through OpenCode's program status (OSC 7501) and its
 TUI plugin host, which Herdr's and Orca's status plugins hook, so an opencode lane's state reaches both

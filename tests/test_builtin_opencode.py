@@ -169,6 +169,20 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(got["agents"]["build"], {"a": 1, "model": "demo/big"})
         self.assertEqual((got["mode"], got["agent"]), (user["mode"], user["agent"]))
 
+    def test_a_default_agent_the_document_does_not_define_is_not_made_up(self):
+        # It would be a new primary agent without the permission rules of the one opencode falls back to.
+        got = self.merge({"default_agent": "gone"})
+        self.assertEqual(got["agents"], {"build": {"model": "demo/big"}})
+
+    def test_non_ascii_text_stays_as_written(self):
+        # opencode reads {file:...} references from the document's text, so an escaped path is another path.
+        user = '{"permission": {"bash": "{file:/home/demo/\u00e9.txt}"}}'
+        self.assertIn("{file:/home/demo/\u00e9.txt}", launcher.merged(user, "demo/big"))
+
+    def test_text_that_cannot_go_into_the_environment_is_refused(self):
+        with self.assertRaises(launcher.Refused):
+            launcher.merged('{"k": "\\ud800"}', "demo/big")
+
     def test_a_document_that_cannot_be_merged_is_refused_without_quoting_it(self):
         for bad in ('{"apiKey": "not-a-real-key",', "[1]", '"text"', "null", '{"agents": "not-a-real-key"}',
                     '{"agents": {"build": "not-a-real-key"}}', '// comment\n{"k": "not-a-real-key"}'):
@@ -194,15 +208,19 @@ class SessionModelsTest(unittest.TestCase):
 
 
 # Stands in for `opencode`. `session export` prints $EXPORT (absent: no such session yet). Otherwise it is the
-# interface: it records its argv and environment in $CALLS, holds while $HOLD exists and exits with 7.
+# interface: it records its argv and environment in $CALLS, holds while $HOLD exists and exits with 7. With
+# $STUBBORN there it ignores SIGTERM and SIGHUP.
 FAKE = f"""#!{sys.executable}
-import json, os, sys, time
+import json, os, signal, sys, time
 if sys.argv[1:3] == ["session", "export"]:
     try:
         print(open(os.environ["EXPORT"]).read())
     except OSError:
         sys.exit(1)
     sys.exit(0)
+if os.path.exists(os.environ["STUBBORN"]):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
 with open(os.environ["CALLS"] + ".tmp", "w") as f:
     json.dump({{"argv": sys.argv[1:], "content": os.environ.get("OPENCODE_CONFIG_CONTENT"), "pid": os.getpid()}}, f)
 os.replace(os.environ["CALLS"] + ".tmp", os.environ["CALLS"])
@@ -225,7 +243,8 @@ class LauncherTest(unittest.TestCase):
 
     def start(self, content=None):
         env = {**os.environ, "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
-               "CALLS": str(self.calls), "HOLD": str(self.hold), "EXPORT": str(self.export)}
+               "CALLS": str(self.calls), "HOLD": str(self.hold), "EXPORT": str(self.export),
+               "STUBBORN": str(self.tmp / "stubborn")}
         env.pop("OPENCODE_CONFIG_CONTENT", None)
         if content is not None:
             env["OPENCODE_CONFIG_CONTENT"] = content
@@ -289,6 +308,18 @@ class LauncherTest(unittest.TestCase):
         self.hold.unlink()
         self.assertEqual(proc.wait(20), 7)
 
+    def test_a_second_signal_does_not_leave_a_slow_opencode_running(self):
+        self.hold.write_text("")
+        (self.tmp / "stubborn").write_text("")
+        proc = self.start()
+        child = self.call()["pid"]
+        proc.send_signal(signal.SIGHUP)
+        time.sleep(0.5)
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(20), 128 + signal.SIGHUP)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
     def test_stopping_the_launcher_stops_opencode(self):
         for sig in (signal.SIGTERM, signal.SIGHUP):
             with self.subTest(sig=sig.name):
@@ -300,6 +331,19 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual(proc.wait(20), 128 + sig)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(child, 0)
+
+
+class UnverifiedTest(unittest.TestCase):
+    def test_a_launcher_in_a_lane_folder_leaves_a_file_there(self):
+        folder = temp_dir(self) / ".bosun" / "lanes" / "D-1"
+        folder.mkdir(parents=True)
+        launcher.leave_trace(folder / "opencode_launcher.py")
+        self.assertIn("not verified", (folder / "model-unverified").read_text())
+
+    def test_the_installed_launcher_writes_nothing(self):
+        folder = temp_dir(self)
+        launcher.leave_trace(folder / "opencode_launcher.py")
+        self.assertEqual(list(folder.iterdir()), [])
 
 
 class WatchTest(unittest.TestCase):
@@ -319,12 +363,26 @@ class WatchTest(unittest.TestCase):
 
     def watch(self, seen, model="demo/big"):
         child = self.Child(len(seen) + 1)
+        self.unverified = []
         with mock.patch.object(launcher, "look", side_effect=list(seen)) as look:
-            return launcher.watch(child, "ses_x", model, first_look=2.0), look.call_count, child.waits
+            wrong = launcher.watch(child, "ses_x", model, lambda: self.unverified.append(True), first_look=2.0)
+        return wrong, look.call_count, child.waits
 
     def test_it_looks_until_the_agent_answered_then_only_waits(self):
         seen = [([], False), (["demo/big"], False), (["demo/big", "demo/big"], True)]
         self.assertEqual(self.watch(seen), (None, 3, [2.0, 4.0, 8.0, None]))
+
+    def test_it_gives_up_after_some_minutes_and_says_the_model_was_never_seen(self):
+        wrong, looks, waits = self.watch([([], False)] * 40)
+        self.assertIsNone(wrong)
+        self.assertLess(looks, 20)
+        self.assertGreaterEqual(sum(waits[:-1]), launcher.GIVE_UP)
+        self.assertEqual((waits[-1], self.unverified), (None, [True]))  # then it only waits
+
+    def test_a_model_seen_without_an_answer_is_not_reported_as_unverified(self):
+        wrong, looks, waits = self.watch([(["demo/big"], False)] * 40)
+        self.assertLess(looks, 20)
+        self.assertEqual((waits[-1], self.unverified), (None, []))
 
     def test_another_model_is_returned_at_once(self):
         self.assertEqual(self.watch([(["user/recent"], False)])[0], "user/recent")
