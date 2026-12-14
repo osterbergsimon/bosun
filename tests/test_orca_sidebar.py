@@ -107,10 +107,43 @@ class Case(WorkspaceCase):
 
 
 class PhaseTest(Case):
+    def test_a_default_lane_opens_with_the_model_its_tier_mapped_to(self):
+        from bosun.builtin.headless import HeadlessOrchestrator
+        from bosun.model import Issue, LaunchSpec
+        from bosun.pipeline import Ports, open_lane
+
+        class Tracker:
+            def get(self, issue_id): return Issue(issue_id, "Do it")
+            def claim(self, issue_id, lane_id): pass
+            def release(self, issue_id): pass
+            def close(self, issue_id, reason): pass
+            def comment(self, issue_id, text): pass
+
+        class Harness:
+            def tiers(self): return {}
+            def resume(self, handle): return None
+            def launch(self, request, persona, task, workspace):
+                return LaunchSpec(("agent",), workspace.path, request.lane_id)
+
+        ports = Ports(tracker=Tracker(), workspace=self.provider, harness=Harness(),
+                      orchestrator=HeadlessOrchestrator(), model="claude:sonnet", default_harness="claude")
+        res = open_lane(request(), ports, self.store, lambda role: "persona")  # no --model override
+        self.assertTrue(res.ok, res.reason)
+        self.ws = res.workspace
+        self.assertEqual(self.sets(), [self.set_argv("--display-name", "hka-3 · builder",
+                                                     "--comment", "bosun-hka.3 · claude:sonnet · opened",
+                                                     "--workspace-status", "in-progress")])
+
     def test_opened(self):
         self.open()
         self.assertEqual(self.sets(), [self.set_argv("--display-name", "hka-3 · builder",
                                                      "--comment", "bosun-hka.3 · standard · opened",
+                                                     "--workspace-status", "in-progress")])
+
+    def test_comment_shows_the_model_in_place_of_the_tier(self):
+        self.open(model="claude:opus")
+        self.assertEqual(self.sets(), [self.set_argv("--display-name", "hka-3 · builder",
+                                                     "--comment", "bosun-hka.3 · claude:opus · opened",
                                                      "--workspace-status", "in-progress")])
 
     def test_reviewer_worktree(self):

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, CAPACITY_SHARE, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTitle, sharesPr, railLanes, rowTip, railTip, markColor, parkedSummary, needsYou, menuRowKeys, toggleFold, isFolded, QUIET_SHARE, needsShown, NEEDS_SHOWN, TITLE_SHARE } from "../mods/bosun-sidebar/tree.js";
+import { buildTree, parseStatus, treeOrder, prBadge, priorityChip, ratchetBadge, capacityBadge, CAPACITY_SHARE, urgent, liveStatus, reportMark, dotStatus, rowMeta, rowTitle, sharesPr, railLanes, rowTip, railTip, markColor, parkedSummary, needsYou, menuRowKeys, toggleFold, isFolded, QUIET_SHARE, needsShown, NEEDS_SHOWN, TITLE_SHARE, coordinatorLine } from "../mods/bosun-sidebar/tree.js";
 
 const fixturePath = fileURLToPath(new URL("../mods/bosun-sidebar/fixture.json", import.meta.url));
 const fixture = () => parseStatus(readFileSync(fixturePath, "utf8"));
@@ -259,6 +259,67 @@ test("line 2 leaves the issue id off a nested reviewer row", () => {
   assert.equal(rowMeta({ ...rev, role: "scout" }, parent), "demo-1 · deep");
   assert.equal(rowMeta(lane1(needs), null), "demo-1 · standard");
   assert.equal(rowMeta(lane1({ issue_title: null, tier: null }), null), "reported");
+});
+
+test("a lane's row shows its model label in place of the tier; the tier stays in the tooltip, and a lane from before the label still shows its tier", () => {
+  const terms = [
+    term("t3", { "bosun.project": "demo", "bosun.role": "coordinator", "bosun.lane": "c" }),
+    term("t4", { "bosun.project": "demo", "bosun.role": "builder", "bosun.lane": "b", "bosun.issue": "d-1",
+      "bosun.tier": "standard", "bosun.model": "deepseek-v4-pro" }),
+    term("t5", { "bosun.project": "demo", "bosun.role": "builder", "bosun.lane": "old", "bosun.issue": "d-2",
+      "bosun.tier": "standard" }),
+  ];
+  const [l, old] = buildTree(null, terms, []).projects[0].lanes;
+  assert.equal(l.model, "deepseek-v4-pro");
+  assert.equal(rowMeta(l, null), "deepseek-v4-pro");
+  assert.match(rowTip(l), /^tier standard$/m);
+  assert.doesNotMatch(rowTip(l), /^model /m);
+  assert.equal(old.model, null);
+  assert.equal(rowMeta(old, null), "standard");
+});
+
+test("a live terminal's model label fills a lane from the status file", () => {
+  const status = { projects: [{ name: "demo", lanes: [
+    { lane_id: "b", issue: "d-1", role: "builder", tier: "standard", phase: "started", address: "t4" },
+  ] }] };
+  const terms = [term("t4", { "bosun.project": "demo", "bosun.lane": "b", "bosun.role": "builder",
+    "bosun.model": "claude:opus" })];
+  const l = buildTree(status, terms, []).projects[0].lanes[0];
+  assert.equal(l.model, "claude:opus");
+  assert.equal(rowMeta(l, null), "claude:opus");
+  assert.match(rowTip(l), /^tier standard$/m);
+});
+
+test("status-only and parked lanes show the model from the status file; a pre-change parked lane falls back to its tier", () => {
+  const status = { projects: [{ name: "x", lanes: [
+    { lane_id: "a", issue: "x-1", issue_title: "Status lane", role: "builder", tier: "standard",
+      model: "deepseek-v4-flash", phase: "started" },
+  ], parked: [
+    { lane_id: "p", issue: "x-2", issue_title: "Parked lane", role: "builder", tier: "standard",
+      model: "deepseek-v4-flash", pr: { number: 7, state: "open", checks: "passing" } },
+    { lane_id: "old", issue: "x-3", issue_title: "Old parked lane", role: "builder", tier: "deep",
+      pr: { number: 8, state: "open", checks: "passing" } },
+  ] }] };
+  const p = buildTree(status, [], []).projects[0];
+  assert.equal(p.lanes[0].model, "deepseek-v4-flash");
+  assert.equal(rowMeta(p.lanes[0], null), "x-1 · deepseek-v4-flash");
+  assert.equal(p.parked[0].model, "deepseek-v4-flash");
+  assert.equal(rowMeta(p.parked[0], null), "x-2 · deepseek-v4-flash");
+  assert.match(rowTip(p.parked[0]), /^tier standard$/m);
+  assert.equal(p.parked[1].model, null);
+  assert.equal(rowMeta(p.parked[1], null), "x-3 · deep");
+  assert.match(rowTip(p.parked[1]), /^tier deep$/m);
+});
+
+test("a coordinator's row shows its model label in place of the tier, falling back to the tier", () => {
+  const terms = [
+    term("t3", { "bosun.project": "demo", "bosun.role": "coordinator", "bosun.lane": "c",
+      "bosun.tier": "deep", "bosun.model": "claude:opus" }),
+  ];
+  const c = buildTree(null, terms, []).projects[0].coordinator;
+  assert.equal(c.model, "claude:opus");
+  assert.equal(coordinatorLine(c, 0), "claude:opus");
+  assert.equal(coordinatorLine({ status: "idle", tier: "deep" }, 0), "deep");
 });
 
 // WCAG 2 contrast of two #rrggbb colors.
