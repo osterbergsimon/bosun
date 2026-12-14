@@ -1,6 +1,7 @@
 """Lanes in Orca's sidebar: the worktree metadata bosun writes. Real git, a fake Orca, never `orca-ide`."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import time
@@ -192,6 +193,22 @@ class PhaseTest(Case):
         self.record("merged")
         self.assertEqual(self.sync(), [])
         self.assertEqual(self.orca.commands("worktree", "show"), [])
+
+
+class EnvironmentTest(Case):
+    def test_only_the_lanes_own_environment_writes_its_worktree(self):
+        self.open()
+        rec = self.store.read_lane(self.request.project, self.request.lane_id)
+        self.store.write_lane(dataclasses.replace(rec, phase="reported", environment="box"))
+        before = len(self.sets())
+        self.orch.list()  # drives `local`: the lane's worktree is not on it
+        self.assertEqual(len(self.sets()), before)
+        def on_box(argv, timeout):  # the fake answers for `local` only
+            self.assertEqual(argv[-3:], ["--environment", "box", "--json"])
+            return self.orca([*argv[:-2], "local", "--json"], timeout)
+
+        OrcaOrchestrator(runner=on_box, store=self.store, sleep=lambda s: None, environment="box").list()
+        self.assertEqual(len(self.sets()), before + 1)
 
 
 class OwnerTest(Case):

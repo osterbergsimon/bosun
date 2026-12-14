@@ -114,13 +114,15 @@ def _status(terminal: dict, agent: dict | None, all_agents: bool) -> AgentStatus
     return AgentStatus.IDLE if connected and all_agents else AgentStatus.UNKNOWN
 
 
-def run_orca(runner: Runner, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
-    """The one way the adapter calls Orca: run `orca-ide ARGV... --environment local --json` and give the
-    `result` of its `{ok, result, error}` answer. Anything else is a PortError (OrcaError, with
+def run_orca(runner: Runner, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False,
+             environment: str = "local") -> dict:
+    """The one way the adapter calls Orca: run `orca-ide ARGV... --environment <environment> --json` and give
+    the `result` of its `{ok, result, error}` answer. Anything else is a PortError (OrcaError, with
     `error.code`, when Orca says why). `any_exit`: give the result of an `ok: true` answer whatever the
-    exit status, for `terminal wait` and `send`, which exit 1 to say no and put why in the result."""
+    exit status, for `terminal wait` and `send`, which exit 1 to say no and put why in the result.
+    `environment` is the saved Orca environment (id or name) to drive; `local` is this machine's own Orca."""
     what = f"`{PROGRAM} {' '.join(argv[:2])}`"
-    res = runner([PROGRAM, *argv, "--environment", "local", "--json"], timeout)
+    res = runner([PROGRAM, *argv, "--environment", environment or "local", "--json"], timeout)
     try:
         out = json.loads(res.stdout)
     except ValueError:
@@ -149,10 +151,32 @@ def rows(result: dict, key: str) -> list[dict]:
     return found
 
 
+def _environment_problem(runner: Runner, environment: str) -> str | None:
+    """Why Orca cannot drive `environment`, or None. `local` is this machine's own Orca and is not asked
+    about. Any other is asked with the read-only `environment show`, which resolves an id or a name as
+    `--environment` does. Its answer holds the pairing, so only Orca's error message is ever passed on."""
+    if environment in ("", "local"):
+        return None
+    try:
+        res = runner([PROGRAM, "environment", "show", "--environment", environment, "--json"], TIMEOUT)
+        out = json.loads(res.stdout)
+        if out.get("ok") is True:
+            return None
+        why = str(out["error"]["message"])[:200]
+    except PortError as e:
+        return f"cannot check the environment {environment!r}: {e.reason}"
+    except (ValueError, AttributeError, KeyError, TypeError):
+        return f"cannot check the environment {environment!r}: `orca-ide environment show` gave no answer"
+    return (f"Orca does not know the environment {environment!r} ({why}); see `orca-ide environment list`, "
+            f"or unset `environment`")
+
+
 class OrcaOrchestrator:
     """The Orchestrator port. `next_event` polls, since Orca cannot wait for several terminals.
 
-    Only this machine's own Orca: every call pins it, whatever ORCA_ENVIRONMENT or ORCA_PAIRING_CODE say.
+    Which Orca environment this instance drives is its `environment` (`local`: this machine's own, the
+    default; otherwise a saved paired server, id or name). Terminal handles belong to the server that
+    issued them, so a lane's record keeps its environment and every later call uses it.
 
     Orca has no labels on terminals and no parent between them, so `list` gives every terminal of this
     Orca, with an empty lane id and no labels; the core matches them by address (the terminal handle)."""
@@ -167,14 +191,21 @@ class OrcaOrchestrator:
         """The Workspace providers that make worktrees Orca knows (`doctor` warns about any other)."""
         return ["orca-worktree"]
 
+    @staticmethod
+    def check_environment(environment: str) -> tuple[str, str | None]:
+        """For `bosun doctor`: the environment this adapter would drive, and why it cannot, or None."""
+        return environment or "local", _environment_problem(subprocess_runner, environment)
+
     def __init__(self, runner: Runner | None = None, sleep: Callable[[float], None] = time.sleep,
-                 store: StateStore | None = None, clock: Callable[[], float] = time.monotonic) -> None:
+                 store: StateStore | None = None, clock: Callable[[], float] = time.monotonic,
+                 environment: str = "") -> None:
         self._runner = runner or subprocess_runner
         self._sleep = sleep
         self._clock = clock
         self._store = store
-        self._seen = Seen(store, self.caller_address())
-        self._sidebar = Sidebar(store, self._run)
+        self._environment = environment or "local"
+        self._seen = Seen(store, self.caller_address(), self._environment)
+        self._sidebar = Sidebar(store, self._run, self._environment)
         self._delay = FIRST_DELAY
         self._undelivered: dict[str, str] = {}  # address -> why spawn's first message did not arrive
 
@@ -304,7 +335,7 @@ class OrcaOrchestrator:
     # -- internals ---------------------------------------------------------
 
     def _run(self, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
-        return run_orca(self._runner, argv, timeout, any_exit)
+        return run_orca(self._runner, argv, timeout, any_exit, self._environment)
 
     def _pane_file(self, address: str) -> Path | None:
         return None if self._store is None else self._store.root / "orca" / f"pane-{quote(address, safe='')}.json"
@@ -367,7 +398,7 @@ class OrcaOrchestrator:
 
     def _look(self) -> tuple[Event | None, str | None]:
         """One diff of the caller's lanes, and the terminal to wait on: the only lane's, while it works."""
-        lanes = caller_lanes(self._store, self.caller_address())
+        lanes = caller_lanes(self._store, self.caller_address(), self._environment)
         if not lanes:
             return None, None
         with self._seen.locked() as seen:

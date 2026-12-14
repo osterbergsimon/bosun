@@ -26,10 +26,10 @@ from .registry import Registry
 
 LIST_FIELDS = ("gates", "wrappers", "hooks")
 MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wrappers", "hooks", "lessons",
-                "extensions", "gate", "machine", "accept_lanes_from", "roles", "send_timeout"}
+                "extensions", "gate", "machine", "accept_lanes_from", "roles", "send_timeout", "environment"}
 # Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
 REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
-PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "checks_timeout"}
+PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "checks_timeout", "environment"}
 CHECKS_TIMEOUT = 1800.0  # seconds a project check may run before it counts as failed
 # Seconds `lane send` waits for an inbox lane to take a message before it types it instead. An idle agent
 # takes one in about a second and a busy one at its next step, seconds for most steps; 30 s covers those
@@ -79,6 +79,10 @@ class Config:
     checks: tuple[tuple[str, ...], ...] = ()  # the project's local checks, each an argv (no shell)
     checks_timeout: float = CHECKS_TIMEOUT  # seconds per check
     send_timeout: float = SEND_TIMEOUT  # machine: seconds an inbox lane has to take a message before it is typed
+    # The environment the orchestrator drives (an opaque name, e.g. which server of the adapter's). Its
+    # meaning lives in the adapter: the core passes it through, as it does `workspace`. "" means unset
+    # (the adapter's default).
+    environment: str = ""
 
 
 def default_machine_path() -> Path:
@@ -282,6 +286,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
     lists = {f: _names(mdata, f, mpath) for f in LIST_FIELDS}
     orchestrator, harness, tracker, workspace = (
         _str(mdata, k, mpath) for k in ("orchestrator", "harness", "tracker", "workspace"))
+    environment = _str(mdata, "environment", mpath)
     if _str(mdata, "lessons", mpath):
         # Each project has its own store: one machine-wide value would make every project share it.
         raise ConfigError(f"{mpath}: lessons is set per project, in <repo>/.bosun/project.toml, never "
@@ -302,11 +307,13 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         _check_keys(pdata, PROJECT_KEYS, ppath)
         project_key = _str(pdata, "key", ppath)
         own_orchestrator, own_workspace = _str(pdata, "orchestrator", ppath), _str(pdata, "workspace", ppath)
+        own_environment = _str(pdata, "environment", ppath)
         if own_orchestrator and own_orchestrator != (orchestrator or default_orchestrator):
             # The machine's workspace goes with the machine's orchestrator: an unset one follows this one's.
-            orchestrator, workspace = own_orchestrator, own_workspace
-        elif own_workspace:
-            workspace = own_workspace
+            # So does the machine's environment.
+            orchestrator, workspace, environment = own_orchestrator, own_workspace, own_environment
+        else:
+            workspace, environment = own_workspace or workspace, own_environment or environment
         tiers = _tiers(pdata, ppath)
         for f in LIST_FIELDS:
             lists[f] = _merge_list(f, lists[f], _names(pdata, f, ppath), frozenset(required), ppath)
@@ -332,6 +339,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         roles={r: RoleKit(tuple(spec.get("skills", ())), tuple(spec.get("tools", ())))
                for r, spec in roles.items() if spec.get("skills") or spec.get("tools")},
         checks=checks, checks_timeout=checks_timeout, send_timeout=_send_timeout(mdata, mpath),
+        environment=environment,
     )
 
 

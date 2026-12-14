@@ -69,6 +69,10 @@ class LaneRecord:
     # recorded before these fields, which means the machine's.
     orchestrator: str = ""
     workspace_provider: str = ""
+    # The environment the lane's terminal and worktree were made on (the orchestrator adapter's own name,
+    # e.g. which server issued its terminal handles). Every later call on the lane uses it, so a change
+    # of setting never points an open lane at the wrong server. "" means unset (the adapter's default).
+    environment: str = ""
 
     def __post_init__(self) -> None:
         if self.phase not in PHASES:
@@ -109,6 +113,7 @@ def record_to_dict(r: LaneRecord) -> dict:
         "seen_marker": r.seen_marker,
         "orchestrator": r.orchestrator,
         "workspace_provider": r.workspace_provider,
+        "environment": r.environment,
     }
 
 
@@ -137,6 +142,7 @@ def record_from_dict(d: dict) -> LaneRecord:
         seen_marker=d.get("seen_marker", False) is True,
         orchestrator=str(d.get("orchestrator") or ""),
         workspace_provider=str(d.get("workspace_provider") or ""),
+        environment=str(d.get("environment") or ""),
     )
 
 

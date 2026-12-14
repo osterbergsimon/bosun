@@ -1965,6 +1965,22 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(cli.checks_of([{"state": "SUCCESS"}]), "passing")
         self.assertEqual(cli.pr_of({"number": 3, "state": "MERGED"})["state"], "merged")
 
+    def test_lane_config_and_orchestrators_keep_the_lanes_environment(self):
+        from bosun.config import Config
+        from bosun.model import LaneRequest
+        from bosun.state import LaneRecord, StateStore
+
+        rec = LaneRecord(LaneRequest("demo", "i", "builder", "standard", "L1"),
+                         orchestrator="orca", workspace_provider="orca-worktree", environment="box")
+        # A lane stays on the server that issued its terminal handles, even after the setting changes.
+        cfg = Config(orchestrator="orca", workspace="orca-worktree", environment="other")
+        self.assertEqual(cli.lane_config(cfg, rec).environment, "box")
+
+        orchs = cli.Orchestrators(StateStore(tempfile.mkdtemp(prefix="bosun-env-")))
+        self.assertEqual(orchs.environment_of(rec), "box")
+        old = LaneRecord(LaneRequest("demo", "i", "builder", "standard", "L2"))
+        self.assertEqual(orchs.environment_of(old), "")  # a record from before it: the adapter's default
+
 
 if __name__ == "__main__":
     unittest.main()
