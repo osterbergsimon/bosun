@@ -212,7 +212,8 @@ export default class BosunSidebar extends View {
     const ui = {
       now,
       narrow: this.width != null && this.width < NARROW,
-      focusedAddr: f?.agent ?? f?.terminal ?? null,
+      // `.agent` is what an agent block shows (it can lag or fall back to the first agent); the row is the focused terminal.
+      focusedAddr: f?.terminal ?? f?.agent ?? null,
       loading: !this.loaded,
       hint: this.hint,
       sample: this.sample ?? null,

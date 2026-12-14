@@ -33,7 +33,7 @@ export const resolve = (spec, ctx, next) => spec.startsWith("gpui-")
 const { dot, renderSidebar } = await import("../mods/bosun-sidebar/view.js");
 const { buildTree, markColor, QUIET_SHARE, TITLE_SHARE } = await import("../mods/bosun-sidebar/tree.js");
 
-const theme = { blocked: "#c93c2c", foreground: "#1b1b1e", muted: "#69696b" };
+const theme = { blocked: "#c93c2c", foreground: "#1b1b1e", muted: "#69696b", selected: "#e8e8ee" };
 const cx = { notify: () => {}, stop_propagation: () => {} };
 
 // An element's parts are its children and whatever it was handed (a popover's trigger and content).
@@ -273,6 +273,17 @@ for (const [id, pl] of [["bs-c-demo", 16], ["bs-row-demo/a", 26], ["bs-row-demo/
     assert.equal(call(content, "ml")[1], pl + 16);
   });
 }
+
+test("the focused terminal highlights its lane row and not the coordinator's", () => {
+  const tree = buildTree({ projects: [{
+    name: "demo",
+    coordinator: { lane_id: "demo-coord", address: "t-c", status: "idle" },
+    lanes: [lane("working")],
+  }] }, [], []);
+  const { root } = draw(tree, { focusedAddr: "t-a" });
+  assert.equal(call(byId(root, "bs-row-demo/a"), "bg")?.[1], theme.selected);
+  assert.equal(call(byId(root, "bs-c-demo"), "bg"), undefined);
+});
 
 test("a 1 px guide line runs beside a nested reviewer, under its lane's chevron, and beside no other row", () => {
   const root = drawNested();
