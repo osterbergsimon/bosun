@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -20,6 +21,7 @@ from bosun.registry import Registry  # noqa: E402
 
 TIERS = {"swift": "none", "standard": "claude:sonnet", "deep": "opencode:demo/big", "top": "opencode:big"}
 ENV = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+CONFIG = ".bosun/lanes/D-1/opencode.json"
 
 
 def git(cwd, *args):
@@ -67,7 +69,8 @@ class OpencodeTest(unittest.TestCase):
         self.assertEqual(len(s.argv), 4)
         self.assertNotIn("mini", s.argv)
         self.assertNotIn("--model", s.argv)
-        self.assertEqual(json.loads(s.env["OPENCODE_CONFIG_CONTENT"]), {"model": "demo/big"})
+        self.assertEqual(s.env, {"OPENCODE_CONFIG": CONFIG})
+        self.assertEqual(json.loads(s.files[CONFIG]), {"model": "demo/big"})
         self.assertEqual((s.task, s.cwd, s.name), ("do it", self.ws.path, "D-1"))
 
     def test_persona_leads_the_first_message(self):
@@ -91,10 +94,37 @@ class OpencodeTest(unittest.TestCase):
         r = LaneRequest("demo", "D-1", "builder", "swift", "D-1", model="opencode:demo/big")
         s = h.launch(r, "", "do it", self.ws)
         self.assertEqual(s.argv[:3], ("opencode", "--standalone", "--session"))
-        self.assertEqual(json.loads(s.env["OPENCODE_CONFIG_CONTENT"]), {"model": "demo/big"})
+        self.assertEqual(s.env, {"OPENCODE_CONFIG": CONFIG})
+        self.assertEqual(json.loads(s.files[CONFIG]), {"model": "demo/big"})
         for bad in ("opencode:big", "claude:opus"):
             with self.subTest(model=bad), self.assertRaises(PortError):
                 h.launch(LaneRequest("demo", "D-1", "builder", "swift", "D-1", model=bad), "", "x", self.ws)
+
+    def test_launch_leaves_the_users_config_content_alone(self):
+        user = '{"permission": {"edit": "deny"}}'
+        with mock.patch.dict(os.environ, {"OPENCODE_CONFIG_CONTENT": user}):
+            s = OpencodeHarness(TIERS).launch(req(), "", "do it", self.ws)
+        self.assertEqual(s.env, {"OPENCODE_CONFIG": CONFIG})
+        self.assertNotIn("OPENCODE_CONFIG_CONTENT", s.env)
+        self.assertEqual(json.loads(s.files[CONFIG]), {"model": "demo/big"})
+        self.assertNotIn(user, " ".join((*s.argv, *s.env.values())))
+        self.assertNotIn("permission", json.dumps(list(s.files.values())))
+
+    def test_a_lane_without_a_worktree_gets_its_config_file_written(self):
+        root = temp_repo(self)
+        ws = Workspace(root, "", "main", mode="none")
+        s = OpencodeHarness(TIERS).launch(req(), "", "do it", ws)
+        self.assertEqual(s.files, {})
+        self.assertEqual(s.env, {"OPENCODE_CONFIG": CONFIG})
+        self.assertEqual(json.loads((root / CONFIG).read_text()), {"model": "demo/big"})
+
+    def test_a_coordinator_gets_its_config_file_written(self):
+        root = temp_repo(self)
+        ws = Workspace(root, "main", "main")
+        s = OpencodeHarness(TIERS).launch(req(role="coordinator"), "", "do it", ws)
+        self.assertEqual(s.env, {"OPENCODE_CONFIG": CONFIG})
+        self.assertEqual(json.loads(s.files[CONFIG]), {"model": "demo/big"})
+        self.assertEqual(json.loads((root / CONFIG).read_text()), {"model": "demo/big"})
 
 
 class OpencodeInboxTest(unittest.TestCase):
@@ -109,9 +139,10 @@ class OpencodeInboxTest(unittest.TestCase):
             with self.subTest(mode=ws.mode):
                 self.assertEqual(delivery_of(h, req(), ws), "inbox")
                 spec = h.launch(req(), "", "do it", ws)
-                self.assertEqual(list(spec.files), [self.PLUGIN])
+                self.assertEqual(list(spec.files), [CONFIG, self.PLUGIN])
                 self.assertIn(session_of(spec), spec.files[self.PLUGIN])
-                self.assertEqual(json.loads(spec.env["OPENCODE_CONFIG_CONTENT"]), {"model": "demo/big"})
+                self.assertEqual(spec.env, {"OPENCODE_CONFIG": CONFIG})
+                self.assertEqual(json.loads(spec.files[CONFIG]), {"model": "demo/big"})
 
     def test_each_launch_has_its_own_session(self):
         h = OpencodeHarness(TIERS)
@@ -129,8 +160,9 @@ class OpencodeInboxTest(unittest.TestCase):
             with self.subTest(what):
                 self.assertEqual(delivery_of(h, request, ws), "terminal")
                 spec = h.launch(request, "", "do it", ws)
-                self.assertEqual((dict(spec.files), spec.argv), ({}, ("opencode", "--standalone")))
-                self.assertEqual(json.loads(spec.env["OPENCODE_CONFIG_CONTENT"]), {"model": "demo/big"})
+                expected_files = {} if what == "no worktree" else {CONFIG: json.dumps({"model": "demo/big"})}
+                self.assertEqual((dict(spec.files), spec.argv), (expected_files, ("opencode", "--standalone")))
+                self.assertEqual(spec.env, {"OPENCODE_CONFIG": CONFIG})
 
     def test_its_reader_queues_so_a_lane_waits_for_the_seen_marker(self):
         from bosun.pipeline import queues_inbox
@@ -183,7 +215,7 @@ class OpencodePluginInGitTest(unittest.TestCase):
             with self.subTest(what):
                 _, provider, ws = self.worktree(ignore)
                 delivery, spec = self.open(ws)
-                self.assertEqual((delivery, len(spec.files)), ("inbox", 1))
+                self.assertEqual((delivery, len(spec.files)), ("inbox", 2))
                 self.assertEqual(git(ws.path, "status", "--porcelain", "--untracked-files=all"), "")
                 git(ws.path, "add", "-A")
                 self.assertEqual(git(ws.path, "diff", "--cached", "--name-only"), "")
@@ -193,7 +225,8 @@ class OpencodePluginInGitTest(unittest.TestCase):
     def test_a_repo_whose_gitignore_shows_the_plugin_anyway_gets_no_inbox(self):
         _, provider, ws = self.worktree("!*.js\n")
         delivery, spec = self.open(ws)
-        self.assertEqual((delivery, dict(spec.files), "--session" in spec.argv), ("terminal", {}, False))
+        self.assertEqual((delivery, dict(spec.files), "--session" in spec.argv),
+                         ("terminal", {CONFIG: json.dumps({"model": "demo/big"})}, False))
         provider.remove(ws, force=False)
 
     def test_the_exclude_line_is_added_once_and_keeps_what_is_there(self):
@@ -202,7 +235,8 @@ class OpencodePluginInGitTest(unittest.TestCase):
         exclude.write_text("theirs")  # no newline at the end
         self.open(ws)
         self.open(ws)
-        self.assertEqual(exclude.read_text(), "theirs\n.opencode/plugins/bosun-inbox-*.js\n")
+        self.assertEqual(exclude.read_text(), "theirs\n.opencode/plugins/bosun-inbox-*.js\n"
+                                             ".bosun/lanes/*/opencode.json\n")
 
 
 if __name__ == "__main__":

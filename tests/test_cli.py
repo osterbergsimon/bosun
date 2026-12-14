@@ -1583,7 +1583,10 @@ class HarnessPerTierTest(CliCase):
         self.assertEqual(spec.argv[:3], ("opencode", "--standalone", "--session"))
         self.assertRegex(spec.argv[3], r"^ses_bosun_[0-9a-f]{32}$")
         self.assertEqual(len(spec.argv), 4)
-        self.assertEqual(json.loads(spec.env["OPENCODE_CONFIG_CONTENT"]), {"model": "demo/big"})
+        self.assertEqual(set(spec.env), {"OPENCODE_CONFIG"})
+        config_path = spec.env["OPENCODE_CONFIG"]
+        self.assertRegex(config_path, r"^\.bosun/lanes/.+/opencode\.json$")
+        self.assertEqual(json.loads(spec.files[config_path]), {"model": "demo/big"})
 
     def test_init_tiers_takes_a_model_name_project_toml_takes(self):
         self.init_tiers("deep=claude:opus[1m]")

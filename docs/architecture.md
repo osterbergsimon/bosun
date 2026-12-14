@@ -182,8 +182,10 @@ written by `PreToolUse`, `PostToolUse` and `UserPromptSubmit`, removed by Stop, 
 after a `PreToolUse`, for a turn that ended without Stop). A message whose hand-over cannot be written goes
 back into the inbox; a file that is not a bosun message stays there, so bosun takes it back and types it. `opencode` runs the full TUI, `opencode --standalone`: interactive, with
 a server of its own so the agent's commands run in the lane's terminal. OpenCode 2.2.1's root command has no
-`--model` flag, so the harness sets the model in the `OPENCODE_CONFIG_CONTENT` env config
-(`{"model": "<provider>/<model>"}`), which the private server inherits. bosun passes no `--auto`, but
+`--model` flag, so the harness writes a per-lane config file `.bosun/lanes/<lane>/opencode.json`
+(`{"model": "<provider>/<model>"}`), placed through `spec.files` and named by `OPENCODE_CONFIG`; OpenCode
+layers it over the user's config files without replacing them. (Where `spec.files` is not placed — the main
+checkout and the coordinator — the harness writes it there itself.) bosun passes no `--auto`, but
 opencode's own permission config applies, and **its default runs shell commands without asking**: a lane or
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
 permissions. The model comes only from the tier table (no default tiers); a model not in
@@ -198,8 +200,8 @@ picked up by `lane wait`, which reads it only after the orchestrator reports a t
 through `~/.agents/skills`. A lane in a worktree on this machine has an
 inbox (below); the coordinator and a lane on another machine are typed to. Its argv carries `--session
 ses_bosun_<random>` (so an orchestrator with persona templates keeps one per launch), and `spec.files` places
-`.opencode/plugins/bosun-inbox-<lane>.js`, hidden from git by a line in the repo's `info/exclude`; where git
-would still show it, there is no inbox and no file. The plugin acts only in the program that reports events for
+`.opencode/plugins/bosun-inbox-<lane>.js` and the lane config, hidden from git by lines in the repo's
+`info/exclude`; where git would still show the plugin, there is no inbox and no plugin file. The plugin acts only in the program that reports events for
 that session (a session with no message yet reports none, so a message sent to it is typed), claims each message at once (during a turn too, so a long turn does not get it typed) and admits
 it with delivery `queue`, so the agent sees it as its next user turn when the current one ends; "taken" here
 means queued in OpenCode, not yet seen by the agent. It does so under a message id made from the file's name, so
