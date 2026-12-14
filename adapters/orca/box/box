@@ -1,0 +1,354 @@
+#!/usr/bin/env bash
+# Set up and drive a standalone Orca box for bosun in a container. The host needs podman or docker, nothing
+# else. Guide: README.md next to this script.
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+usage: box [--engine podman|docker] [--name NAME] <command>
+
+  up --bind ADDR [--pairing-address HOST] [--port 6768] [--memory 4g] [--cpus 2]
+     [--orca-version V] [--bosun-ref REF] [--bosun-repo URL] [--no-cache] [--recreate]
+                          build the image and run the box
+  quadlet --bind ADDR ... print a systemd (Quadlet) unit for the box; podman only, takes `up`'s options
+  logins [--git-name N] [--git-email E]
+                          set git's identity and sign gh and claude in
+  pair                    print a pairing link for your desktop Orca (a password: terminal only)
+  project <url|name|path> [--key KEY] [--check CMD]...
+                          clone or make a project and register it with Orca and bosun
+  trust <path>            run claude in a project once, to accept its folder trust
+  shell [command...]      a shell, or one command, inside the box
+  status                  server, logins, paired devices and `bosun doctor`
+  down                    stop the box; everything is kept
+  rm [--volume]           remove the container; --volume also deletes the home volume
+
+--engine (or $BOX_ENGINE) defaults to podman when present, else docker. --name (or $BOX_NAME): bosun-box.
+USAGE
+}
+
+die() { echo "box: $*" >&2; exit 1; }
+bad() { echo "box: $*" >&2; echo "box: see \`box --help\`" >&2; exit 2; }
+
+here=$(dirname "$(readlink -f "$0")")
+. "$here/redact.sh"
+
+engine=${BOX_ENGINE:-}
+name=${BOX_NAME:-bosun-box}
+bind="" pairing="" port=6768 memory=4g cpus=2 orca_version=1.4.308 bosun_ref=main bosun_repo=""
+no_cache="" recreate="" git_name="" git_email="" volume_too="" key="" cmd=""
+checks=() args=() used=()
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        -h|--help) usage; exit 0 ;;
+        --no-cache) no_cache=1; used+=("$1"); shift ;;
+        --recreate) recreate=1; used+=("$1"); shift ;;
+        --volume) volume_too=1; used+=("$1"); shift ;;
+        --*)
+            [ $# -ge 2 ] || bad "$1 needs a value"
+            case $1 in
+                --engine) engine=$2 ;;
+                --name) name=$2 ;;
+                --bind) bind=$2 ;;
+                --pairing-address) pairing=$2 ;;
+                --port) port=$2 ;;
+                --memory) memory=$2 ;;
+                --cpus) cpus=$2 ;;
+                --orca-version) orca_version=$2 ;;
+                --bosun-ref) bosun_ref=$2 ;;
+                --bosun-repo) bosun_repo=$2 ;;
+                --git-name) git_name=$2 ;;
+                --git-email) git_email=$2 ;;
+                --key) key=$2 ;;
+                --check) checks+=("$2") ;;
+                *) bad "unknown option $1" ;;
+            esac
+            case $1 in --engine|--name) ;; *) used+=("$1") ;; esac
+            shift 2 ;;
+        *)
+            if [ -z "$cmd" ]; then
+                cmd=$1; shift
+                # Everything after `shell` is the command to run, options included.
+                if [ "$cmd" = shell ]; then args=("$@"); break; fi
+            else
+                args+=("$1"); shift
+            fi ;;
+    esac
+done
+
+up_options="--bind --pairing-address --port --memory --cpus --orca-version --bosun-ref --bosun-repo --no-cache --recreate"
+takes=0
+case $cmd in
+    up|quadlet) options=$up_options ;;
+    logins) options="--git-name --git-email" ;;
+    rm) options="--volume" ;;
+    project) options="--key --check"; takes=1 ;;
+    trust) options=""; takes=1 ;;
+    pair|status|down|shell) options="" ;;
+    "") usage >&2; exit 2 ;;
+    *) bad "unknown command $cmd" ;;
+esac
+for option in ${used[@]+"${used[@]}"}; do
+    case " $options " in *" $option "*) ;; *) bad "$cmd does not take $option" ;; esac
+done
+if [ "$cmd" != shell ]; then
+    [ ${#args[@]} -eq "$takes" ] || bad "$cmd takes $takes argument(s)"
+fi
+
+case $cmd in
+    up|quadlet)
+        [ -n "$bind" ] || bad "$cmd needs --bind ADDR: the host address the box's port is published on"
+        if [ -z "$pairing" ]; then
+            [ "$bind" != 0.0.0.0 ] || bad "--bind 0.0.0.0 needs --pairing-address: the address your desktop dials"
+            pairing=$bind
+        fi ;;
+    project)
+        src=${args[0]}
+        case $src in
+            *://*|*@*:*) kind=clone; project=$(basename "${src##*:}" .git); dir=/home/box/projects/$project ;;
+            /*) kind=init; project=$(basename "$src"); dir=$src ;;
+            *) kind=init; project=$(basename "$src"); dir=/home/box/projects/$src ;;
+        esac
+        [[ $project =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || bad "cannot make a project name from $src"
+        if [ -z "$key" ]; then
+            key=$(printf '%s' "$project" | tr -cd 'A-Za-z0-9')
+            key=${key:0:3}
+            key=${key^^}
+        fi
+        [[ $key =~ ^[A-Za-z][A-Za-z0-9]{0,9}$ ]] || bad "give --key: a short word of letters and digits, like ORC" ;;
+esac
+
+if [ -z "$engine" ]; then
+    for candidate in podman docker; do
+        if command -v "$candidate" >/dev/null; then engine=$candidate; break; fi
+    done
+    [ -n "$engine" ] || die "install podman (\`sudo dnf install podman\`) or docker first"
+fi
+case $engine in podman|docker) ;; *) bad "--engine is podman or docker" ;; esac
+command -v "$engine" >/dev/null || die "$engine is not on PATH"
+
+image=localhost/$name:local
+volume=$name-home
+box="$0 --engine $engine"
+[ "$name" = bosun-box ] || box="$box --name $name"
+
+state() {
+    local running
+    if ! running=$("$engine" container inspect -f '{{.State.Running}}' "$name" 2>/dev/null); then
+        echo missing
+    elif [ "$running" = true ]; then
+        echo running
+    else
+        echo stopped
+    fi
+}
+
+need_running() {
+    [ "$(state)" = running ] || die "the box $name is not running; start it with \`$box up --bind ADDR\`"
+}
+
+# The systemctl that runs the box, when a Quadlet unit for it is installed (podman only).
+systemd() {
+    [ "$engine" = podman ] || return 1
+    if [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd/$name.container" ]; then
+        echo "systemctl --user"
+    elif [ -e "/etc/containers/systemd/$name.container" ]; then
+        echo "systemctl"
+    else
+        return 1
+    fi
+}
+
+inside() { "$engine" exec "$name" "$@"; }
+interactive() { "$engine" exec -it "$name" "$@"; }
+
+build() {
+    local build_args=(--build-arg "ORCA_VERSION=$orca_version" --build-arg "BOSUN_REF=$bosun_ref")
+    [ -z "$bosun_repo" ] || build_args+=(--build-arg "BOSUN_REPO=$bosun_repo")
+    [ -z "$no_cache" ] || build_args+=(--no-cache)
+    "$engine" build -t "$image" "${build_args[@]}" "$here"
+}
+
+# What runs in the container. It listens on every interface there; -p limits who reaches it.
+serve=(box-serve --bind 0.0.0.0 --port "$port" --pairing-address "$pairing" --refuse-public)
+
+case $cmd in
+up)
+    now=$(state)
+    if ctl=$(systemd); then
+        build
+        echo "Image built. systemd runs this box, so restart it there (this stops running lanes):"
+        echo "  $ctl restart $name"
+        exit 0
+    fi
+    if [ "$now" = running ] && [ -z "$recreate" ]; then
+        die "$name is running. Replacing it stops its lanes; pass --recreate to do that"
+    fi
+    build
+    [ "$now" = missing ] || "$engine" rm -f "$name" >/dev/null
+    # :Z labels the volume for SELinux; it does nothing where SELinux is off.
+    "$engine" run -d --name "$name" --hostname "$name" --init --restart unless-stopped \
+        --memory "$memory" --cpus "$cpus" -v "$volume:/home/box:Z" -p "$bind:$port:$port" \
+        -e "BOX_PAIRING_ADDRESS=$pairing" "$image" "${serve[@]}" >/dev/null
+    cat <<NEXT
+The box $name is running; its port $port is published on $bind.
+
+Next:
+  $box logins          sign gh and claude in
+  $box pair            pair your desktop Orca
+  $box project <url>   add a project
+  $box status          check it all
+
+If your desktop cannot reach $bind:$port and this host runs firewalld, open the port yourself:
+  sudo firewall-cmd --permanent --add-port=$port/tcp && sudo firewall-cmd --reload
+NEXT
+    if [ "$engine" = podman ]; then
+        echo "podman does not start this container again after a reboot: see \`$box quadlet\` and the guide."
+    fi
+    ;;
+quadlet)
+    [ "$engine" = podman ] || die "quadlet units are podman's; docker restarts the box itself"
+    cat <<UNIT
+[Unit]
+Description=bosun box $name
+
+[Container]
+ContainerName=$name
+Image=$image
+Volume=$volume:/home/box:Z
+PublishPort=$bind:$port:$port
+Environment=BOX_PAIRING_ADDRESS=$pairing
+PodmanArgs=--hostname=$name --memory=$memory --cpus=$cpus --init
+Exec=${serve[*]}
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+UNIT
+    cat >&2 <<NEXT
+
+Rootless. Do \`$box rm\` BEFORE saving the unit (it removes the container only, and refuses once the unit is there):
+  $box rm
+  $box quadlet ... > ~/.config/containers/systemd/$name.container
+  systemctl --user daemon-reload && systemctl --user start $name
+  loginctl enable-linger \$USER     so it runs without you logged in, and after a reboot
+NEXT
+    ;;
+logins)
+    need_running
+    if command -v git >/dev/null; then
+        [ -n "$git_name" ] || git_name=$(git config --global --get user.name || true)
+        [ -n "$git_email" ] || git_email=$(git config --global --get user.email || true)
+    fi
+    [ -n "$git_name" ] && [ -n "$git_email" ] \
+        || die "this host has no git identity; pass --git-name and --git-email (commits on the box carry it)"
+    inside git config --global user.name "$git_name"
+    inside git config --global user.email "$git_email"
+    echo "GitHub: follow gh's prompts (choose HTTPS and the browser code)."
+    interactive gh auth login
+    inside gh auth setup-git
+    echo "Claude: sign in (/login if it does not ask), then leave with /exit."
+    interactive claude
+    echo "Next: $box pair, then $box project <url>"
+    ;;
+pair)
+    need_running
+    [ -t 1 ] || die "pair prints a password, so it only writes to a terminal (over ssh: \`ssh -t\`)"
+    inside sh -c 'exec orca-ide pair --address "$BOX_PAIRING_ADDRESS"'
+    echo >&2
+    echo "Paste the link into your desktop Orca: Settings, Remote Orca Servers, Add Server." >&2
+    echo "Anyone with it can open terminals on the box. Do not save or send it." >&2
+    ;;
+project)
+    need_running
+    inside bash -c '
+set -eu
+kind=$1 src=$2 dir=$3 key=$4; shift 4
+git config --global user.email >/dev/null || { echo "box: run \`box logins\` first: no git identity" >&2; exit 1; }
+if [ "$kind" = clone ]; then
+    [ -e "$dir/.git" ] || git clone -- "$src" "$dir"
+    cd "$dir"
+else
+    mkdir -p -- "$dir"
+    cd "$dir"
+    if [ ! -e .git ]; then
+        git init -q -b main
+        bd init --skip-hooks --skip-agents --non-interactive
+    fi
+fi
+bd list >/dev/null 2>&1 || echo "box: this repo has no beads database yet: in \`box shell\`, run \`bd bootstrap\` (it has .beads) or \`bd init\` (it has none) in $dir"
+orca-ide repo add --path "$PWD"
+checks=()
+for check in "$@"; do checks+=(--check "$check"); done
+bosun project init "$PWD" --key "$key" ${checks[@]+"${checks[@]}"}
+git add -- .bosun/project.toml .gitignore
+git diff --cached --quiet -- .bosun/project.toml .gitignore || git commit -qm bosun -- .bosun/project.toml .gitignore
+' box-project "$kind" "$src" "$dir" "$key" ${checks[@]+"${checks[@]}"}
+    cat <<NEXT
+
+Next:
+  Push the commit (lanes are cut from origin). A new project needs a remote first.
+    $box shell git -C $dir push
+  $box trust $dir
+  $box shell bosun coordinator start $project
+  Accept any folder-trust prompt in your paired Orca, then:
+  $box shell bosun coordinator send $project 'hello'
+NEXT
+    ;;
+trust)
+    need_running
+    path=${args[0]}
+    case $path in /*) ;; *) path=/home/box/projects/$path ;; esac
+    echo "Accept the folder-trust prompt, then leave with /exit." >&2
+    "$engine" exec -it -w "$path" "$name" claude
+    ;;
+shell)
+    need_running
+    tty=()
+    [ ! -t 0 ] || tty=(-it)
+    [ ${#args[@]} -gt 0 ] || args=(bash -l)
+    "$engine" exec ${tty[@]+"${tty[@]}"} "$name" "${args[@]}"
+    ;;
+status)
+    now=$(state)
+    echo "engine: $engine"
+    case $now in
+        missing) echo "container $name: not created"; exit 1 ;;
+        stopped) echo "container $name: stopped"; exit 1 ;;
+    esac
+    echo "container $name: running"
+    echo "--- server"
+    inside orca-ide status 2>&1 | redact || echo "the server does not answer; see \`$engine logs $name\`"
+    echo "--- logins (on the box)"
+    if inside gh auth status >/dev/null 2>&1; then echo "gh login: yes"; else echo "gh login: no"; fi
+    if inside claude auth status >/dev/null 2>&1; then echo "claude login: yes"; else echo "claude login: no"; fi
+    if inside git config --global user.email >/dev/null 2>&1; then echo "git identity: yes"; else echo "git identity: no"; fi
+    echo "--- paired devices"
+    inside orca-ide pair devices 2>&1 | redact || echo "could not list them"
+    echo "--- bosun doctor"
+    inside bosun doctor 2>&1 | redact || echo "doctor reports problems (above)"
+    ;;
+down)
+    if ctl=$(systemd); then die "systemd runs this box: \`$ctl stop $name\`"; fi
+    if [ "$(state)" = running ]; then
+        "$engine" stop "$name" >/dev/null
+        echo "Stopped $name (its lanes too). The home volume $volume is kept; \`$box up --bind ADDR\` starts it again."
+    else
+        echo "$name is not running."
+    fi
+    ;;
+rm)
+    if ctl=$(systemd); then
+        die "systemd runs this box: \`$ctl stop $name\`, delete $name.container, \`$ctl daemon-reload\`, then rm"
+    fi
+    [ "$(state)" = missing ] || "$engine" rm -f "$name" >/dev/null
+    if [ -n "$volume_too" ]; then
+        "$engine" volume rm "$volume" >/dev/null
+        echo "Removed $name and its home volume $volume: logins, projects and pairings are gone."
+    else
+        echo "Removed the container $name. The home volume $volume is kept (\`$box rm --volume\` deletes it)."
+    fi
+    ;;
+esac
