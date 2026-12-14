@@ -1,0 +1,111 @@
+# How bosun works
+
+How you are meant to use bosun, and where it is meant to run. [tenets.md](tenets.md) says why and
+[architecture.md](architecture.md) is the contract.
+
+## The workflow
+
+You talk to one **coordinator** per project. It is an agent that plans, decides and checks, and never
+edits the project's files.
+
+1. You ask for something. The coordinator turns it into issues in the tracker
+   ([beads](https://github.com/gastownhall/beads)).
+2. For each issue it writes a brief and opens a **lane**: one worker agent with one issue, one branch, one
+   worktree and one PR. The lane builds, proves the change, opens the PR and writes a report. It never
+   merges.
+3. The coordinator checks the diff and reruns the checks. A fresh **reviewer** lane, which did not write
+   the change, reviews the exact commit; a change to docs or tests only may skip this when checks pass.
+4. The coordinator merges on your yes, or on a **standing yes**: an approval you gave once, in your own
+   words, for cases like this one.
+5. While you are away, the **ratchet** (only when you turn it on) keeps improving the product on an
+   `away/<date>` branch. It merges into that branch only, and you review the summary PR.
+
+The full rules are in [the tenets](tenets.md#from-issue-to-merge).
+
+## Where it runs
+
+### One machine
+
+The simple case: the orchestrator (the program that runs the agents' terminals), the coordinator, its lanes
+and bosun all run on the machine you work at. When that machine sleeps or shuts down, the work stops.
+
+### A standalone box
+
+The way bosun is meant to run when work should go on without you: everything runs on a **box**, a server or
+VM with no desktop or display, and your own machine only shows the UI. Turning your machine off does not
+stop the box. A coordinator that needs an answer from you waits for it.
+
+```mermaid
+flowchart LR
+    subgraph yours["Your machine (may be off)"]
+        ui["Desktop UI"]
+    end
+    subgraph box["box1 (headless, stays on)"]
+        server["Orchestrator server"]
+        agents["Coordinator and lanes"]
+        files["bosun, beads, checkouts, worktrees"]
+        server --- agents
+        agents --- files
+    end
+    ui -. "pairing or ssh" .-> server
+    agents --> model["Model endpoint"]
+    files --> git["Git host"]
+```
+
+| What | Where |
+|---|---|
+| Orchestrator server, without a window | box |
+| Agent program, for the coordinator and every lane | box |
+| bosun, its config and its state | box |
+| The project's beads database | box, synced to its own remote (`bd dolt push`) |
+| Git checkouts and worktrees | box |
+| Desktop UI | your machine |
+| Model endpoint | wherever the box's agent program is set up to reach it; bosun does not configure or call it |
+| Git host (branches, PRs, CI) | a service the box reaches, signed in with `git` and `gh` |
+
+The box needs a model endpoint that its agent program (such as Claude Code) can reach, and a Git host
+where `gh` can open pull requests.
+
+bosun runs on the box only. Your machine needs no bosun for it, and a bosun on your machine does not
+drive the box's lanes: it reads worktrees and reports from its own disk.
+
+## Connecting your desktop
+
+This depends on the [orchestrator adapter](architecture.md#layers).
+
+**Orca** pairs. The box runs `orca-ide serve`, and your desktop Orca adds it with an access link. A paired
+client can open terminals on the box, so treat the link as a password. The steps are in
+[the standalone box guide](../adapters/orca/README.md#guide-a-standalone-box). A desktop Orca has been
+paired to a headless box, and the coordinator there started and driven from it (2026-12-14).
+
+**Herdr** (here herdr-core, `hc`, and its desktop app `herdr-app`) has no pairing link. Your desktop reaches
+the box over ssh. From hc's and herdr-app's own help, **not run with bosun on a box**:
+
+- On your machine, `hc machine add box1` adds the box.
+- `hc ls --all` then lists the box's terminals, and `hc attach box1/t1` puts you in one, say the
+  coordinator's.
+- On a Linux box, check that programs keep running after logout (`hc machine ls` marks `stops at logout`;
+  the fix is `sudo loginctl enable-linger -- <user>` on the box).
+- The desktop app's window does not show another machine's terminals as spaces unless it started them
+  there. The [bosun sidebar](../adapters/herdr/README.md#the-sidebar-modsbosun-sidebar) is built for the
+  projects of the machine it runs on; what it shows of a box is not verified.
+
+There is no step-by-step box guide for Herdr yet. Install bosun on the box as on any machine
+([INSTALL.md](../INSTALL.md)); the adapter is described in
+[its README](../adapters/herdr/README.md).
+
+## Not the same: lanes on other machines
+
+`bosun lane open --machine <name>` is another arrangement. The coordinator stays on one machine, its
+**home**, and places single lanes on other machines that opted in (`accept_lanes_from`).
+
+| | Standalone box | Lanes on other machines |
+|---|---|---|
+| Coordinator and bosun state | on the box | on the home |
+| Lanes | on the box | on the machines you name |
+| If your desktop is off | the box carries on | if it is the home, nothing coordinates the lanes |
+| Settings it needs | none for this | `machine` at home, `accept_lanes_from` on each target |
+
+You can have the box be a home, with further machines under it. Which lanes and adapters support this is in
+[Lanes on another machine](architecture.md#lanes-on-another-machine); for Herdr, see
+[multi-host](../adapters/herdr/docs/multi-host.md).
