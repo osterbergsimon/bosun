@@ -20,10 +20,15 @@ KINDS = {AgentStatus.DONE: "lane.reported", AgentStatus.BLOCKED: "lane.asked", A
 TELLS_NOTHING = (AgentStatus.IDLE, AgentStatus.UNKNOWN)  # no agent row, or a state bosun cannot read
 
 
-def caller_lanes(store: StateStore | None, caller: str | None) -> list[tuple[str, str]]:
+def caller_lanes(store: StateStore | None, caller: str | None,
+                 environment: str = "local") -> list[tuple[str, str]]:
     """(lane id, terminal handle) of the open lanes on this machine that are the caller's: opened by its
     terminal or by the owner (no parent), or in a project whose coordinator it is (its lanes keep the old
-    handle as parent when the coordinator moves). With no caller terminal, every open lane."""
+    handle as parent when the coordinator moves). With no caller terminal, every open lane.
+
+    Only lanes of `environment` (the one this adapter instance drives): a terminal handle belongs to the
+    server that issued it, so another environment's lanes are not this server's to report on. A lane
+    recorded before the field was on the adapter's default, `local`."""
     if store is None or not store.root.is_dir():
         return []
     out = []
@@ -36,6 +41,8 @@ def caller_lanes(store: StateStore | None, caller: str | None) -> list[tuple[str
             parent = rec.request.parent
             if rec.phase == "closed" or rec.handle is None or rec.handle.machine is not None:
                 continue
+            if (rec.environment or "local") != environment:
+                continue
             if caller is None or coordinates or parent is None or parent.address == caller:
                 out.append((rec.request.lane_id, rec.handle.address))
     return out
@@ -43,13 +50,16 @@ def caller_lanes(store: StateStore | None, caller: str | None) -> list[tuple[str
 
 class Seen:
     """address -> {"status", "at" (the agent row's updatedAt), "sent" (a send since), "after" (the row's
-    updatedAt just before that send)}: in <state root>/orca/seen-<caller terminal>.json, one per caller so no other consumes its events. With
-    no caller terminal or no store, in this process only."""
+    updatedAt just before that send)}: in <state root>/orca/seen-<caller terminal>.json, one per caller so no
+    other consumes its events. An environment other than `local` has its own, `seen-<caller>@<environment>.json`:
+    `diff` forgets every address that is not one of its lanes. With no caller terminal or no store, in this
+    process only."""
 
-    def __init__(self, store: StateStore | None, caller: str | None) -> None:
+    def __init__(self, store: StateStore | None, caller: str | None, environment: str = "local") -> None:
         self.path: Path | None = None
         if store is not None and caller:
-            self.path = store.root / "orca" / f"seen-{quote(caller, safe='')}.json"
+            other = "" if environment == "local" else f"@{quote(environment, safe='')}"
+            self.path = store.root / "orca" / f"seen-{quote(caller, safe='')}{other}.json"
         self.lanes: dict[str, dict] = {}
 
     @contextmanager
