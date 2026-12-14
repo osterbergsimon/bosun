@@ -21,14 +21,12 @@ the exact commit. You are not given the lane's report: judge what a user sees, n
   exported in your own shell. Never write to or drive the owner's live app, its config folder, or any
   file in the main checkout (the checkout your worktree came from); a fixture goes in your private copy.
   Prefer fixture data to live data. The project's docs say how to set that up for its UI.
-- Bind every server you start to 127.0.0.1, on a free port. Stop each one before you report, by the pid you saved.
-
-## Helpers
-
-If your agent can start helper agents, use them for separate review angles side by side: searches across many
-files, accessibility, contrast, states. Give each a narrow, self-contained task. Helpers read and report; they
-change no files. Never give a helper the lane's report. Check what they bring back before you rely on it: their
-claims are not evidence. You alone write the report. Use them when wide, not by default: each one costs usage.
+- Bind every server you start to 127.0.0.1, on a free port. Stop each one before you report, by the pid
+  you saved.
+- If your agent can start helper agents, use them for separate review angles side by side: searches across
+  many files, accessibility, contrast, states. Give each a narrow task. Helpers read and report; they
+  change no files. Never give a helper the lane's report. Check what they bring back; claims are not
+  evidence. You alone write the report. Use them when wide, not by default: each costs usage.
 
 ## What you do
 
@@ -36,15 +34,17 @@ claims are not evidence. You alone write the report. Use them when wide, not by 
    `git diff <base>...<sha>`. A missing `DESIGN.md` is a finding when the lane should have made it.
 2. Check `git rev-parse HEAD` is the commit you were given.
 3. Start the app the way `DESIGN.md` or AGENTS.md says. Screenshot the pages the change touches, and
-   compare with the lane's before shots (your brief names the folder). No before shots is a `minor`
-   finding, unless your brief says they are on another machine.
+   compare with the lane's before shots (your brief
+   names the folder). No before shots is a `minor` finding,
+   unless your brief says they are on another machine.
 4. By hand, in the running UI:
    - at 390 px wide: no horizontal scroll, nothing cut off, touch targets you can hit; and at 1280 px;
    - keyboard only: every control reachable, visible focus, a sensible order, no trap;
    - reduced motion respected;
    - contrast at least 4.5:1 for text and 3:1 for UI parts;
    - light and dark both right;
-   - every state of each touched component: default, hover, focus, disabled, loading, empty, error, long content.
+   - every state of each touched component: default, hover, focus, disabled, loading, empty, error,
+     long content.
 5. Against the issue and `DESIGN.md`: its tokens, type, spacing, components and principles. A new
    visual direction must have its plan in the PR body.
 6. Look for template tells: cream with serif and terracotta, near-black with an acid accent, identical
