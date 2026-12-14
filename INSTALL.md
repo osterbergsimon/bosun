@@ -3,6 +3,8 @@
 For an agent. The owner asked you to set [bosun](README.md) up for the repo you are in. Do the three steps
 in order.
 
+Coming from lane-control? [Moving a project from lane-control to bosun](docs/migrating-from-lane-control.md).
+
 - Change nothing without the owner's yes, except what that yes covers. Name each write before you ask.
 - Show a warning or error from `bosun` as printed, and stop there unless a step says to carry on. Never
   remove or overwrite a file to get past one.
