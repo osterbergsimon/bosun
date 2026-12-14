@@ -1,0 +1,7 @@
+# bosun's machine config on the box. A machine file that names no gates or hooks turns them off, so the
+# defaults are written out. See docs/architecture.md.
+orchestrator = "orca"
+harness = "claude"
+tracker = "beads"
+gates = ["clean-checkout", "lane-cap"]
+hooks = ["ledger"]

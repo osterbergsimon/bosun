@@ -1,0 +1,37 @@
+# The box, built from a bundle folder alone: `box up --offline DIR`. It fetches nothing; the base image was
+# saved into the folder by `box bundle`, and the host checks every file's checksum first. x86_64 only.
+FROM localhost/bosun-box-base:local AS unpack
+COPY orca-server-linux-x64.tar.gz node-v*-linux-x64.tar.gz bosun.tar.gz beads_*_linux_amd64.tar.gz gh_*_linux_amd64.tar.gz claude /bundle/
+RUN cd /bundle \
+ && mkdir -p /out/opt/orca-server /out/opt/node /out/opt/bosun /out/usr/local/bin \
+ && tar -xzf orca-server-linux-x64.tar.gz -C /out/opt/orca-server --strip-components=1 \
+ && tar -xzf node-v*-linux-x64.tar.gz -C /out/opt/node --strip-components=1 \
+ && tar -xzf bosun.tar.gz -C /out/opt/bosun --strip-components=1 \
+ && tar -xzf beads_*_linux_amd64.tar.gz -C /out/usr/local/bin bd \
+ && tar -xzf gh_*_linux_amd64.tar.gz -C /out/usr/local/bin --strip-components=2 --wildcards '*/bin/gh' \
+ && install -m 0755 claude /out/usr/local/bin/claude
+
+FROM localhost/bosun-box-base:local
+COPY --from=unpack /out/ /
+# Your own CA certificates (DIR/ca/*.crt), for an internal Git server or model endpoint.
+COPY ca/ /usr/local/share/ca-certificates/box/
+COPY kit/serve.sh kit/redact.sh /opt/box/
+RUN update-ca-certificates \
+ && chmod 0755 /opt/box/serve.sh \
+ && ln -s /opt/box/serve.sh /usr/local/bin/box-serve \
+ && ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-ide \
+ && ln -s /opt/bosun/bin/bosun /usr/local/bin/bosun \
+ && for program in node npm npx; do ln -s "/opt/node/bin/$program" "/usr/local/bin/$program"; done \
+ && bd --version && useradd -m -s /bin/bash box
+
+USER box
+WORKDIR /home/box
+# No updates or other calls home: a newer Claude Code comes in a newer bundle.
+ENV SHELL=/bin/bash LANG=C.UTF-8 PATH=/home/box/.local/bin:/usr/local/bin:/usr/bin:/bin \
+    DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+RUN mkdir -p .config/bosun .local/bin projects
+RUN echo 'export PATH="$HOME/.local/bin:$PATH"' | tee -a .profile >> .bashrc
+COPY --chown=box:box kit/config.toml .config/bosun/config.toml
+
+CMD ["box-serve", "--bind", "127.0.0.1", "--no-pairing"]
