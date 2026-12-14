@@ -255,6 +255,11 @@ class PipelineTest(unittest.TestCase):
         self.assertIsNone(p.orchestrator.spec(res.handle).template)
         self.assertEqual(p.orchestrator.templates, {})
 
+    def test_the_lane_record_keeps_the_environment(self):
+        res = open_lane(self.request(), self.ports(environment="box"), self.state, self.persona)
+        self.assertTrue(res.ok)
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").environment, "box")
+
     def test_a_tier_without_a_harness_opens_nothing(self):
         res = open_lane(self.request(), self.ports(harness=None), self.state, self.persona)
         self.assertEqual((res.status, res.step), ("failed", 4))

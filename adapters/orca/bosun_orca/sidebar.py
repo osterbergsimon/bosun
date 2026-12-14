@@ -84,9 +84,11 @@ def _report_pr(worktree: Path, lane: str) -> int | None:
 
 
 class Sidebar:
-    def __init__(self, store: StateStore | None, call: Callable[[list[str]], dict]) -> None:
+    def __init__(self, store: StateStore | None, call: Callable[[list[str]], dict],
+                 environment: str = "local") -> None:
         self.store = store
         self._call = call  # `orca-ide <argv>` -> its result, or PortError
+        self.environment = environment or "local"
 
     def opened(self, request: LaneRequest, path: Path) -> None:
         """A worktree bosun has just made: note what Orca gave it, then write the lane on it."""
@@ -131,6 +133,9 @@ class Sidebar:
             record: LaneRecord = self.store.read_lane(file.parent.name, file.stem)
         except FileNotFoundError:
             return  # being opened: its record is written after its terminal
+        # A terminal handle belongs to the server that issued it: only this environment's lanes are ours.
+        if (record.environment or "local") != self.environment:
+            return
         workspace, path = record.workspace, Path(state["path"])
         if workspace is None or workspace.path != path or record.times.get("requested", state["at"]) < state["at"]:
             return  # not this worktree's lane, or an earlier one of its id: the new record is not written yet
