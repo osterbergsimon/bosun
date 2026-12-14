@@ -64,7 +64,7 @@ def _desired(request: LaneRequest, phase: str, times: dict, pr: int | None) -> d
         return None
     word, status = found
     fields = {"displayName": f"{request.lane_id} · {request.role}",
-              "comment": f"{request.issue} · {request.tier} · {word}",
+              "comment": f"{request.issue} · {request.model or request.tier} · {word}",
               "workspaceStatus": status}
     if pr:
         fields["linkedPR"] = pr

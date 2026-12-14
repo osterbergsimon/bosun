@@ -44,6 +44,9 @@ class Ports:
     wrappers: tuple[Wrapper, ...] = ()
     hooks: tuple[Hook, ...] = ()
     model: str = ""  # the tier's "harness:model", for the record of what ran the lane; "" = not given
+    # The project's default harness (the standard tier's), so the model label can leave that harness off;
+    # "" = not known.
+    default_harness: str = ""
     # The registry names of the orchestrator and workspace provider, kept on the lane record so later
     # commands on the lane use the same ones; "" = not given (the machine's).
     orchestrator_name: str = ""
@@ -128,18 +131,31 @@ def _unclaim(ports: Ports, state: StateStore, project: str, lane_id: str, issue_
         drop(issue_id, lane_id)
 
 
-def lane_labels(request: LaneRequest) -> dict[str, str]:
+def model_label(model: str, default_harness: str | None = None) -> str:
+    """The model a lane's `bosun.model` label and its record show: `model` is the "harness:model" that ran
+    it. When its harness is the project's default, just the model name (a harness that names a provider, as
+    `harness:provider/model`, leaves the provider off), so the common case reads short; a lane on another
+    harness keeps the full "harness:model", so it reads apart from the default."""
+    harness, sep, rest = model.partition(":")
+    if sep and harness and default_harness and harness == default_harness:
+        return rest.rsplit("/", 1)[-1]
+    return model
+
+
+def lane_labels(request: LaneRequest, model: str = "") -> dict[str, str]:
     labels = {
         "bosun.project": request.project, "bosun.role": request.role, "bosun.lane": request.lane_id,
         "bosun.issue": request.issue, "bosun.tier": request.tier,
     }
+    if model:
+        labels["bosun.model"] = model
     if request.parent is not None:
         labels["bosun.parent"] = request.parent.address
     return labels
 
 
-def _stamp(spec: LaunchSpec, request: LaneRequest) -> LaunchSpec:
-    return replace(spec, labels={**spec.labels, **lane_labels(request)}, parent=request.parent)
+def _stamp(spec: LaunchSpec, request: LaneRequest, model: str = "") -> LaunchSpec:
+    return replace(spec, labels={**spec.labels, **lane_labels(request, model)}, parent=request.parent)
 
 
 def _task(issue: Issue, request: LaneRequest) -> str:
@@ -666,6 +682,7 @@ def open_lane(
         if ports.harness is None:
             raise PortError(f'tier {request.tier!r} is "none": no lane runs on it')
         persona = persona_loader(request.role)
+        model = model_label(ports.model, ports.default_harness)
         # A lane asked for on another machine: that machine's opt-in, the orchestrator's reach and the
         # programs the lane needs there are checked before anything is created on it.
         problem = remote_problem(request, ports, home)
@@ -696,12 +713,12 @@ def open_lane(
         delivery = delivery_of(ports.harness, request, ws)
 
         step = 6
-        spec = _stamp(spec, request)
+        spec = _stamp(spec, request, model)
         for wrapper in ports.wrappers:
             undo.append((f"wrapper {type(wrapper).__name__}", lambda w=wrapper: w.teardown(request.lane_id)))
             wrapper.prepare(request, ws)
             spec = wrapper.wrap(spec, request, ws)
-        spec = _stamp(spec, request)
+        spec = _stamp(spec, request, model)
 
         step = 7
         # Before anything reaches the orchestrator: a placement it cannot do, or that the target machine
@@ -746,7 +763,10 @@ def open_lane(
         others = _held(state, request.project, request.lane_id, request.issue)
         claimed = False
         now = time.time()
-        state.write_lane(LaneRecord(request, ws, handle, "started", {"requested": now, "started": now},
+        # The record carries the model that ran the lane (the display form, as the label and the Orca
+        # sidebar show it), in place of the request's --model override, which the harness already used.
+        state.write_lane(LaneRecord(replace(request, model=model or None), ws, handle, "started",
+                                    {"requested": now, "started": now},
                                     delivery=delivery,
                                     seen_marker=delivery == "inbox" and queues_inbox(ports.harness),
                                     orchestrator=ports.orchestrator_name,

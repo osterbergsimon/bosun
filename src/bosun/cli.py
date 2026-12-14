@@ -35,7 +35,7 @@ from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandl
                     Queue, Workspace)
 from .pipeline import (LANE_DIR, OUTCOMES, Ports, SendResult, close_lane, delivery_of, file_persona_loader,
                        inbox_claimed_at, inbox_dir, inbox_pending, inbox_unseen,
-                       make_inbox, message_header, open_lane, record_merged, send_message,
+                       make_inbox, message_header, model_label, open_lane, record_merged, send_message,
                        undelivered)
 from .ports import PORTS
 from . import away, ratchet
@@ -390,6 +390,7 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
         wrappers=tuple(create(reg, "Wrapper", w, ctx) for w in cfg.wrappers),
         hooks=tuple(create(reg, "Hook", h, ctx) for h in cfg.hooks),
         model=model or (ctx["tiers"].get(tier, "") if tier else ""),
+        default_harness=tier_harness(ctx["tiers"], "standard") or "",
         orchestrator_name=cfg.orchestrator, workspace_name=cfg.workspace,
     )
 
@@ -848,6 +849,8 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
             f"standing-yes and handover, run `bosun status` and `bosun lane list`, then wait for the owner.")
     spec = ports.harness.launch(request, persona, task, ws)
     labels = {"bosun.project": name, "bosun.role": "coordinator", "bosun.lane": lane_id, "bosun.tier": tier}
+    if ports.model:
+        labels["bosun.model"] = model_label(ports.model, ports.default_harness)
     spec = dataclasses.replace(spec, labels={**spec.labels, **labels}, name=lane_id)
     trust = trust_problem(ports.harness, repo)
     if trust:
