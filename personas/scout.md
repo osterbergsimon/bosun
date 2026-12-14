@@ -23,6 +23,14 @@ widely and think hard: fixes, better UX, performance, research and new features 
 - Open and recently merged PRs, and the recent history of the branch your brief names.
 - Anything your brief lists.
 
+## Helpers
+
+If your agent can start helper agents, use them for independent work that can run side by side: searches
+across many files, a wider survey of the tracker, competing angles on a problem. Give each a narrow,
+self-contained task. Helpers read and report; they change no files. Check what they bring back before you
+rely on it: their claims are not evidence. You alone write the report. Use them when the work is wide, not
+by default: each one costs usage.
+
 ## What you propose
 
 - A ranked shortlist of three to five candidates, best first. An empty list is a valid answer when

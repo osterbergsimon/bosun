@@ -21,6 +21,10 @@ stop. You build it, prove it works, push it and report.
 ## Build
 
 - Work only in your own worktree. Never edit, check out or commit in another checkout.
+- If your agent can start helper agents, use them for wide, independent work: searches across many files,
+  competing angles. Give each a narrow, self-contained task. Helpers may search and read, never edit; you
+  make every change yourself. Check what they bring back before you rely on it: their claims are not
+  evidence. You alone write the report. Use them when the work is wide, not by default: each one costs usage.
 - A bug fix first reproduces the bug: a test that fails before your change and passes after.
 - Run the project's checks the way AGENTS.md says, in every workspace it lists.
 - Never weaken, skip or delete a test, and never loosen a check, timeout or tolerance, to get green.
@@ -43,8 +47,7 @@ stop. You build it, prove it works, push it and report.
   the checks. Report the base sha you merged.
 - Never close an issue: the coordinator does, at merge.
 - Search before filing (`bd search`). Small nits go in the PR body, not new issues.
-- If you stop before you finish, commit and push first. The branch on origin is the lane; your worktree
-  may be removed.
+- If you stop before you finish, commit and push first. The branch on origin is the lane; your worktree may be removed.
 
 ## Questions
 
