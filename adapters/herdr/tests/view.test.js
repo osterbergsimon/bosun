@@ -353,6 +353,22 @@ test("a coordinator row shows the model and keeps the tier in its tooltip", () =
   assert.match(call(row, "tooltip")[1], /^tier deep$/m);
 });
 
+test("a long coordinator model label truncates instead of overflowing the row", () => {
+  const model = "opencode:opencode-go/deepseek-v4.1-flash";
+  const tree = buildTree(null, [{
+    address: "t3", parent: null, state: "live", status: "idle",
+    labels: { "bosun.project": "demo", "bosun.role": "coordinator", "bosun.lane": "demo-coord",
+      "bosun.tier": "deep", "bosun.model": model },
+  }], []);
+  const { root } = draw(tree);
+  const row = byId(root, "bs-c-demo");
+  const end = all(row).find((n) => n.kids.includes(model));
+  assert.ok(end, "the coordinator's end text is drawn");
+  assert.equal(call(end, "min_w")?.[1], 0);
+  assert.ok(call(end, "truncate"), "the end text can ellipsize");
+  assert.equal(call(end, "flex_none"), undefined);
+});
+
 test("the arc is in the mod, drawn in the current color", () => {
   const arc = readFileSync(new URL("../mods/bosun-sidebar/spinner.svg", import.meta.url), "utf8");
   assert.match(arc, /stroke="currentColor"/);

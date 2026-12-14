@@ -290,6 +290,27 @@ test("a live terminal's model label fills a lane from the status file", () => {
   assert.match(rowTip(l), /^tier standard$/m);
 });
 
+test("status-only and parked lanes show the model from the status file; a pre-change parked lane falls back to its tier", () => {
+  const status = { projects: [{ name: "x", lanes: [
+    { lane_id: "a", issue: "x-1", issue_title: "Status lane", role: "builder", tier: "standard",
+      model: "deepseek-v4-flash", phase: "started" },
+  ], parked: [
+    { lane_id: "p", issue: "x-2", issue_title: "Parked lane", role: "builder", tier: "standard",
+      model: "deepseek-v4-flash", pr: { number: 7, state: "open", checks: "passing" } },
+    { lane_id: "old", issue: "x-3", issue_title: "Old parked lane", role: "builder", tier: "deep",
+      pr: { number: 8, state: "open", checks: "passing" } },
+  ] }] };
+  const p = buildTree(status, [], []).projects[0];
+  assert.equal(p.lanes[0].model, "deepseek-v4-flash");
+  assert.equal(rowMeta(p.lanes[0], null), "x-1 · deepseek-v4-flash");
+  assert.equal(p.parked[0].model, "deepseek-v4-flash");
+  assert.equal(rowMeta(p.parked[0], null), "x-2 · deepseek-v4-flash");
+  assert.match(rowTip(p.parked[0]), /^tier standard$/m);
+  assert.equal(p.parked[1].model, null);
+  assert.equal(rowMeta(p.parked[1], null), "x-3 · deep");
+  assert.match(rowTip(p.parked[1]), /^tier deep$/m);
+});
+
 test("a coordinator's row shows its model label in place of the tier, falling back to the tier", () => {
   const terms = [
     term("t3", { "bosun.project": "demo", "bosun.role": "coordinator", "bosun.lane": "c",

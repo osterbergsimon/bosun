@@ -44,7 +44,8 @@ Project {
                                    // lanes working or awaiting review, counted always: builders (builder,
                                    // frontend-builder, debugger, scout) and reviewers (reviewer, design-reviewer) apart; the
                                    // coordinator counts toward neither. cap comes from the lane-cap gate
-  coordinator: { lane_id: string, address: string or null, status: Status, pending: number or null } or null,
+  coordinator: { lane_id: string, address: string or null, status: Status, model: string or null, pending: number or null } or null,
+                                   // model: as on a Lane (the model that runs it; null for one recorded before)
                                    // pending: as on a Lane
                                    // null: no coordinator running or recorded
   lanes: [Lane],                   // every lane not yet closed, in the order they were opened
@@ -83,6 +84,10 @@ Lane {                            // also the shape of a `parked` entry
   issue_title: string or null,
   role: "builder" | "frontend-builder" | "reviewer" | "design-reviewer" | "debugger" | "scout",
   tier: "swift" | "standard" | "deep" | "top",
+  model: string or null,           // the model that ran the lane, the same display value as the bosun.model
+                                   // label: the model part on the project's default harness (the harness of
+                                   // its standard tier), else harness:model; null for a lane recorded before
+                                   // the model was kept (a UI shows its tier instead)
   branch: string or null,          // null until the workspace exists, and for lanes with no branch (review, scout)
   pr: { number: number, state: PrState, checks: Checks, url: string or null } or null,
                                    // url: the PR's web address, as gh gives it (null: gh did not say)
@@ -165,7 +170,7 @@ lanes it cannot see.
       ],
       "ratchet": null,
       "capacity": { "builders": { "used": 1, "cap": 3 }, "reviewers": { "used": 1, "cap": 2 } },
-      "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle", "pending": null },
+      "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle", "model": "claude:opus", "pending": null },
       "parked": [],
       "lanes": [
         {
@@ -174,6 +179,7 @@ lanes it cannot see.
           "issue_title": "Herdr sidebar: nested projects > coordinators > lanes > reviewers",
           "role": "builder",
           "tier": "standard",
+          "model": "deepseek-v4.1-flash",
           "branch": "hka-3-sidebar",
           "pr": { "number": 9, "state": "open", "checks": "pending", "url": "https://github.com/example/bosun/pull/9" },
           "phase": "reported",
@@ -191,6 +197,7 @@ lanes it cannot see.
           "issue_title": "Herdr sidebar: nested projects > coordinators > lanes > reviewers",
           "role": "reviewer",
           "tier": "deep",
+          "model": "claude:opus",
           "branch": "hka-3-sidebar",
           "pr": { "number": 9, "state": "open", "checks": "pending", "url": "https://github.com/example/bosun/pull/9" },
           "phase": "started",

@@ -205,6 +205,7 @@ function laneFromFile(project, l) {
     issue_title: str(l.issue_title),
     role: str(l.role) ?? "builder",
     tier: str(l.tier),
+    model: str(l.model), // the status file's model; mergeTerminal can still fill it from the label
     branch: str(l.branch),
     pr: l.pr && typeof l.pr.number === "number" ? l.pr : null,
     doc: l.doc && typeof l.doc.path === "string" ? { name: l.doc.name === "brief" ? "brief" : "report", path: l.doc.path } : null,

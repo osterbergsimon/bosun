@@ -141,9 +141,9 @@ Other agents                                  3
 - Each project shows while the ratchet is on, a badge with its phase.
 - Each lane shows a status mark (working a spinning arc, needs-you and done a dot, idle a ring, a grey ring
   when exited or not seen) and its title; on the second line its issue id, phase when not plain "started", its
-  model from the terminal's `bosun.model` label, and its PR
+  model from the status file (or the terminal's `bosun.model` label), and its PR
   number with a mark for checks (✓ passing, ✗ failing, … pending; color by state). The branch and phase are in the
-  row's tooltip, with the tier. The label is the model part alone (`deepseek-v4-pro`) on the project's default
+  row's tooltip, with the tier. The model is the model part alone (`deepseek-v4-pro`) on the project's default
   harness (the harness of its `standard` tier), else `harness:model` (`claude:opus`); a lane from before the label
   shows its tier instead. A lane's reviewers nest under it, beside a 1 px guide line in the border color (each
   level of project, coordinator, lane and reviewer is indented 10 px), and leave the issue id to the row above. A marked row with a PR leaves the model

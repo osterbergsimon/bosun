@@ -111,7 +111,7 @@ function coordinatorRow(t, p, ui, depth) {
     .child(spacer())
     .child(dot(t, c.status))
     .child(div().flex_1().min_w(0).truncate().text_color(titleColor(t, c)).child("coordinator"))
-    .when(Boolean(end), (el) => el.child(div().flex_none().text_size(11)
+    .when(Boolean(end), (el) => el.child(div().min_w(0).truncate().text_size(11)
       .text_color(end === model ? t.dim : end.startsWith("needs you") ? markColor(t.blocked, t.foreground) : quietColor(t)).child(end)));
   return withMenu(t, cid, p, c, ui, row, depth);
 }

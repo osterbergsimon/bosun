@@ -684,6 +684,7 @@ def open_lane(
         if ports.harness is None:
             raise PortError(f'tier {request.tier!r} is "none": no lane runs on it')
         persona = persona_loader(request.role)
+        resolved_model = ports.model or request.model
         model = model_label(ports.model, ports.default_harness)
         # A lane asked for on another machine: that machine's opt-in, the orchestrator's reach and the
         # programs the lane needs there are checked before anything is created on it.
@@ -691,7 +692,9 @@ def open_lane(
         if problem:
             run.emit("lane.denied", request.lane_id, reason=problem, step=4)
             return OpenResult("denied", request, reason=problem, step=4, errors=tuple(run.errors))
-        workspace = ports.workspace.create(request)
+        # The workspace provider gets the request with the model that will run the lane: a provider that
+        # writes the lane on first sight (a sidebar comment) needs it before the record exists.
+        workspace = ports.workspace.create(replace(request, model=resolved_model))
         ws = workspace
         if ws.created:
             undo.append(("workspace", lambda: ports.workspace.remove(ws, force=False)))
@@ -767,7 +770,7 @@ def open_lane(
         now = time.time()
         # The record carries the "harness:model" that ran the lane (the tier's mapping or the owner's
         # --model override), so later commands and the sidebar show what ran it.
-        state.write_lane(LaneRecord(replace(request, model=ports.model or None), ws, handle, "started",
+        state.write_lane(LaneRecord(replace(request, model=resolved_model or None), ws, handle, "started",
                                     {"requested": now, "started": now},
                                     delivery=delivery,
                                     seen_marker=delivery == "inbox" and queues_inbox(ports.harness),

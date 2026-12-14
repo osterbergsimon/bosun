@@ -306,6 +306,16 @@ def context(name: str, repo: Path, cfg: Config, store: StateStore, reg: Registry
             "root": worktree_root(), "environment": cfg.environment}
 
 
+def default_harness_of(name: str, repo: Path, store: StateStore) -> str:
+    """The project's default harness: its standard tier's, else the machine's; "" when unreadable."""
+    try:
+        cfg = load(repo)
+        ctx = context(name, repo, cfg, store, make_registry(cfg), lenient=True)
+        return tier_harness(ctx["tiers"], "standard") or cfg.harness
+    except (ConfigError, ApiMismatch, PortError, ValueError):
+        return ""
+
+
 def build_orchestrator(cfg: Config, store: StateStore, reg: Registry | None = None) -> Any:
     reg = reg or make_registry(cfg)
     return create(reg, "Orchestrator", cfg.orchestrator, {"store": store, "environment": cfg.environment})
@@ -891,7 +901,7 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
     handle = orch.spawn(spec)
     # The terminal exists from here on: record it before anything else can fail.
     store.put_coordinator(name, {"lane_id": lane_id, "address": handle.address, "machine": handle.machine,
-                                 "tier": tier, "model": args.model, "started_at": time.time(),
+                                 "tier": tier, "model": ports.model or args.model, "started_at": time.time(),
                                  "delivery": delivery, "orchestrator": cfg.orchestrator,
                                  "environment": cfg.environment})
     emit(store, ports.hooks, "coordinator.started", lane_id, project=name, address=handle.address)
@@ -1671,11 +1681,13 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
 
 
 def lane_json(rec: LaneRecord, titles: Mapping[str, str], live: Mapping[str, AgentStatus],
-              pr: Any = None) -> dict[str, Any]:
+              pr: Any = None, default_harness: str = "") -> dict[str, Any]:
     q, h = rec.request, rec.handle
     return {
         "lane_id": q.lane_id, "issue": q.issue, "issue_title": titles.get(q.issue), "role": q.role,
-        "tier": q.tier, "branch": (rec.workspace.branch or None) if rec.workspace else None, "pr": pr,
+        "tier": q.tier,
+        "model": model_label(q.model, default_harness) if q.model else None,
+        "branch": (rec.workspace.branch or None) if rec.workspace else None, "pr": pr,
         "phase": rec.phase, "address": h.address if h else None,
         "machine": lane_machine(rec),
         "parent": q.parent.lane_id if q.parent else None,
@@ -1700,12 +1712,15 @@ def coordinator_pending(repo: Path, coord: Mapping[str, Any]) -> int | None:
     return inbox_pending(inbox_dir(repo, coord["lane_id"]))
 
 
-def coordinator_json(repo: Path, coord: Mapping[str, Any], live: Mapping[str, AgentStatus]) -> dict[str, Any]:
+def coordinator_json(repo: Path, coord: Mapping[str, Any], live: Mapping[str, AgentStatus],
+                     default_harness: str = "") -> dict[str, Any]:
     """A `lane list` row for the coordinator: the lane keys, role "coordinator", no issue or branch."""
     address = coord.get("address")
     return {
         "lane_id": coord["lane_id"], "issue": None, "issue_title": None, "role": "coordinator",
-        "tier": coord.get("tier"), "branch": None, "pr": None, "phase": "started", "address": address,
+        "tier": coord.get("tier"),
+        "model": model_label(coord["model"], default_harness) if coord.get("model") else None,
+        "branch": None, "pr": None, "phase": "started", "address": address,
         "machine": coord.get("machine"),
         "parent": None, "status": live.get(address, AgentStatus.UNKNOWN) if address else AgentStatus.UNKNOWN,
         "report_path": None, "doc": None, "pending": coordinator_pending(repo, coord), "unseen": None,
@@ -1732,12 +1747,15 @@ def cmd_lane_list(args: argparse.Namespace) -> int:
     lanes = 0
     for n in names:
         titles = issue_titles(store, n)
+        default_harness = default_harness_of(n, projects[n], store)
         coord = store.get_coordinator(n)
         if coord is not None:  # first, so `lane send` targets are all in one list
-            rows.append({"project": n, **coordinator_json(projects[n], coord, orchs.live(coord))})
+            rows.append({"project": n, **coordinator_json(projects[n], coord, orchs.live(coord),
+                                                          default_harness)})
         recs = open_lanes(store, n)
         lanes += len(recs)
-        rows += [{"project": n, **lane_json(r, titles, orchs.live(r))} for r in recs]
+        rows += [{"project": n, **lane_json(r, titles, orchs.live(r), default_harness=default_harness)}
+                 for r in recs]
     if args.json:
         print_json(rows)
         return EXIT_OK
@@ -2441,7 +2459,7 @@ def branch_exists(repo: Path, branch: str | None) -> bool:
 
 
 def parked_lanes(store: StateStore, project: str, repo: Path, titles: Mapping[str, str],
-                 prs: PrLookup) -> list[dict[str, Any]]:
+                 prs: PrLookup, default_harness: str = "") -> list[dict[str, Any]]:
     """Lanes closed as kept whose PR is still open: nobody's row shows the PR otherwise."""
     recs = [r for r in store.list_lanes(project)
             if r.phase == "closed" and r.outcome == "kept" and r.request.role in PARKED_ROLES and r.workspace]
@@ -2452,7 +2470,8 @@ def parked_lanes(store: StateStore, project: str, repo: Path, titles: Mapping[st
             continue
         pr = prs.get(repo, rec.workspace.branch, settled=True)
         if pr is not None and pr["state"] in ("open", "draft"):
-            rows.append({**lane_json(rec, titles, {}, pr), "status": AgentStatus.EXITED, "report": None})
+            rows.append({**lane_json(rec, titles, {}, pr, default_harness),
+                         "status": AgentStatus.EXITED, "report": None})
     return rows
 
 
@@ -2461,15 +2480,17 @@ def build_status(store: StateStore) -> dict[str, Any]:
     orchs = Orchestrators(store)  # each lane's live status from the orchestrator it runs on
     prs = PrLookup(store)
     out = []
-    later: list[tuple[dict[str, Any], str, Path, Mapping[str, str]]] = []
+    later: list[tuple[dict[str, Any], str, Path, Mapping[str, str], str]] = []
     for name, repo in sorted(projects.items()):
         ready: list[dict[str, Any]] = []
         cap_gate = None
         queue = Queue()
+        default_harness = ""
         try:
             cfg = load(repo)
             reg = make_registry(cfg)
             ctx = context(name, repo, cfg, store, reg, lenient=True)
+            default_harness = tier_harness(ctx["tiers"], "standard") or cfg.harness
             if "lane-cap" in cfg.gates:
                 try:
                     cap_gate = create(reg, "Gate", "lane-cap", ctx, cfg.gate_options.get("lane-cap"))
@@ -2488,7 +2509,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
         lanes = []
         for rec in open_lanes(store, name):
             branch = rec.workspace.branch if rec.workspace else None
-            row = lane_json(rec, titles, orchs.live(rec), prs.get(repo, branch))
+            row = lane_json(rec, titles, orchs.live(rec), prs.get(repo, branch), default_harness)
             report = report_of(rec)
             if report is not None and resumed(store, name, rec, row["status"]):
                 # Answered by hand: the agent was seen waiting after it wrote this report, and works again.
@@ -2509,14 +2530,15 @@ def build_status(store: StateStore) -> dict[str, Any]:
             "coordinator": None if coord is None else {
                 "lane_id": coord["lane_id"], "address": coord.get("address"),
                 "status": orchs.live(coord).get(coord.get("address"), AgentStatus.UNKNOWN),
+                "model": model_label(coord["model"], default_harness) if coord.get("model") else None,
                 "pending": coordinator_pending(repo, coord)},
             "lanes": lanes,
             "parked": [],
         })
-        later.append((out[-1], name, repo, titles))
+        later.append((out[-1], name, repo, titles, default_harness))
     # Parked lanes ask gh last, so they never use up the budget the open lanes of any project need.
-    for entry, name, repo, titles in later:
-        entry["parked"] = parked_lanes(store, name, repo, titles, prs)
+    for entry, name, repo, titles, default_harness in later:
+        entry["parked"] = parked_lanes(store, name, repo, titles, prs, default_harness)
     prs.save()
     return to_json({"version": 1, "generated_at": time.time(), "projects": out})
 
