@@ -24,6 +24,8 @@ NEXT = {"idle": ("scout", "build"), "scout": ("build",), "build": ("review",),
 MAX_ROUNDS = 2  # review rounds per item; not clean after the second: park it
 BUDGET_MIN = 240  # a lane's default budget, minutes from its start to its deadline
 FINDINGS_MAX = 4000
+ISSUE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")  # a bosun issue id: one safe token
+OWNER_REPORT_KINDS = ("scouts-empty", "parked-ask")
 
 
 class RatchetError(Exception):
@@ -83,6 +85,19 @@ def check(state: Any) -> dict[str, Any]:
         raise RatchetError("ratchet.json has syncs that are not a list")
     if not isinstance(state.get("blocked") or {}, Mapping):
         raise RatchetError("ratchet.json has blocked that is not an object")
+    raw_reports = state.get("reports")
+    if raw_reports is not None:
+        if not isinstance(raw_reports, list):
+            raise RatchetError("ratchet.json has reports that are not a list")
+        for entry in raw_reports:
+            if not isinstance(entry, Mapping) or entry.get("kind") not in OWNER_REPORT_KINDS:
+                raise RatchetError("ratchet.json has a report with an unknown kind")
+            if entry["kind"] == "parked-ask":
+                issue = entry.get("issue")
+                if not isinstance(issue, str) or not ISSUE_ID.fullmatch(issue):
+                    raise RatchetError("ratchet.json has a parked-ask report without a bosun issue id")
+            elif entry.get("issue") not in (None, ""):
+                raise RatchetError("ratchet.json has a scouts-empty report with an issue id")
     if not isinstance(state["cycle"].get("blocked_item") or {}, Mapping):
         raise RatchetError("ratchet.json has cycle.blocked_item that is not an object")
     if state["cycle"].get("phase") not in CYCLE_PHASES:
@@ -120,7 +135,7 @@ def start(at: datetime, integration: str, start_sha: str, end: datetime | None, 
         "caps": {"max_items": max_items},
         "owner": {"focus": focus, "deny_paths": list(deny_paths)},
         "git": {"branch": away_branch(at), "integration": integration, "pr": None, "start_sha": start_sha},
-        "merges": [], "syncs": [], "blocked": None,
+        "merges": [], "syncs": [], "blocked": None, "reports": [],
         "cycle": idle_cycle(at),
     }
 
@@ -571,6 +586,12 @@ OWNER_WORDING = {
     "wrap-up stalled: at its cap": "the period is at its cap with an idle cycle and the coordinator has not "
                                    "wrapped it up for two ticks",
     "period wrapped up": "the period wrapped up (`drained` ran) and the summary PR is ready for the owner",
+    "both scout passes empty": "both scout passes came up empty; no item was found for this period",
+    "item parked with a question for the owner": "an item was parked with a question for the owner",
+}
+OWNER_REPORT_LABELS = {
+    "scouts-empty": "both scout passes empty",
+    "parked-ask": "item parked with a question for the owner",
 }
 
 
@@ -618,16 +639,18 @@ def tick_owner_set(state: Mapping[str, Any], owner: Mapping[str, Any]) -> dict[s
     return {**state, "tick": tick}
 
 
-def owner_notice_text(state: Mapping[str, Any], at: datetime, kind: str) -> str:
+def owner_notice_text(state: Mapping[str, Any], at: datetime, kind: str, issue: str | None = None) -> str:
     """Fixed wording for an owner notice, filled only from bosun's own fields (phase, state kind, PR and
-    item counts, times). No lane- or agent-written text is used, so there is nothing to scan."""
+    item counts, issue id, times). No lane- or agent-written text is used, so there is nothing to scan."""
     g, caps, c = state["git"], state["caps"], state["cycle"]
     pr = g.get("pr")
     pr_text = f"PR #{pr}" if isinstance(pr, int) and not isinstance(pr, bool) else "no PR"
     most = caps.get("max_items")
     most_text = str(most) if isinstance(most, int) and not isinstance(most, bool) else "-"
     items = f"items {len(state.get('merges') or [])}/{most_text}"
-    fields = f"state kind {kind}; phase {state['phase']} (cycle {c['phase']}); {items}; {pr_text}; at {stamp(at)}"
+    issue_text = f"; issue {issue}" if issue else ""
+    fields = (f"state kind {kind}; phase {state['phase']} (cycle {c['phase']}); {items}; {pr_text}"
+              f"{issue_text}; at {stamp(at)}")
     if kind == OWNER_DRAINED:
         period = state.get("period") or {}
         # Times come from bosun's own period fields.
@@ -635,6 +658,52 @@ def owner_notice_text(state: Mapping[str, Any], at: datetime, kind: str) -> str:
                   f"started {period.get('started', '-')}; ended {period.get('ended') or '-'}; at {stamp(at)}")
     sentence = OWNER_WORDING.get(kind, OWNER_WORDING["sync blocked"])
     return f"bosun ratchet notice: {sentence} ({fields})."
+
+
+def reports_of(state: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The coordinator-only states reported so far, each only a kind and (for parked-ask) a bosun issue
+    id. Read leniently: a missing or malformed entry is no record."""
+    raw = state.get("reports")
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, str]] = []
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            continue
+        kind = entry.get("kind")
+        if kind == "scouts-empty":
+            out.append({"kind": kind})
+        elif kind == "parked-ask":
+            issue = entry.get("issue")
+            if isinstance(issue, str) and ISSUE_ID.fullmatch(issue):
+                out.append({"kind": kind, "issue": issue})
+    return out
+
+
+def record_report(state: Mapping[str, Any], at: datetime, kind: str, issue: str | None = None) -> dict[str, Any]:
+    """Record a coordinator-only state (one kind, and for a parked ask its bosun issue id; never
+    agent-written text) under the ratchet lock and queue its fixed-wording owner notice once. The same
+    state reported again is no new record, so it posts nothing more."""
+    if kind not in OWNER_REPORT_KINDS:
+        raise RatchetError(f"unknown owner report kind {kind!r}")
+    if kind == "parked-ask":
+        if not isinstance(issue, str) or not ISSUE_ID.fullmatch(issue):
+            raise RatchetError("--ask needs the item's bosun issue id (letters, digits, '.', '_' or '-' only)")
+        entry = {"kind": kind, "issue": issue}
+    else:
+        if issue not in (None, ""):
+            raise RatchetError("--scouts-empty takes no issue id")
+        entry = {"kind": kind}
+    reports = reports_of(state)
+    if entry in reports:
+        return state
+    new = {**state, "reports": [*reports, entry]}
+    owner = owner_of(new)
+    owner["pending"].append({
+        "kind": kind,
+        "text": owner_notice_text(new, at, OWNER_REPORT_LABELS[kind], issue=entry.get("issue")),
+    })
+    return tick_owner_set(new, owner)
 
 
 def tick_stalled(state: Mapping[str, Any]) -> str | None:
