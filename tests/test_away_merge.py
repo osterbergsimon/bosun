@@ -16,7 +16,7 @@ TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS))
 
-from bosun import away, cli, ratchet  # noqa: E402
+from bosun import away, cli, ratchet, scan  # noqa: E402
 from bosun.config import ConfigError, load_config  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
@@ -25,6 +25,8 @@ import bosun_clifake  # noqa: E402,I001
 from test_ratchet import T0  # noqa: E402
 
 BRANCH = "away/2026-12-11"
+MACHINE_NAMES = {"quillon": scan.USER_NAME, "marlowe-box": scan.HOST_NAME, "marlowe": scan.HOST_NAME}
+TOKEN = "ghp_" + "Q7w8E9r0" * 5  # built here, so no token-shaped text sits in the repo
 # Fails when the checked-out tree has a file `red`: so it also proves the checks run on the merged tree.
 GREEN_UNLESS_RED = "python3 -c \"import pathlib, sys; sys.exit(1 if pathlib.Path('red').exists() else 0)\""
 
@@ -38,6 +40,10 @@ class AwayMergeTest(CliCase):
         super().setUp()
         write_gh(self.fakebin)
         patcher = mock.patch.object(ratchet, "now", lambda: T0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # Made-up names for this machine, so the names scan never depends on the machine the tests run on.
+        patcher = mock.patch.object(scan, "machine_names", lambda: dict(MACHINE_NAMES))
         patcher.start()
         self.addCleanup(patcher.stop)
         self.store = StateStore()
@@ -852,6 +858,224 @@ class AwayMergeTest(CliCase):
         self.assertIn("items 1/-", items)
         self.assertIn("#41 older merge", items)
         self.assertIn("issue orchard-abc.1", items)
+
+
+    # -- the away merge's secret and private-name scans (bosun-7qc.25)
+    def visibility(self, value):
+        (self.fakebin / "repo-visibility").write_text(value + "\n")
+
+    def register_other(self, name="copperline"):
+        path = cli.projects_path()
+        path.write_text(path.read_text() + f'{name} = "/srv/{name}"\n')
+
+    def scan_refused(self, sha, *values):
+        """A scan refusal: nothing merged, the cycle as it was, the checks never run, no value shown."""
+        tip = self.away_tip()
+        rc, out, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("secret or private-name hit(s), values not shown; nothing merged", err)
+        self.assertEqual(self.away_tip(), tip)
+        self.assertFalse((self.store.root / "orchard" / "checks" / "abc-1.log").exists())
+        for value in values:
+            self.assertNotIn(value.lower(), err.lower())
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.store.get_ratchet("orchard")["cycle"]["phase"], "review")
+        self.assertTrue(self.ws.exists())
+        self.assertEqual(self.store.read_lane("orchard", "abc-1").phase, "started")
+        return err
+
+    def test_a_token_in_an_added_line_refuses_naming_kind_file_and_line(self):
+        self.project()
+        sha = self.ratchet_lane(files={"src/conf.py": "A = 1\nKEY = '" + TOKEN + "'\n"})
+        self.set_pr(sha)
+        err = self.scan_refused(sha, TOKEN)
+        self.assertIn("  a token in src/conf.py, line 2\n", err)
+        self.assertEqual(err.count("\n  "), 1, err)
+
+    def test_each_secret_kind_is_one_line_with_its_file_and_line(self):
+        self.project()
+        sha = self.ratchet_lane(files={
+            "notes.md": "ok\nsee /home/quentin/work\nthe box at 192.168.7.4\n",
+            "key.pem": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n"})
+        self.set_pr(sha)
+        err = self.scan_refused(sha, "quentin", "192.168.7.4")
+        for line in ("a path under a home folder in notes.md, line 2", "a private IP address in notes.md, line 3",
+                     "a private key block in key.pem, line 1"):
+            self.assertIn(f"  {line}\n", err)
+        self.assertEqual(err.count("\n  "), 3, err)
+
+    def test_text_already_on_the_away_branch_is_not_scanned_again(self):
+        self.project()
+        (self.repo / "old.md").write_text("the old box at 10.1.2.3\n")
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "old", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
+        sha = self.ratchet_lane(files={"old.md": "the old box at 10.1.2.3\nmore\n"})
+        self.set_pr(sha)
+        self.assertIn("checks passed", self.ok("lane", "merge", "abc-1", "--head", sha))
+
+    def test_a_renamed_files_lines_are_scanned_at_its_new_path(self):
+        self.project()
+        (self.repo / "old.md").write_text("the old box at 10.1.2.3\n")
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "old", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
+        self.ok("ratchet", "on")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "move notes", "--lane", "abc-1")
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        git("mv", "old.md", "docs-notes.md", cwd=ws)
+        git("commit", "-q", "-m", "move", cwd=ws)
+        branch = out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=ws)
+        git("push", "-q", "origin", f"HEAD:refs/heads/{branch}", cwd=ws)
+        self.ok("ratchet", "cycle", "--phase", "review", "--lane", "abc-1-r1", "--pr", "41")
+        self.ws = ws
+        sha = out_of("rev-parse", "HEAD", cwd=ws)
+        self.set_pr(sha)
+        err = self.scan_refused(sha, "10.1.2.3")
+        self.assertIn("  a private IP address in docs-notes.md, line 1\n", err)
+
+    def test_the_item_title_and_the_pr_body_are_scanned(self):
+        self.project()
+        sha = self.ratchet_lane(item="use " + TOKEN)
+        self.set_pr(sha, body="## What\nTalks to 172.16.0.9 now.\n")
+        err = self.scan_refused(sha, TOKEN, "172.16.0.9")
+        self.assertIn("  a token in the item title\n", err)
+        self.assertIn("  a private IP address in the PR body, line 2\n", err)
+
+    def test_a_public_repo_refuses_this_machines_and_other_projects_names(self):
+        self.project()
+        self.register_other()
+        self.visibility("PUBLIC")
+        sha = self.ratchet_lane(files={"a.md": "ok\nbuilt on Marlowe-Box\nby quillon\nlike Copperline does\n",
+                                       "orchard.md": "this repo names itself: orchard\n"})
+        self.set_pr(sha)
+        err = self.scan_refused(sha, "marlowe", "quillon", "copperline")
+        for line in ("this machine's host name in a.md, line 2", "this machine's user name in a.md, line 3",
+                     "another registered project's name in a.md, line 4"):
+            self.assertIn(f"  {line}\n", err)
+        self.assertEqual(err.count("\n  "), 3, err)
+        self.assertEqual(len(self.gh_calls("repo view")), 1)  # visibility read once per merge
+
+    def test_a_file_path_holding_a_name_is_not_shown(self):
+        self.project()
+        self.visibility("PUBLIC")
+        sha = self.ratchet_lane(files={"docs/quillon-notes.md": "hello\nat 10.9.9.9\n"})
+        self.set_pr(sha)
+        err = self.scan_refused(sha, "quillon", "10.9.9.9")
+        self.assertIn("  this machine's user name in the path of a file the item adds (not shown)\n", err)
+        self.assertIn("  a private IP address in a file whose path is not shown, line 2\n", err)
+
+    def test_a_private_repo_skips_the_names_scan_but_not_the_secret_scan(self):
+        self.project()
+        self.register_other()
+        self.visibility("PRIVATE")
+        sha = self.ratchet_lane(files={"a.md": "by quillon on marlowe, like copperline\n"})
+        self.set_pr(sha)
+        self.assertIn("checks passed", self.ok("lane", "merge", "abc-1", "--head", sha))
+
+    def test_an_unreadable_visibility_scans_names_fail_closed(self):
+        self.project()
+        sha = self.ratchet_lane(files={"a.md": "by quillon\n"})
+        self.set_pr(sha)
+        self.assertFalse((self.fakebin / "repo-visibility").exists())
+        err = self.scan_refused(sha, "quillon")
+        self.assertIn("  this machine's user name in a.md, line 1\n", err)
+
+    def test_a_clean_item_in_a_public_repo_merges(self):
+        self.project()
+        self.register_other()
+        self.visibility("PUBLIC")
+        sha = self.ratchet_lane(files={"a.md": "Example at 192.0.2.10 and ~/.config/orchard.\n"})
+        self.set_pr(sha, body="## What\nFaster status for orchard.\n")
+        self.assertIn("checks passed", self.ok("lane", "merge", "abc-1", "--head", sha))
+
+    def test_the_wrap_up_summary_is_scanned_before_anything_changes(self):
+        self.project()
+        self.register_other()
+        self.visibility("PUBLIC")
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "off")
+        self.summary_pr(self.away_tip())
+        summary = self.tmp / "summary.md"
+        summary.write_text("One item.\nAsk copperline's owner.\nKey " + TOKEN + "\n")
+        before = self.store.get_ratchet("orchard")
+        rc, out, err = self.run_cli("ratchet", "drained", "--summary-file", str(summary))
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("--summary-file: what it would publish holds 2 secret or private-name hit(s), values not "
+                      "shown; nothing changed\n", err)
+        self.assertIn("  another registered project's name in the summary, line 2\n", err)
+        self.assertIn("  a token in the summary, line 3\n", err)
+        self.assertNotIn("copperline", err.lower())
+        self.assertNotIn(TOKEN, err)
+        self.assertEqual(self.store.get_ratchet("orchard"), before)
+        self.assertEqual((self.gh_calls("api --method PATCH"), self.gh_calls("pr ready")), ([], []))
+        summary.write_text("One item.\n")
+        self.ok("ratchet", "drained", "--summary-file", str(summary))
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+
+
+class ScanTest(unittest.TestCase):
+    """The diff reader and the hit lines, on a real git repo."""
+
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp(prefix="bosun-scan-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.repo)])
+        env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(self.repo)}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        out_of("init", "-q", "-b", "main", cwd=self.repo)
+        (self.repo / "a.txt").write_text("one\ntwo\nthree\n")
+        out_of("add", ".", cwd=self.repo)
+        out_of("commit", "-q", "-m", "base", cwd=self.repo)
+        self.base = out_of("rev-parse", "HEAD", cwd=self.repo)
+
+    def commit(self, files):
+        for name, data in files.items():
+            (self.repo / name).write_bytes(data if isinstance(data, bytes) else data.encode())
+        out_of("add", ".", cwd=self.repo)
+        out_of("commit", "-q", "-m", "item", cwd=self.repo)
+        return out_of("rev-parse", "HEAD", cwd=self.repo)
+
+    def test_added_lines_carry_their_new_line_numbers_and_odd_content(self):
+        head = self.commit({"a.txt": "one\n++ two\nthree\n+++ b/x\n", "tab\tname.md": "x\n",
+                            "ü.md": "y\n", "bin.dat": b"\x00\x01\xff", "latin.txt": b"caf\xe9\n"})
+        lines = sorted(scan.added_lines(self.repo, self.base, head))
+        self.assertEqual(lines, [("a.txt", 2, "++ two"), ("a.txt", 4, "+++ b/x"), ("latin.txt", 1, "caf\ufffd"),
+                                 ("tab\tname.md", 1, "x"), ("ü.md", 1, "y")])
+        self.assertEqual(sorted(scan.added_paths(self.repo, self.base, head)),
+                         ["a.txt", "bin.dat", "latin.txt", "tab\tname.md", "ü.md"])
+
+    def test_a_deleted_file_adds_nothing(self):
+        (self.repo / "a.txt").unlink()
+        head = self.commit({})
+        self.assertEqual(list(scan.added_lines(self.repo, self.base, head)), [])
+        self.assertEqual(scan.added_paths(self.repo, self.base, head), [])
+
+    def test_names_match_whole_words_in_any_case(self):
+        names = {"quillon": scan.USER_NAME, "copperline": scan.PROJECT_NAME}
+        self.assertEqual(scan.kinds("Quillon wrote it", names), [scan.USER_NAME])
+        self.assertEqual(scan.kinds("copperline-api and quillons", names), [scan.PROJECT_NAME])
+        self.assertEqual(scan.kinds("quillon", None), [])
+
+    def test_private_names_leave_out_the_project_itself_and_generic_names(self):
+        with mock.patch.object(scan, "machine_names", lambda: {"marlowe": scan.HOST_NAME}):
+            self.assertEqual(scan.private_names("orchard", ["orchard", "copperline", "ab"]),
+                             {"copperline": scan.PROJECT_NAME, "marlowe": scan.HOST_NAME})
+        with mock.patch("getpass.getuser", lambda: "root"), \
+                mock.patch("socket.gethostname", lambda: "localhost.localdomain"):
+            self.assertEqual(scan.machine_names(), {})
+        with mock.patch("getpass.getuser", lambda: "quillon"), \
+                mock.patch("socket.gethostname", lambda: "marlowe.example.net"):
+            self.assertEqual(scan.machine_names(), {"marlowe.example.net": scan.HOST_NAME,
+                                                    "marlowe": scan.HOST_NAME, "quillon": scan.USER_NAME})
+
+    def test_a_refusal_lists_at_most_its_limit(self):
+        text = scan.refusal([f"hit {i}" for i in range(45)])
+        self.assertEqual(text.count("\n") + 1, 41)
+        self.assertTrue(text.endswith("  and 5 more"))
 
 
 class ChecksConfigTest(unittest.TestCase):

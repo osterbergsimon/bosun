@@ -1,5 +1,6 @@
-"""A fake `gh` for tests: logs every call, keeps the summary PR's body in `pr-body.txt`, and supports
-the markers the ratchet tests use to make a call fail."""
+"""A fake `gh` for tests: logs every call, keeps the summary PR's body in `pr-body.txt`, gives the repo's
+visibility from `repo-visibility` (absent: unreadable), and supports the markers the ratchet tests use to make
+a call fail."""
 
 from pathlib import Path
 
@@ -48,7 +49,7 @@ elif cmd == ["pr", "view"]:
     view = b / "pr-view.json"
     if view.exists():
         data = json.loads(view.read_text())
-        data["body"] = body
+        data.setdefault("body", body)
         print(json.dumps(data))
     else:
         print(json.dumps({"body": body}))
@@ -63,6 +64,10 @@ elif cmd == ["pr", "ready"]:
 elif cmd == ["pr", "merge"]:
     if marker("merge-fail"):
         fail("gh: base branch policy prohibits the merge")
+elif cmd == ["repo", "view"]:
+    if not (b / "repo-visibility").exists():
+        fail("gh: could not read the repository")
+    print((b / "repo-visibility").read_text().strip())
 elif argv[:1] == ["api"]:
     if marker("api-fail"):
         fail("gh: api failed")

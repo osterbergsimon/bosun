@@ -18,7 +18,7 @@ sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS / "clifake"))
 
 import bosun_clifake  # noqa: E402
-from bosun import cli  # noqa: E402
+from bosun import cli, scan  # noqa: E402
 from bosun.config import load_config  # noqa: E402
 from bosun.model import AgentStatus, Issue  # noqa: E402
 
@@ -67,6 +67,10 @@ class CliCase(unittest.TestCase):
                "XDG_STATE_HOME": str(self.tmp / "state"), "XDG_DATA_HOME": str(self.tmp / "data"),
                "PATH": f"{fakebin}{os.pathsep}{os.environ.get('PATH', '')}", **GIT_ENV}
         patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # The away merge's names scan: made-up names, never the real machine's.
+        patcher = mock.patch.object(scan, "machine_names", lambda: {"quillon": scan.USER_NAME})
         patcher.start()
         self.addCleanup(patcher.stop)
         for k in ("BOSUN_LANE", "BOSUN_DEBUG", "HC_TERMINAL_ID"):
