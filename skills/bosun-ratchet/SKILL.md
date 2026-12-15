@@ -29,7 +29,7 @@ A message starting `bosun ratchet tick` is the watchdog: you were idle with work
      size: what is missing, what users would hit, how similar tools do it, bigger ideas, even larger than one lane.
    - Build from it only what fits one lane, is inside the focus and is no new feature; file the rest (new features,
      outside the focus, larger than a lane), `bd defer` each, list ids in `handover` under the away branch. Never
-     build those unattended. Nothing to build either: `--phase idle`, note `both scout passes empty` there with the
+     build those unattended. Nothing to build either: `--phase idle --scouts-empty`, note `both scout passes empty` there with the
      period's start and focus, tell the owner and leave the ratchet on.
 2. **Build** (`--phase build --item "<title>"`): `bd search`, one issue, then `bosun lane open <issue> --role <builder
    role> --tier <tier> --ratchet --brief <file>`. The brief quotes focus and deny paths, and says: a ready PR (not a
@@ -41,9 +41,9 @@ A message starting `bosun ratchet tick` is the watchdog: you were idle with work
    checks]"`. That is its merge record. Close the reviewer, then `bosun lane merge <builder lane> --head <reviewed
    sha>`. It runs the checks (give it time), merges and closes cycle, lane and issue: no `--close merged`.
 
-**Park:** `bosun ratchet cycle --close parked --findings "<why>"` (quoted heredoc if it quotes anything), `bosun lane
-close <lane> --outcome kept`, and note item and why on its issue and in the bd memory `handover`, under the away
-branch. Never pick it again this period.
+**Park:** `bosun ratchet cycle --close parked --findings "<why>"` (quoted heredoc if it quotes anything; add `--ask <issue>`
+when it asks the owner), `bosun lane close <lane> --outcome kept`, and note item and why on its issue and in the bd memory
+`handover`, under the away branch. Never pick it again this period.
 
 ## When the merge refuses
 

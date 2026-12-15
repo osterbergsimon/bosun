@@ -66,6 +66,34 @@ class MachineTest(unittest.TestCase):
         with self.assertRaises(RatchetError):
             ratchet.check({**st, "syncs": {}})
 
+    def test_coordinator_only_states_record_kind_and_bosun_id_only(self):
+        st = fresh()
+        self.assertEqual(ratchet.check({k: v for k, v in st.items() if k != "reports"})["v"], 1)  # old file reads empty
+        one = ratchet.record_report(st, T0, "scouts-empty")
+        self.assertEqual(ratchet.reports_of(one), [{"kind": "scouts-empty"}])
+        (notice,) = ratchet.owner_of(one)["pending"]
+        self.assertEqual(notice["kind"], "scouts-empty")
+        self.assertIn("both scout passes came up empty", notice["text"])
+        again = ratchet.record_report(one, T0 + timedelta(minutes=15), "scouts-empty")
+        self.assertEqual(again, one)  # the same state again queues nothing
+        self.assertEqual(len(ratchet.owner_of(again)["pending"]), 1)
+        asked = ratchet.record_report(one, T0 + timedelta(minutes=15), "parked-ask", "orchard-abc.1")
+        self.assertEqual(ratchet.reports_of(asked),
+                         [{"kind": "scouts-empty"}, {"kind": "parked-ask", "issue": "orchard-abc.1"}])
+        self.assertEqual([n["kind"] for n in ratchet.owner_of(asked)["pending"]], ["scouts-empty", "parked-ask"])
+        self.assertIn("an item was parked with a question for the owner", ratchet.owner_of(asked)["pending"][1]["text"])
+        self.assertIn("issue orchard-abc.1", ratchet.owner_of(asked)["pending"][1]["text"])
+        self.assertEqual(ratchet.record_report(asked, T0 + timedelta(minutes=30), "parked-ask", "orchard-abc.1"), asked)
+        with self.assertRaises(RatchetError):
+            ratchet.record_report(st, T0, "parked-ask", "private /home/owner/README.md")
+        with self.assertRaises(RatchetError):
+            ratchet.record_report(st, T0, "parked-ask")
+        with self.assertRaises(RatchetError):
+            ratchet.record_report(st, T0, "scouts-empty", "orchard-abc.1")
+        for bad in ([{"kind": "unknown"}], [{"kind": "parked-ask"}], "nope"):
+            with self.assertRaises(RatchetError):
+                ratchet.check({**st, "reports": bad})
+
     def test_until_takes_a_time_of_day_or_an_iso_time(self):
         self.assertEqual(ratchet.parse_until("07:30", T0), datetime(2026, 12, 12, 7, 30, tzinfo=TZ))
         self.assertEqual(ratchet.parse_until("23:15", T0), datetime(2026, 12, 11, 23, 15, tzinfo=TZ))

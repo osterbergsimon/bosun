@@ -3292,6 +3292,10 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
         raise CliError("give --phase or --close, not both")
     if args.blocked and args.phase != "idle":
         raise CliError("--blocked goes with --phase idle")
+    if args.scouts_empty and (args.phase != "idle" or args.blocked):
+        raise CliError("--scouts-empty goes with --phase idle")
+    if args.ask is not None and args.close != "parked":
+        raise CliError("--ask goes with --close parked")
     name, repo, store, hooks = ratchet_project(args, guard=bool(args.phase or args.close))
     if not (args.phase or args.close):
         if lane_caller(name, load(repo), store):  # a lane reads, never writes
@@ -3326,8 +3330,12 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
                 except (FileNotFoundError, ValueError, OSError):
                     issue = None
             new, data = ratchet.close(st, at, args.close, args.sha, args.pr, args.findings, issue=issue)
+            if args.ask is not None:
+                new = ratchet.record_report(new, at, "parked-ask", args.ask)
             return new, new, [("ratchet.cycle", {"project": name, **data})]
         new = ratchet.step(st, at, args.phase, args.item, args.lane, args.pr, args.budget_min, args.blocked)
+        if args.scouts_empty:
+            new = ratchet.record_report(new, at, "scouts-empty")
         c = new["cycle"]
         return new, new, [("ratchet.cycle", {"project": name, "phase": c["phase"], "item": c["item"],
                                              "lane": c["lane"], "reviewer": c["reviewer"], "pr": c["pr"],
@@ -3339,6 +3347,9 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
         why = ratchet.why_no_new_cycle(st)
         if why:
             print(f"{name}: no new cycle ({why}); wrap up with `bosun ratchet drained`")
+    if args.scouts_empty or args.ask is not None:
+        if not flush_owner_notices(name, repo, store):
+            return EXIT_ERROR
     return EXIT_OK
 
 
@@ -3950,9 +3961,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--budget-min", type=int, help=f"a new lane's budget in minutes (default {ratchet.BUDGET_MIN})")
     p.add_argument("--blocked", action="store_true",
                    help="--phase idle: the item waits, its lane open, for a fix item")
+    p.add_argument("--scouts-empty", action="store_true",
+                   help="--phase idle: record that both scout passes came up empty and queue the owner notice")
     p.add_argument("--close", choices=("merged", "parked"), help="close the cycle")
     p.add_argument("--sha", help="--close merged: the merge commit on the away branch")
     p.add_argument("--findings", help="--close parked: why it did not land")
+    p.add_argument("--ask", metavar="ISSUE",
+                   help="--close parked: the item asks the owner; its bosun issue id, for the owner notice")
     p.add_argument("--project")
     p.set_defaults(fn=cmd_ratchet_cycle)
     p = rat.add_parser("sync", help="merge the integration branch into the away branch, between cycles, "
