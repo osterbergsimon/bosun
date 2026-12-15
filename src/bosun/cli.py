@@ -38,7 +38,7 @@ from .pipeline import (LANE_DIR, OUTCOMES, Ports, SendResult, close_lane, delive
                        make_inbox, message_header, model_label, open_lane, record_merged, send_message,
                        undelivered)
 from .ports import PORTS
-from . import away, ratchet
+from . import away, ratchet, scan
 from .registry import Registry
 from .state import DELETE, LaneRecord, StateStore, check_name
 
@@ -1515,7 +1515,7 @@ def pr_of_branch(repo: Path, branch: str) -> tuple[int, dict[str, Any]]:
     if shutil.which("gh") is None:
         raise CliError("gh is not installed; cannot merge")
     fields = ("number,state,headRefOid,isDraft,mergeable,mergeStateStatus,statusCheckRollup,baseRefName,"
-              "headRefName,isCrossRepository")
+              "headRefName,isCrossRepository,body")
     try:
         p = subprocess.run(["gh", "pr", "view", branch, "--json", fields], cwd=repo,
                            capture_output=True, text=True, timeout=60)
@@ -1607,6 +1607,21 @@ def away_refusal(pr: Mapping[str, Any], head: str, branch: str) -> str | None:
     return None
 
 
+def names_to_scan(project: str, repo: Path) -> dict[str, str] | None:
+    """The private names an away merge or `drained` refuses, or None when the repo is private. Its
+    visibility is read through gh once; unreadable counts as public (fail closed)."""
+    rc, out = run_tool(["gh", "repo", "view", "--json", "visibility", "--jq", ".visibility"], repo, timeout=60)
+    if rc == 0 and out.strip().upper() in ("PRIVATE", "INTERNAL"):
+        return None
+    return scan.private_names(project, read_projects())
+
+
+def scan_refusal(hits: Sequence[str], outcome: str = "nothing merged") -> str:
+    """A scan's refusal: one line, then one line per hit (kind and where, never the value)."""
+    return (f"what it would publish holds {len(hits)} secret or private-name hit(s), values not shown; "
+            f"{outcome}\n{scan.refusal(hits)}")
+
+
 def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneRecord) -> int:
     """A ratchet lane: merge its reviewed head into the away branch, gated on the project's own checks
     run on that very merge, and record it under the project's ratchet lock. GitHub CI is shown only."""
@@ -1655,6 +1670,17 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         refusal = gate(shown(store, project))
         if refusal:
             raise CliError(f"{lane}: {refusal}")
+        # What the item publishes: its added lines, its title and its PR's body (docs: The ratchet, Away merge).
+        names = names_to_scan(project, repo)
+        try:
+            hits = (scan.text_hits("item title", item, names)
+                    + scan.text_hits("PR body", str(pr.get("body") or ""), names)
+                    + scan.diff_hits(scan.added_paths(repo, trial.tip, trial.merge),
+                                     scan.added_lines(repo, trial.tip, trial.merge), names))
+        except away.AwayError as e:
+            raise CliError(f"{lane}: cannot scan the item ({e}); nothing merged") from None
+        if hits:
+            raise CliError(f"{lane}: {scan_refusal(hits)}")
         log = store.root / project / "checks" / f"{lane}.log"
         failed = away.run_checks(cfg.checks, trial.path, cfg.checks_timeout, log)
         if failed:
@@ -3423,6 +3449,9 @@ def cmd_ratchet_drained(args: argparse.Namespace) -> int:
             raise CliError(f"--summary-file: {e}") from None
         if not summary.strip():
             raise CliError("--summary-file is empty")
+        hits = scan.text_hits("summary", summary, names_to_scan(name, repo))
+        if hits:
+            raise CliError(f"{name}: --summary-file: {scan_refusal(hits, 'nothing changed')}")
 
     def record_pr(st: dict[str, Any], at: Any) -> Any:
         """First, on its own write: the PR, so a failed comment below never loses one gh made."""

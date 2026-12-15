@@ -808,8 +808,9 @@ commands are `bosun ratchet` (see The CLI).
   `<sha>` and into the away branch; `<sha>` merges cleanly onto the away branch's tip on origin; no path
   the item changes (both sides of a rename) matches a `deny_paths` glob (fnmatch: `*` crosses `/`; a glob
   also denies what is under a folder it matches, ignoring a leading `./` or `/` and a trailing `/`, and
-  `**/` also matches no folder); and
-  every check passes. bosun runs the checks itself, in a clean detached worktree of that very merge (the
+  `**/` also matches no folder);
+  nothing it would publish holds a secret or a private name (below); and every check passes. bosun runs
+  the checks itself, in a clean detached worktree of that very merge (the
   reviewed head merged `--no-ff` onto the away tip as `away: <item>`, body `Pull request #<n>`), each an
   argv without a shell, in order, each with the project's timeout (the check and what it started are
   killed past it); their output goes to `<state>/<project>/checks/<lane>.log`, which a refusal names.
@@ -820,8 +821,21 @@ commands are `bosun ratchet` (see The CLI).
   commit's sha, counted in `merges` (a `ratchet.cycle` close event). Then it refreshes the draft summary
   PR's body under the lock (a failure only warns). It deletes the lane's branch on origin, emits
   `lane.merged` {pr, sha, merge, target} and runs the close pipeline. CI on the PR is read and shown, never
-  required. Not yet: the entry headings, the review-comment proof and the secret and private-name scans
-  (bosun-7qc.9).
+  required. Not yet: the entry headings and the review-comment proof (bosun-7qc.9).
+- **Secret and private-name scans** (`src/bosun/scan.py`; the away branch and its summary PR may be public).
+  Before the checks run, an away merge scans what the item would publish: every line it adds against the
+  away branch's tip (`git diff --no-renames`, so a renamed file's lines all count at its new path; binary
+  files and deletions add none) and the paths it adds, the item title and the item PR's body. `drained`
+  scans its `--summary-file` before it changes anything. Text already on the away branch is not scanned
+  again. The secret scan is lessons' private-data scan (see Lessons: home paths, private IPs, tokens,
+  private key blocks), on every project. The names scan looks for this machine's user name, its host name
+  (and the host's first label) and every other registered project's name, as whole words in any case
+  (names under three characters and generic ones such as `root`, `localhost` or `runner` are left out); it
+  runs unless gh reads the repo's visibility (once per merge or wrap-up) as `PRIVATE` or `INTERNAL`, so an
+  unreadable visibility scans (fail closed). A hit refuses like any away-merge refusal (exit 1, nothing
+  merged or changed, the cycle as it was): one line, then one line per hit (at most 40, then how many
+  more) naming the kind and where (`<file>, line <n>`, `the item title`, `the PR body, line <n>`, `the
+  summary, line <n>`), never the value; a file whose own path holds a hit is not named. A scan is no proof.
 - **Draft summary PR.** Opened at `on` (or by an away merge or sync after the first merge if `gh` could
   not), titled `away: <date> (<project>)`, as a draft. Its body is a fixed intro outside the markers plus
   two generated regions: the coordinator's summary (`away-summary`, at wrap-up, at most 8000 characters,
