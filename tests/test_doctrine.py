@@ -219,8 +219,8 @@ class RatchetSkillsTest(unittest.TestCase):
 
     def test_two_empty_passes_end_the_cycles_and_leave_the_ratchet_on(self):
         text = self.flat("bosun-ratchet")
-        self.assertRegex(text, r"Nothing to build either: `--phase idle`, note `both scout passes empty` there "
-                               r"with the period's start and focus, tell the owner and leave the ratchet on")
+        self.assertRegex(text, r"Nothing to build either: `--phase idle --scouts-empty`, note `both scout passes empty` "
+                               r"there with the period's start and focus, tell the owner and leave the ratchet on")
         # A later session must see the note before it starts a cycle.
         self.assertRegex(text.split("## Stop and wrap up")[1],
                          r"Start no new cycle once.{0,200}`both scout passes empty`")
@@ -271,6 +271,12 @@ class RatchetSkillsTest(unittest.TestCase):
         self.assertIn("**Scout** (`--phase scout`): read `handover`", text)
         self.assertIn("parked or skipped and why (read `handover`)", text)
         self.assertIn("`bosun lane wait --timeout <seconds left to the cycle's deadline>`", text)
+
+    def test_the_coordinator_only_states_are_recorded_with_the_cycle(self):
+        text = self.flat("bosun-ratchet")
+        self.assertIn("`--phase idle --scouts-empty`", text)
+        self.assertRegex(text, r"bosun ratchet cycle --close parked --findings \"<why>\".{0,100}--ask <issue>")
+        self.assertIn("when it asks the owner", text)
 
     def test_a_title_is_safe_in_a_shell(self):
         self.assertIn("no quotes, backticks, backslashes or `$`", self.flat("bosun-ratchet"))

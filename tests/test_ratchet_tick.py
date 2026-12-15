@@ -598,6 +598,60 @@ class TickCliTest(CliCase):
         self.assertIn("orchard: the ratchet is on and below its caps", err)
         self.assertNotIn("orchard: orchard:", err)
 
+    def test_coordinator_scouts_empty_notice_posts_once_is_retried_and_is_validated(self):
+        self.ok("ratchet", "on")
+        for argv in (("ratchet", "cycle", "--scouts-empty"),
+                     ("ratchet", "cycle", "--phase", "scout", "--scouts-empty"),
+                     ("ratchet", "cycle", "--phase", "idle", "--blocked", "--scouts-empty"),
+                     ("ratchet", "cycle", "--phase", "idle", "--ask", "orchard-abc.1")):
+            rc, out, err = self.run_cli(*argv)
+            self.assertEqual(rc, 1, f"bosun {' '.join(argv)} -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertIn("--scouts-empty goes with --phase idle", self.run_cli("ratchet", "cycle", "--scouts-empty")[2])
+        self.assertIn("--ask goes with --close parked", self.run_cli("ratchet", "cycle", "--phase", "idle", "--ask", "x")[2])
+        self.assertEqual(self.comments(), [])
+        (self.fakebin / "gh-comment-fail").write_text("")
+        rc, out, err = self.run_cli("ratchet", "cycle", "--phase", "idle", "--scouts-empty")
+        self.assertEqual(rc, 1, f"cycle -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertIn("posting the owner notice on PR #50 failed", err)
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual(st["cycle"]["phase"], "idle")
+        self.assertEqual(st["reports"], [{"kind": "scouts-empty"}])
+        self.assertEqual(len(ratchet.owner_of(st)["pending"]), 1)
+        self.assertIn("both scout passes came up empty", ratchet.owner_of(st)["pending"][0]["text"])
+        (self.fakebin / "gh-comment-fail").unlink()
+        out, _ = self.tick()
+        self.assertEqual(self.store.get_ratchet("orchard")["tick"]["last"], ratchet.stamp(T0))
+        self.assertEqual(ratchet.owner_of(self.store.get_ratchet("orchard"))["pending"], [])
+        attempts = self.comments()
+        self.assertEqual(len(attempts), 2)  # the failed cycle attempt, then the tick's retry
+        self.assertIn("both scout passes came up empty", attempts[-1])
+        self.assertIn("PR #50", attempts[-1])
+        self.ok("ratchet", "cycle", "--phase", "idle", "--scouts-empty")
+        self.assertEqual(len(self.comments()), 2)  # the same state recorded again posts nothing more
+        self.assertEqual(self.store.get_ratchet("orchard")["reports"], [{"kind": "scouts-empty"}])
+
+    def test_coordinator_parked_ask_notice_carries_only_kind_and_issue_id(self):
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status", "--lane", "orc-b1")
+        before = self.store.get_ratchet("orchard")
+        for bad in ("private /home/owner/README.md", "", "a\nb"):
+            rc, out, err = self.run_cli("ratchet", "cycle", "--close", "parked", "--findings", "x", "--ask", bad)
+            self.assertEqual(rc, 1, f"ask {bad!r} -> {rc}\nstdout: {out}\nstderr: {err}")
+            self.assertIn("--ask needs the item's bosun issue id", err)
+            self.assertEqual(self.store.get_ratchet("orchard"), before)  # refused: nothing changed
+        out = self.ok("ratchet", "cycle", "--close", "parked",
+                      "--findings", "private /home/owner/README.md", "--ask", "orchard-abc.1")
+        self.assertIn("cycle idle", out)
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual(st["reports"], [{"kind": "parked-ask", "issue": "orchard-abc.1"}])
+        self.assertEqual(ratchet.owner_of(st)["pending"], [])
+        (comment,) = self.comments()
+        self.assertIn("an item was parked with a question for the owner", comment)
+        self.assertIn("issue orchard-abc.1", comment)
+        self.assertIn("PR #50", comment)
+        self.assertNotIn("private", comment)
+        self.assertNotIn("README", comment)
+
     def test_an_identical_sync_block_recorded_again_posts_no_second_comment(self):
         self.ok("ratchet", "on")
         self.ok("coordinator", "start", "orchard")
