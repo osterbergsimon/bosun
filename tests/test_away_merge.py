@@ -20,6 +20,7 @@ from bosun import away, cli, ratchet  # noqa: E402
 from bosun.config import ConfigError, load_config  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
+from ghfake import write_gh  # noqa: E402
 import bosun_clifake  # noqa: E402,I001
 from test_ratchet import T0  # noqa: E402
 
@@ -35,16 +36,7 @@ def out_of(*args, cwd):
 class AwayMergeTest(CliCase):
     def setUp(self):
         super().setUp()
-        b = self.fakebin
-        (b / "gh").write_text(
-            f"#!/bin/sh\necho \"$@\" >> '{b}/gh.log'\n"
-            "case \"$1 $2\" in\n"
-            "'pr create') echo https://github.com/example/orchard/pull/50;;\n"
-            f"'pr view') cat '{b}/pr-view.json';;\n"
-            f"'pr ready') if [ -f '{b}/ready-fail' ]; then echo 'gh: ready failed' >&2; exit 1; fi;;\n"
-            f"'pr merge') if [ -f '{b}/merge-fail' ]; then echo 'gh: base branch policy prohibits the merge' >&2; "
-            "exit 1; fi;;\n"
-            "*) echo '[]';;\nesac\n")
+        write_gh(self.fakebin)
         patcher = mock.patch.object(ratchet, "now", lambda: T0)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -614,10 +606,13 @@ class AwayMergeTest(CliCase):
         git("fetch", "-q", "origin", cwd=self.repo)
         self.assertEqual(out_of("log", "-1", "--format=%P", tip, cwd=self.repo).split(), [before, main])
         self.assertEqual(self.events("ratchet.sync")[-1]["outcome"], "merged")
-        edit = self.gh_calls("pr edit")
-        self.assertEqual(len(edit), 1)
-        self.assertTrue(edit[0].startswith("pr edit 50 --body "), edit[0])
-        self.assertIn("One sync, no items.", (self.fakebin / "gh.log").read_text())
+        patch = self.gh_calls("api --method PATCH")
+        self.assertEqual(len(patch), 1)
+        self.assertTrue(patch[0].startswith("api --method PATCH repos/{owner}/{repo}/pulls/50 -f body="), patch[0])
+        body = (self.fakebin / "pr-body.txt").read_text()
+        self.assertIn("One sync, no items.", body)
+        self.assertIn("away-summary", body)
+        self.assertIn("away-items", body)
         comments = self.gh_calls("pr comment")
         self.assertEqual(len(comments), 1)
         self.assertIn("period wrapped up", comments[0])
@@ -643,7 +638,7 @@ class AwayMergeTest(CliCase):
         self.assertEqual(self.away_tip(), tip)
         st = self.store.get_ratchet("orchard")
         self.assertEqual((st["phase"], st["blocked"]["outcome"]), ("draining", "conflict"))
-        self.assertEqual((self.gh_calls("pr edit"), self.gh_calls("pr ready")), ([], []))
+        self.assertEqual((self.gh_calls("api --method PATCH"), self.gh_calls("pr ready")), ([], []))
 
     def test_a_wrap_up_red_check_leaves_the_period_draining(self):
         self.project()
@@ -670,10 +665,9 @@ class AwayMergeTest(CliCase):
         self.assertIn("marking PR #50 ready failed (gh: ready failed); still draining, run `drained` again", err)
         st = self.store.get_ratchet("orchard")
         self.assertEqual((st["phase"], st["git"]["pr"]), ("draining", 50))
-        self.assertEqual(len(self.gh_calls("pr edit")), 1)
+        self.assertEqual(len(self.gh_calls("pr ready")), 1)
         (self.fakebin / "ready-fail").unlink()
         self.assertIn("PR #50 (away/2026-12-11 into main) ready for the owner", self.ok("ratchet", "drained"))
-        self.assertEqual(len(self.gh_calls("pr edit")), 2)
         self.assertEqual(self.gh_calls("pr ready"), ["pr ready 50", "pr ready 50"])
         self.assertEqual(self.store.get_ratchet("orchard"), {})
 
@@ -749,6 +743,81 @@ class AwayMergeTest(CliCase):
         with mock.patch.dict("os.environ", {"BOSUN_LANE": "abc-1"}):
             self.assertIn("lanes never run the ratchet", self.land_refused("--pr", "50", "--head", sha))
         self.ok("ratchet", "land", "--pr", "50", "--head", sha)
+
+
+    # -- the draft summary PR body: generated regions, refreshed on merge and sync (bosun-7qc.6)
+    def pr_body(self):
+        return (self.fakebin / "pr-body.txt").read_text()
+
+    def region_content(self, name):
+        state, m = cli._find_region(self.pr_body(), name)
+        self.assertEqual(state, "ok", self.pr_body())
+        return m.group(2)
+
+    def test_away_merge_refreshes_the_summary_pr_body_with_the_item_and_counts(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        tip = self.away_tip()
+        self.assertIn("items 1/3", out)
+        items = self.region_content("away-items")
+        self.assertIn("items 1/3", items)
+        self.assertIn("#41 faster status", items)
+        self.assertIn(f"`{tip[:12]}`", items)
+        self.assertIn("issue orchard-abc.1", items)
+        self.assertEqual(self.store.get_ratchet("orchard")["merges"][0]["issue"], "orchard-abc.1")
+        log = "\n".join(self.gh_calls(""))
+        self.assertIn("api --method PATCH repos/{owner}/{repo}/pulls/50", log)
+        self.assertIn("away-items", self.pr_body())
+
+    def test_a_failed_summary_refresh_warns_only_and_the_next_sync_catches_up(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        (self.fakebin / "api-fail").write_text("")
+        (self.fakebin / "edit-fail").write_text("")
+        rc, out, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 0, f"stdout: {out}\nstderr: {err}")
+        self.assertIn("writing the summary into PR #50 failed (gh: edit failed); it will catch up", err)
+        self.assertEqual(len(self.store.get_ratchet("orchard")["merges"]), 1)
+        self.assertNotIn("#41 faster status", self.pr_body())  # the refresh failed; the merge stands
+        (self.fakebin / "api-fail").unlink()
+        (self.fakebin / "edit-fail").unlink()
+        self.main_moves()
+        self.ok("ratchet", "sync")
+        items = self.region_content("away-items")
+        self.assertIn("#41 faster status", items)
+        self.assertIn("items 1/3", items)
+
+    def test_a_hand_edited_items_region_is_left_alone_and_warns_on_merge(self):
+        self.project()
+        sha = self.ratchet_lane()
+        self.set_pr(sha)
+        body = self.pr_body()
+        state, m = cli._find_region(body, "away-items")
+        self.assertEqual(state, "ok")
+        edited = body[:m.start(2)] + "- #41 my own note" + body[m.end(2):]
+        (self.fakebin / "pr-body.txt").write_text(edited)
+        rc, out, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 0, f"stdout: {out}\nstderr: {err}")
+        self.assertIn("away-items region was edited by hand; left as it is", err)
+        self.assertEqual(self.region_content("away-items"), "- #41 my own note")
+        self.assertEqual(len(self.store.get_ratchet("orchard")["merges"]), 1)
+
+    def test_sync_refreshes_the_summary_pr_body(self):
+        self.project()
+        self.ok("ratchet", "on")
+        st = self.store.get_ratchet("orchard")
+        merged = {"pr": 41, "item": "older merge", "sha": "abcdef123456", "at": ratchet.stamp(T0),
+                  "issue": "orchard-abc.1"}
+        self.store.put_ratchet("orchard", {**st, "merges": [merged]})
+        self.main_moves()
+        self.ok("ratchet", "sync")
+        items = self.region_content("away-items")
+        self.assertIn("items 1/-", items)
+        self.assertIn("#41 older merge", items)
+        self.assertIn("issue orchard-abc.1", items)
 
 
 class ChecksConfigTest(unittest.TestCase):

@@ -1664,11 +1664,12 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
             why = gate(st)  # again, under the lock: another coordinator may have taken the last slot
             if why:
                 raise CliError(f"{lane}: {why}; nothing merged")
-            new, data = ratchet.merged(st, at, lane, trial.merge, number)
+            new, data = ratchet.merged(st, at, lane, trial.merge, number, issue=rec.request.issue)
             try:
                 away.push(repo, trial.merge, target, trial.tip)  # under the lock: the count and the branch move together
             except away.AwayError as e:
                 raise CliError(f"{lane}: {e}") from None
+            new = _ensure_summary_pr(project, repo, new)
             return new, new, [("ratchet.cycle", {"project": project, **data})]
 
         st = settled(store, project_hooks(project, repo, cfg, store), project, record)
@@ -2824,26 +2825,254 @@ def update_owner_state(store: StateStore, name: str, change: Callable[[dict[str,
         warn(f"{name}: ratchet.json is unreadable ({e}); the owner notice was not recorded")
 
 
-def summary_body(project: str, st: Mapping[str, Any], summary: str | None = None) -> str:
-    """The summary PR's body: the coordinator's summary (at wrap-up), then the merged items."""
+SUMMARY_MAX = 8000  # the coordinator's summary region, as in docs/research/ratchet-port.md
+BODY_MAX = 60000  # the whole body; generated content is shortened to fit, never refused
+SUMMARY_PLACEHOLDER = "(no summary from the coordinator yet)"
+
+
+def _shorten(text: str, limit: int, note: str = "\n... (shortened to fit)") -> str:
+    if len(text) <= limit:
+        return text
+    if limit <= len(note):
+        return text[:max(0, limit)]
+    return text[:limit - len(note)] + note
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _region_text(name: str, content: str) -> str:
+    return f"<!-- bosun:{name} digest={_digest(content)} -->\n{content}\n<!-- /bosun:{name} -->"
+
+
+def _summary_intro(project: str, st: Mapping[str, Any]) -> str:
     g = st["git"]
-    lines = [f"The ratchet's work on {project} since {st['period']['started']}, on `{g['branch']}`.", "",
-             "For the owner: it lands only on their typed yes for this PR (`bosun ratchet land`), as a merge "
-             "commit; no agent closes it. Revert one item with `git revert -m 1 <sha>`.", ""]
-    if summary:
-        lines += [summary.strip(), "", "## Merged items", ""]
-    lines += [f"- #{m['pr']} {m['item']} (`{m['sha'][:12]}`)" for m in st["merges"]] or ["- nothing merged yet"]
-    return "\n".join(lines) + "\n"
+    return (f"The ratchet's work on {project} since {st['period']['started']}, on `{g['branch']}`.\n\n"
+            "For the owner: it lands only on their typed yes for this PR (`bosun ratchet land`), as a merge "
+            "commit; no agent closes it. Revert one item with `git revert -m 1 <sha>`.")
 
 
-def open_summary_pr(project: str, repo: Path, st: Mapping[str, Any]) -> tuple[int | None, str]:
+def _summary_region_content(summary: str | None) -> str:
+    if summary is None or not summary.strip():
+        return SUMMARY_PLACEHOLDER
+    return _shorten(summary.strip(), SUMMARY_MAX)
+
+
+def _item_line(m: Mapping[str, Any]) -> str:
+    title = " ".join(str(m.get("item", "")).split()).replace("<!--", "&lt;!--")
+    title = _shorten(title, 240)
+    sha = str(m.get("sha", ""))[:12]
+    issue = m.get("issue")
+    extra = f", issue {issue}" if isinstance(issue, str) and issue else ""
+    return f"- #{m.get('pr')} {title} (`{sha}`{extra})"
+
+
+def _items_region_content(st: Mapping[str, Any], limit: int) -> str:
+    """The merged-items region: counts and one line per merge, shortened to fit `limit`."""
+    merges = st.get("merges") or []
+    most = (st.get("caps") or {}).get("max_items")
+    header = f"## Merged items\nitems {len(merges)}/{most if most is not None else '-'}"
+    if not merges:
+        return _shorten(header + "\n\n- nothing merged yet", limit)
+    lines = [_item_line(m) for m in merges]
+
+    def render(kept: list[str], omitted: int) -> str:
+        block = "\n".join(kept)
+        if omitted:
+            note = f"- ... {omitted} earlier item(s) not shown (shortened to fit)"
+            block = note + ("\n" + block if block else "")
+        return header + "\n\n" + block
+
+    full = render(lines, 0)
+    if len(full) <= limit:
+        return full
+    lo, hi = 0, len(lines)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        kept = lines[len(lines) - mid:]
+        if len(render(kept, len(lines) - mid)) <= limit:
+            lo = mid
+        else:
+            hi = mid - 1
+    text = render(lines[len(lines) - lo:], len(lines) - lo)
+    return _shorten(text, limit)
+
+
+def summary_body(project: str, st: Mapping[str, Any], summary: str | None = None) -> str:
+    """The summary PR's body: fixed intro, the coordinator's summary region, and the merged-items region.
+    Both generated regions carry a digest of what bosun wrote, so a refresh can leave a human edit alone."""
+    intro = _summary_intro(project, st)
+    summary_content = _summary_region_content(summary)
+    items_limit = max(1000, BODY_MAX - len(intro) - len(summary_content) - 512)
+    items_content = _items_region_content(st, items_limit)
+    return (intro + "\n\n" + _region_text("away-summary", summary_content) + "\n\n"
+            + _region_text("away-items", items_content) + "\n")
+
+
+def _find_region(body: str, name: str) -> tuple[str, Any]:
+    """(state, match): state is ok, missing or malformed; the match has digest and content groups."""
+    start_re = re.compile(rf"<!-- bosun:{re.escape(name)} digest=([0-9a-f]{{64}}) -->")
+    starts = list(start_re.finditer(body))
+    if not starts:
+        return "missing", None
+    if len(starts) > 1:
+        return "malformed", None
+    m = re.search(rf"<!-- bosun:{re.escape(name)} digest=([0-9a-f]{{64}}) -->\n(.*?)\n"
+                  rf"<!-- /bosun:{re.escape(name)} -->", body, re.S)
+    if not m:
+        return "malformed", None
+    return "ok", m
+
+
+def _insert_region(body: str, name: str, block: str) -> str:
+    if name == "away-summary":
+        idx = body.find("<!-- bosun:away-items ")
+        if idx >= 0:
+            prefix = body[:idx]
+            sep = "" if prefix.endswith("\n\n") else ("\n" if prefix.endswith("\n") else "\n\n")
+            return prefix + sep + block + "\n\n" + body[idx:]
+    if not body:
+        return block + "\n"
+    sep = "" if body.endswith("\n\n") else ("\n" if body.endswith("\n") else "\n\n")
+    return body + sep + block + "\n"
+
+
+def _refresh_region(body: str, name: str, content: str) -> tuple[str, str]:
+    """Rewrite one generated region only when its digest still matches what bosun wrote. Gives
+    (new body, status), status updated|same|added|edited|malformed."""
+    state, m = _find_region(body, name)
+    if state == "missing":
+        return _insert_region(body, name, _region_text(name, content)), "added"
+    if state == "malformed":
+        return body, "malformed"
+    stored, old = m.group(1), m.group(2)
+    if _digest(old) != stored:
+        return body, "edited"
+    if old == content:
+        return body, "same"
+    return body[:m.start()] + _region_text(name, content) + body[m.end():], "updated"
+
+
+def _read_pr_body(pr: int, repo: Path) -> tuple[str | None, str]:
+    rc, out = run_tool(["gh", "pr", "view", str(pr), "--json", "body"], repo)
+    if rc:
+        return None, out
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return None, "gh pr view gave no JSON"
+    if not isinstance(data, dict) or "body" not in data:
+        return None, "gh pr view gave no body"
+    body = data.get("body")
+    if body is None:
+        return "", ""
+    return (body, "") if isinstance(body, str) else (None, "gh pr view gave a body that is not text")
+
+
+def _write_pr_body(pr: int, body: str, repo: Path) -> tuple[bool, str]:
+    """REST PATCH through `gh api` first (gh pr edit fails on organisations with classic Projects), then
+    `gh pr edit` as fallback."""
+    rc, why = run_tool(["gh", "api", "--method", "PATCH", f"repos/{{owner}}/{{repo}}/pulls/{pr}",
+                        "-f", f"body={body}"], repo)
+    if rc == 0:
+        return True, ""
+    rc, why2 = run_tool(["gh", "pr", "edit", str(pr), "--body", body], repo)
+    if rc == 0:
+        return True, ""
+    return False, why2 or why
+
+
+def _update_summary_body(project: str, repo: Path, st: Mapping[str, Any], summary: str | None = None,
+                         strict: bool = False) -> bool:
+    """Bring the summary PR's generated regions up to date. A human-edited region is left alone and warns.
+    `strict` (drained): read/write failures raise so the wrap-up stays draining; otherwise they warn."""
+    pr = st["git"].get("pr")
+
+    def fail_if_strict_or_warn(message: str) -> bool:
+        if strict:
+            raise CliError(message)
+        warn(message)
+        return False
+
+    if not isinstance(pr, int) or isinstance(pr, bool):
+        return fail_if_strict_or_warn(f"{project}: no draft summary PR is recorded; the body was not refreshed")
+    old, why = _read_pr_body(pr, repo)
+    if old is None:
+        tail = "; still draining, run `drained` again" if strict else "; it will catch up on the next merge or drained"
+        return fail_if_strict_or_warn(f"{project}: reading the summary PR #{pr} failed ({why}){tail}")
+    intro = _summary_intro(project, st)
+    # Leave an existing summary region alone on an ordinary refresh unless a new summary is given.
+    if summary is not None:
+        new_summary = _summary_region_content(summary)
+        summary_for_limit = new_summary
+    else:
+        state, m = _find_region(old, "away-summary")
+        if state == "ok":
+            summary_for_limit = m.group(2)
+        elif state == "malformed":
+            summary_for_limit = ""
+        else:
+            summary_for_limit = _summary_region_content(None)
+    items_limit = max(1000, BODY_MAX - len(intro) - len(summary_for_limit) - 512)
+    items_content = _items_region_content(st, items_limit)
+    body = old
+
+    def note(status: str, name: str) -> None:
+        if status == "edited":
+            warn(f"{project}: PR #{pr}'s generated {name} region was edited by hand; left as it is")
+        elif status == "malformed":
+            warn(f"{project}: PR #{pr}'s generated {name} region has malformed markers; left as it is")
+
+    if summary is not None:
+        body, status = _refresh_region(body, "away-summary", new_summary)
+        note(status, "away-summary")
+    else:
+        state, m = _find_region(body, "away-summary")
+        if state == "missing":
+            body, status = _refresh_region(body, "away-summary", _summary_region_content(None))
+        elif state == "malformed":
+            warn(f"{project}: PR #{pr}'s generated away-summary region has malformed markers; left as it is")
+        elif _digest(m.group(2)) != m.group(1):
+            warn(f"{project}: PR #{pr}'s generated away-summary region was edited by hand; left as it is")
+    body, status = _refresh_region(body, "away-items", items_content)
+    note(status, "away-items")
+    if body == old:
+        return True
+    ok, why = _write_pr_body(pr, body, repo)
+    if not ok:
+        tail = "; still draining, run `drained` again" if strict else "; it will catch up on the next merge or drained"
+        return fail_if_strict_or_warn(f"{project}: writing the summary into PR #{pr} failed ({why}){tail}")
+    return True
+
+
+def _ensure_summary_pr(project: str, repo: Path, st: Mapping[str, Any],
+                       summary: str | None = None) -> dict[str, Any]:
+    """Open the draft summary PR if none is recorded yet (a failed refresh only warns) and return the
+    state, with `git.pr` filled when it was just opened. Never raises for a best-effort refresh."""
+    pr = st["git"].get("pr")
+    if not isinstance(pr, int) or isinstance(pr, bool):
+        opened, why = open_summary_pr(project, repo, st, summary)
+        if opened is None:
+            warn(f"{project}: could not open the draft summary PR ({why}); the next merge or drained tries")
+            return st
+        return {**st, "git": {**st["git"], "pr": opened}}  # opened with the current body
+    try:
+        _update_summary_body(project, repo, st, summary=summary)
+    except Exception as e:  # a refresh must never fail or undo a merge/sync
+        warn(f"{project}: refreshing the summary PR body failed ({e})")
+    return st
+
+
+def open_summary_pr(project: str, repo: Path, st: Mapping[str, Any],
+                    summary: str | None = None) -> tuple[int | None, str]:
     """The draft summary PR from the away branch into the integration branch: (number, "") or (None, why)."""
     if shutil.which("gh") is None:
         return None, "gh is not installed"
     g = st["git"]
     title = f"away: {g['branch'].split('/', 1)[1]} ({project})"
     rc, out = run_tool(["gh", "pr", "create", "--draft", "--base", g["integration"], "--head", g["branch"],
-                        "--title", title, "--body", summary_body(project, st)], repo)
+                        "--title", title, "--body", summary_body(project, st, summary)], repo)
     m = re.search(r"/pull/(\d+)", out) if rc == 0 else None
     if m:
         return int(m.group(1)), ""
@@ -3049,7 +3278,14 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
 
     def change(st: dict[str, Any], at: Any) -> Any:
         if args.close:
-            new, data = ratchet.close(st, at, args.close, args.sha, args.pr, args.findings)
+            issue = None
+            lane = st["cycle"].get("lane")
+            if args.close == "merged" and lane:
+                try:
+                    issue = store.read_lane(name, lane).request.issue
+                except (FileNotFoundError, ValueError, OSError):
+                    issue = None
+            new, data = ratchet.close(st, at, args.close, args.sha, args.pr, args.findings, issue=issue)
             return new, new, [("ratchet.cycle", {"project": name, **data})]
         new = ratchet.step(st, at, args.phase, args.item, args.lane, args.pr, args.budget_min, args.blocked)
         c = new["cycle"]
@@ -3111,6 +3347,7 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
                     away.push(repo, merge, branch, tip)  # under the lock, as the away merge
                 except away.AwayError as e:
                     raise CliError(f"{name}: {e}") from None
+            new = _ensure_summary_pr(name, repo, new)
             return new, new, [("ratchet.sync", {"project": name, **data})]
         return settled(store, hooks, name, change)
 
@@ -3133,6 +3370,8 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
     if not lacking:
         if st.get("blocked"):
             record(main)
+        else:
+            _ensure_summary_pr(name, repo, st)
         return (f"{name}: {branch} already has {integration} at {main[:7]}; nothing to sync"
                 + (" (block cleared)" if st.get("blocked") else ""))
     if not cfg.checks:
@@ -3190,10 +3429,7 @@ def cmd_ratchet_drained(args: argparse.Namespace) -> int:
         pr = g["pr"]
         if shutil.which("gh") is None:
             raise CliError("gh is not installed; cannot ready the summary PR")
-        rc, why = run_tool(["gh", "pr", "edit", str(pr), "--body", summary_body(name, st, summary)], repo)
-        if rc:
-            raise CliError(f"{name}: writing the summary into PR #{pr} failed ({why}); still draining, "
-                           "run `drained` again")
+        _update_summary_body(name, repo, st, summary=summary, strict=True)
         rc, why = run_tool(["gh", "pr", "ready", str(pr)], repo)
         if rc:
             raise CliError(f"{name}: marking PR #{pr} ready failed ({why}); still draining, run `drained` again")

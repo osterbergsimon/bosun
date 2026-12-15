@@ -18,6 +18,7 @@ from bosun.errors import PortError  # noqa: E402
 from bosun.model import AgentStatus  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase  # noqa: E402
+from ghfake import write_gh  # noqa: E402
 import bosun_clifake  # noqa: E402  (test_cli puts it on the path)
 
 TZ = timezone(timedelta(hours=1))
@@ -175,14 +176,7 @@ class TickCliTest(CliCase):
     def setUp(self):
         super().setUp()
         self.init_project()
-        (self.fakebin / "gh").write_text(
-            f"#!/bin/sh\necho \"$@\" >> '{self.fakebin}/gh.log'\n"
-            f"if [ -f '{self.fakebin}/gh-fail' ]; then echo 'gh: failed' >&2; exit 1; fi\n"
-            f"if [ -f '{self.fakebin}/gh-comment-fail' ] && [ \"$1 $2\" = 'pr comment' ]; then "
-            "echo 'gh: comment failed' >&2; exit 1; fi\n"
-            "case \"$1 $2\" in\n"
-            "'pr create') echo https://github.com/example/orchard/pull/50;;\n"
-            "*) echo '[]';;\nesac\n")
+        write_gh(self.fakebin)
         self.clock = T0
         patcher = mock.patch.object(ratchet, "now", lambda: self.clock)
         patcher.start()

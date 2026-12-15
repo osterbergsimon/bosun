@@ -1,7 +1,9 @@
 """bosun ratchet on|off|status|cycle|drained, and the state machine under it (src/bosun/ratchet.py)."""
 
 import dataclasses
+import hashlib
 import json
+import re
 import subprocess
 import sys
 import unittest
@@ -13,12 +15,13 @@ TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS))
 
-from bosun import ratchet  # noqa: E402
+from bosun import cli, ratchet  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import Queue  # noqa: E402
 from bosun.ratchet import RatchetError  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
+from ghfake import write_gh  # noqa: E402
 import bosun_clifake  # noqa: E402  (test_cli puts it on the path)
 
 TZ = timezone(timedelta(hours=1))
@@ -237,13 +240,8 @@ class RatchetCliTest(CliCase):
     def setUp(self):
         super().setUp()
         self.init_project()
-        # gh: `pr create` answers with a PR url; `pr comment` is logged.
-        (self.fakebin / "gh").write_text(
-            f"#!/bin/sh\necho \"$@\" >> '{self.fakebin}/gh.log'\n"
-            f"if [ -f '{self.fakebin}/gh-fail' ]; then echo 'gh: failed' >&2; exit 1; fi\n"
-            "case \"$1 $2\" in\n"
-            "'pr create') echo https://github.com/example/orchard/pull/50;;\n"
-            "*) echo '[]';;\nesac\n")
+        # gh: `pr create` answers with a PR url, `pr view` returns the stored body, and calls are logged.
+        write_gh(self.fakebin)
         self.clock = T0
         patcher = mock.patch.object(ratchet, "now", lambda: self.clock)
         patcher.start()
@@ -369,8 +367,10 @@ class RatchetCliTest(CliCase):
         out = self.ok("ratchet", "drained", "--summary-file", str(summary))
         self.assertIn("orchard: drained; 0 item(s); PR #50 (away/2026-12-11 into main) ready for the owner", out)
         log = "\n".join(self.gh_log())
-        self.assertIn("pr edit 50 --body The ratchet's work on orchard", log)
-        self.assertIn("Two items landed.", log)
+        self.assertIn("api --method PATCH repos/{owner}/{repo}/pulls/50", log)
+        body = (self.fakebin / "pr-body.txt").read_text()
+        self.assertIn("The ratchet's work on orchard", body)
+        self.assertIn("Two items landed.", body)
         self.assertIn("pr ready 50", log)
         comments = [c for c in self.gh_log() if c.startswith("pr comment")]
         self.assertEqual(len(comments), 1)
@@ -411,18 +411,9 @@ class RatchetCliTest(CliCase):
         self.assertEqual(self.store.get_ratchet("orchard"), before)
 
     def stateful_gh(self):
-        """gh as GitHub is: `pr create` makes PR #50 once ("already exists" after, or with no url when
-        create-no-url is there); `pr list` finds it; `pr edit` fails while edit-fail is there."""
-        b = self.fakebin
-        (b / "gh").write_text(
-            f"#!/bin/sh\necho \"$@\" >> '{b}/gh.log'\n"
-            "case \"$1 $2\" in\n"
-            f"'pr create') if [ -f '{b}/made' ]; then echo 'a pull request for branch already exists' >&2; exit 1; fi\n"
-            f"  touch '{b}/made'; if [ -f '{b}/create-no-url' ]; then exit 1; fi\n"
-            "  echo https://github.com/example/orchard/pull/50;;\n"
-            f"'pr list') if [ -f '{b}/made' ]; then echo '[{{\"number\": 50}}]'; else echo '[]'; fi;;\n"
-            f"'pr edit') if [ -f '{b}/edit-fail' ]; then echo 'gh: edit failed' >&2; exit 1; fi;;\n"
-            "*) echo '[]';;\nesac\n")
+        """gh as GitHub is: `pr create` makes PR #50 once (no url when create-no-url is there); `pr list`
+        finds it; the body lives in pr-body.txt and `pr edit` and `gh api` fail with their markers."""
+        write_gh(self.fakebin)
 
     def test_drained_keeps_the_pr_gh_made_when_the_body_edit_fails(self):
         self.stateful_gh()
@@ -433,11 +424,13 @@ class RatchetCliTest(CliCase):
         self.ok("ratchet", "off")
         summary = self.tmp / "s.md"
         summary.write_text("done\n")
+        (self.fakebin / "api-fail").write_text("")
         (self.fakebin / "edit-fail").write_text("")
         err = self.refused("ratchet", "drained", "--summary-file", str(summary))
         self.assertIn("writing the summary into PR #50 failed (gh: edit failed); still draining", err)
         self.assertEqual(self.store.get_ratchet("orchard")["git"]["pr"], 50)  # known now
         self.assertNotIn("pr ready 50", self.gh_log())
+        (self.fakebin / "api-fail").unlink()
         (self.fakebin / "edit-fail").unlink()
         self.assertIn("PR #50 (away/2026-12-11 into main) ready for the owner",
                       self.ok("ratchet", "drained", "--summary-file", str(summary)))
@@ -481,6 +474,126 @@ class RatchetCliTest(CliCase):
         self.assertIn("a cycle is at build (x)", self.refused("ratchet", "drained"))
         self.ok("ratchet", "cycle", "--close", "parked", "--findings", "ran out of time")
         self.ok("ratchet", "drained")
+
+
+    def pr_body(self):
+        return (self.fakebin / "pr-body.txt").read_text()
+
+    def add_merge(self, pr=61, item="faster status", sha="abcdef1234567890", issue="orchard-abc.1"):
+        def change(st):
+            merge = {"pr": pr, "item": item, "sha": sha, "at": ratchet.stamp(T0)}
+            if issue:
+                merge["issue"] = issue
+            return {**st, "merges": [*st["merges"], merge]}, None
+        self.store.update_ratchet("orchard", change)
+
+    def region_content(self, body, name):
+        state, m = cli._find_region(body, name)
+        self.assertEqual(state, "ok", body)
+        return m.group(2)
+
+    def test_on_creates_marked_generated_regions_with_counts(self):
+        self.ok("ratchet", "on", "--max-items", "2")
+        body = self.pr_body()
+        self.assertIn("The ratchet's work on orchard", body)
+        self.assertIn("<!-- bosun:away-summary digest=", body)
+        self.assertIn("<!-- /bosun:away-summary -->", body)
+        self.assertIn("<!-- bosun:away-items digest=", body)
+        self.assertIn("<!-- /bosun:away-items -->", body)
+        self.assertIn("items 0/2", self.region_content(body, "away-items"))
+        self.assertIn("- nothing merged yet", self.region_content(body, "away-items"))
+        digest = re.search(r"<!-- bosun:away-items digest=([0-9a-f]{64}) -->", body).group(1)
+        self.assertEqual(digest, hashlib.sha256(self.region_content(body, "away-items").encode()).hexdigest())
+
+    def test_drained_refreshes_the_regions_keeps_outside_text_and_the_summary(self):
+        self.ok("ratchet", "on", "--max-items", "3")
+        self.add_merge()
+        body = self.pr_body()
+        (self.fakebin / "pr-body.txt").write_text(body + "\nOwner note outside the markers.\n")
+        self.ok("ratchet", "off")
+        summary = self.tmp / "summary.md"
+        summary.write_text("Two weeks, one item landed.\n")
+        self.ok("ratchet", "drained", "--summary-file", str(summary))
+        after = self.pr_body()
+        self.assertIn("Owner note outside the markers.", after)
+        self.assertEqual(self.region_content(after, "away-summary"), "Two weeks, one item landed.")
+        items = self.region_content(after, "away-items")
+        self.assertIn("items 1/3", items)
+        self.assertIn("#61 faster status", items)
+        self.assertIn("`abcdef123456`", items)
+        self.assertIn("issue orchard-abc.1", items)
+        self.assertIn("api --method PATCH repos/{owner}/{repo}/pulls/50", "\n".join(self.gh_log()))
+        self.assertNotIn("pr edit", "\n".join(self.gh_log()))
+
+    def test_a_hand_edited_items_region_is_left_alone_and_warns(self):
+        self.ok("ratchet", "on")
+        self.add_merge()
+        body = self.pr_body()
+        state, m = cli._find_region(body, "away-items")
+        self.assertEqual(state, "ok")
+        edited = body[:m.start(2)] + "- #61 edited by a human" + body[m.end(2):]
+        (self.fakebin / "pr-body.txt").write_text(edited)
+        self.ok("ratchet", "off")
+        summary = self.tmp / "summary.md"
+        summary.write_text("Summary from the coordinator.\n")
+        rc, out, err = self.run_cli("ratchet", "drained", "--summary-file", str(summary))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("away-items region was edited by hand; left as it is", err)
+        after = self.pr_body()
+        self.assertEqual(self.region_content(after, "away-items"), "- #61 edited by a human")
+        self.assertEqual(self.region_content(after, "away-summary"), "Summary from the coordinator.")
+
+    def test_a_hand_edited_summary_region_is_left_alone_and_warns_even_without_a_new_summary(self):
+        self.ok("ratchet", "on")
+        body = self.pr_body()
+        state, m = cli._find_region(body, "away-summary")
+        edited = body[:m.start(2)] + "my own summary" + body[m.end(2):]
+        (self.fakebin / "pr-body.txt").write_text(edited)
+        self.add_merge()
+        self.ok("ratchet", "off")
+        rc, out, err = self.run_cli("ratchet", "drained")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("away-summary region was edited by hand; left as it is", err)
+        self.assertEqual(self.region_content(self.pr_body(), "away-summary"), "my own summary")
+
+    def test_the_summary_region_is_shortened_to_8000_characters_and_never_fails(self):
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "off")
+        summary = self.tmp / "summary.md"
+        summary.write_text("x" * 9000)
+        out = self.ok("ratchet", "drained", "--summary-file", str(summary))
+        self.assertIn("drained", out)
+        body = self.pr_body()
+        content = self.region_content(body, "away-summary")
+        self.assertLessEqual(len(content), 8000)
+        self.assertIn("shortened to fit", content)
+        self.assertLessEqual(len(body), 60000)
+
+    def test_body_writes_fall_back_from_gh_api_to_pr_edit(self):
+        self.ok("ratchet", "on")
+        body = self.pr_body()
+        self.assertIn("away-items", body)
+        (self.fakebin / "api-fail").write_text("")
+        self.add_merge()
+        self.ok("ratchet", "off")
+        summary = self.tmp / "summary.md"
+        summary.write_text("Fallback summary.\n")
+        self.ok("ratchet", "drained", "--summary-file", str(summary))
+        log = "\n".join(self.gh_log())
+        self.assertIn("api --method PATCH", log)
+        self.assertIn("pr edit 50 --body ", log)
+        self.assertIn("Fallback summary.", self.region_content(self.pr_body(), "away-summary"))
+
+    def test_body_content_is_shortened_to_the_60000_limit_with_the_newest_items(self):
+        st = fresh(max_items=2000)
+        st = {**st, "merges": [{"pr": i, "item": "item " + str(i) + " " + "x" * 300,
+                                "sha": f"{i:040x}", "at": ratchet.stamp(T0)} for i in range(1000)]}
+        body = cli.summary_body("orchard", st, "s" * 9000)
+        self.assertLessEqual(len(body), cli.BODY_MAX)
+        self.assertIn("earlier item(s) not shown", body)
+        self.assertIn("#999", body)
+        self.assertNotIn("#0 ", body)
+        self.assertLessEqual(len(cli._summary_region_content("s" * 9000)), cli.SUMMARY_MAX)
 
 
 class QueueCliTest(CliCase):
