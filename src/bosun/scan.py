@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import codecs
 import getpass
+import os
 import re
 import shlex
 import socket
@@ -125,19 +126,19 @@ def added_lines(repo: Path, base: str, head: str) -> Iterator[tuple[str, int, st
 
 
 def diff_hits(paths: Iterable[str], lines: Iterable[tuple[str, int, str]],
-              names: dict[str, str] | None) -> list[str]:
-    """One line per hit in the paths and lines the item adds: kind, file and line. A file whose own path
-    holds a hit is not named (its path is the value): it is said to be not shown."""
+              names: dict[str, str] | None, suffix: str = "") -> list[str]:
+    """One line per hit in the paths and lines the item adds: kind, file and line (then `suffix`). A file
+    whose own path holds a hit is not named (its path is the value): it is said to be not shown."""
     hits: list[str] = []
     hidden: set[str] = set()
     for path in paths:
         found = kinds(path, names)
         if found:
             hidden.add(path)
-            hits += [f"{kind} in the path of a file the item adds (not shown)" for kind in found]
+            hits += [f"{kind} in the path of a file the item adds (not shown){suffix}" for kind in found]
     for path, n, text in lines:
         where = "a file whose path is not shown" if path in hidden else path
-        hits += [f"{kind} in {where}, line {n}" for kind in kinds(text, names)]
+        hits += [f"{kind} in {where}, line {n}{suffix}" for kind in kinds(text, names)]
     return hits
 
 
@@ -165,14 +166,36 @@ def message_hits(messages: Iterable[tuple[str, str]], names: dict[str, str] | No
     return [h for sha, message in messages for h in text_hits(f"commit message of {sha[:12]}", message, names)]
 
 
-def push_hits(repo: Path, base: str, heads: Iterable[str], names: dict[str, str] | None) -> list[str]:
-    """What a ratchet lane's push would publish, as hits: the lines each pushed head adds against its
-    merge base with `base` (the away branch on origin), and the messages of the commits it carries that
-    no remote-tracking branch has yet. A head with no merge base raises (nothing to scan against)."""
+def _empty_tree(repo: Path) -> str:
+    try:
+        p = subprocess.run(["git", "hash-object", "-t", "tree", "--stdin"], cwd=repo, input=b"",
+                           capture_output=True, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise AwayError(f"git hash-object failed: {e}") from None
+    if p.returncode != 0:
+        raise AwayError("git hash-object failed")
+    return p.stdout.decode().strip()
+
+
+def commit_hits(repo: Path, sha: str, parents: Sequence[str], names: dict[str, str] | None) -> list[str]:
+    """The hits in what one commit adds: against its parent; a merge, only what it adds against every
+    parent (lines a parent already has were scanned with that parent); a root commit, all of it."""
+    suffix = f" (commit {sha[:12]})"
+    sides = [diff_hits(added_paths(repo, p, sha), added_lines(repo, p, sha), names, suffix)
+             for p in (parents or [_empty_tree(repo)])]
+    return [h for h in sides[0] if all(h in other for other in sides[1:])]
+
+
+def push_hits(repo: Path, heads: Iterable[str], names: dict[str, str] | None) -> list[str]:
+    """What a ratchet lane's push would publish, as hits: every commit it carries that no remote-tracking
+    branch has yet, each scanned on its own (the lines and paths it adds, and its message), so text added
+    in one commit and removed in a later one is still found: a push publishes the whole history."""
     hits: list[str] = []
     for head in heads:
-        start = _git_text(repo, "merge-base", base, head).strip()
-        hits += diff_hits(added_paths(repo, start, head), added_lines(repo, start, head), names)
+        out = _git_text(repo, "rev-list", "--parents", head, "--not", "--remotes", "--")
+        for line in out.splitlines():
+            sha, *parents = line.split()
+            hits += commit_hits(repo, sha, parents, names)
         hits += message_hits(commit_messages(repo, head, "--remotes"), names)
     return list(dict.fromkeys(hits))
 
@@ -188,7 +211,7 @@ def pushed_heads(lines: Iterable[str]) -> list[str]:
     return heads
 
 
-# Every hook git runs from a worktree on its own, so the lane's hooks folder hands each to the project's.
+# The hooks git runs from a worktree on its own: the lane's hooks folder hands each the project has on.
 HOOKS = ("applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit",
          "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge",
          "pre-push", "pre-auto-gc", "post-rewrite", "reference-transaction", "post-index-change",
@@ -204,12 +227,13 @@ def _git_ok(repo: Path, *args: str) -> tuple[int, str]:
     return p.returncode, p.stdout.strip()
 
 
-def install_push_scan(worktree: Path, folder: Path, command: Sequence[str]) -> None:
+def install_push_scan(worktree: Path, command: Sequence[str]) -> Path:
     """Make every push from `worktree` run `command` first (fed the pre-push input; a non-zero exit
-    refuses the push), and only from it: a hooks folder in `folder` whose pre-push runs `command`, then
-    the project's own pre-push, and whose every other hook runs the project's own; set as core.hooksPath
-    in the worktree's own config (extensions.worktreeConfig). The project's hooks, its shared config
-    values and its other worktrees are left as they were."""
+    refuses the push), and only from it: a hooks folder `bosun-hooks` in the worktree's own git dir (out
+    of reach of `git clean`; it goes with the worktree), whose pre-push runs `command`, then the project's
+    own pre-push, and which runs each other hook the project has at install time; set as core.hooksPath
+    in the worktree's own config (extensions.worktreeConfig, turned on in the shared config and left on).
+    The project's hooks and its other worktrees are left as they were. Returns the folder."""
     common = Path(_git_text(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
     shared = str(common / "config")
     # With worktreeConfig on, these two in the shared config would apply to every worktree (git-worktree(1)).
@@ -218,10 +242,13 @@ def install_push_scan(worktree: Path, folder: Path, command: Sequence[str]) -> N
         if rc == 0 and (key == "core.worktree" or value.lower() == "true"):
             raise AwayError(f"the repo's shared config sets {key}; per-worktree hooks would change every "
                             f"worktree (move it to the main worktree's config.worktree first)")
-    own = _git_text(worktree, "rev-parse", "--path-format=absolute", "--git-path", "hooks").strip()
+    own = Path(_git_text(worktree, "rev-parse", "--path-format=absolute", "--git-path", "hooks").strip())
+    folder = Path(_git_text(worktree, "rev-parse", "--path-format=absolute", "--git-dir").strip()) / "bosun-hooks"
     folder.mkdir(parents=True, exist_ok=True)
     for name in HOOKS:
-        hook = shlex.quote(str(Path(own) / name))
+        if name != "pre-push" and not os.access(own / name, os.X_OK):
+            continue  # no hook of the project's to hand on: git forks nothing for it
+        hook = shlex.quote(str(own / name))
         if name == "pre-push":
             body = ("input=$(cat)\n"
                     f"printf '%s\\n' \"$input\" | {shlex.join(command)} || exit 1\n"
@@ -235,3 +262,4 @@ def install_push_scan(worktree: Path, folder: Path, command: Sequence[str]) -> N
     if value != "true":
         _git_text(worktree, "config", "--file", shared, "extensions.worktreeConfig", "true")
     _git_text(worktree, "config", "--worktree", "core.hooksPath", str(folder))
+    return folder

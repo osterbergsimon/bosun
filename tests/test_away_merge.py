@@ -1052,21 +1052,51 @@ class AwayMergeTest(CliCase):
 
     def test_a_ratchet_lanes_push_with_a_secret_is_refused_before_it_leaves(self):
         self.open_ratchet_lane()
-        self.lane_commit({"src/conf.py": "A = 1\nKEY = '" + TOKEN + "'\n", "notes.md": "at " + LAN_IP_7 + "\n"})
+        sha = self.lane_commit({"src/conf.py": "A = 1\nKEY = '" + TOKEN + "'\n",
+                                "notes.md": "at " + LAN_IP_7 + "\n"})
         rc, err = self.lane_push()
         self.assertNotEqual(rc, 0, err)
         self.assertIn("push refused: what it would publish holds 2 secret or private-name hit(s), values not "
                       "shown; nothing pushed\n", err)
-        self.assertIn("  a token in src/conf.py, line 2\n", err)
-        self.assertIn("  a private IP address in notes.md, line 1\n", err)
+        self.assertIn(f"  a token in src/conf.py, line 2 (commit {sha[:12]})\n", err)
+        self.assertIn(f"  a private IP address in notes.md, line 1 (commit {sha[:12]})\n", err)
+        self.assertIn("git commit --amend", err)
         self.assertNotIn(TOKEN, err)
         self.assertNotIn(LAN_IP_7, err)
         self.assertEqual(self.on_origin(self.branch), "")  # nothing reached the Git host
-        # The fix is an ordinary new commit: what the push publishes is the branch against the away branch.
-        self.lane_commit({"src/conf.py": "A = 1\n", "notes.md": "at the office\n"}, "drop the values")
+        # The fix rewrites the unpushed commit, so no commit the push publishes holds the values.
+        (self.ws / "src" / "conf.py").write_text("A = 1\n")
+        (self.ws / "notes.md").write_text("at the office\n")
+        git("commit", "-q", "-a", "--amend", "--no-edit", cwd=self.ws)
         rc, err = self.lane_push()
         self.assertEqual(rc, 0, err)
         self.assertNotEqual(self.on_origin(self.branch), "")
+
+    def test_a_secret_added_then_removed_in_unpushed_commits_is_still_refused(self):
+        self.open_ratchet_lane()
+        sha = self.lane_commit({"conf.py": "KEY = '" + TOKEN + "'\n"})
+        self.lane_commit({"conf.py": "A = 1\n"}, "drop the value")
+        rc, err = self.lane_push()
+        self.assertNotEqual(rc, 0, err)  # the branch's end state is clean, but the push carries both commits
+        self.assertIn(f"  a token in conf.py, line 1 (commit {sha[:12]})\n", err)
+        self.assertNotIn(TOKEN, err)
+        self.assertEqual(self.on_origin(self.branch), "")
+
+    def test_a_merge_of_the_away_branch_scans_only_what_the_lane_adds(self):
+        self.open_ratchet_lane()
+        self.lane_commit({"a.md": "fast\n"})
+        self.assertEqual(self.lane_push()[0], 0)
+        # The away branch moves on with text already published there; the lane merges it in.
+        other = self.tmp / "other"
+        git("clone", "-q", "-b", BRANCH, str(self.tmp / "origin.git"), str(other), cwd=self.tmp)
+        (other / "old.md").write_text("the old box at " + LAN_IP_OLD + "\n")
+        git("add", ".", cwd=other)
+        git("commit", "-q", "-m", "old", cwd=other)
+        git("push", "-q", "origin", BRANCH, cwd=other)
+        git("fetch", "-q", "origin", cwd=self.ws)
+        git("merge", "-q", "--no-edit", f"origin/{BRANCH}", cwd=self.ws)
+        rc, err = self.lane_push()
+        self.assertEqual(rc, 0, err)
 
     def test_a_commit_message_with_a_secret_is_refused_and_an_amend_clears_it(self):
         self.open_ratchet_lane()
@@ -1111,9 +1141,16 @@ class AwayMergeTest(CliCase):
         # The main checkout keeps the project's hooks: no core.hooksPath there, and no scan of its pushes.
         self.assertEqual(subprocess.run(["git", "config", "--get", "core.hooksPath"], cwd=self.repo,
                                         capture_output=True).returncode, 1)
-        self.assertEqual(out_of("config", "--worktree", "--get", "core.hooksPath", cwd=self.ws),
-                         str(self.ws / ".bosun" / "lanes" / "abc-1" / "git-hooks"))
-        self.assertEqual(out_of("status", "--porcelain", cwd=self.ws), "")  # the hooks folder is ignored
+        folder = Path(out_of("rev-parse", "--path-format=absolute", "--git-dir", cwd=self.ws)) / "bosun-hooks"
+        self.assertEqual(out_of("config", "--worktree", "--get", "core.hooksPath", cwd=self.ws), str(folder))
+        # Only the hooks the project has are handed on (pre-push always), so git forks nothing else.
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["pre-push"])
+        # Out of the worktree: git clean -fdx cannot turn the scan off.
+        git("clean", "-fdxq", cwd=self.ws)
+        self.lane_commit({"b.md": "key " + TOKEN + "\n"})
+        rc, err = self.lane_push()
+        self.assertNotEqual(rc, 0, err)
+        self.assertIn("a token in b.md, line 1", err)
 
     def test_an_ordinary_lane_gets_no_push_scan(self):
         self.project()
@@ -1121,7 +1158,8 @@ class AwayMergeTest(CliCase):
         ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-2"
         self.assertEqual(subprocess.run(["git", "config", "--get", "core.hooksPath"], cwd=ws,
                                         capture_output=True).returncode, 1)
-        self.assertFalse((ws / ".bosun" / "lanes" / "abc-2" / "git-hooks").exists())
+        self.assertFalse((Path(out_of("rev-parse", "--path-format=absolute", "--git-dir", cwd=ws))
+                          / "bosun-hooks").exists())
 
     def test_the_push_scan_refuses_private_names_in_a_public_repo(self):
         self.open_ratchet_lane()
@@ -1130,18 +1168,17 @@ class AwayMergeTest(CliCase):
         sha = self.lane_commit({"a.md": "by quillon\nlike Copperline\n"}, "fix for copperline")
         line = f"refs/heads/{self.branch} {sha} refs/heads/{self.branch} {'0' * 40}\n"
         with mock.patch("sys.stdin", io.StringIO(line)):
-            rc, out, err = self.run_cli("ratchet", "push-scan", "--project", "orchard", "--base",
-                                        f"refs/remotes/origin/{BRANCH}", cwd=self.ws)
+            rc, out, err = self.run_cli("ratchet", "push-scan", "--project", "orchard", cwd=self.ws)
         self.assertEqual((rc, out), (1, ""), err)
-        for hit in ("this machine's user name in a.md, line 1", "another registered project's name in a.md, line 2",
+        for hit in (f"this machine's user name in a.md, line 1 (commit {sha[:12]})",
+                    f"another registered project's name in a.md, line 2 (commit {sha[:12]})",
                     f"another registered project's name in the commit message of {sha[:12]}"):
             self.assertIn(f"  {hit}\n", err)
         self.assertNotIn("copperline", err.lower())
         self.assertNotIn("quillon", err.lower())
         self.visibility("PRIVATE")
         with mock.patch("sys.stdin", io.StringIO(line)):
-            self.ok("ratchet", "push-scan", "--project", "orchard", "--base", f"refs/remotes/origin/{BRANCH}",
-                    cwd=self.ws)
+            self.ok("ratchet", "push-scan", "--project", "orchard", cwd=self.ws)
 
     def test_a_ratchet_lane_is_not_placed_on_another_machine(self):
         self.project()

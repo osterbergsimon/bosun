@@ -1292,8 +1292,7 @@ class PushScanPlacer:
                 raise PortError(f"the push scan is set up for a new branch on this machine only, not for a "
                                 f"{ws.mode} workspace on {ws.machine or 'this machine'}")
             try:
-                scan.install_push_scan(ws.path, ws.path / LANE_DIR / request.lane_id / "git-hooks",
-                                       push_scan_command(self.project, ws.base))
+                scan.install_push_scan(ws.path, push_scan_command(self.project))
             except (away.AwayError, OSError) as e:
                 raise PortError(f"could not set up the push scan in {ws.path}: {e}") from None
         except Exception:
@@ -1312,31 +1311,33 @@ class PushScanPlacer:
         return self.inner.list()
 
 
-def push_scan_command(project: str, base: str) -> list[str]:
+def push_scan_command(project: str) -> list[str]:
     """How a ratchet lane's pre-push hook runs `bosun ratchet push-scan`: this checkout's launcher by this
     Python, else `bosun` from PATH."""
     launcher = ROOT / "bin" / "bosun"
     found = [sys.executable, str(launcher)] if launcher.is_file() else [shutil.which("bosun") or ""]
     if not found[-1]:
         raise PortError("cannot find the bosun launcher for the push scan hook")
-    return [*found, "ratchet", "push-scan", "--project", project, "--base", f"refs/remotes/origin/{base}"]
+    return [*found, "ratchet", "push-scan", "--project", project]
 
 
 def cmd_ratchet_push_scan(args: argparse.Namespace) -> int:
     """Run by a ratchet lane's pre-push hook, with git's pre-push input on stdin and the worktree as the
-    current folder: refuse (exit 1) a push whose added lines or new commit messages hold a hit."""
+    current folder: refuse (exit 1) a push any of whose new commits adds a hit in a line, a path or its
+    message."""
     repo = Path.cwd()
     heads = scan.pushed_heads(sys.stdin.read().splitlines())
     if not heads:
         return EXIT_OK
     try:
-        hits = scan.push_hits(repo, args.base, heads, names_to_scan(args.project, repo))
+        hits = scan.push_hits(repo, heads, names_to_scan(args.project, repo))
     except away.AwayError as e:
         raise CliError(f"push refused: cannot scan what it would publish ({e}); nothing pushed") from None
     if hits:
         raise CliError("push refused: " + scan_refusal(hits, "nothing pushed") + "\n"
-                       "  fix: a new commit that removes the text from the file; for a commit message, "
-                       "rewrite the commit before it is pushed (git commit --amend for the last one)")
+                       "  fix: rewrite the unpushed commits so that none holds it (a new commit on top "
+                       "still pushes the one that does): git commit --amend for the last one, git rebase -i "
+                       "to edit or drop an earlier one")
     return EXIT_OK
 
 
@@ -4079,7 +4080,6 @@ def parser() -> argparse.ArgumentParser:
     p = rat.add_parser("push-scan", help="run by a ratchet lane's pre-push hook: refuse a push holding a "
                                          "secret or private name (git's pre-push input on stdin)")
     p.add_argument("--project", required=True)
-    p.add_argument("--base", required=True, help="the ref the lane's added lines are measured against")
     p.set_defaults(fn=cmd_ratchet_push_scan)
     p = rat.add_parser("land", help="merge the wrapped-up summary PR at the head the owner saw (their typed yes only)")
     p.add_argument("--pr", type=int, required=True, help="the summary PR")

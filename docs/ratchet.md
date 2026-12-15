@@ -32,6 +32,12 @@ below for what each covers and what none does).
 - **Checks in `.bosun/project.toml`.** The project must name `checks = ["<command>", ...]`, committed to
   the integration branch. An away merge and a sync are gated on them; with none, every merge and sync
   is refused. `checks_timeout` sets seconds per check (default 1800).
+- **A repo that can take per-worktree hooks.** The first ratchet lane turns on
+  `extensions.worktreeConfig` in the repo's shared git config and leaves it on (it changes nothing for
+  your other checkouts); this is how its push scan is set for its worktree only. A repo whose shared
+  config sets `core.bare = true` (a bare repo with worktrees) or `core.worktree` cannot run ratchet
+  lanes: the lane open is refused. It needs git 2.31 or newer. Ratchet lanes run on the coordinator's
+  machine only, never on another machine.
 - **A coordinator on a box that stays up.** bosun, its state, the coordinator and the lanes run on a
   machine that stays on, not on a machine that sleeps or shuts down. That box needs a model endpoint
   the agent program can reach and a Git host where `git` and `gh` are signed in. See
@@ -152,11 +158,12 @@ host name and other registered project names, and a hit names the kind and locat
 or commit and line), never the value.
 
 - *Every push a ratchet lane makes* is scanned on this machine before it leaves: a hook bosun sets for
-  that lane's worktree only checks the lines and paths the branch adds against the away branch and the
-  messages of the commits not yet pushed. A hit fails the push, and nothing reaches the Git host; the
-  lane fixes it with a new commit, or rewrites a message it has not pushed yet. Your project's own
-  hooks still run, and your other checkouts are untouched. A lane can still skip git hooks with
-  `--no-verify`, which is why the away merge scans again.
+  that lane's worktree only checks each commit not yet pushed, its added lines and paths and its
+  message, since a push publishes every commit and not only the end result. A hit fails the push, and
+  nothing reaches the Git host; the lane fixes it by rewriting its unpushed commits (a new commit that
+  removes the text would still push the old one). Your project's own hooks still run in the lane, and
+  your other checkouts keep their hooks. A lane can still skip git hooks with `--no-verify`, which is
+  why the away merge scans again.
 - *The PR's title and body are not scanned before they are published.* The lane writes them with its
   own `gh pr create` after the push, outside git, so a private value written there is public until it
   is edited out. The away merge scans the body later; the PR title is never scanned.
