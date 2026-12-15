@@ -292,7 +292,7 @@ def step(state: Mapping[str, Any], at: datetime, phase: str, item: str | None = 
 
 
 def close(state: Mapping[str, Any], at: datetime, outcome: str, sha: str | None = None, pr: int | None = None,
-          findings: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+          findings: str | None = None, issue: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Close the cycle as merged (at the merge phase, with the merge commit's sha) or parked (with the
     findings that stopped it). Gives (new state, the `ratchet.cycle` event's data)."""
     cycle = state["cycle"]
@@ -312,7 +312,10 @@ def close(state: Mapping[str, Any], at: datetime, outcome: str, sha: str | None 
         if not data["pr"]:
             raise RatchetError("--close merged needs --pr, the PR that was merged")
         data["sha"] = sha
-        merges.append({"pr": data["pr"], "item": data["item"], "sha": sha, "at": stamp(at)})
+        merge = {"pr": data["pr"], "item": data["item"], "sha": sha, "at": stamp(at)}
+        if issue:
+            merge["issue"] = issue
+        merges.append(merge)
     elif outcome == "parked":
         text = (findings or "").strip()
         if not text:
@@ -343,7 +346,8 @@ def why_no_merge(state: Mapping[str, Any], lane: str) -> str | None:
     return None
 
 
-def merged(state: Mapping[str, Any], at: datetime, lane: str, sha: str, pr: int) -> tuple[dict[str, Any], dict[str, Any]]:
+def merged(state: Mapping[str, Any], at: datetime, lane: str, sha: str, pr: int,
+           issue: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Record `lane`'s item merged into the away branch as merge commit `sha`: the cycle goes to merge
     (from review) and closes as merged, counting toward --max-items. Gives (new state, event data)."""
     why = why_no_merge(state, lane)
@@ -351,7 +355,7 @@ def merged(state: Mapping[str, Any], at: datetime, lane: str, sha: str, pr: int)
         raise RatchetError(why)
     if state["cycle"]["phase"] == "review":
         state = step(state, at, "merge", pr=pr)
-    return close(state, at, "merged", sha=sha, pr=pr)
+    return close(state, at, "merged", sha=sha, pr=pr, issue=issue)
 
 
 def _deny_variants(glob: str) -> list[str]:
