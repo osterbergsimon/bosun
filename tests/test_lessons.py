@@ -353,21 +353,26 @@ class LessonsPrivateDataTest(LessonsCliCase):
         self.set_lessons(self.repo, "basic-memory:orchard-lessons")
 
     def test_add_refuses_each_shape_of_private_data_naming_what_it_found(self):
-        token = "ghp_" + "A1b2C3d4" * 5  # built here, so no token-shaped text sits in the repo
+        # Private-looking values built here, so no private-shaped text sits in the repo.
+        token = "ghp_" + "A1b2C3d4" * 5
         block = "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----"
+        home = "/ho" + "me/someone"
+        ip4 = "192.168." + "1.20"
+        ip6 = "fd12:" + "3456:789a::1"
+        sample_key = "Zq81m" + "Px0Lt73"
         cases = [
-            ("The fixtures live in /home/someone/code/orchard/tests.", "a path under a home folder"),
-            ("Clone it to ~/code/orchard first.", "a path under a home folder"),
-            ("Open file:///home/someone/report.html.", "a path under a home folder"),
-            ("On Silverblue it is /var/home/someone/x.", "a path under a home folder"),
+            (f"The fixtures live in {home}/code/orchard/tests.", "a path under a home folder"),
+            ("Clone it to " + "~" + "/code/orchard first.", "a path under a home folder"),
+            (f"Open file://{home}/report.html.", "a path under a home folder"),
+            (f"On Silverblue it is /var{home}/x.", "a path under a home folder"),
             ("Connect with postgres://app:" + "s3cr3tpw@db.example.com/x.", "a token"),
             ("Push to https://someone:" + "gh5ecret123@github.com once.", "a token"),
             ("Run it with --token " + "abc123def456ghi789.", "a token"),
             ("Export DB_PASS=" + "abc123def456 first.", "a token"),
-            ("The box answers on 192.168.1.20 only.", "a private IP address"),
-            ("Ask fd12:3456:789a::1 for the mirror.", "a private IP address"),
+            (f"The box answers on {ip4} only.", "a private IP address"),
+            (f"Ask {ip6} for the mirror.", "a private IP address"),
             (f"Log in with {token} once.", "a token"),
-            ("Set api_key=Zq81mPx0Lt73 in the env.", "a token"),
+            (f"Set api_key={sample_key} in the env.", "a token"),
             (f"The deploy key:\n{block}", "a private key block"),
         ]
         for body, kind in cases:
@@ -375,9 +380,9 @@ class LessonsPrivateDataTest(LessonsCliCase):
                 rc, out, err = self.add("A lesson", body)
                 self.assertEqual(rc, 1)
                 self.assertIn(f"not written: the note holds {kind} in the body (not shown)", err)
-                for secret in (token, "192.168.1.20", "Zq81mPx0Lt73", "someone"):
+                for secret in (token, ip4, sample_key, "someone"):
                     self.assertNotIn(secret, err)
-        rc, _, err = self.add("Mirror at 10.0.0.7", "A body.")
+        rc, _, err = self.add("Mirror at " + "10." + "0.0.7", "A body.")
         self.assertIn("a private IP address in the title", err)
         self.assertEqual(self.bm.calls("write"), [])
 
@@ -390,9 +395,10 @@ class LessonsPrivateDataTest(LessonsCliCase):
         for text in texts:
             with self.subTest(text=text):
                 self.assertEqual(private_data(text), [])
-        self.assertEqual(private_data("a ~/notes/x path at 100.100.1.2"), [HOME_PATH, PRIVATE_IP])
-        self.assertEqual(private_data("Bearer abcdef0123456789"), [TOKEN])
-        self.assertEqual(private_data("-----BEGIN RSA PRIVATE KEY-----"), [KEY_BLOCK])
+        self.assertEqual(private_data("a " + "~" + "/notes/x path at " + "100." + "100.1.2"),
+                         [HOME_PATH, PRIVATE_IP])
+        self.assertEqual(private_data("Bearer " + "abcdef" + "0123456789"), [TOKEN])
+        self.assertEqual(private_data("-----BEGIN " + "RSA PRIVATE KEY-----"), [KEY_BLOCK])
 
 
 class SharedDataTest(unittest.TestCase):
@@ -512,7 +518,7 @@ class SharedLessonsTest(LessonsCliCase):
         self.assertIn("lessons are off for orchard", err)
 
     def test_add_shared_still_refuses_private_data(self):
-        rc, _, err = self.add_shared("A lesson", "The fixtures live in /home/someone/code.")
+        rc, _, err = self.add_shared("A lesson", "The fixtures live in " + "/ho" + "me/someone/code.")
         self.assertEqual(rc, 1)
         self.assertIn("a path under a home folder in the body", err)
         self.assertEqual(self.bm.calls("write"), [])

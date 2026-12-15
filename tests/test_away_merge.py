@@ -27,6 +27,12 @@ from test_ratchet import T0  # noqa: E402
 BRANCH = "away/2026-12-11"
 MACHINE_NAMES = {"quillon": scan.USER_NAME, "marlowe-box": scan.HOST_NAME, "marlowe": scan.HOST_NAME}
 TOKEN = "ghp_" + "Q7w8E9r0" * 5  # built here, so no token-shaped text sits in the repo
+HOME_DIR = "/ho" + "me/quentin/work"  # built here too, so the scan of this file's added lines finds nothing
+LAN_IP_7 = "192.168." + "7.4"
+LAN_IP_OLD = "10." + "1.2.3"
+LAN_IP_BODY = "172." + "16.0.9"
+LAN_IP_9 = "10." + "9.9.9"
+KEY_BLOCK = "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nabc\n"
 # Fails when the checked-out tree has a file `red`: so it also proves the checks run on the merged tree.
 GREEN_UNLESS_RED = "python3 -c \"import pathlib, sys; sys.exit(1 if pathlib.Path('red').exists() else 0)\""
 
@@ -895,10 +901,10 @@ class AwayMergeTest(CliCase):
     def test_each_secret_kind_is_one_line_with_its_file_and_line(self):
         self.project()
         sha = self.ratchet_lane(files={
-            "notes.md": "ok\nsee /home/quentin/work\nthe box at 192.168.7.4\n",
-            "key.pem": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n"})
+            "notes.md": "ok\nsee " + HOME_DIR + "\nthe box at " + LAN_IP_7 + "\n",
+            "key.pem": KEY_BLOCK})
         self.set_pr(sha)
-        err = self.scan_refused(sha, "quentin", "192.168.7.4")
+        err = self.scan_refused(sha, "quentin", LAN_IP_7)
         for line in ("a path under a home folder in notes.md, line 2", "a private IP address in notes.md, line 3",
                      "a private key block in key.pem, line 1"):
             self.assertIn(f"  {line}\n", err)
@@ -906,17 +912,17 @@ class AwayMergeTest(CliCase):
 
     def test_text_already_on_the_away_branch_is_not_scanned_again(self):
         self.project()
-        (self.repo / "old.md").write_text("the old box at 10.1.2.3\n")
+        (self.repo / "old.md").write_text("the old box at " + LAN_IP_OLD + "\n")
         git("add", ".", cwd=self.repo)
         git("commit", "-q", "-m", "old", cwd=self.repo)
         git("push", "-q", cwd=self.repo)
-        sha = self.ratchet_lane(files={"old.md": "the old box at 10.1.2.3\nmore\n"})
+        sha = self.ratchet_lane(files={"old.md": "the old box at " + LAN_IP_OLD + "\nmore\n"})
         self.set_pr(sha)
         self.assertIn("checks passed", self.ok("lane", "merge", "abc-1", "--head", sha))
 
     def test_a_renamed_files_lines_are_scanned_at_its_new_path(self):
         self.project()
-        (self.repo / "old.md").write_text("the old box at 10.1.2.3\n")
+        (self.repo / "old.md").write_text("the old box at " + LAN_IP_OLD + "\n")
         git("add", ".", cwd=self.repo)
         git("commit", "-q", "-m", "old", cwd=self.repo)
         git("push", "-q", cwd=self.repo)
@@ -932,14 +938,14 @@ class AwayMergeTest(CliCase):
         self.ws = ws
         sha = out_of("rev-parse", "HEAD", cwd=ws)
         self.set_pr(sha)
-        err = self.scan_refused(sha, "10.1.2.3")
+        err = self.scan_refused(sha, LAN_IP_OLD)
         self.assertIn("  a private IP address in docs-notes.md, line 1\n", err)
 
     def test_the_item_title_and_the_pr_body_are_scanned(self):
         self.project()
         sha = self.ratchet_lane(item="use " + TOKEN)
-        self.set_pr(sha, body="## What\nTalks to 172.16.0.9 now.\n")
-        err = self.scan_refused(sha, TOKEN, "172.16.0.9")
+        self.set_pr(sha, body="## What\nTalks to " + LAN_IP_BODY + " now.\n")
+        err = self.scan_refused(sha, TOKEN, LAN_IP_BODY)
         self.assertIn("  a token in the item title\n", err)
         self.assertIn("  a private IP address in the PR body, line 2\n", err)
 
@@ -960,9 +966,9 @@ class AwayMergeTest(CliCase):
     def test_a_file_path_holding_a_name_is_not_shown(self):
         self.project()
         self.visibility("PUBLIC")
-        sha = self.ratchet_lane(files={"docs/quillon-notes.md": "hello\nat 10.9.9.9\n"})
+        sha = self.ratchet_lane(files={"docs/quillon-notes.md": "hello\nat " + LAN_IP_9 + "\n"})
         self.set_pr(sha)
-        err = self.scan_refused(sha, "quillon", "10.9.9.9")
+        err = self.scan_refused(sha, "quillon", LAN_IP_9)
         self.assertIn("  this machine's user name in the path of a file the item adds (not shown)\n", err)
         self.assertIn("  a private IP address in a file whose path is not shown, line 2\n", err)
 
