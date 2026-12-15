@@ -35,7 +35,7 @@ Wait: `bosun lane wait --timeout <seconds left to the cycle's deadline>`; past i
    role> --tier <tier> --ratchet --brief <file>`. The brief quotes focus and deny paths, and says: a ready PR (not a
    draft) into the away branch; done when the project's checks, by command, pass locally; CI is shown, not required.
 3. **Review** (`--phase review --pr <n>`): every item, docs and tests too, gets a fresh reviewer of the exact commit.
-   A fix round: `--phase build`, findings to the builder, review again. Not clean after two rounds: park it.
+   A fix round: `--phase build`, findings to the builder, review again. Not clean after two rounds: park it. Any merge refusal after both review rounds are used parks the item.
 4. **Merge.** `git fetch origin`, then `git diff --name-only origin/<away branch>...<reviewed sha>`. If a test file or
    a check script is in it, first end the item's title so: `--phase review --item "<title> [changes tests or
    checks]"`. That is its merge record. Close the reviewer, then `bosun lane merge <builder lane> --head <reviewed
