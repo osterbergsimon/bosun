@@ -618,7 +618,10 @@ class AwayMergeTest(CliCase):
         self.assertEqual(len(edit), 1)
         self.assertTrue(edit[0].startswith("pr edit 50 --body "), edit[0])
         self.assertIn("One sync, no items.", (self.fakebin / "gh.log").read_text())
-        self.assertEqual(self.gh_calls("pr comment"), [])
+        comments = self.gh_calls("pr comment")
+        self.assertEqual(len(comments), 1)
+        self.assertIn("period wrapped up", comments[0])
+        self.assertIn("PR #50", comments[0])
         self.assertEqual(self.gh_calls("pr ready"), ["pr ready 50"])
         self.assertIn(f"PR #50 ({BRANCH} into main) ready for the owner at {'0' * 40}; CI pending: unit (pending); "
                       "mergeable unknown", out)
