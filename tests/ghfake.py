@@ -31,6 +31,8 @@ if cmd == ["pr", "comment"]:
     if marker("gh-comment-fail"):
         fail("gh: comment failed")
 elif cmd == ["pr", "create"]:
+    if marker("made"):
+        fail("a pull request for branch already exists")
     body = ""
     if "--body" in argv:
         body = argv[argv.index("--body") + 1]

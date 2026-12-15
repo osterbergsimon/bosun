@@ -834,8 +834,10 @@ commands are `bosun ratchet` (see The CLI).
   touched. Body writes use REST `PATCH` through `gh api --method PATCH repos/{owner}/{repo}/pulls/<n>` and
   fall back to `gh pr edit --body`. A failed refresh only warns: it never blocks or undoes a merge or sync,
   and the next merge or `drained` catches up. `drained` writes the summary and items through the same
-  region logic, marks the PR ready, and fails as before if the body cannot be written or read. It stays a
-  draft while the ratchet runs (`drained` readies it); no agent merges or closes it.
+  region logic, marks the PR ready, and fails as before if the body cannot be written or read. A body
+  from before the generated regions existed keeps its old static list above the added regions; delete
+  that old list by hand. It stays a draft while the ratchet runs (`drained` readies it); no agent merges
+  or closes it.
 - **Checks** are named in `.bosun/project.toml`, project only: `checks = ["python3 -m unittest", ...]`,
   each a command line split into words as a POSIX shell would (shlex), never run through one, and
   `checks_timeout` (seconds per check, default 1800). Unset: every away merge is refused, saying to set it.

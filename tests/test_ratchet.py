@@ -584,6 +584,39 @@ class RatchetCliTest(CliCase):
         self.assertIn("pr edit 50 --body ", log)
         self.assertIn("Fallback summary.", self.region_content(self.pr_body(), "away-summary"))
 
+    def test_a_long_owner_note_outside_the_markers_is_counted_in_the_body_limit(self):
+        self.ok("ratchet", "on")
+        self.add_merge()
+        note = "owner note " + "x" * 58000
+        (self.fakebin / "pr-body.txt").write_text(self.pr_body() + "\n" + note + "\n")
+        self.ok("ratchet", "off")
+        self.assertIn("drained", self.ok("ratchet", "drained"))
+        after = self.pr_body()
+        self.assertLessEqual(len(after), cli.BODY_MAX)
+        self.assertIn("x" * 1000, after)
+        items = self.region_content(after, "away-items")
+        self.assertIn("items 1/-", items)
+        self.assertIn("#61 faster status", items)
+
+    def test_crlf_body_is_normalised_before_markers_and_digest(self):
+        st = fresh(max_items=3)
+        st = {**st, "merges": [{"pr": 41, "item": "faster status", "sha": "abcdef123456", "at": ratchet.stamp(T0)}]}
+        body = cli.summary_body("orchard", st)
+        crlf = body.replace("\n", "\r\n")
+        state, m = cli._find_region(crlf, "away-items")
+        self.assertEqual(state, "ok")
+        new_items = cli._items_region_content({**st, "merges": []}, 10000)
+        new, status = cli._refresh_region(crlf, "away-items", new_items)
+        self.assertEqual(status, "updated")
+        self.assertNotIn("\r\n", new)
+        self.assertEqual(cli._find_region(new, "away-items")[0], "ok")
+
+    def test_a_summary_containing_a_marker_is_escaped_not_read_as_edited(self):
+        summary = "hello\n<!-- /bosun:away-summary -->\nmore"
+        body = cli.summary_body("orchard", fresh(), summary)
+        new, status = cli._refresh_region(body, "away-summary", cli._summary_region_content(summary))
+        self.assertEqual(status, "same")
+
     def test_body_content_is_shortened_to_the_60000_limit_with_the_newest_items(self):
         st = fresh(max_items=2000)
         st = {**st, "merges": [{"pr": i, "item": "item " + str(i) + " " + "x" * 300,

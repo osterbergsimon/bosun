@@ -659,16 +659,23 @@ class AwayMergeTest(CliCase):
         self.ok("ratchet", "on")
         self.ok("ratchet", "off")
         self.summary_pr(self.away_tip())
+        summary = self.tmp / "summary.md"
+        summary.write_text("Ready soon.\n")
         (self.fakebin / "ready-fail").write_text("")
-        rc, out, err = self.run_cli("ratchet", "drained")
+        rc, out, err = self.run_cli("ratchet", "drained", "--summary-file", str(summary))
         self.assertEqual((rc, out), (1, ""), err)
         self.assertIn("marking PR #50 ready failed (gh: ready failed); still draining, run `drained` again", err)
         st = self.store.get_ratchet("orchard")
         self.assertEqual((st["phase"], st["git"]["pr"]), ("draining", 50))
         self.assertEqual(len(self.gh_calls("pr ready")), 1)
+        first_body = self.pr_body()
+        self.assertEqual(self.region_content("away-summary"), "Ready soon.")
+        self.assertIn("<!-- bosun:away-summary digest=", first_body)
         (self.fakebin / "ready-fail").unlink()
-        self.assertIn("PR #50 (away/2026-12-11 into main) ready for the owner", self.ok("ratchet", "drained"))
+        self.assertIn("PR #50 (away/2026-12-11 into main) ready for the owner",
+                      self.ok("ratchet", "drained", "--summary-file", str(summary)))
         self.assertEqual(self.gh_calls("pr ready"), ["pr ready 50", "pr ready 50"])
+        self.assertEqual(self.pr_body(), first_body)
         self.assertEqual(self.store.get_ratchet("orchard"), {})
 
     def test_a_failed_merge_prints_ghs_error_and_changes_nothing_else(self):
@@ -804,6 +811,33 @@ class AwayMergeTest(CliCase):
         self.assertIn("away-items region was edited by hand; left as it is", err)
         self.assertEqual(self.region_content("away-items"), "- #41 my own note")
         self.assertEqual(len(self.store.get_ratchet("orchard")["merges"]), 1)
+
+    def test_a_crlf_body_from_the_browser_is_refreshed_and_keeps_the_owner_note(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        crlf = self.pr_body().replace("\n", "\r\n") + "\r\nowner note in the browser\r\n"
+        (self.fakebin / "pr-body.txt").write_text(crlf)
+        rc, out, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 0, f"stdout: {out}\nstderr: {err}")
+        self.assertNotIn("malformed", err)
+        after = self.pr_body()
+        self.assertNotIn("\r\n", after)
+        self.assertIn("owner note in the browser", after)
+        items = self.region_content("away-items")
+        self.assertIn("#41 faster status", items)
+        self.assertIn("items 1/3", items)
+
+    def test_a_noop_sync_opens_and_records_the_summary_pr_under_the_lock(self):
+        self.project()
+        (self.fakebin / "gh-fail").write_text("")
+        rc, out, err = self.run_cli("ratchet", "on")
+        self.assertEqual(rc, 0, err)
+        self.assertIsNone(self.store.get_ratchet("orchard")["git"]["pr"])
+        (self.fakebin / "gh-fail").unlink()
+        self.ok("ratchet", "sync")
+        self.assertEqual(self.store.get_ratchet("orchard")["git"]["pr"], 50)
+        self.assertIn("away-items", self.pr_body())
 
     def test_sync_refreshes_the_summary_pr_body(self):
         self.project()

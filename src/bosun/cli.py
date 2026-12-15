@@ -2839,10 +2839,11 @@ def _shorten(text: str, limit: int, note: str = "\n... (shortened to fit)") -> s
 
 
 def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
 
 
 def _region_text(name: str, content: str) -> str:
+    content = content.replace("\r\n", "\n")
     return f"<!-- bosun:{name} digest={_digest(content)} -->\n{content}\n<!-- /bosun:{name} -->"
 
 
@@ -2856,7 +2857,8 @@ def _summary_intro(project: str, st: Mapping[str, Any]) -> str:
 def _summary_region_content(summary: str | None) -> str:
     if summary is None or not summary.strip():
         return SUMMARY_PLACEHOLDER
-    return _shorten(summary.strip(), SUMMARY_MAX)
+    text = summary.strip().replace("\r\n", "\n").replace("<!--", "&lt;!--")
+    return _shorten(text, SUMMARY_MAX)
 
 
 def _item_line(m: Mapping[str, Any]) -> str:
@@ -2904,14 +2906,17 @@ def summary_body(project: str, st: Mapping[str, Any], summary: str | None = None
     Both generated regions carry a digest of what bosun wrote, so a refresh can leave a human edit alone."""
     intro = _summary_intro(project, st)
     summary_content = _summary_region_content(summary)
-    items_limit = max(1000, BODY_MAX - len(intro) - len(summary_content) - 512)
+    summary_region = _region_text("away-summary", summary_content)
+    items_base = _region_text("away-items", "")
+    items_limit = max(0, BODY_MAX - len(intro) - len(summary_region) - len(items_base) - 5)
     items_content = _items_region_content(st, items_limit)
-    return (intro + "\n\n" + _region_text("away-summary", summary_content) + "\n\n"
-            + _region_text("away-items", items_content) + "\n")
+    return intro + "\n\n" + summary_region + "\n\n" + _region_text("away-items", items_content) + "\n"
 
 
 def _find_region(body: str, name: str) -> tuple[str, Any]:
-    """(state, match): state is ok, missing or malformed; the match has digest and content groups."""
+    """(state, match): state is ok, missing or malformed; the match has digest and content groups.
+    Line endings are normalised first: GitHub's web editor saves a whole body with CRLF."""
+    body = body.replace("\r\n", "\n")
     start_re = re.compile(rf"<!-- bosun:{re.escape(name)} digest=([0-9a-f]{{64}}) -->")
     starts = list(start_re.finditer(body))
     if not starts:
@@ -2941,6 +2946,8 @@ def _insert_region(body: str, name: str, block: str) -> str:
 def _refresh_region(body: str, name: str, content: str) -> tuple[str, str]:
     """Rewrite one generated region only when its digest still matches what bosun wrote. Gives
     (new body, status), status updated|same|added|edited|malformed."""
+    body = body.replace("\r\n", "\n")
+    content = content.replace("\r\n", "\n")
     state, m = _find_region(body, name)
     if state == "missing":
         return _insert_region(body, name, _region_text(name, content)), "added"
@@ -2997,34 +3004,26 @@ def _update_summary_body(project: str, repo: Path, st: Mapping[str, Any], summar
 
     if not isinstance(pr, int) or isinstance(pr, bool):
         return fail_if_strict_or_warn(f"{project}: no draft summary PR is recorded; the body was not refreshed")
-    old, why = _read_pr_body(pr, repo)
-    if old is None:
+    raw, why = _read_pr_body(pr, repo)
+    if raw is None:
         tail = "; still draining, run `drained` again" if strict else "; it will catch up on the next merge or drained"
         return fail_if_strict_or_warn(f"{project}: reading the summary PR #{pr} failed ({why}){tail}")
-    intro = _summary_intro(project, st)
+    old = raw.replace("\r\n", "\n")
+    body = old
+    edited = False
+
+    def note(status: str, name: str) -> None:
+        nonlocal edited
+        if status == "edited":
+            edited = True
+            warn(f"{project}: PR #{pr}'s generated {name} region was edited by hand; left as it is")
+        elif status == "malformed":
+            edited = True
+            warn(f"{project}: PR #{pr}'s generated {name} region has malformed markers; left as it is")
+
     # Leave an existing summary region alone on an ordinary refresh unless a new summary is given.
     if summary is not None:
         new_summary = _summary_region_content(summary)
-        summary_for_limit = new_summary
-    else:
-        state, m = _find_region(old, "away-summary")
-        if state == "ok":
-            summary_for_limit = m.group(2)
-        elif state == "malformed":
-            summary_for_limit = ""
-        else:
-            summary_for_limit = _summary_region_content(None)
-    items_limit = max(1000, BODY_MAX - len(intro) - len(summary_for_limit) - 512)
-    items_content = _items_region_content(st, items_limit)
-    body = old
-
-    def note(status: str, name: str) -> None:
-        if status == "edited":
-            warn(f"{project}: PR #{pr}'s generated {name} region was edited by hand; left as it is")
-        elif status == "malformed":
-            warn(f"{project}: PR #{pr}'s generated {name} region has malformed markers; left as it is")
-
-    if summary is not None:
         body, status = _refresh_region(body, "away-summary", new_summary)
         note(status, "away-summary")
     else:
@@ -3032,13 +3031,28 @@ def _update_summary_body(project: str, repo: Path, st: Mapping[str, Any], summar
         if state == "missing":
             body, status = _refresh_region(body, "away-summary", _summary_region_content(None))
         elif state == "malformed":
+            edited = True
             warn(f"{project}: PR #{pr}'s generated away-summary region has malformed markers; left as it is")
         elif _digest(m.group(2)) != m.group(1):
+            edited = True
             warn(f"{project}: PR #{pr}'s generated away-summary region was edited by hand; left as it is")
+    # Size the items region from the actual body: text outside the markers counts too.
+    state_items, m_items = _find_region(body, "away-items")
+    if state_items == "ok":
+        fixed = len(body) - len(m_items.group(0))
+    elif state_items == "missing":
+        sep_len = 0 if not body or body.endswith("\n\n") else (1 if body.endswith("\n") else 2)
+        fixed = len(body) + sep_len + 1
+    else:
+        fixed = len(body)
+    items_limit = max(0, BODY_MAX - fixed - len(_region_text("away-items", "")))
+    items_content = _items_region_content(st, items_limit)
     body, status = _refresh_region(body, "away-items", items_content)
     note(status, "away-items")
     if body == old:
-        return True
+        if raw == old or edited:
+            return True
+        body = old  # normalise CRLF when the regions themselves did not change
     ok, why = _write_pr_body(pr, body, repo)
     if not ok:
         tail = "; still draining, run `drained` again" if strict else "; it will catch up on the next merge or drained"
@@ -3371,7 +3385,10 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
         if st.get("blocked"):
             record(main)
         else:
-            _ensure_summary_pr(name, repo, st)
+            def refresh(st: dict[str, Any], at: Any) -> Any:
+                new = _ensure_summary_pr(name, repo, st)
+                return (new if new != st else None), new, []
+            settled(store, hooks, name, refresh)
         return (f"{name}: {branch} already has {integration} at {main[:7]}; nothing to sync"
                 + (" (block cleared)" if st.get("blocked") else ""))
     if not cfg.checks:
