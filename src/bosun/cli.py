@@ -2772,6 +2772,65 @@ def run_tool(argv: Sequence[str], cwd: Path, timeout: float = 120) -> tuple[int,
     return p.returncode, lines[0] if lines else f"exit {p.returncode}"
 
 
+def flush_owner_notices(name: str, repo: Path, store: StateStore) -> bool:
+    """Post the pending owner notices on the summary PR, oldest first, removing each from `tick.owner`
+    under the ratchet lock once posted. False when one could not be posted; it stays pending for a later
+    tick."""
+    while True:
+        try:
+            raw = store.get_ratchet(name)
+        except ValueError as e:
+            warn(f"{name}: ratchet.json is unreadable ({e}); the owner notice cannot be read")
+            return False
+        if not raw:
+            return True  # off (or drained meanwhile)
+        owner = ratchet.owner_of(raw)
+        if not owner["pending"]:
+            return True
+        notice = owner["pending"][0]
+        pr = raw.get("git", {}).get("pr")
+        if not isinstance(pr, int) or isinstance(pr, bool):
+            warn(f"{name}: no draft summary PR is recorded; the owner notice waits")
+            return False
+        rc, why = run_tool(["gh", "pr", "comment", str(pr), "--body", notice["text"]], repo)
+        if rc:
+            warn(f"{name}: posting the owner notice on PR #{pr} failed ({why}); it will be retried on a later tick")
+            return False
+
+        def remove(st: dict[str, Any]) -> Any:
+            if not st:
+                return None, False
+            cur = ratchet.owner_of(st)
+            if cur["pending"] and cur["pending"][0] == notice:
+                cur["pending"].pop(0)
+                return ratchet.tick_owner_set(st, cur), True
+            return None, False
+
+        try:
+            store.update_ratchet(name, remove)
+        except ValueError as e:
+            warn(f"{name}: ratchet.json became unreadable ({e}); the owner notice is still pending")
+            return False
+
+
+def update_owner_state(store: StateStore, name: str, change: Callable[[dict[str, Any], Any], dict[str, Any]]) -> None:
+    """Write an owner-notice change under the ratchet lock (off or unreadable: warn and leave it)."""
+
+    def apply(raw: dict[str, Any]) -> Any:
+        if not raw:
+            return None, None
+        try:
+            return change(ratchet.check(raw), ratchet.now()), True
+        except ratchet.RatchetError as e:
+            warn(f"{name}: {e}; the owner notice was not recorded")
+            return None, False
+
+    try:
+        store.update_ratchet(name, apply)
+    except ValueError as e:
+        warn(f"{name}: ratchet.json is unreadable ({e}); the owner notice was not recorded")
+
+
 def summary_body(project: str, st: Mapping[str, Any], summary: str | None = None) -> str:
     """The summary PR's body: the coordinator's summary (at wrap-up), then the merged items."""
     g = st["git"]
@@ -3145,12 +3204,25 @@ def cmd_ratchet_drained(args: argparse.Namespace) -> int:
         rc, why = run_tool(["gh", "pr", "ready", str(pr)], repo)
         if rc:
             raise CliError(f"{name}: marking PR #{pr} ready failed ({why}); still draining, run `drained` again")
+        # Record the wrap-up notice under the lock before posting it; the PR stays recorded until it posts.
+        new = ratchet.tick_owner_drained(st, at)
+        return new, new, []
+
+    st = settled(store, hooks, name, change)
+    if not flush_owner_notices(name, repo, store):
+        raise CliError(f"{name}: the wrap-up notice on PR #{st['git']['pr']} could not be posted; "
+                       "still draining with its PR ready, the tick retries it (`bosun ratchet drained` retries too)")
+
+    def finish(st: dict[str, Any], at: Any) -> Any:
+        ratchet.may_drain(st)
+        g = st["git"]
+        pr = g["pr"]
         data = {"project": name, "branch": g["branch"], "integration": g["integration"], "pr": pr,
                 "merged": len(st["merges"]), "items": [m["item"] for m in st["merges"]],
                 "started": st["period"]["started"]}
         return DELETE, data, [("ratchet.drained", data)]
 
-    data = settled(store, hooks, name, change)
+    data = settled(store, hooks, name, finish)
     if "nothing to sync" not in synced_line:
         print(synced_line)
     print(f"{name}: drained; {data['merged']} item(s); {ready_line(repo, data)}")
@@ -3320,6 +3392,26 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators)
         return False
     cfg = load(repo)
     hooks = project_hooks(name, repo, cfg, store)
+    if ratchet.owner_of(raw)["drained"] is not None:
+        # `drained` got the PR ready and recorded its notice, but posting it failed: retry here, then finish.
+        if not flush_owner_notices(name, repo, store):
+            return False
+
+        def finish(st: dict[str, Any], at: Any) -> Any:
+            ratchet.may_drain(st)
+            g = st["git"]
+            data = {"project": name, "branch": g["branch"], "integration": g["integration"], "pr": g["pr"],
+                    "merged": len(st["merges"]), "items": [m["item"] for m in st["merges"]],
+                    "started": st["period"]["started"]}
+            return DELETE, data, [("ratchet.drained", data)]
+
+        try:
+            data = settled(store, hooks, name, finish)
+        except CliError as e:
+            warn(f"{name}: {e}")
+            return False
+        print(f"{name}: drained; {data['merged']} item(s); PR #{data['pr']} ready for the owner (notice posted)")
+        return True
     coord = store.get_coordinator(name)
     state, why = coordinator_state(coord, orchs)
     open_ids, pending = lanes_pending(repo, store, name, coord, orchs)
@@ -3333,6 +3425,8 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators)
         late = ratchet.past_deadline(st, at)
         due, clear, about = ratchet.tick_due(st, at, state, todo)
         new = ratchet.tick_record(st, at, due, clear, about)
+        what_now = todo + ([late] if late else [])
+        new = ratchet.tick_owner_observe(new, at, state, bool(what_now), ratchet.tick_stalled(st))
         return new, (due, todo, late, new["tick"]["sent"]), []
 
     try:
@@ -3364,10 +3458,15 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators)
                     + (f" Pending: {'; '.join(what)}." if what else "") + f" {TICK_MESSAGE_END}")
             delivered = send_to(name, repo, store, None, coord, text, None)[0].route != "pending"
             record("start", delivered, why if delivered else f"{why}; started, but the message was not delivered")
+            if delivered:
+                update_owner_state(store, name, ratchet.tick_owner_coord_recovered)
+            else:
+                update_owner_state(store, name, lambda st, at: ratchet.tick_owner_coord_failed(st, at, "start-failed"))
             ok = ok and delivered
         except (CliError, ConfigError, ApiMismatch, PortError) as e:
             warn(f"{name}: could not start the coordinator: {e.reason if isinstance(e, PortError) else e}")
             record("start", False, f"{why}; start failed: {e.reason if isinstance(e, PortError) else e}")
+            update_owner_state(store, name, lambda st, at: ratchet.tick_owner_coord_failed(st, at, "start-failed"))
             ok = False
     elif "nudge" in due or "deadline" in due:
         text = f"bosun ratchet tick: you are idle with work pending: {'; '.join(what)}. {TICK_MESSAGE_END}"
@@ -3397,6 +3496,8 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators)
     else:
         print(f"{name}: coordinator {state}, pending: {'; '.join(what)}; the next nudge at "
               f"{(sent.get('nudge') or sent.get('deadline') or {}).get('next_at')} at the earliest (backoff)")
+    if not flush_owner_notices(name, repo, store):
+        ok = False
     return ok
 
 

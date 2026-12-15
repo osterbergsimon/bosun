@@ -12,6 +12,7 @@ TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS))
 
+from bosun import cli as bosun_cli  # noqa: E402
 from bosun import ratchet  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import AgentStatus  # noqa: E402
@@ -125,14 +126,63 @@ class TickMachineTest(unittest.TestCase):
         self.assertEqual(ratchet.tick_pending(ratchet.drain(running, T0), [], None),
                          ["the cycle is at scout (no item yet) but its lane orc-scout is not open"])
 
+    def test_owner_notices_are_queued_once_per_state_and_use_only_bosun_fields(self):
+        blocked = {"outcome": "conflict", "reason": "private /home/owner/README.md", "from": "abc1234",
+                   "at": ratchet.stamp(T0)}
+        st = {**fresh(), "blocked": blocked}
+        one = ratchet.tick_owner_observe(st, T0, "working", False, ratchet.tick_stalled(st))
+        (notice,) = ratchet.owner_of(one)["pending"]
+        self.assertEqual(notice["kind"], "sync")
+        self.assertIn("sync blocked (conflict)", notice["text"])
+        self.assertIn("phase on (cycle idle)", notice["text"])
+        self.assertIn("no PR", notice["text"])
+        self.assertIn("items 0/-", notice["text"])
+        self.assertIn(ratchet.stamp(T0), notice["text"])
+        self.assertNotIn("private", notice["text"])
+        self.assertNotIn("README", notice["text"])
+        again = ratchet.tick_owner_observe(one, T0 + timedelta(minutes=15), "working", False,
+                                           ratchet.tick_stalled(one))
+        self.assertEqual(ratchet.owner_of(again)["pending"], [notice])
+        cleared = ratchet.tick_owner_observe({**again, "blocked": None}, T0 + timedelta(minutes=30),
+                                             "working", False, None)
+        self.assertEqual(ratchet.owner_of(cleared)["sync"], "")
+        reblocked = ratchet.tick_owner_observe({**cleared, "blocked": blocked}, T0 + timedelta(minutes=45),
+                                               "working", False, None)
+        self.assertEqual(len(ratchet.owner_of(reblocked)["pending"]), 2)
+
+    def test_a_stalled_wrap_up_is_announced_after_two_ticks_running(self):
+        st = ratchet.drain(fresh(), T0)
+        one = ratchet.tick_owner_observe(st, T0, "idle", False, ratchet.tick_stalled(st))
+        self.assertEqual(ratchet.owner_of(one)["pending"], [])
+        two = ratchet.tick_owner_observe(one, T0 + timedelta(minutes=15), "idle", False, ratchet.tick_stalled(one))
+        (notice,) = ratchet.owner_of(two)["pending"]
+        self.assertEqual(notice["kind"], "wrap-up")
+        self.assertIn("wrap-up stalled: draining", notice["text"])
+        self.assertIn("two ticks", notice["text"])
+        three = ratchet.tick_owner_observe(two, T0 + timedelta(minutes=30), "idle", False, ratchet.tick_stalled(two))
+        self.assertEqual(ratchet.owner_of(three)["pending"], [notice])
+        reset = ratchet.tick_owner_observe(three, T0 + timedelta(minutes=45), "idle", False, None)
+        self.assertEqual(ratchet.owner_of(reset)["wrap"], {"count": 0, "announced": False})
+
+    def test_a_malformed_owner_record_reads_as_empty(self):
+        st = {**fresh(), "tick": {"owner": {"sync": 3, "coord": [], "wrap": {"count": "x"},
+                                            "pending": [{"kind": "x"}, "bad"], "drained": {"text": 1}}}}
+        self.assertEqual(ratchet.owner_of(st), {
+            "sync": "", "coord": "", "wrap": {"count": 0, "announced": False}, "pending": [], "drained": None})
+
 
 class TickCliTest(CliCase):
     def setUp(self):
         super().setUp()
         self.init_project()
-        (self.fakebin / "gh").write_text("#!/bin/sh\ncase \"$1 $2\" in\n"
-                                         "'pr create') echo https://github.com/example/orchard/pull/50;;\n"
-                                         "*) echo '[]';;\nesac\n")
+        (self.fakebin / "gh").write_text(
+            f"#!/bin/sh\necho \"$@\" >> '{self.fakebin}/gh.log'\n"
+            f"if [ -f '{self.fakebin}/gh-fail' ]; then echo 'gh: failed' >&2; exit 1; fi\n"
+            f"if [ -f '{self.fakebin}/gh-comment-fail' ] && [ \"$1 $2\" = 'pr comment' ]; then "
+            "echo 'gh: comment failed' >&2; exit 1; fi\n"
+            "case \"$1 $2\" in\n"
+            "'pr create') echo https://github.com/example/orchard/pull/50;;\n"
+            "*) echo '[]';;\nesac\n")
         self.clock = T0
         patcher = mock.patch.object(ratchet, "now", lambda: self.clock)
         patcher.start()
@@ -146,6 +196,13 @@ class TickCliTest(CliCase):
 
     def ticks(self):
         return [dict(e.data) for e, _ in self.store.read_events() if e.kind == "ratchet.tick"]
+
+    def gh_log(self):
+        log = self.fakebin / "gh.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def comments(self):
+        return [line for line in self.gh_log() if line.startswith("pr comment")]
 
     def coord_handle(self):
         coord = self.store.get_coordinator("orchard")
@@ -360,6 +417,167 @@ class TickCliTest(CliCase):
             del os.environ["BOSUN_LANE"]
         self.assertIn("lanes never run the ratchet tick", err)
         self.assertEqual(bosun_clifake.ORCH.list(), [])
+
+    def test_a_sync_block_is_announced_once_and_again_after_it_clears(self):
+        self.ok("ratchet", "on")
+        self.ok("coordinator", "start", "orchard")
+        blocked = {"outcome": "conflict", "reason": "a lane wrote /home/owner/x", "from": "abc1234",
+                   "at": ratchet.stamp(T0)}
+        st = self.store.get_ratchet("orchard")
+        self.store.put_ratchet("orchard", {**st, "blocked": blocked})
+        self.tick()
+        (comment,) = self.comments()
+        self.assertIn("sync blocked (conflict)", comment)
+        self.assertIn("phase on (cycle idle)", comment)
+        self.assertIn("items 0/-", comment)
+        self.assertIn("PR #50", comment)
+        self.assertNotIn("/home/owner", comment)
+        self.tick()
+        self.assertEqual(len(self.comments()), 1)
+        self.store.put_ratchet("orchard", {**self.store.get_ratchet("orchard"), "blocked": None})
+        self.tick()
+        self.assertEqual(len(self.comments()), 1)
+        self.store.put_ratchet("orchard", {**self.store.get_ratchet("orchard"), "blocked": blocked})
+        self.tick()
+        self.assertEqual(len(self.comments()), 2)
+
+    def test_a_failed_owner_notice_is_retried_on_a_later_tick_and_exits_1(self):
+        self.ok("ratchet", "on")
+        self.ok("coordinator", "start", "orchard")
+        blocked = {"outcome": "red", "reason": "x", "from": "abc1234", "at": ratchet.stamp(T0)}
+        self.store.put_ratchet("orchard", {**self.store.get_ratchet("orchard"), "blocked": blocked})
+        (self.fakebin / "gh-fail").write_text("")
+        _, err = self.tick(rc=1)
+        self.assertIn("posting the owner notice on PR #50 failed", err)
+        self.assertEqual(len(ratchet.owner_of(self.store.get_ratchet("orchard"))["pending"]), 1)
+        self.later(15)
+        _, err = self.tick(rc=1)
+        self.assertIn("posting the owner notice on PR #50 failed", err)
+        self.assertEqual(len(ratchet.owner_of(self.store.get_ratchet("orchard"))["pending"]), 1)
+        (self.fakebin / "gh-fail").unlink()
+        self.later(15)
+        self.tick()
+        self.assertEqual(ratchet.owner_of(self.store.get_ratchet("orchard"))["pending"], [])
+        self.assertEqual(len(self.comments()), 3)  # two failed attempts, then the post that worked
+        self.later(15)
+        self.tick()
+        self.assertEqual(len(self.comments()), 3)  # nothing new while the state is unchanged
+
+    def test_coordinator_failure_and_recovery_are_each_announced_once(self):
+        self.ok("ratchet", "on")
+        self.ok("coordinator", "start", "orchard")
+        self.set_coord(AgentStatus.BLOCKED)
+        _, err = self.tick(rc=1)
+        self.assertIn("is blocked", err)
+        (comment,) = self.comments()
+        self.assertIn("coordinator blocked", comment)
+        self.assertIn("the tick could not start or reach it", comment)
+        self.later(15)
+        self.tick(rc=1)  # same state, within the backoff: no second comment
+        self.assertEqual(len(self.comments()), 1)
+        self.set_coord(AgentStatus.WORKING)
+        self.later(15)
+        self.tick()
+        self.assertEqual(len(self.comments()), 2)
+        self.assertIn("coordinator running again", self.comments()[-1])
+        self.set_coord(AgentStatus.UNKNOWN)
+        self.tick(rc=1)
+        self.assertEqual(len(self.comments()), 3)
+        self.assertIn("coordinator unknown", self.comments()[-1])
+
+    def test_an_unreachable_orchestrator_is_announced_once(self):
+        self.ok("ratchet", "on")
+        self.ok("coordinator", "start", "orchard")
+        self.set_coord(AgentStatus.IDLE)
+        with mock.patch.object(bosun_clifake.ORCH, "list", side_effect=PortError("server down")):
+            _, err = self.tick(rc=1)
+            self.assertIn("nothing started, nothing sent", err)
+            (comment,) = self.comments()
+            self.assertIn("orchestrator unreachable", comment)
+            self.later(15)
+            self.tick(rc=1)
+            self.assertEqual(len(self.comments()), 1)
+
+    def test_a_failed_coordinator_start_is_announced_and_recovery_when_a_later_start_holds(self):
+        self.ok("ratchet", "on")
+        with mock.patch.object(bosun_cli, "cmd_coordinator_start", side_effect=bosun_cli.CliError("no tier")):
+            _, err = self.tick(rc=1)
+        self.assertIn("could not start the coordinator", err)
+        (comment,) = self.comments()
+        self.assertIn("coordinator start failed", comment)
+        self.later(15)
+        self.tick(rc=1)  # the start backoff is still waiting: no second comment
+        self.assertEqual(len(self.comments()), 1)
+        self.later(30)  # 45 minutes: the start is due and holds
+        self.tick()
+        self.assertEqual(len(self.comments()), 2)
+        self.assertIn("coordinator running again", self.comments()[-1])
+
+    def test_a_draining_idle_period_is_announced_only_on_the_second_tick(self):
+        self.ok("ratchet", "on", "--until", "23:00")
+        self.ok("coordinator", "start", "orchard")
+        self.set_coord(AgentStatus.IDLE)
+        self.later(61)
+        self.tick()
+        self.assertEqual(self.comments(), [])
+        self.later(15)
+        self.tick()
+        (comment,) = self.comments()
+        self.assertIn("wrap-up stalled: draining", comment)
+        self.assertIn("phase draining", comment)
+        self.assertIn("two ticks", comment)
+        self.later(15)
+        self.tick()
+        self.assertEqual(len(self.comments()), 1)
+
+    def test_a_capped_idle_period_is_announced_after_two_ticks_and_resets_when_the_cap_rises(self):
+        self.ok("ratchet", "on", "--max-items", "1")
+        self.ok("coordinator", "start", "orchard")
+        st = self.store.get_ratchet("orchard")
+        merged = {"pr": 7, "item": "secret lane title", "sha": "abc1234", "at": ratchet.stamp(T0)}
+        self.store.put_ratchet("orchard", {**st, "merges": [merged]})
+        self.tick()
+        self.assertEqual(self.comments(), [])
+        self.tick()
+        (comment,) = self.comments()
+        self.assertIn("wrap-up stalled: at its cap", comment)
+        self.assertIn("items 1/1", comment)
+        self.assertNotIn("secret lane title", comment)
+        self.ok("ratchet", "on", "--continue", "--max-items", "2")
+        self.tick()  # no longer at a cap: the two-tick count resets
+        self.assertEqual(len(self.comments()), 1)
+        self.ok("ratchet", "on", "--continue", "--max-items", "1")
+        self.tick()
+        self.assertEqual(len(self.comments()), 1)
+        self.tick()
+        self.assertEqual(len(self.comments()), 2)
+
+    def test_drained_posts_one_wrap_up_comment_and_the_tick_retries_a_failed_post(self):
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "off")
+        (self.fakebin / "gh-comment-fail").write_text("")
+        rc, out, err = self.run_cli("ratchet", "drained")
+        self.assertEqual(rc, 1, f"drained -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertIn("wrap-up notice", err)
+        st = self.store.get_ratchet("orchard")
+        self.assertNotEqual(st, {})
+        owner = ratchet.owner_of(st)
+        self.assertIsNotNone(owner["drained"])
+        self.assertEqual(len(owner["pending"]), 1)
+        kinds = [e.kind for e, _ in self.store.read_events()]
+        self.assertNotIn("ratchet.drained", kinds)
+        (self.fakebin / "gh-comment-fail").unlink()
+        out, _ = self.tick()
+        self.assertIn("drained", out)
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+        kinds = [e.kind for e, _ in self.store.read_events()]
+        self.assertEqual(kinds.count("ratchet.drained"), 1)
+        attempts = self.comments()
+        self.assertEqual(len(attempts), 2)
+        self.assertIn("period wrapped up", attempts[-1])
+        self.assertIn("PR #50", attempts[-1])
+        self.tick()  # off now: nothing more
+        self.assertEqual(len(self.comments()), 2)
 
     def test_the_unit_files_run_the_tick_every_15_minutes(self):
         unit = TESTS.parent / "contrib" / "systemd"

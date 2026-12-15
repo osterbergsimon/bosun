@@ -519,7 +519,8 @@ def tick_due(state: Mapping[str, Any], at: datetime, coord: str,
 def tick_record(state: Mapping[str, Any], at: datetime, due: Iterable[str], clear: Iterable[str],
                 about: Mapping[str, str]) -> dict[str, Any]:
     """The state with the tick written: each cleared kind forgotten, each due kind counted with what it is
-    about and its next time set (written before the action, so a crash never repeats it)."""
+    about and its next time set (written before the action, so a crash never repeats it). The owner-notice
+    record under `tick.owner` is kept."""
     tick = tick_of(state)
     sent = dict(tick["sent"])
     for kind in clear:
@@ -528,4 +529,189 @@ def tick_record(state: Mapping[str, Any], at: datetime, due: Iterable[str], clea
         count = (sent[kind] or {}).get("count", 0) + 1
         wait = TICK_BACKOFF_MIN[min(count, len(TICK_BACKOFF_MIN)) - 1]
         sent[kind] = {"count": count, "next_at": stamp(at + timedelta(minutes=wait)), "about": about.get(kind, "")}
-    return {**state, "tick": {"last": stamp(at), "sent": sent}}
+    new_tick: dict[str, Any] = {"last": stamp(at), "sent": sent}
+    raw = state.get("tick")
+    if isinstance(raw, Mapping) and isinstance(raw.get("owner"), Mapping):
+        new_tick["owner"] = dict(raw["owner"])
+    return {**state, "tick": new_tick}
+
+
+# -- the owner notice on the summary PR: states, fixed text, recorded before posting ------------------
+
+OWNER_COORD_KINDS = {
+    "unreachable": "orchestrator unreachable",
+    "blocked": "coordinator blocked",
+    "unknown": "coordinator unknown",
+    "start-failed": "coordinator start failed",
+}
+OWNER_RECOVERY = "coordinator running again"
+OWNER_WRAP = {"draining": "wrap-up stalled: draining", "cap": "wrap-up stalled: at its cap"}
+OWNER_DRAINED = "period wrapped up"
+
+# Fixed wording for each state kind. Nothing lane- or agent-written is ever put in a notice: only the
+# bosun fields phase, state kind, PR and item counts and times are filled in.
+OWNER_WORDING = {
+    "sync blocked (conflict)": "the away branch could not take in the integration branch (sync conflict); "
+                               "no new cycle starts until a sync lands",
+    "sync blocked (red)": "the away branch could not take in the integration branch (sync red); "
+                          "no new cycle starts until a sync lands",
+    "sync blocked": "the away branch could not take in the integration branch (sync blocked); "
+                    "no new cycle starts until a sync lands",
+    "coordinator blocked": "the coordinator is blocked at a prompt; the tick could not start or reach it",
+    "coordinator unknown": "the coordinator is listed with an unknown status; the tick could not start or reach it",
+    "coordinator start failed": "the coordinator could not be started or messaged; the tick could not start or reach it",
+    "orchestrator unreachable": "the orchestrator could not be asked; the tick could not start or reach the coordinator",
+    "coordinator running again": "the coordinator is running again",
+    "wrap-up stalled: draining": "the period is draining with an idle cycle and the coordinator has not wrapped "
+                                 "it up for two ticks",
+    "wrap-up stalled: at its cap": "the period is at its cap with an idle cycle and the coordinator has not "
+                                   "wrapped it up for two ticks",
+    "period wrapped up": "the period wrapped up (`drained` ran) and the summary PR is ready for the owner",
+}
+
+
+def owner_of(state: Mapping[str, Any]) -> dict[str, Any]:
+    """The `tick.owner` record as {sync, coord, wrap: {count, announced}, pending: [{kind, text}], drained}.
+    Read leniently: a missing or malformed part is no record."""
+    raw = state.get("tick")
+    raw = raw if isinstance(raw, Mapping) else {}
+    owner = raw.get("owner")
+    owner = owner if isinstance(owner, Mapping) else {}
+    pending: list[dict[str, str]] = []
+    raw_pending = owner.get("pending")
+    if isinstance(raw_pending, list):
+        for item in raw_pending:
+            if isinstance(item, Mapping) and isinstance(item.get("kind"), str) and isinstance(item.get("text"), str) \
+                    and item["kind"] and item["text"]:
+                pending.append({"kind": item["kind"], "text": item["text"]})
+    raw_wrap = owner.get("wrap")
+    raw_wrap = raw_wrap if isinstance(raw_wrap, Mapping) else {}
+    try:
+        count = int(raw_wrap.get("count", 0))
+        if count < 0:
+            count = 0
+    except (TypeError, ValueError):
+        count = 0
+    drained = owner.get("drained")
+    if not (isinstance(drained, Mapping) and isinstance(drained.get("text"), str) and drained["text"]):
+        drained = None
+    else:
+        drained = {"text": drained["text"]}
+    return {
+        "sync": owner["sync"] if isinstance(owner.get("sync"), str) else "",
+        "coord": owner["coord"] if isinstance(owner.get("coord"), str) else "",
+        "wrap": {"count": count, "announced": raw_wrap.get("announced") is True},
+        "pending": pending,
+        "drained": drained,
+    }
+
+
+def tick_owner_set(state: Mapping[str, Any], owner: Mapping[str, Any]) -> dict[str, Any]:
+    """The state with `tick.owner` written, keeping the rest of `tick`."""
+    raw = state.get("tick")
+    tick = dict(raw) if isinstance(raw, Mapping) else {}
+    tick["owner"] = dict(owner)
+    return {**state, "tick": tick}
+
+
+def owner_notice_text(state: Mapping[str, Any], at: datetime, kind: str) -> str:
+    """Fixed wording for an owner notice, filled only from bosun's own fields (phase, state kind, PR and
+    item counts, times). No lane- or agent-written text is used, so there is nothing to scan."""
+    g, caps, c = state["git"], state["caps"], state["cycle"]
+    pr = g.get("pr")
+    pr_text = f"PR #{pr}" if isinstance(pr, int) and not isinstance(pr, bool) else "no PR"
+    most = caps.get("max_items")
+    most_text = str(most) if isinstance(most, int) and not isinstance(most, bool) else "-"
+    items = f"items {len(state.get('merges') or [])}/{most_text}"
+    fields = f"state kind {kind}; phase {state['phase']} (cycle {c['phase']}); {items}; {pr_text}; at {stamp(at)}"
+    if kind == OWNER_DRAINED:
+        period = state.get("period") or {}
+        # Times come from bosun's own period fields.
+        fields = (f"state kind {kind}; phase {state['phase']}; {items}; {pr_text}; "
+                  f"started {period.get('started', '-')}; ended {period.get('ended') or '-'}; at {stamp(at)}")
+    sentence = OWNER_WORDING.get(kind, OWNER_WORDING["sync blocked"])
+    return f"bosun ratchet notice: {sentence} ({fields})."
+
+
+def tick_stalled(state: Mapping[str, Any]) -> str | None:
+    """What the tick sees as a wrap-up the coordinator has not done: `draining` or `cap`, else None."""
+    if state["cycle"]["phase"] != "idle":
+        return None
+    if state["phase"] == "draining":
+        return "draining"
+    if cap_reached(state):
+        return "cap"
+    return None
+
+
+def _owner_coord_failed(state: Mapping[str, Any], owner: dict[str, Any], at: datetime, kind: str) -> None:
+    if owner["coord"] == kind:
+        return
+    owner["coord"] = kind
+    label = OWNER_COORD_KINDS[kind]
+    owner["pending"].append({"kind": "coordinator", "text": owner_notice_text(state, at, label)})
+
+
+def _owner_coord_recovered(state: Mapping[str, Any], owner: dict[str, Any], at: datetime) -> None:
+    if not owner["coord"]:
+        return
+    owner["coord"] = ""
+    owner["pending"].append({"kind": "recovery", "text": owner_notice_text(state, at, OWNER_RECOVERY)})
+
+
+def tick_owner_observe(state: Mapping[str, Any], at: datetime, coord: str, work: bool,
+                       stalled: str | None) -> dict[str, Any]:
+    """Record what the tick sees of the owner-visible states, queueing one notice per new state under
+    `tick.owner.pending` before anything is posted. `coord`, `work` and `stalled` are as the tick saw them."""
+    owner = owner_of(state)
+    blocked = state.get("blocked")
+    if isinstance(blocked, Mapping) and blocked:
+        outcome = blocked.get("outcome")
+        outcome = outcome if outcome in ("conflict", "red") else ""
+        key = f"{outcome}:{blocked.get('from', '')}:{blocked.get('at', '')}"
+        if owner["sync"] != key:
+            owner["sync"] = key
+            label = f"sync blocked ({outcome})" if outcome else "sync blocked"
+            owner["pending"].append({"kind": "sync", "text": owner_notice_text(state, at, label)})
+    else:
+        owner["sync"] = ""
+    if coord == "unreachable":
+        _owner_coord_failed(state, owner, at, "unreachable")
+    elif coord in ("blocked", "unknown") and work:
+        _owner_coord_failed(state, owner, at, coord)
+    elif coord in ("working", "idle"):
+        _owner_coord_recovered(state, owner, at)
+    if stalled:
+        owner["wrap"]["count"] += 1
+        if owner["wrap"]["count"] >= 2 and not owner["wrap"]["announced"]:
+            owner["wrap"]["announced"] = True
+            owner["pending"].append({"kind": "wrap-up", "text": owner_notice_text(state, at, OWNER_WRAP[stalled])})
+    else:
+        owner["wrap"] = {"count": 0, "announced": False}
+    return tick_owner_set(state, owner)
+
+
+def tick_owner_coord_failed(state: Mapping[str, Any], at: datetime, kind: str) -> dict[str, Any]:
+    """Record a failed coordinator start (or message) and queue its notice once."""
+    owner = owner_of(state)
+    _owner_coord_failed(state, owner, at, kind)
+    return tick_owner_set(state, owner)
+
+
+def tick_owner_coord_recovered(state: Mapping[str, Any], at: datetime) -> dict[str, Any]:
+    """A start that held: if a coordinator failure was announced, queue the one 'running again' notice."""
+    owner = owner_of(state)
+    _owner_coord_recovered(state, owner, at)
+    return tick_owner_set(state, owner)
+
+
+def tick_owner_drained(state: Mapping[str, Any], at: datetime) -> dict[str, Any]:
+    """Queue the wrap-up notice once and mark the drained state pending, so `drained` and a later tick
+    retry it if posting fails."""
+    owner = owner_of(state)
+    if owner["drained"] is not None:
+        return state
+    text = owner_notice_text(state, at, OWNER_DRAINED)
+    owner["drained"] = {"text": text}
+    owner["pending"].append({"kind": "drained", "text": text})
+    return tick_owner_set(state, owner)

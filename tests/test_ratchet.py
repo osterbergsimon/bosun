@@ -372,7 +372,10 @@ class RatchetCliTest(CliCase):
         self.assertIn("pr edit 50 --body The ratchet's work on orchard", log)
         self.assertIn("Two items landed.", log)
         self.assertIn("pr ready 50", log)
-        self.assertNotIn("pr comment", log)
+        comments = [c for c in self.gh_log() if c.startswith("pr comment")]
+        self.assertEqual(len(comments), 1)
+        self.assertIn("bosun ratchet notice: the period wrapped up", comments[0])
+        self.assertIn("PR #50", comments[0])
         self.assertEqual(self.store.get_ratchet("orchard"), {})
         self.assertEqual(self.ok("ratchet", "status"), "orchard: off\n")
         self.assertEqual([k for k, _ in self.events()], ["ratchet.on", "ratchet.off", "ratchet.drained"])

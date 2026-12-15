@@ -653,9 +653,9 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun ratchet off [--project P]` | drains: no new cycle; the running one still lands. Already draining or off: says so, exit 0 |
 | `bosun ratchet cycle [--phase P] [--item T] [--lane ID] [--pr N] [--budget-min M] [--blocked] [--close merged\|parked] [--sha S] [--findings F] [--project P]` | records the cycle's next step, or closes it (`merged` at the merge phase with the merge commit's `--sha`; `parked` with `--findings`, at most 4000 characters). No flags: prints the cycle as JSON |
 | `bosun ratchet sync [--project P]` | takes the integration branch into the away branch, between cycles (see "The ratchet", Sync). Refused from a lane, while draining and while a cycle runs. Prints `synced <integration> <sha7> (<n> commit(s)) into <away branch> as <merge7> (checks passed; not counted: …)`, or that there is nothing to sync; exit 1 with one line when refused |
-| `bosun ratchet drained [--summary-file F] [--project P]` | the wrap-up: closes the period once draining (or on at a cap) and the cycle is idle, leaving the summary PR ready to land. Opens the draft summary PR if it is missing (a `pr create` that fails or gives no url looks the branch's open PR up first, in `on` too) and records it; takes the integration branch into the away branch exactly as `sync` does (checked, compare-and-swap push; a conflict or red check records `blocked`, pushes nothing and leaves the period draining, never dropping either side); writes the body (`gh pr edit --body`: the summary, then the merged items; no comment); marks it ready (`gh pr ready`); removes `ratchet.json`. A failed edit or ready leaves the period draining with its PR known; run it again. Prints the sync line when it merged, then `<project>: drained; <n> item(s); PR #<n> (<away branch> into <integration>) ready for the owner at <head sha>; <CI as read>; <mergeability>`, for the coordinator to give the owner |
+| `bosun ratchet drained [--summary-file F] [--project P]` | the wrap-up: closes the period once draining (or on at a cap) and the cycle is idle, leaving the summary PR ready to land. Opens the draft summary PR if it is missing (a `pr create` that fails or gives no url looks the branch's open PR up first, in `on` too) and records it; takes the integration branch into the away branch exactly as `sync` does (checked, compare-and-swap push; a conflict or red check records `blocked`, pushes nothing and leaves the period draining, never dropping either side); writes the body (`gh pr edit --body`: the summary, then the merged items); marks it ready (`gh pr ready`); records and posts one wrap-up owner notice comment on the PR; removes `ratchet.json`. A failed edit or ready leaves the period draining with its PR known; run it again. A failed notice post leaves the period draining with its PR ready and the notice recorded for the tick to retry. Prints the sync line when it merged, then `<project>: drained; <n> item(s); PR #<n> (<away branch> into <integration>) ready for the owner at <head sha>; <CI as read>; <mergeability>`, for the coordinator to give the owner |
 | `bosun ratchet land --pr <n> --head <sha> [--project P]` | lands the summary PR, and is run only on the owner's typed yes for that PR (a standing yes never covers it). Refused from a lane, while the period is on or draining or `ratchet.json` is unreadable, unless the PR is from an `away/*` branch of this repository into the integration branch and is the PR of the project's last `ratchet.drained` for that branch, and the lane merge gate's rules hold: open, not a draft, at `<sha>`, every check success/skipped/neutral, mergeable and not behind; and, unlike `lane merge`, it has at least one check (CI gates the summary PR: none yet is refused, `PR #<n> has no checks yet`). Then `gh pr merge --merge` (a merge commit, not a squash: each item is already its own reviewed `--no-ff` merge on the away branch) pinned with `--match-head-commit`, no `--admin`, the branch kept. If gh fails its error is printed and nothing else changes. Then the main checkout is fast-forwarded when clean and on the base, as `lane merge` does. Prints `landed PR #<n> <sha7> (<away branch>) into <integration> with a merge commit` |
-| `bosun ratchet tick [--project P]` | the watchdog a systemd user timer runs every 15 minutes (see "The ratchet", Tick): for each project whose ratchet is on or draining, restarts a gone coordinator and nudges an idle one with work pending or past the cycle's deadline, under backoff. Refused from a lane. One line per project; exit 1 when it could not act for any |
+| `bosun ratchet tick [--project P]` | the watchdog a systemd user timer runs every 15 minutes (see "The ratchet", Tick): for each project whose ratchet is on or draining, restarts a gone coordinator, nudges an idle one with work pending or past the cycle's deadline under backoff, and comments on the summary PR once per new owner-notice state (retrying a failed post, or the wrap-up notice `drained` left pending). Refused from a lane. One line per project; exit 1 when it could not act for any |
 | `bosun ratchet status [--project P] [--json]` | one line per project (the one here, else every registered one): `off`, `unreadable: …` (exit 1) or the state; `--json` is a list of `{project, phase, …ratchet.json}` |
 
 - **Project:** `--project`, else the registered project whose main checkout holds the current directory
@@ -762,7 +762,8 @@ commands are `bosun ratchet` (see The CLI).
   owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha}, merges: [{pr, item, sha, at}],
   syncs: [{from, sha, at}], blocked: null or {outcome: conflict|red, reason, from, at}, cycle: {phase, item, lane,
   reviewer, pr, round, lane_started, budget_min, deadline, updated, last_outcome, blocked_item?: {item, lane, fix}},
-  tick?: {last, sent: {start|nudge|deadline|blocked|unknown|unreachable: null or {count, next_at, about}}}}`.
+  tick?: {last, sent: {start|nudge|deadline|blocked|unknown|unreachable: null or {count, next_at, about}},
+  owner?: {sync, coord, wrap: {count, announced}, pending: [{kind, text}], drained: null or {text}}}}`.
   Times are ISO 8601 with offset. A file that is not JSON, has another `v` or another shape is unreadable: it starts
   nothing, `status` says so, and `on` never overwrites it (it holds the record of what was merged).
 - **Events** (`lane_id` null; `data.project` always): `ratchet.on` {branch, pr, end, max_items,
@@ -855,14 +856,26 @@ commands are `bosun ratchet` (see The CLI).
   again from 45 only when that changes or goes (a start's when the coordinator is seen alive), never
   because the coordinator worked in between. Exit 1 when it could not act: unreadable, unreachable,
   blocked or unknown with work pending, gone and waiting out its start backoff, a start or send that
-  failed. Install, once
-  per machine (on a box add `loginctl enable-linger`, so it runs without a login):
+  failed, or an owner-notice comment it could not post.
+  - **Owner notice on the summary PR.** The tick comments on the period's draft summary PR once for each
+    new state it sees that stops the ratchet or needs the owner: a sync block recorded; a coordinator the
+    tick cannot start or reach (`blocked`, `unknown`, a failed start, the orchestrator unreachable), once
+    the tick has failed; a period that is draining or at its cap with an idle cycle the coordinator has not
+    wrapped up for two ticks running; and the period wrapped up (`drained` ran). One comment per new state,
+    nothing while nothing changed; recovery from a coordinator state gets one short `running again`
+    comment. The comment text is fixed wording filled only from bosun's own fields (phase, state kind, PR
+    and item counts, times), never from lane- or agent-written text, so there is nothing to scan. What was
+    announced is recorded under the ratchet lock in `tick.owner` before posting, as the nudges are; a
+    failed post stays pending, is retried on a later tick and makes the tick exit 1. `drained` records and
+    posts its wrap-up notice before removing `ratchet.json`; if that post fails the period stays draining
+    with the PR ready and the next tick retries it and finishes the wrap-up.
+  Install, once per machine (on a box add `loginctl enable-linger`, so it runs without a login):
   `mkdir -p ~/.config/systemd/user && cp contrib/systemd/bosun-ratchet-tick.* ~/.config/systemd/user/ &&
   systemctl --user daemon-reload && systemctl --user enable --now bosun-ratchet-tick.timer`. The service
   runs `~/.local/bin/bosun` (where `bosun install` links it) with a login-like `PATH`; change either with
   `systemctl --user edit bosun-ratchet-tick.service`.
-- **Not yet:** the summary PR's generated body regions and refresh on each merge is bosun-7qc.6,
-  telling the owner on the draft PR when the tick cannot act is bosun-7qc.19, and the skills bosun-7qc.3.
+- **Not yet:** the summary PR's generated body regions and refresh on each merge is bosun-7qc.6, and the
+  skills bosun-7qc.3.
 
 ## Events
 
