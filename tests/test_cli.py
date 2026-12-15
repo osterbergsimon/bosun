@@ -650,9 +650,11 @@ class LaneFlowTest(CliCase):
         self.assertTrue(out.startswith("lane.reported abc-1 orchard status=done lane=abc-1 pr=41"), out)
         rc, _, _ = self.run_cli("lane", "wait", "--timeout", "0")
         self.assertEqual(rc, 2)  # the same report is not reported twice
-        os.utime(report, (report.stat().st_atime, report.stat().st_mtime + 5))
+        report.write_text("# Report\n\n## Result\nlane: abc-1\nstatus: done\npr: 41\nsummary: it still works\n\n"
+                          "Prose.\n\n## Verification\nnone\n")
         event = json.loads(self.ok("lane", "wait", "--timeout", "0", "--json"))
         self.assertEqual(event["data"]["result"]["status"], "done")
+        self.assertEqual(event["data"]["result"]["summary"], "it still works")
         row = lambda: self.status()["projects"][0]["lanes"][0]  # noqa: E731
         self.assertEqual(row()["phase"], "reported")
         handle = bosun_clifake.ORCH.list()[0].handle
@@ -779,6 +781,28 @@ class LaneFlowTest(CliCase):
         os.utime(report, (later, later))  # rewritten: new, and the turn's end arrives with it
         self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
         self.assertEqual(turn_ends(), (2, ""))
+
+    def test_a_rewritten_report_with_the_same_result_is_not_delivered_again(self):  # bosun-u4a
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        first = "## Result\nstatus: done\nhead: " + "a" * 40 + "\n\n## Verification\n- 16 tests, 12 new\n"
+        report.write_text(first)
+        out = self.ok("lane", "wait", "--timeout", "0")
+        self.assertIn("head=" + "a" * 40, out)
+        reviewer = self.ok("lane", "open", "orchard-abc.1", "--role", "reviewer", "--commit", self.head())
+        self.assertTrue(reviewer.startswith("abc-1-r1 "), reviewer)
+        # The lane corrects prose outside ## Result while its reviewer opens: not a new report.
+        report.write_text("## Result\nstatus: done\nhead: " + "a" * 40 + "\n\n## Verification\n- 16 tests, 11 new\n")
+        later = report.stat().st_mtime + 5
+        os.utime(report, (later, later))
+        rc, out, _ = self.run_cli("lane", "wait", "--timeout", "0")
+        self.assertEqual((rc, out), (2, ""))
+        # A corrected Result is a new report.
+        report.write_text("## Result\nstatus: done\nhead: " + "b" * 40 + "\n\n## Verification\nnone\n")
+        later = report.stat().st_mtime + 5
+        os.utime(report, (later, later))
+        self.assertIn("head=" + "b" * 40, self.ok("lane", "wait", "--timeout", "0"))
 
     def test_two_overlapping_waits_deliver_a_report_once(self):  # bosun-mpu n1
         self.init_project()
