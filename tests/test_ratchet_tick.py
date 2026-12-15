@@ -579,6 +579,78 @@ class TickCliTest(CliCase):
         self.tick()  # off now: nothing more
         self.assertEqual(len(self.comments()), 2)
 
+    def test_an_at_cap_drained_whose_notice_fails_drains_and_never_wedges_a_tick(self):
+        self.ok("ratchet", "on", "--max-items", "1")
+        st = self.store.get_ratchet("orchard")
+        merged = {"pr": 7, "item": "x", "sha": "abc1234", "at": ratchet.stamp(T0)}
+        self.store.put_ratchet("orchard", {**st, "merges": [merged]})
+        (self.fakebin / "gh-comment-fail").write_text("")
+        rc, out, err = self.run_cli("ratchet", "drained")
+        self.assertEqual(rc, 1, f"drained -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertEqual(self.store.get_ratchet("orchard")["phase"], "draining")  # as its error says
+        (self.fakebin / "gh-comment-fail").unlink()
+        rc, out, err = self.run_cli("ratchet", "on", "--continue", "--max-items", "2")
+        self.assertEqual(rc, 1, f"on --continue -> {rc}\nstdout: {out}\nstderr: {err}")  # draining: refused
+        out, _ = self.tick()
+        self.assertIn("drained", out)
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+
+    def test_a_drained_marker_the_period_cannot_finish_on_warns_once_named(self):
+        self.ok("ratchet", "on")
+        st = self.store.get_ratchet("orchard")
+        owner = {**ratchet.owner_of(st), "drained": {"text": "t"}}  # as a state the old `drained` left
+        self.store.put_ratchet("orchard", ratchet.tick_owner_set(st, owner))  # on below its caps: refused
+        _, err = self.tick(rc=1)
+        self.assertIn("orchard: the ratchet is on and below its caps", err)
+        self.assertNotIn("orchard: orchard:", err)
+
+    def test_an_identical_sync_block_recorded_again_posts_no_second_comment(self):
+        self.ok("ratchet", "on")
+        self.ok("coordinator", "start", "orchard")
+        blocked = {"outcome": "conflict", "reason": "r", "from": "abc1234", "at": ratchet.stamp(T0)}
+        self.store.put_ratchet("orchard", {**self.store.get_ratchet("orchard"), "blocked": blocked})
+        self.tick()
+        self.assertEqual(len(self.comments()), 1)
+        self.later(45)
+        again = {**blocked, "at": ratchet.stamp(self.clock)}  # `sync` failed the same way again
+        self.store.put_ratchet("orchard", {**self.store.get_ratchet("orchard"), "blocked": again})
+        self.tick()
+        self.assertEqual(len(self.comments()), 1)
+        moved = {**again, "from": "def5678"}  # a new integration head blocked: a new state
+        self.store.put_ratchet("orchard", {**self.store.get_ratchet("orchard"), "blocked": moved})
+        self.tick()
+        self.assertEqual(len(self.comments()), 2)
+
+    def test_two_runners_flushing_at_once_post_a_notice_once(self):
+        import threading
+        self.ok("ratchet", "on")
+        self.ok("coordinator", "start", "orchard")
+        blocked = {"outcome": "red", "reason": "r", "from": "abc1234", "at": ratchet.stamp(T0)}
+        st = ratchet.tick_owner_observe({**self.store.get_ratchet("orchard"), "blocked": blocked}, T0, "working",
+                                        False, None)
+        self.store.put_ratchet("orchard", {**st, "git": {**st["git"], "pr": 50}})
+        repo = Path(self.store.root)  # gh is patched below: the folder is never used
+        posts, other = [], []
+        real = bosun_cli.run_tool
+
+        def run_tool(argv, cwd, timeout=120):
+            if argv[:3] == ["gh", "pr", "comment"]:
+                posts.append(argv)
+                if not other:  # the first post: a second runner flushes while it is in flight
+                    t = threading.Thread(target=lambda: other.append(
+                        bosun_cli.flush_owner_notices("orchard", repo, self.store)))
+                    other.append(t)
+                    t.start()
+                    t.join(0.5)
+                return 0, ""
+            return real(argv, cwd, timeout)
+
+        with mock.patch.object(bosun_cli, "run_tool", run_tool):
+            self.assertTrue(bosun_cli.flush_owner_notices("orchard", repo, self.store))
+            other[0].join(10)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(ratchet.owner_of(self.store.get_ratchet("orchard"))["pending"], [])
+
     def test_the_unit_files_run_the_tick_every_15_minutes(self):
         unit = TESTS.parent / "contrib" / "systemd"
         service = (unit / "bosun-ratchet-tick.service").read_text()

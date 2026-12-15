@@ -2773,44 +2773,37 @@ def run_tool(argv: Sequence[str], cwd: Path, timeout: float = 120) -> tuple[int,
 
 
 def flush_owner_notices(name: str, repo: Path, store: StateStore) -> bool:
-    """Post the pending owner notices on the summary PR, oldest first, removing each from `tick.owner`
-    under the ratchet lock once posted. False when one could not be posted; it stays pending for a later
+    """Post the pending owner notices on the summary PR, oldest first. Each is posted and removed from
+    `tick.owner` in one hold of the ratchet lock, so two runners never both post it: the second waits and
+    finds it gone. A crash between the post and the write leaves it pending, so it errs toward posting it
+    once more, never toward losing it. False when one could not be posted; it stays pending for a later
     tick."""
-    while True:
-        try:
-            raw = store.get_ratchet(name)
-        except ValueError as e:
-            warn(f"{name}: ratchet.json is unreadable ({e}); the owner notice cannot be read")
-            return False
+
+    def post_head(raw: dict[str, Any]) -> Any:
         if not raw:
-            return True  # off (or drained meanwhile)
+            return None, "done"  # off (or drained meanwhile)
         owner = ratchet.owner_of(raw)
         if not owner["pending"]:
-            return True
-        notice = owner["pending"][0]
+            return None, "done"
         pr = raw.get("git", {}).get("pr")
         if not isinstance(pr, int) or isinstance(pr, bool):
             warn(f"{name}: no draft summary PR is recorded; the owner notice waits")
-            return False
-        rc, why = run_tool(["gh", "pr", "comment", str(pr), "--body", notice["text"]], repo)
+            return None, "failed"
+        rc, why = run_tool(["gh", "pr", "comment", str(pr), "--body", owner["pending"][0]["text"]], repo)
         if rc:
             warn(f"{name}: posting the owner notice on PR #{pr} failed ({why}); it will be retried on a later tick")
-            return False
+            return None, "failed"
+        owner["pending"].pop(0)
+        return ratchet.tick_owner_set(raw, owner), "posted"
 
-        def remove(st: dict[str, Any]) -> Any:
-            if not st:
-                return None, False
-            cur = ratchet.owner_of(st)
-            if cur["pending"] and cur["pending"][0] == notice:
-                cur["pending"].pop(0)
-                return ratchet.tick_owner_set(st, cur), True
-            return None, False
-
+    while True:
         try:
-            store.update_ratchet(name, remove)
+            outcome = store.update_ratchet(name, post_head)
         except ValueError as e:
-            warn(f"{name}: ratchet.json became unreadable ({e}); the owner notice is still pending")
+            warn(f"{name}: ratchet.json is unreadable ({e}); the owner notice cannot be read")
             return False
+        if outcome != "posted":
+            return outcome == "done"
 
 
 def update_owner_state(store: StateStore, name: str, change: Callable[[dict[str, Any], Any], dict[str, Any]]) -> None:
@@ -3408,7 +3401,7 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators)
         try:
             data = settled(store, hooks, name, finish)
         except CliError as e:
-            warn(f"{name}: {e}")
+            warn(str(e))  # it names the project already
             return False
         print(f"{name}: drained; {data['merged']} item(s); PR #{data['pr']} ready for the owner (notice posted)")
         return True

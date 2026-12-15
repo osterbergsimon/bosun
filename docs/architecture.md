@@ -865,10 +865,15 @@ commands are `bosun ratchet` (see The CLI).
     nothing while nothing changed; recovery from a coordinator state gets one short `running again`
     comment. The comment text is fixed wording filled only from bosun's own fields (phase, state kind, PR
     and item counts, times), never from lane- or agent-written text, so there is nothing to scan. What was
-    announced is recorded under the ratchet lock in `tick.owner` before posting, as the nudges are; a
-    failed post stays pending, is retried on a later tick and makes the tick exit 1. `drained` records and
-    posts its wrap-up notice before removing `ratchet.json`; if that post fails the period stays draining
-    with the PR ready and the next tick retries it and finishes the wrap-up.
+    announced is recorded under the ratchet lock in `tick.owner` before posting, as the nudges are; a sync
+    block is one state per outcome and integration head, so `sync` failing the same way again posts
+    nothing. Each pending notice is posted and removed in one hold of the ratchet lock, so two runners (a
+    manual tick beside the timer's, or `drained` beside a tick) never both post it. A crash between a post
+    and its removal leaves it pending: it errs toward posting that one notice twice, never toward losing
+    it. A failed post stays pending, is retried on a later tick and makes the tick exit 1. `drained`
+    records and posts its wrap-up notice before removing `ratchet.json`, draining a period still on at its
+    cap as it records it; if that post fails the period stays draining (so `on --continue` refuses it) with
+    the PR ready, and the next tick retries it and finishes the wrap-up.
   Install, once per machine (on a box add `loginctl enable-linger`, so it runs without a login):
   `mkdir -p ~/.config/systemd/user && cp contrib/systemd/bosun-ratchet-tick.* ~/.config/systemd/user/ &&
   systemctl --user daemon-reload && systemctl --user enable --now bosun-ratchet-tick.timer`. The service
