@@ -1452,8 +1452,11 @@ def cmd_lane_close(args: argparse.Namespace) -> int:
                         force=args.force)
     if args.json:
         print_json(result)
-    else:
+    elif result.ok:
         print(f"{args.lane} closed ({args.outcome}" + (", workspace removed)" if result.workspace_removed else ")"))
+    else:
+        print(f"{args.lane} not closed ({args.outcome}"
+              + (", workspace removed)" if result.workspace_removed else ")"))
     for err in result.errors:
         print(f"bosun: {args.lane}: {err}", file=sys.stderr)
     return EXIT_OK if result.ok else EXIT_ERROR

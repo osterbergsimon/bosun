@@ -671,6 +671,16 @@ class LaneFlowTest(CliCase):
         self.assertEqual(rc, 1)
         self.assertIn("already closed", err)
 
+    def test_a_close_that_does_not_finish_is_reported_as_not_closed(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        with mock.patch.object(bosun_clifake.FakeTracker, "close", side_effect=cli.PortError("bd down")):
+            rc, out, err = self.run_cli("lane", "close", "abc-1", "--outcome", "merged")
+        self.assertEqual(rc, 1)
+        self.assertNotIn("abc-1 closed", out)
+        self.assertIn("not closed", out)
+        self.assertIn("tracker close: bd down", err)
+
     def test_the_ledger_line_says_what_ran_the_lane(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
