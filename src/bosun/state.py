@@ -254,6 +254,15 @@ class StateStore:
         except FileNotFoundError:
             return None
 
+    @contextmanager
+    def coordinator_lock(self, project: str) -> Iterator[None]:
+        """An exclusive lock on the project's coordinator record, held across a start's live check, spawn
+        and record, so two starts at once never make two coordinators."""
+        path = self._coordinator_path(project)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _locked(path, f"bosun: waiting for {project}'s coordinator lock (another coordinator start holds it)"):
+            yield
+
     def put_coordinator(self, project: str, data: Mapping[str, Any] | None) -> None:
         """Record the project's coordinator; None forgets it."""
         path = self._coordinator_path(project)

@@ -874,6 +874,14 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
         raise CliError(f"{name} is on orchestrator {cfg.orchestrator}, but open lanes run on another "
                        f"({', '.join(elsewhere)}): finish and close them first, or set the project's "
                        "orchestrator back to theirs")
+    # One start at a time per project (a tick and the owner's at once): the live check, the spawn and the
+    # record are one locked step, so the second start sees the first coordinator and is refused.
+    with store.coordinator_lock(name):
+        return _start_coordinator(args, name, repo, store, cfg, tier, ports, orch, orchs)
+
+
+def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: StateStore, cfg: Config, tier: str,
+                       ports: Ports, orch: Any, orchs: Orchestrators) -> int:
     old = store.get_coordinator(name)
     if old is not None:
         status = orchs.live(old).get(old.get("address"))
@@ -3256,6 +3264,164 @@ def cmd_ratchet_status(args: argparse.Namespace) -> int:
     return EXIT_ERROR if bad else EXIT_OK
 
 
+TICK_MESSAGE_END = "Read bosun ratchet status and follow bosun-ratchet."
+
+
+def coordinator_state(coord: Mapping[str, Any] | None, orchs: Orchestrators) -> tuple[str, str]:
+    """(state, why) of the project's coordinator for the tick: one of ratchet.COORD_STATES. Only an
+    orchestrator that answered can say a coordinator is gone; one that cannot be asked is `unreachable`."""
+    if coord is None:
+        return "gone", "no coordinator is recorded"
+    try:
+        listed = {s.handle.address: s.status for s in orchs.of(coord).list()}
+    except (ConfigError, ApiMismatch, PortError) as e:
+        return "unreachable", f"the orchestrator could not be asked ({e.reason if isinstance(e, PortError) else e})"
+    status = listed.get(coord.get("address"))
+    if status is None:
+        return "gone", f"coordinator {coord['lane_id']} at {coord.get('address')} is not listed"
+    if status is AgentStatus.EXITED:
+        return "gone", f"coordinator {coord['lane_id']} at {coord.get('address')} has exited"
+    if status is AgentStatus.WORKING:
+        return "working", ""
+    if status is AgentStatus.BLOCKED:
+        return "blocked", f"coordinator {coord['lane_id']} is blocked (waiting at a prompt)"
+    if status is AgentStatus.UNKNOWN:
+        return "unknown", (f"coordinator {coord['lane_id']} at {coord.get('address')} is listed but its status "
+                           "is unknown (alive: neither started again nor typed to)")
+    return "idle", f"coordinator {coord['lane_id']} is {status.value}"
+
+
+def lanes_pending(repo: Path, store: StateStore, name: str, coord: Mapping[str, Any] | None,
+                  orchs: Orchestrators) -> tuple[list[str], list[str]]:
+    """(the project's open lane ids, what they and the coordinator's inbox have pending for it)."""
+    out: list[str] = []
+    recs = open_lanes(store, name)
+    for rec in recs:
+        lane = rec.request.lane_id
+        if report_of(rec) is not None:  # `blocked` too: the coordinator answers it or parks the item
+            out.append(f"lane {lane} has a report not answered yet")
+        elif rec.handle is not None and orchs.live(rec).get(rec.handle.address) is AgentStatus.EXITED:
+            out.append(f"lane {lane} exited without a report")
+    waiting = coordinator_pending(repo, coord) if coord is not None else None
+    if waiting:
+        out.append(f"{waiting} message{'s' if waiting != 1 else ''} wait{'' if waiting != 1 else 's'} in your inbox")
+    return [r.request.lane_id for r in recs], out
+
+
+def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators) -> bool:
+    """One tick of one project's ratchet. False when it could not act (or the state is unreadable)."""
+    try:
+        raw = store.get_ratchet(name)
+        if not raw:
+            return True  # off
+        ratchet.check(raw)
+    except (ValueError, OSError, ratchet.RatchetError) as e:
+        warn(f"{name}: ratchet.json is unreadable ({e}); the tick does nothing")
+        return False
+    cfg = load(repo)
+    hooks = project_hooks(name, repo, cfg, store)
+    coord = store.get_coordinator(name)
+    state, why = coordinator_state(coord, orchs)
+    open_ids, pending = lanes_pending(repo, store, name, coord, orchs)
+    try:
+        hold = queue_hold(store, name, project_tracker(name, repo, store))
+    except (ConfigError, ApiMismatch, PortError) as e:
+        hold = f"cannot read the owner's queue ({e})"
+
+    def change(st: dict[str, Any], at: Any) -> Any:
+        todo = pending + ratchet.tick_pending(st, open_ids, hold)
+        late = ratchet.past_deadline(st, at)
+        due, clear, about = ratchet.tick_due(st, at, state, todo)
+        new = ratchet.tick_record(st, at, due, clear, about)
+        return new, (due, todo, late, new["tick"]["sent"]), []
+
+    try:
+        due, todo, late, sent = settled(store, hooks, name, change)
+    except CliError:
+        try:
+            if store.get_ratchet(name):
+                raise
+        except ValueError:
+            raise CliError(f"{name}: ratchet.json became unreadable; the tick did nothing") from None
+        return True  # turned off since we looked
+    what = todo + ([late] if late else [])
+    # Could not act: the orchestrator cannot be asked, a coordinator at a prompt (or of unknown status) has
+    # work waiting, or a gone one waits out its restart backoff.
+    ok = (state != "unreachable" and not (state in ("blocked", "unknown") and what)
+          and not (state == "gone" and "start" not in due))
+
+    def record(action: str, done: bool, reason: str = "") -> None:
+        emit(store, hooks, "ratchet.tick", None, project=name, action=action, ok=done, reason=reason or why,
+             pending=what, count=(sent.get(action) or {}).get("count"))
+
+    if "start" in due:
+        print(f"{name}: {why}; starting it")
+        args = argparse.Namespace(project=name, tier=(coord or {}).get("tier"), model=None, json=False)
+        try:
+            cmd_coordinator_start(args)
+            coord = store.get_coordinator(name)
+            text = (f"bosun ratchet tick started you: {why}."
+                    + (f" Pending: {'; '.join(what)}." if what else "") + f" {TICK_MESSAGE_END}")
+            delivered = send_to(name, repo, store, None, coord, text, None)[0].route != "pending"
+            record("start", delivered, why if delivered else f"{why}; started, but the message was not delivered")
+            ok = ok and delivered
+        except (CliError, ConfigError, ApiMismatch, PortError) as e:
+            warn(f"{name}: could not start the coordinator: {e.reason if isinstance(e, PortError) else e}")
+            record("start", False, f"{why}; start failed: {e.reason if isinstance(e, PortError) else e}")
+            ok = False
+    elif "nudge" in due or "deadline" in due:
+        text = f"bosun ratchet tick: you are idle with work pending: {'; '.join(what)}. {TICK_MESSAGE_END}"
+        try:
+            delivered = send_to(name, repo, store, None, coord, text, None)[0].route != "pending"
+        except PortError as e:
+            warn(f"{name}: could not nudge {coord['lane_id']}: {e.reason}")
+            delivered = False
+        for action in ("nudge", "deadline"):
+            if action in due:
+                record(action, delivered, "" if delivered else "the nudge was not delivered")
+        ok = ok and delivered
+    elif "unreachable" in due:
+        warn(f"{name}: {why}; nothing started, nothing sent")
+        record("unreachable", False)
+    elif "blocked" in due or "unknown" in due:
+        warn(f"{name}: {why}, with work pending: {'; '.join(what)}")
+        record(state, False)
+    elif state == "gone":
+        nxt = (sent.get("start") or {}).get("next_at")
+        warn(f"{name}: {why}; not started again before {nxt} (backoff after a start that did not hold)")
+    elif not ok:
+        warn(f"{name}: {why}" + (f", with work pending: {'; '.join(what)}" if what else "")
+             + "; recorded earlier, the next record after the backoff")
+    elif state == "working" or not what:
+        print(f"{name}: coordinator {state}; nothing to do")
+    else:
+        print(f"{name}: coordinator {state}, pending: {'; '.join(what)}; the next nudge at "
+              f"{(sent.get('nudge') or sent.get('deadline') or {}).get('next_at')} at the earliest (backoff)")
+    return ok
+
+
+def cmd_ratchet_tick(args: argparse.Namespace) -> int:
+    store = StateStore()
+    if args.project:
+        names = [resolve_project(args.project)[0]]
+    else:
+        names = sorted(read_projects())
+    projects = read_projects()
+    orchs = Orchestrators(store)
+    ok = True
+    for name in names:
+        repo = projects[name]
+        try:
+            why = lane_caller(name, load(repo), store)
+            if why:
+                raise CliError(f"refused: lanes never run the ratchet tick ({why})")
+            ok = tick_project(name, repo, store, orchs) and ok
+        except (CliError, ConfigError, ApiMismatch, PortError, OSError) as e:
+            warn(f"{name}: {e.reason if isinstance(e, PortError) else e}")
+            ok = False
+    return EXIT_OK if ok else EXIT_ERROR
+
+
 def add_send_wait(p: argparse.ArgumentParser) -> None:
     group = p.add_mutually_exclusive_group()
     group.add_argument("--wait", type=float, metavar="SECONDS",
@@ -3431,6 +3597,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--project")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_ratchet_status)
+    p = rat.add_parser("tick", help="the watchdog (a systemd timer runs it): restart a gone coordinator, nudge an "
+                                    "idle one with work pending")
+    p.add_argument("--project", help="one project (default: every registered one)")
+    p.set_defaults(fn=cmd_ratchet_tick)
     return ap
 
 

@@ -132,7 +132,7 @@ EVENT_KINDS = (
     "lane.requested", "lane.deferred", "lane.denied", "lane.started", "lane.reported",
     "lane.asked", "lane.stuck", "lane.exited", "lane.merged", "lane.closed",
     "coordinator.started", "coordinator.stopped",
-    "ratchet.on", "ratchet.cycle", "ratchet.off", "ratchet.drained", "ratchet.sync",
+    "ratchet.on", "ratchet.cycle", "ratchet.off", "ratchet.drained", "ratchet.sync", "ratchet.tick",
 )
 
 
