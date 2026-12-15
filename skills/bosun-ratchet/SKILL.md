@@ -18,12 +18,12 @@ in the integration branch (checked, no item); a conflict or red check blocks the
 side. Lanes, reports, findings: `bosun-lanes` and your persona, not waiting for the owner; asks go in the summary. Run
 `bosun ratchet cycle --phase <phase>` before opening a step's lane, again with `--lane <id>` once open. Other refusals:
 stop or wrap up, never work round. A `<title>`: a few plain words of your own, no quotes, backticks, backslashes or `$`.
-Wait: `bosun lane wait --timeout <seconds left to the cycle's deadline>`; past it, ask (`bosun lane send`) and wait once more with `--timeout 600`, else park.
+Wait: `bosun lane wait --timeout <seconds left to the cycle's deadline>`; past it, ask (`bosun lane send`) and wait once more with `--timeout 600`; nothing settled: park.
 
-1. **Scout** (`--phase scout`): read `handover`, file an issue, open a `scout` lane. Its brief quotes focus and deny
-   paths word for word, names the away branch, its merged and parked items and each open lane's changed files, and
-   asks for one ready improvement, small enough for one lane. Check it is new (`bd search`, the away branch's code).
-   Close lane (`--outcome abandoned`) and issue. Nothing worth doing: run the exploratory pass.
+1. **Scout** (`--phase scout`): read `handover`, file an issue, open a `scout` lane. Its brief quotes focus and deny paths
+   word for word, names the away branch, its merged and parked items, the filed ideas' ids (not to be proposed) and each open
+   lane's changed files, and asks for one ready improvement, small enough for one lane. Check it is new (`bd search`, the away
+   branch's code). Close lane (`--outcome abandoned`) and issue. Nothing worth doing: run the exploratory pass.
    - **Exploratory:** `--phase idle`, this step once more, `--tier` one up (none there: the same), its issue says
      exploratory and its brief asks, in place of one ready improvement, for a ranked list of ideas, each with its
      size: what is missing, what users would hit, how similar tools do it, bigger ideas, even larger than one lane.
@@ -50,7 +50,7 @@ branch. Never pick it again this period.
 - **A check failed:** read its log. Item's doing: a fix round. Looks like the away branch's own red: decide while the
   cycle holds the item. Park it if `status` says `draining` or fewer than two merges are left under `--max-items` (this
   and the fix), or its two rounds are used. Else `--phase idle` with `--blocked`, keep its lane open, run a fix item: docs
-  and tests only, its builder first reproducing it on its untouched branch. Reviewed and counted like any item, it never weakens a test.
+  and tests only, its builder first reproducing the red on its untouched branch. Reviewed and counted like any item, it never weakens a test.
   - Fix merged: `--phase build --item "<blocked title>" --lane <blocked lane>`, have the lane merge the away branch
     in, review again and merge. Rounds already used still count, two in all: you count them.
   - Green on the untouched branch: it was the item's doing. Drop the fix (`--phase idle`, close its lane `--outcome
