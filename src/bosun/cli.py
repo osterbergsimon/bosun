@@ -1919,6 +1919,19 @@ def read_result(path: Path) -> dict[str, str]:
         return {}
 
 
+def report_digest(path: Path, result: Mapping[str, str]) -> str:
+    """What `lane wait` reports for a local report: the parsed `## Result` (what the event carries), or
+    the file's bytes when it has none. A rewrite of prose outside `## Result` is the same report."""
+    if result:
+        data = json.dumps(dict(result), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    else:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            data = b""
+    return hashlib.sha256(data).hexdigest()
+
+
 def report_of(rec: LaneRecord) -> dict[str, str | None] | None:
     """What the lane's report says, or None: no report, or the lane got a message after it was written. For a
     lane on another machine, the report `lane wait` last read there (status never reaches that machine)."""
@@ -1986,13 +1999,19 @@ def resumed(store: StateStore, project: str, rec: LaneRecord, status: AgentStatu
     return False
 
 
-def take_report(store: StateStore, project: str, lane_id: str, mtime: float) -> bool:
-    """Mark the report written at `mtime` as taken, unless the lane record says it already was, or that it
-    answers an earlier message. The check and the write are one locked step: of two waits, one gets True."""
+def take_report(store: StateStore, project: str, lane_id: str, mtime: float, digest: str = "") -> bool:
+    """Mark the report written at `mtime` as taken, unless the lane record says it already was, that it
+    answers an earlier message, or its `## Result` digest is the one already taken and no message came
+    since (a rewrite of other prose is the same report). The check and the write are one locked step: of
+    two waits, one gets True."""
     def take(cur: LaneRecord) -> LaneRecord | None:
         if cur.phase == "closed" or mtime <= max(cur.times.get("reported", 0), answers_after(cur)):
             return None
-        return dataclasses.replace(cur, phase="reported", times={**cur.times, "reported": mtime})
+        if (digest and cur.report_digest == digest
+                and cur.times.get("reported", 0) >= answers_after(cur)):
+            return None  # the same report, not an answer to a new message
+        return dataclasses.replace(cur, phase="reported", times={**cur.times, "reported": mtime},
+                                   report_digest=digest)
     try:
         return store.update_lane(project, lane_id, take)[1]
     except FileNotFoundError:
@@ -2013,8 +2032,9 @@ def scan_reports(store: StateStore, projects: Sequence[str]) -> Event | None:
             if mtime <= max(rec.times.get("reported", 0), answers_after(rec)):
                 continue  # taken already, or it answers an earlier message
             result = read_result(path)  # before it counts as taken: a wait that dies here repeats it
-            if not take_report(store, project, rec.request.lane_id, mtime):
-                continue  # another wait took it between our look and now
+            digest = report_digest(path, result)
+            if not take_report(store, project, rec.request.lane_id, mtime, digest):
+                continue  # another wait took it between our look and now, or it is the same result
             return Event("lane.reported", rec.request.lane_id, time.time(),
                          {"project": project, "report": str(path), "result": result, "source": "report"})
     return None
@@ -2182,13 +2202,17 @@ def adopt(event: Event, store: StateStore, projects: Sequence[str], orch: Any = 
                     return None
                 data["report"] = str(path)
                 data["result"] = read_result(path)
-                if not take_report(store, project, rec.request.lane_id, mtime):
+                digest = report_digest(path, data["result"])
+                if not take_report(store, project, rec.request.lane_id, mtime, digest):
                     try:
                         cur = store.read_lane(project, rec.request.lane_id)
                     except FileNotFoundError:
                         return None
                     if cur.phase == "closed" or mtime <= cur.times.get("reported", 0):
                         return None  # another wait delivered it first
+                    if (digest and cur.report_digest == digest
+                            and cur.times.get("reported", 0) >= answers_after(cur)):
+                        return None  # the same report (its ## Result), not a new one
                     # A `lane send` got in since we looked: the report answers an earlier message, but the
                     # turn's end is news all the same.
                     del data["report"], data["result"]

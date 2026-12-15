@@ -616,7 +616,7 @@ took a little longer.
 | `~/.config/bosun/projects.toml` | the machine's projects: `[projects]` `name = "/path/to/main/checkout"`. Written by `bosun project init`; `bosun status` lists exactly these. |
 | `<repo>/.bosun/project.toml` | the project's key (lane id prefix) and tier table; committed |
 | `<workspace>/.bosun/lanes/<lane>/` | the lane's `brief.md` (copied in by `bosun lane open`, report path filled in), `report-template.md` (a copy of `templates/report.md`), `report.md` (written by the lane) and, for an `inbox` lane, `inbox/` (messages; `inbox/delivered/` once its reader took them). Gitignored: `.bosun/lanes/` in the repo's `.gitignore`, and the folder ignores itself. |
-| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request (its `model` is the `harness:model` that ran it: the tier's mapping or the `--model` override; null in a record from before), workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), orchestrator and workspace_provider (the registry names it was opened with; `""` in a record from before them: the machine's), environment (as it was opened with; `""`: the adapter's default), times (`sent`, `delivered`, ...). Written atomically. |
+| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request (its `model` is the `harness:model` that ran it: the tier's mapping or the `--model` override; null in a record from before), workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), orchestrator and workspace_provider (the registry names it was opened with; `""` in a record from before them: the machine's), environment (as it was opened with; `""`: the adapter's default), times (`sent`, `delivered`, ...), report_digest (the `## Result` last taken, see "Wait"). Written atomically. |
 | `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier, model (the `harness:model` that ran it: the tier's mapping or the `--model` override; null in one recorded before), delivery, orchestrator (the one it was started on; absent: the machine's), environment (absent or `""`: the adapter's default). Not a lane, so the lane cap does not count it. |
 | `~/.local/state/bosun/<project>/issues.json` | issue id → title, recorded at `lane open`, for `bosun status` |
 | `~/.local/state/bosun/pr-cache.json` | `gh pr list` results per repo and branch, reused for 60 s |
@@ -685,7 +685,13 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   lane's request carries the brief as that relative path, which the agent reads from its working directory.
 - **Wait:** scans every open lane's `report.md` on this machine (a lane on another machine: see "Lanes on
   another machine", Report); one newer than the last seen sets the phase to `reported`
-  and gives `lane.reported` with the parsed `## Result` lines in `data.result`. Between scans it takes
+  and gives `lane.reported` with the parsed `## Result` lines in `data.result`. A local report is
+  identified by what `lane.reported` carries, its parsed `## Result` lines: the record keeps their sha256
+  (`report_digest`; the file's bytes when it has no result), and a newer file whose result is unchanged
+  and that answers no message since the last taken report is not delivered again, however its prose
+  outside `## Result` is rewritten or its mtime moves (opening another lane on the issue does neither).
+  A report whose `## Result` changed (a corrected head, say), or one written after a `lane send` (newer
+  than it), is new and is delivered. Between scans it takes
   `Orchestrator.next_event` for this project's open lanes; events of a coordinator are dropped. When the
   waited projects use several orchestrators (their settings and the ones their open lanes were opened
   with, see "Per-project orchestrator"), each is asked in turn for an equal share of the 2 s slice, the

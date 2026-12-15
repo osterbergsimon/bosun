@@ -57,6 +57,9 @@ class LaneRecord:
     # A lane on another machine: the last report `lane wait` read there, {"digest": sha256 of its text,
     # "result": its `## Result` lines}, taken at times["reported"]. None: none read yet (or a local lane).
     remote_report: Mapping[str, Any] | None = None
+    # A local lane: sha256 of the `## Result` last taken (of the file's bytes when it had none), taken at
+    # times["reported"]. "": no report taken yet.
+    report_digest: str = ""
     # How `lane send` reaches the lane: "inbox" (its harness reads .bosun/lanes/<lane>/inbox/) or "terminal"
     # (typed through the orchestrator). A lane recorded before this field is "terminal".
     delivery: str = "terminal"
@@ -109,6 +112,7 @@ def record_to_dict(r: LaneRecord) -> dict:
         "outcome": r.outcome,
         "remote_report": None if r.remote_report is None else {
             "digest": r.remote_report.get("digest"), "result": dict(r.remote_report.get("result") or {})},
+        "report_digest": r.report_digest,
         "delivery": r.delivery,
         "seen_marker": r.seen_marker,
         "orchestrator": r.orchestrator,
@@ -138,6 +142,7 @@ def record_from_dict(d: dict) -> LaneRecord:
         times=dict(d.get("times", {})),
         outcome=d.get("outcome"),
         remote_report=d.get("remote_report"),
+        report_digest=str(d.get("report_digest") or ""),
         delivery=d.get("delivery", "terminal"),
         seen_marker=d.get("seen_marker", False) is True,
         orchestrator=str(d.get("orchestrator") or ""),
