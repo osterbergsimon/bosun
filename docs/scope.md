@@ -27,7 +27,9 @@ lists only with an issue that says why.
   checks, counted under the lock. It runs beside ordinary work: the owner's work and open lanes first (no new
   cycle while a queued item of lane work is ready or in a lane), one ratchet builder in a free slot, and `bosun
   ratchet sync` keeps the away branch up with the integration branch between cycles (gated on the same checks,
-  not an item, refused on a conflict).
+  not an item, refused on a conflict). `bosun ratchet tick`, run every 15 minutes by a systemd user timer
+  (`contrib/systemd/`), is its watchdog: it restarts a project's coordinator when it is gone and nudges one
+  that sits idle with work pending or past the cycle's deadline, with backoff; it replaces the night manager.
 - **Decide vs ask** and the "Standing yes" list ([tenets](tenets.md#the-owner-and-the-coordinator)).
 - **Ports:** Tracker, Gate, Workspace, Harness, Wrapper, Orchestrator, Hook and Lessons
   (`docs/architecture.md`).
@@ -55,7 +57,6 @@ lists only with an issue that says why.
 - **orca:** an Orchestrator adapter. It also tests that the core really is agnostic.
 - **boxes:** a remote Workspace plus `spec.machine`; Herdr's `hc run --on` covers the transport.
 - **exec bridge:** ports implemented by any executable speaking JSON.
-- **watchdog:** `bosun ratchet tick` from a systemd timer, which replaces the night manager.
 
 ## Optional addons
 

@@ -1,0 +1,12 @@
+# Runs bosun-ratchet-tick.service every 15 minutes, first 5 minutes after the user's manager starts
+# (with `loginctl enable-linger`, that is at boot).
+[Unit]
+Description=bosun ratchet tick every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

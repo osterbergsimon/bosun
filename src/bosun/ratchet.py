@@ -408,3 +408,101 @@ def describe(state: Mapping[str, Any]) -> str:
     if blocked:
         parts.append(f"sync {blocked['outcome']}: no new cycle")
     return " · ".join(parts)
+
+
+# -- the tick: the watchdog's decisions, as data (the CLI asks the orchestrator and sends) ----------------
+
+TICK_BACKOFF_MIN = (45, 90, 180)  # minutes until the same kind of action may repeat: 1st, 2nd, 3rd and later
+TICK_KINDS = ("start", "nudge", "deadline", "blocked", "unreachable")
+# What the coordinator is, as the tick sees it: gone (no record, exited, or unknown to an orchestrator that
+# answered), unreachable (the orchestrator could not be asked), working, idle (idle or done), blocked.
+COORD_STATES = ("gone", "unreachable", "working", "idle", "blocked")
+
+
+def tick_of(state: Mapping[str, Any]) -> dict[str, Any]:
+    """The `tick` field as {last, sent: {kind: {count, next_at} or None}}. Read leniently: a missing or
+    malformed entry is no record (the worst it costs is one early repeat)."""
+    raw = state.get("tick")
+    raw = raw if isinstance(raw, Mapping) else {}
+    sent_raw = raw.get("sent") if isinstance(raw.get("sent"), Mapping) else {}
+    sent: dict[str, Any] = {}
+    for kind in TICK_KINDS:
+        entry = sent_raw.get(kind)
+        try:
+            count, next_at = int(entry["count"]), parse_time(entry["next_at"])
+            if count < 1 or next_at.tzinfo is None:
+                raise ValueError
+            sent[kind] = {"count": count, "next_at": stamp(next_at)}
+        except (TypeError, KeyError, ValueError):
+            sent[kind] = None
+    return {"last": raw.get("last") if isinstance(raw.get("last"), str) else None, "sent": sent}
+
+
+def past_deadline(state: Mapping[str, Any], at: datetime) -> str | None:
+    """`<lane> past its deadline <time>` while a running cycle's lane is over its budget, else None."""
+    c = state["cycle"]
+    if c["phase"] == "idle" or not c.get("deadline") or parse_time(c["deadline"]) > at:
+        return None
+    return f"the cycle's {c['phase']} lane {c.get('lane') or '(not recorded)'} is past its deadline {c['deadline']}"
+
+
+def tick_pending(state: Mapping[str, Any], open_lane_ids: Iterable[str], hold: str | None) -> list[str]:
+    """What the ratchet itself has pending for the coordinator, one line each. `open_lane_ids`: the project's
+    open lanes; `hold`: why the owner's queue holds back a new cycle, or None."""
+    c = state["cycle"]
+    open_ids = set(open_lane_ids)
+    out = []
+    if state["phase"] == "draining":
+        if c["phase"] == "idle":
+            out.append("the period is draining: wrap it up with `bosun ratchet drained`")
+        else:
+            out.append(f"the period is draining: land or close the running {c['phase']} "
+                       f"({c.get('item') or 'no item yet'}), then `bosun ratchet drained`")
+    elif c["phase"] == "idle":
+        if why_no_new_cycle(state) is None and hold is None:
+            out.append("the cycle is idle: start the next one")
+    if c["phase"] != "idle":
+        lanes = [x for x in (c.get("lane"), c.get("reviewer")) if x]
+        if not any(x in open_ids for x in lanes):
+            out.append(f"the cycle is at {c['phase']} ({c.get('item') or 'no item yet'}) but "
+                       + (f"its lane {' or '.join(lanes)} is not open" if lanes else "no lane is recorded"))
+    return out
+
+
+def tick_due(state: Mapping[str, Any], at: datetime, coord: str, pending: Iterable[str]) -> tuple[list[str], list[str]]:
+    """The kinds of action due now, and the kinds whose cause has gone (their backoff restarts). A working
+    coordinator is left alone; a gone one is started; an idle one with work pending or a lane past its
+    deadline is nudged; a blocked one (waiting on a prompt) is reported, never typed to."""
+    if coord not in COORD_STATES:
+        raise RatchetError(f"unknown coordinator state {coord!r}")
+    pending, late = list(pending), past_deadline(state, at) is not None
+    want: set[str] = set()
+    if coord == "gone":
+        want = {"start"}
+    elif coord == "unreachable":
+        want = {"unreachable"}
+    elif coord == "idle":
+        want = ({"nudge"} if pending else set()) | ({"deadline"} if late else set())
+    elif coord == "blocked" and (pending or late):
+        want = {"blocked"}
+    keep = {"deadline"} if late and coord != "gone" else set()  # one lane's deadline repeats on backoff only
+    if coord == "unreachable":
+        keep |= set(TICK_KINDS) - {"unreachable"}  # nothing is known: forget nothing
+    clear = [k for k in TICK_KINDS if k not in want and k not in keep]
+    sent = tick_of(state)["sent"]
+    due = [k for k in TICK_KINDS if k in want and (sent[k] is None or parse_time(sent[k]["next_at"]) <= at)]
+    return due, clear
+
+
+def tick_record(state: Mapping[str, Any], at: datetime, due: Iterable[str], clear: Iterable[str]) -> dict[str, Any]:
+    """The state with the tick written: each due kind counted and its next time set (written before the
+    action, so a crash never repeats it), each cleared kind forgotten."""
+    tick = tick_of(state)
+    sent = dict(tick["sent"])
+    for kind in clear:
+        sent[kind] = None
+    for kind in due:
+        count = (sent[kind] or {}).get("count", 0) + 1
+        wait = TICK_BACKOFF_MIN[min(count, len(TICK_BACKOFF_MIN)) - 1]
+        sent[kind] = {"count": count, "next_at": stamp(at + timedelta(minutes=wait))}
+    return {**state, "tick": {"last": stamp(at), "sent": sent}}
