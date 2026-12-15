@@ -1273,6 +1273,74 @@ class BriefPlacer:
         return self.inner.list()
 
 
+class PushScanPlacer:
+    """A Workspace provider around another, for a ratchet lane: after create, every push from the lane's
+    worktree first runs `bosun ratchet push-scan`, through a pre-push hook set for that worktree only
+    (scan.install_push_scan). A push that would publish a secret, private data or (in a public repo) a
+    private name is refused before it leaves the machine. Not for a workspace on another machine."""
+
+    def __init__(self, inner: Any, project: str):
+        self.inner, self.project = inner, project
+
+    def requires(self) -> list[str]:
+        return optional(self.inner, "requires")
+
+    def create(self, request: LaneRequest) -> Workspace:
+        ws = self.inner.create(request)
+        try:
+            if ws.machine is not None or ws.mode != "branch":
+                raise PortError(f"the push scan is set up for a new branch on this machine only, not for a "
+                                f"{ws.mode} workspace on {ws.machine or 'this machine'}")
+            try:
+                scan.install_push_scan(ws.path, push_scan_command(self.project))
+            except (away.AwayError, OSError) as e:
+                raise PortError(f"could not set up the push scan in {ws.path}: {e}") from None
+        except Exception:
+            if ws.created:  # as BriefPlacer: the pipeline cannot undo a create that raised
+                try:
+                    self.inner.remove(ws, force=False)
+                except Exception as e:  # noqa: BLE001 - the scan's failure is the one to report
+                    warn(f"could not remove the workspace {ws.path} after the push scan failed: {e}")
+            raise
+        return ws
+
+    def remove(self, workspace: Workspace, force: bool = False) -> None:
+        self.inner.remove(workspace, force=force)
+
+    def list(self) -> list[Workspace]:
+        return self.inner.list()
+
+
+def push_scan_command(project: str) -> list[str]:
+    """How a ratchet lane's pre-push hook runs `bosun ratchet push-scan`: this checkout's launcher by this
+    Python, else `bosun` from PATH."""
+    launcher = ROOT / "bin" / "bosun"
+    found = [sys.executable, str(launcher)] if launcher.is_file() else [shutil.which("bosun") or ""]
+    if not found[-1]:
+        raise PortError("cannot find the bosun launcher for the push scan hook")
+    return [*found, "ratchet", "push-scan", "--project", project]
+
+
+def cmd_ratchet_push_scan(args: argparse.Namespace) -> int:
+    """Run by a ratchet lane's pre-push hook, with git's pre-push input on stdin and the worktree as the
+    current folder: refuse (exit 1) a push any of whose new commits adds a hit in a line, a path or its
+    message."""
+    repo = Path.cwd()
+    heads = scan.pushed_heads(sys.stdin.read().splitlines())
+    if not heads:
+        return EXIT_OK
+    try:
+        hits = scan.push_hits(repo, heads, names_to_scan(args.project, repo))
+    except away.AwayError as e:
+        raise CliError(f"push refused: cannot scan what it would publish ({e}); nothing pushed") from None
+    if hits:
+        raise CliError("push refused: " + scan_refusal(hits, "nothing pushed") + "\n"
+                       "  fix: rewrite the unpushed commits so that none holds it (a new commit on top "
+                       "still pushes the one that does): git commit --amend for the last one, git rebase -i "
+                       "to edit or drop an earlier one")
+    return EXIT_OK
+
+
 def issue_titles(store: StateStore, project: str) -> dict[str, str]:
     try:
         return json.loads((store.root / project / "issues.json").read_text())
@@ -1314,6 +1382,8 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
         if mode != "branch":
             raise CliError(f"--ratchet is for a lane on a new branch; a {args.role} lane gets "
                            + ("the commit under review" if mode == "commit" else "no worktree"))
+        if args.machine:
+            raise CliError("--ratchet runs the lane on this machine: its push scan hook is set up here only")
         st = shown(store, name)
         if st is None:
             raise CliError(f"the ratchet is off for {name}; a ratchet lane needs a period (`bosun ratchet on`)")
@@ -1352,6 +1422,8 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
                           base=base, model=args.model)
     ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text, ports.orchestrator,
                                                              kit_line(cfg.roles.get(args.role))))
+    if args.ratchet:  # every push the lane makes is scanned first (docs/ratchet.md, The push scan)
+        ports = dataclasses.replace(ports, workspace=PushScanPlacer(ports.workspace, name))
     result = open_lane(request, ports, store, persona_loader(), home=cfg.machine)
     for err in result.errors:
         warn(err)
@@ -1670,13 +1742,15 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         refusal = gate(shown(store, project))
         if refusal:
             raise CliError(f"{lane}: {refusal}")
-        # What the item publishes: its added lines, its title and its PR's body (docs: The ratchet, Away merge).
+        # What the item publishes: its added lines, the messages of the commits it carries, its title and its
+        # PR's body (docs: The ratchet, Away merge).
         names = names_to_scan(project, repo)
         try:
             hits = (scan.text_hits("item title", item, names)
                     + scan.text_hits("PR body", str(pr.get("body") or ""), names)
                     + scan.diff_hits(scan.added_paths(repo, trial.tip, trial.merge),
-                                     scan.added_lines(repo, trial.tip, trial.merge), names))
+                                     scan.added_lines(repo, trial.tip, trial.merge), names)
+                    + scan.message_hits(scan.commit_messages(repo, args.head, trial.tip), names))
         except away.AwayError as e:
             raise CliError(f"{lane}: cannot scan the item ({e}); nothing merged") from None
         if hits:
@@ -4003,6 +4077,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--summary-file", help="a summary for the owner, put in the summary PR's body")
     p.add_argument("--project")
     p.set_defaults(fn=cmd_ratchet_drained)
+    p = rat.add_parser("push-scan", help="run by a ratchet lane's pre-push hook: refuse a push holding a "
+                                         "secret or private name (git's pre-push input on stdin)")
+    p.add_argument("--project", required=True)
+    p.set_defaults(fn=cmd_ratchet_push_scan)
     p = rat.add_parser("land", help="merge the wrapped-up summary PR at the head the owner saw (their typed yes only)")
     p.add_argument("--pr", type=int, required=True, help="the summary PR")
     p.add_argument("--head", required=True, help="the head sha the owner said yes to")
