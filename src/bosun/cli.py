@@ -3298,10 +3298,8 @@ def lanes_pending(repo: Path, store: StateStore, name: str, coord: Mapping[str, 
     recs = open_lanes(store, name)
     for rec in recs:
         lane = rec.request.lane_id
-        report = report_of(rec)
-        if report is not None:
-            if report.get("status") != "blocked":  # a question for the owner: nothing the coordinator can do
-                out.append(f"lane {lane} has a report not answered yet")
+        if report_of(rec) is not None:  # `blocked` too: the coordinator answers it or parks the item
+            out.append(f"lane {lane} has a report not answered yet")
         elif rec.handle is not None and orchs.live(rec).get(rec.handle.address) is AgentStatus.EXITED:
             out.append(f"lane {lane} exited without a report")
     waiting = coordinator_pending(repo, coord) if coord is not None else None

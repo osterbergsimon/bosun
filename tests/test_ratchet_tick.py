@@ -318,12 +318,8 @@ class TickCliTest(CliCase):
         rec = self.store.list_lanes("orchard")[0]
         report = Path(rec.workspace.path) / ".bosun" / "lanes" / rec.request.lane_id / "report.md"
         report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text("## Result\nstatus: blocked\nsummary: a question for the owner\n")
-        self.tick()
-        self.assertEqual(self.sent(), [])  # waits on the owner: nothing for the coordinator to do
-        report.write_text("## Result\nstatus: done\nsummary: built it\n")
-        os.utime(report, (report.stat().st_mtime + 1,) * 2)
-        self.tick()
+        report.write_text("## Result\nstatus: blocked\nsummary: a question\n")
+        self.tick()  # a blocked report is the coordinator's to answer or park: pending too
         (text,) = self.sent()
         self.assertIn(f"lane {rec.request.lane_id} has a report not answered yet", text)
 

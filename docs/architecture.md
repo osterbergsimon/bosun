@@ -845,8 +845,8 @@ commands are `bosun ratchet` (see The CLI).
     with work pending: never started again, never typed to; exit 1.
   - **idle or done** with work pending, or a running cycle past its `deadline`: one message naming it all,
     ending `Read bosun ratchet status and follow bosun-ratchet.`
-  Work pending: an open lane's report not answered yet (unless its status is `blocked`: a question for the
-  owner), a lane that exited without one, messages in the coordinator's inbox, a draining period whose cycle
+  Work pending: an open lane's report not answered yet (`blocked` too: the coordinator answers it or parks the
+  item), a lane that exited without one, messages in the coordinator's inbox, a draining period whose cycle
   is idle (wrap up; or, with a sync block recorded, tell the owner), an idle cycle a new one may follow (on,
   below its caps, no sync block, the owner's queue not holding it back), and a running cycle none of whose
   lanes is open (a running lane at work is not pending, draining or not). Backoff per kind (`start`,
