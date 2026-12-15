@@ -21,8 +21,9 @@ It never:
 - puts its work ahead of yours: your queued work and open lanes go first, at most one ratchet builder
   runs at a time, and it takes a free lane slot.
 
-Its title, PRs and branches are public before you land them: the secret and private-name scans run at
-an away merge and on the wrap-up summary.
+Its title, PRs and branches are public before you land them: the secret and private-name scans run on
+every push a ratchet lane makes, at an away merge and on the wrap-up summary (see "Scans refuse items"
+below for what each covers and what none does).
 
 ## Before you leave
 
@@ -108,8 +109,10 @@ journalctl --user -u bosun-ratchet-tick -n 50
 ```
 
 `list-timers` shows `bosun-ratchet-tick.timer` and its next run. `journalctl` shows what each tick
-printed: a status line for each active project (nothing for a project whose ratchet is off), plus any
-lines from the commands it ran, such as the coordinator start line and `sent to <coordinator>`.
+printed: for each active project (nothing for a project whose ratchet is off) a `<project>:` status
+line, plus any lines from the commands it ran, such as the coordinator start line. A tick that only
+nudges a coordinator prints just `sent to <coordinator id>` (the coordinator's lane id, such as
+`<project>-coord`) and no `<project>:` line.
 
 ## While you are away
 
@@ -132,18 +135,39 @@ needs you. Each starts `bosun ratchet notice:`:
 | `coordinator running again` | a coordinator failure cleared |
 | `wrap-up stalled: draining` or `wrap-up stalled: at its cap` | the period is draining or at its cap with an idle cycle, and the coordinator has not wrapped it up for two ticks |
 | `period wrapped up` | `drained` ran and the summary PR is ready for you |
+| `both scout passes empty` | the coordinator found no item in either scout pass; nothing is being built |
+| `item parked with a question for the owner` | an item was parked because it needs your answer; the notice names its issue id |
+
+The last two come from the coordinator, not the tick: it records them with `bosun ratchet cycle
+--phase idle --scouts-empty` and `bosun ratchet cycle --close parked ... --ask <issue>`, and the notice
+is posted at once. Every notice is fixed wording filled from bosun's own fields (state, phase, item
+counts, PR, issue id, time), never from agent-written text; read the issue for the question itself.
+The same state recorded again posts nothing more.
 
 A failed comment stays pending and is retried on a later tick.
 
-**Scans refuse items.** Before an item's checks run, the away merge scans what it would publish: the
-lines and paths it adds against the away branch tip, its title and its PR body, for secrets, home
-paths, private IPs, tokens, key blocks and (unless the Git host says the repository is private or
-internal) this machine's user name, host name and other registered project names. A hit refuses the
-merge and names the kind and location (never the value). The coordinator fixes what the refusal names
-in a fix round or parks the item; a merge refusal after both review rounds are used parks it. Once
-parked, it is not retried in this period and is listed in the summary with why. `drained` scans the
-coordinator's summary the same way. A scan is not a proof: review the items that change tests or
-checks first.
+**Scans refuse pushes and items.** Each scan looks for secrets, home paths, private IPs, tokens, key
+blocks and (unless the Git host says the repository is private or internal) this machine's user name,
+host name and other registered project names, and a hit names the kind and location (file and line,
+or commit and line), never the value.
+
+- *Every push a ratchet lane makes* is scanned on this machine before it leaves: a hook bosun sets for
+  that lane's worktree only checks the lines and paths the branch adds against the away branch and the
+  messages of the commits not yet pushed. A hit fails the push, and nothing reaches the Git host; the
+  lane fixes it with a new commit, or rewrites a message it has not pushed yet. Your project's own
+  hooks still run, and your other checkouts are untouched. A lane can still skip git hooks with
+  `--no-verify`, which is why the away merge scans again.
+- *The PR's title and body are not scanned before they are published.* The lane writes them with its
+  own `gh pr create` after the push, outside git, so a private value written there is public until it
+  is edited out. The away merge scans the body later; the PR title is never scanned.
+- *The away merge*, before an item's checks run, scans what it would publish: the lines and paths it
+  adds against the away branch tip, the messages of the commits it carries, the item's title and its
+  PR body. A hit refuses the merge. The coordinator fixes what the refusal names in a fix round or
+  parks the item; a merge refusal after both review rounds are used parks it. Once parked, it is not
+  retried in this period and is listed in the summary with why.
+- *`drained`* scans the coordinator's summary the same way before it changes anything.
+
+A scan is not a proof: review the items that change tests or checks first.
 
 ## Stop it
 
@@ -171,7 +195,8 @@ PR body, makes the PR ready, posts the wrap-up notice and removes the state. The
 ## Troubleshooting
 
 **The tick exits 1.** `bosun ratchet tick --project <project>` runs one project by hand; it prints a
-status line for that project (nothing if its ratchet is off) and any lines from commands it runs. Exit
+`<project>:` status line (nothing if its ratchet is off) and any lines from commands it runs; a tick
+that only nudges the coordinator prints just `sent to <coordinator id>`. Exit
 0 means it acted or had nothing to do; exit 1 means it could not act for at least one project:
 unreadable `ratchet.json`, the orchestrator unreachable, a coordinator blocked or unknown with work
 pending, a gone coordinator waiting out its start backoff, a failed start, send or notice post. Common
@@ -182,7 +207,7 @@ lines:
   exited`;
 - `<project>: coordinator idle, pending: ...; the next nudge at <time> at the earliest (backoff)` —
   it is waiting out the backoff (45, then 90, then 180 minutes while the cause stays); on a tick that
-  actually sends a nudge, it prints only `sent to <coordinator>`;
+  actually sends a nudge, it prints only `sent to <coordinator id>`;
 - `<project>: coordinator working; nothing to do` — the coordinator is working, or is idle with
   nothing pending (`coordinator idle; nothing to do`);
 - `<project>: <why>; not started again before <time> (backoff after a start that did not hold)` — the

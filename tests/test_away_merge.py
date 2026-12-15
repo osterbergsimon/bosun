@@ -3,6 +3,7 @@ under the ratchet lock; and ordinary lanes refused when their head carries away 
 
 import dataclasses
 import fcntl
+import io
 import json
 import os
 import subprocess
@@ -68,8 +69,10 @@ class AwayMergeTest(CliCase):
         git("commit", "-q", "-m", "bosun", cwd=self.repo)
         git("push", "-q", cwd=self.repo)
 
-    def ratchet_lane(self, *on_args, files=None, item="faster status"):
-        """A period, a ratchet build lane abc-1 with one commit pushed, its cycle at review: the head sha."""
+    def ratchet_lane(self, *on_args, files=None, item="faster status", no_verify=False):
+        """A period, a ratchet build lane abc-1 with one commit pushed, its cycle at review: the head sha.
+        no_verify: push past the lane's push scan, as a lane that skips its hook would, so a test of the
+        away merge's own scan gets text the push scan would have refused."""
         self.ok("ratchet", "on", *on_args)
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
         self.ok("ratchet", "cycle", "--phase", "build", "--item", item, "--lane", "abc-1")
@@ -80,7 +83,8 @@ class AwayMergeTest(CliCase):
         git("add", ".", cwd=ws)
         git("commit", "-q", "-m", "faster status", cwd=ws)
         self.branch = out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=ws)
-        git("push", "-q", "origin", f"HEAD:refs/heads/{self.branch}", cwd=ws)
+        git("push", "-q", *(["--no-verify"] if no_verify else []), "origin", f"HEAD:refs/heads/{self.branch}",
+            cwd=ws)
         self.ok("ratchet", "cycle", "--phase", "review", "--lane", "abc-1-r1", "--pr", "41")
         self.ws = ws
         return out_of("rev-parse", "HEAD", cwd=ws)
@@ -892,7 +896,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_token_in_an_added_line_refuses_naming_kind_file_and_line(self):
         self.project()
-        sha = self.ratchet_lane(files={"src/conf.py": "A = 1\nKEY = '" + TOKEN + "'\n"})
+        sha = self.ratchet_lane(files={"src/conf.py": "A = 1\nKEY = '" + TOKEN + "'\n"}, no_verify=True)
         self.set_pr(sha)
         err = self.scan_refused(sha, TOKEN)
         self.assertIn("  a token in src/conf.py, line 2\n", err)
@@ -902,7 +906,7 @@ class AwayMergeTest(CliCase):
         self.project()
         sha = self.ratchet_lane(files={
             "notes.md": "ok\nsee " + HOME_DIR + "\nthe box at " + LAN_IP_7 + "\n",
-            "key.pem": KEY_BLOCK})
+            "key.pem": KEY_BLOCK}, no_verify=True)
         self.set_pr(sha)
         err = self.scan_refused(sha, "quentin", LAN_IP_7)
         for line in ("a path under a home folder in notes.md, line 2", "a private IP address in notes.md, line 3",
@@ -933,7 +937,7 @@ class AwayMergeTest(CliCase):
         git("mv", "old.md", "docs-notes.md", cwd=ws)
         git("commit", "-q", "-m", "move", cwd=ws)
         branch = out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=ws)
-        git("push", "-q", "origin", f"HEAD:refs/heads/{branch}", cwd=ws)
+        git("push", "-q", "--no-verify", "origin", f"HEAD:refs/heads/{branch}", cwd=ws)
         self.ok("ratchet", "cycle", "--phase", "review", "--lane", "abc-1-r1", "--pr", "41")
         self.ws = ws
         sha = out_of("rev-parse", "HEAD", cwd=ws)
@@ -954,7 +958,7 @@ class AwayMergeTest(CliCase):
         self.register_other()
         self.visibility("PUBLIC")
         sha = self.ratchet_lane(files={"a.md": "ok\nbuilt on Marlowe-Box\nby quillon\nlike Copperline does\n",
-                                       "orchard.md": "this repo names itself: orchard\n"})
+                                       "orchard.md": "this repo names itself: orchard\n"}, no_verify=True)
         self.set_pr(sha)
         err = self.scan_refused(sha, "marlowe", "quillon", "copperline")
         for line in ("this machine's host name in a.md, line 2", "this machine's user name in a.md, line 3",
@@ -966,7 +970,7 @@ class AwayMergeTest(CliCase):
     def test_a_file_path_holding_a_name_is_not_shown(self):
         self.project()
         self.visibility("PUBLIC")
-        sha = self.ratchet_lane(files={"docs/quillon-notes.md": "hello\nat " + LAN_IP_9 + "\n"})
+        sha = self.ratchet_lane(files={"docs/quillon-notes.md": "hello\nat " + LAN_IP_9 + "\n"}, no_verify=True)
         self.set_pr(sha)
         err = self.scan_refused(sha, "quillon", LAN_IP_9)
         self.assertIn("  this machine's user name in the path of a file the item adds (not shown)\n", err)
@@ -982,7 +986,7 @@ class AwayMergeTest(CliCase):
 
     def test_an_unreadable_visibility_scans_names_fail_closed(self):
         self.project()
-        sha = self.ratchet_lane(files={"a.md": "by quillon\n"})
+        sha = self.ratchet_lane(files={"a.md": "by quillon\n"}, no_verify=True)
         self.set_pr(sha)
         self.assertFalse((self.fakebin / "repo-visibility").exists())
         err = self.scan_refused(sha, "quillon")
@@ -1019,6 +1023,149 @@ class AwayMergeTest(CliCase):
         summary.write_text("One item.\n")
         self.ok("ratchet", "drained", "--summary-file", str(summary))
         self.assertEqual(self.store.get_ratchet("orchard"), {})
+
+    # -- the push scan: a ratchet lane's own pushes, before they leave the machine
+    def open_ratchet_lane(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
+        self.ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        self.branch = out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=self.ws)
+        return self.ws
+
+    def lane_commit(self, files, message="faster status"):
+        for name, text in files.items():
+            (self.ws / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.ws / name).write_text(text)
+        git("add", ".", cwd=self.ws)
+        git("commit", "-q", "-m", message, cwd=self.ws)
+        return out_of("rev-parse", "HEAD", cwd=self.ws)
+
+    def lane_push(self, cwd=None):
+        """git push from the lane's worktree, as the lane runs it: (exit status, stderr)."""
+        p = subprocess.run(["git", "push", "-q", "origin", f"HEAD:refs/heads/{self.branch}"], cwd=cwd or self.ws,
+                           capture_output=True, text=True)
+        return p.returncode, p.stderr
+
+    def on_origin(self, branch):
+        return out_of("ls-remote", "--heads", "origin", branch, cwd=self.repo)
+
+    def test_a_ratchet_lanes_push_with_a_secret_is_refused_before_it_leaves(self):
+        self.open_ratchet_lane()
+        self.lane_commit({"src/conf.py": "A = 1\nKEY = '" + TOKEN + "'\n", "notes.md": "at " + LAN_IP_7 + "\n"})
+        rc, err = self.lane_push()
+        self.assertNotEqual(rc, 0, err)
+        self.assertIn("push refused: what it would publish holds 2 secret or private-name hit(s), values not "
+                      "shown; nothing pushed\n", err)
+        self.assertIn("  a token in src/conf.py, line 2\n", err)
+        self.assertIn("  a private IP address in notes.md, line 1\n", err)
+        self.assertNotIn(TOKEN, err)
+        self.assertNotIn(LAN_IP_7, err)
+        self.assertEqual(self.on_origin(self.branch), "")  # nothing reached the Git host
+        # The fix is an ordinary new commit: what the push publishes is the branch against the away branch.
+        self.lane_commit({"src/conf.py": "A = 1\n", "notes.md": "at the office\n"}, "drop the values")
+        rc, err = self.lane_push()
+        self.assertEqual(rc, 0, err)
+        self.assertNotEqual(self.on_origin(self.branch), "")
+
+    def test_a_commit_message_with_a_secret_is_refused_and_an_amend_clears_it(self):
+        self.open_ratchet_lane()
+        sha = self.lane_commit({"a.md": "fast\n"}, "faster status\n\nTalks to " + LAN_IP_BODY + " now")
+        rc, err = self.lane_push()
+        self.assertNotEqual(rc, 0, err)
+        self.assertIn(f"  a private IP address in the commit message of {sha[:12]}, line 3\n", err)
+        self.assertNotIn(LAN_IP_BODY, err)
+        self.assertEqual(self.on_origin(self.branch), "")
+        git("commit", "-q", "--amend", "-m", "faster status", cwd=self.ws)
+        rc, err = self.lane_push()
+        self.assertEqual(rc, 0, err)
+
+    def test_text_already_on_the_away_branch_does_not_refuse_a_push(self):
+        self.project()
+        (self.repo / "old.md").write_text("the old box at " + LAN_IP_OLD + "\n")
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "old", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
+        self.ok("ratchet", "on")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
+        self.ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        self.branch = out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=self.ws)
+        self.lane_commit({"old.md": "the old box at " + LAN_IP_OLD + "\nmore\n"})
+        rc, err = self.lane_push()
+        self.assertEqual(rc, 0, err)
+
+    def test_the_push_scan_runs_the_projects_own_pre_push_and_touches_no_other_worktree(self):
+        hooks = Path(out_of("rev-parse", "--path-format=absolute", "--git-path", "hooks", cwd=self.repo))
+        hooks.mkdir(parents=True, exist_ok=True)
+        marker = self.tmp / "own-hook-ran"
+        (hooks / "pre-push").write_text(f"#!/bin/sh\ncat > '{marker}'\nexit ${{OWN_HOOK_EXIT:-0}}\n")
+        (hooks / "pre-push").chmod(0o755)
+        self.open_ratchet_lane()
+        sha = self.lane_commit({"a.md": "fast\n"})
+        with mock.patch.dict(os.environ, {"OWN_HOOK_EXIT": "1"}):
+            rc, _ = self.lane_push()
+        self.assertNotEqual(rc, 0)  # the project's own hook still decides
+        self.assertIn(sha, marker.read_text())  # and got git's pre-push input
+        rc, err = self.lane_push()
+        self.assertEqual(rc, 0, err)
+        # The main checkout keeps the project's hooks: no core.hooksPath there, and no scan of its pushes.
+        self.assertEqual(subprocess.run(["git", "config", "--get", "core.hooksPath"], cwd=self.repo,
+                                        capture_output=True).returncode, 1)
+        self.assertEqual(out_of("config", "--worktree", "--get", "core.hooksPath", cwd=self.ws),
+                         str(self.ws / ".bosun" / "lanes" / "abc-1" / "git-hooks"))
+        self.assertEqual(out_of("status", "--porcelain", cwd=self.ws), "")  # the hooks folder is ignored
+
+    def test_an_ordinary_lane_gets_no_push_scan(self):
+        self.project()
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-2"
+        self.assertEqual(subprocess.run(["git", "config", "--get", "core.hooksPath"], cwd=ws,
+                                        capture_output=True).returncode, 1)
+        self.assertFalse((ws / ".bosun" / "lanes" / "abc-2" / "git-hooks").exists())
+
+    def test_the_push_scan_refuses_private_names_in_a_public_repo(self):
+        self.open_ratchet_lane()
+        self.register_other()
+        self.visibility("PUBLIC")
+        sha = self.lane_commit({"a.md": "by quillon\nlike Copperline\n"}, "fix for copperline")
+        line = f"refs/heads/{self.branch} {sha} refs/heads/{self.branch} {'0' * 40}\n"
+        with mock.patch("sys.stdin", io.StringIO(line)):
+            rc, out, err = self.run_cli("ratchet", "push-scan", "--project", "orchard", "--base",
+                                        f"refs/remotes/origin/{BRANCH}", cwd=self.ws)
+        self.assertEqual((rc, out), (1, ""), err)
+        for hit in ("this machine's user name in a.md, line 1", "another registered project's name in a.md, line 2",
+                    f"another registered project's name in the commit message of {sha[:12]}"):
+            self.assertIn(f"  {hit}\n", err)
+        self.assertNotIn("copperline", err.lower())
+        self.assertNotIn("quillon", err.lower())
+        self.visibility("PRIVATE")
+        with mock.patch("sys.stdin", io.StringIO(line)):
+            self.ok("ratchet", "push-scan", "--project", "orchard", "--base", f"refs/remotes/origin/{BRANCH}",
+                    cwd=self.ws)
+
+    def test_a_ratchet_lane_is_not_placed_on_another_machine(self):
+        self.project()
+        self.ok("ratchet", "on")
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet",
+                                  "--machine", "box1")
+        self.assertEqual(rc, 1)
+        self.assertIn("--ratchet runs the lane on this machine", err)
+
+    def test_the_away_merge_scans_the_commit_messages_it_carries(self):
+        self.project()
+        self.ok("ratchet", "on")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
+        self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status", "--lane", "abc-1")
+        self.ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        self.branch = out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=self.ws)
+        first = self.lane_commit({"a.md": "fast\n"}, "faster status\n\nkey " + TOKEN)
+        sha = self.lane_commit({"b.md": "faster\n"}, "more")
+        git("push", "-q", "--no-verify", "origin", f"HEAD:refs/heads/{self.branch}", cwd=self.ws)  # past the hook
+        self.ok("ratchet", "cycle", "--phase", "review", "--lane", "abc-1-r1", "--pr", "41")
+        self.set_pr(sha)
+        err = self.scan_refused(sha, TOKEN)
+        self.assertIn(f"  a token in the commit message of {first[:12]}, line 3\n", err)
+        self.assertEqual(err.count("\n  "), 1, err)
 
 
 class ScanTest(unittest.TestCase):
@@ -1077,6 +1224,14 @@ class ScanTest(unittest.TestCase):
                 mock.patch("socket.gethostname", lambda: "marlowe.example.net"):
             self.assertEqual(scan.machine_names(), {"marlowe.example.net": scan.HOST_NAME,
                                                     "marlowe": scan.HOST_NAME, "quillon": scan.USER_NAME})
+
+    def test_pushed_heads_and_commit_messages(self):
+        head = self.commit({"b.txt": "b\n"})
+        zero = "0" * 40
+        self.assertEqual(scan.pushed_heads([f"refs/heads/x {head} refs/heads/x {zero}", "",
+                                            f"(delete) {zero} refs/heads/y {head}"]), [head])
+        self.assertEqual(scan.commit_messages(self.repo, head, self.base), [(head, "item")])
+        self.assertEqual(scan.commit_messages(self.repo, head, head), [])
 
     def test_a_refusal_lists_at_most_its_limit(self):
         text = scan.refusal([f"hit {i}" for i in range(45)])
