@@ -668,7 +668,8 @@ def tick_owner_observe(state: Mapping[str, Any], at: datetime, coord: str, work:
     if isinstance(blocked, Mapping) and blocked:
         outcome = blocked.get("outcome")
         outcome = outcome if outcome in ("conflict", "red") else ""
-        key = f"{outcome}:{blocked.get('from', '')}:{blocked.get('at', '')}"
+        # The condition, not when `sync` last recorded it: the same block recorded again is no new state.
+        key = f"{outcome}:{blocked.get('from', '')}"
         if owner["sync"] != key:
             owner["sync"] = key
             label = f"sync blocked ({outcome})" if outcome else "sync blocked"
@@ -707,10 +708,13 @@ def tick_owner_coord_recovered(state: Mapping[str, Any], at: datetime) -> dict[s
 
 def tick_owner_drained(state: Mapping[str, Any], at: datetime) -> dict[str, Any]:
     """Queue the wrap-up notice once and mark the drained state pending, so `drained` and a later tick
-    retry it if posting fails."""
+    retry it if posting fails. A period still on (at a cap) drains here, so a pending wrap-up is always
+    draining: `on --continue` refuses it and the tick can finish it."""
     owner = owner_of(state)
     if owner["drained"] is not None:
         return state
+    if state["phase"] == "on":
+        state = drain(state, at)
     text = owner_notice_text(state, at, OWNER_DRAINED)
     owner["drained"] = {"text": text}
     owner["pending"].append({"kind": "drained", "text": text})
