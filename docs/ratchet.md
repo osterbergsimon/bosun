@@ -56,8 +56,9 @@ crosses `/`, a folder name denies everything under it, and a leading `./` or `/`
 `**/` segment are also matched as if omitted.
 
 `on` pushes `away/<date>` to origin and opens the draft summary PR into the integration branch, then
-records the period. Check it with `bosun ratchet status --project <project>` (no `--project`: every
-registered project); one line shows the phase, branch, PR, items, end and cycle.
+records the period. Check it with `bosun ratchet status --project <project>` (without `--project` it
+shows the project whose checkout you are in, or every registered project when run outside one); one
+line shows the phase, branch, PR, items, end and cycle.
 
 Caps can change while it runs with `bosun ratchet on --project <project> --continue` plus only the caps
 to change; what is left out stays. Raising `--max-items` after a period reached its cap resumes it.
@@ -106,8 +107,9 @@ systemctl --user start bosun-ratchet-tick.service
 journalctl --user -u bosun-ratchet-tick -n 50
 ```
 
-`list-timers` shows `bosun-ratchet-tick.timer` and its next run. `journalctl` shows one line per
-project from each tick.
+`list-timers` shows `bosun-ratchet-tick.timer` and its next run. `journalctl` shows what each tick
+printed: a status line for each active project (nothing for a project whose ratchet is off), plus any
+lines from the commands it ran, such as the coordinator start line and `sent to <coordinator>`.
 
 ## While you are away
 
@@ -133,13 +135,15 @@ needs you. Each starts `bosun ratchet notice:`:
 
 A failed comment stays pending and is retried on a later tick.
 
-**Scans park items.** Before an item's checks run, the away merge scans what it would publish: the
+**Scans refuse items.** Before an item's checks run, the away merge scans what it would publish: the
 lines and paths it adds against the away branch tip, its title and its PR body, for secrets, home
 paths, private IPs, tokens, key blocks and (unless the Git host says the repository is private or
 internal) this machine's user name, host name and other registered project names. A hit refuses the
-merge, names the kind and location (never the value), and the coordinator parks the item: it is not retried in this
-period and is listed in the summary with why. `drained` scans the coordinator's summary the same way.
-A scan is not a proof: review the items that change tests or checks first.
+merge and names the kind and location (never the value). The coordinator fixes what the refusal names
+in a fix round or parks the item; a merge refusal after both review rounds are used parks it. Once
+parked, it is not retried in this period and is listed in the summary with why. `drained` scans the
+coordinator's summary the same way. A scan is not a proof: review the items that change tests or
+checks first.
 
 ## Stop it
 
@@ -166,30 +170,47 @@ PR body, makes the PR ready, posts the wrap-up notice and removes the state. The
 
 ## Troubleshooting
 
-**The tick exits 1.** `bosun ratchet tick --project <project>` runs one project by hand and prints one
-line. Exit 0 means it acted or had nothing to do; exit 1 means it could not act for at least one
-project: unreadable `ratchet.json`, the orchestrator unreachable, a coordinator blocked or unknown with
-work pending, a gone coordinator waiting out its start backoff, a failed start, send or notice post.
-Common lines:
+**The tick exits 1.** `bosun ratchet tick --project <project>` runs one project by hand; it prints a
+status line for that project (nothing if its ratchet is off) and any lines from commands it runs. Exit
+0 means it acted or had nothing to do; exit 1 means it could not act for at least one project:
+unreadable `ratchet.json`, the orchestrator unreachable, a coordinator blocked or unknown with work
+pending, a gone coordinator waiting out its start backoff, a failed start, send or notice post. Common
+lines:
 
-- `coordinator gone: ...; starting it` — it restarted the coordinator and sent its pending work;
-- `coordinator idle, pending: ...; the next nudge at ... (backoff)` — it nudged or will wait out the
-  backoff (45, then 90, then 180 minutes while the cause stays);
-- `ratchet.json is unreadable (...); the tick does nothing` — see the next item;
-- `orchestrator unreachable` / `coordinator blocked` / `coordinator unknown` — the tick started and
-  sent nothing; check the box's orchestrator or the coordinator's prompt.
+- `<project>: <why>; starting it` — it restarted a gone coordinator; `<why>` is `no coordinator is
+  recorded`, `coordinator <id> at <address> is not listed` or `coordinator <id> at <address> has
+  exited`;
+- `<project>: coordinator idle, pending: ...; the next nudge at <time> at the earliest (backoff)` —
+  it is waiting out the backoff (45, then 90, then 180 minutes while the cause stays); on a tick that
+  actually sends a nudge, it prints only `sent to <coordinator>`;
+- `<project>: coordinator working; nothing to do` — the coordinator is working, or is idle with
+  nothing pending (`coordinator idle; nothing to do`);
+- `<project>: <why>; not started again before <time> (backoff after a start that did not hold)` — the
+  coordinator is gone but its restart is in backoff;
+- `<project>: <why>; nothing started, nothing sent` — the orchestrator could not be asked; `<why>` is
+  `the orchestrator could not be asked (<reason>)`;
+- `<project>: <why>, with work pending: ...` — the coordinator is blocked (waiting at a prompt) or
+  listed with an unknown status; the tick started nothing and sent nothing;
+- `<project>: ratchet.json is unreadable (...); the tick does nothing` — see the next item;
+- `<project>: could not start the coordinator: <error>` — a restart failed.
+
+The notice labels in the table above (`orchestrator unreachable`, `coordinator blocked`,
+`coordinator unknown`) are owner-notice comments, not tick output.
 
 **`bosun ratchet status` says `unreadable`.** `bosun ratchet status --project <project>` prints
 `<project>: unreadable: ...` and exits 1 when
-`~/.local/state/bosun/<project>/ratchet.json` is not valid JSON or is not the shape this bosun reads.
-Nothing starts, the tick does nothing, `on` refuses to overwrite it, and `land` refuses. It holds the
-record of what was merged: inspect and fix or restore the file rather than deleting it.
+`~/.local/state/bosun/<project>/ratchet.json` is not valid JSON or holds a JSON value of the wrong
+shape that the commands treat as present. Then nothing starts, the tick does nothing and exits 1,
+`on` refuses to overwrite it, and `land` refuses. It holds the record of what was merged: inspect and
+fix or restore the file rather than deleting it. A file holding a falsy JSON value (`null`, `false`,
+`[]`, `""`, `{}` or `0`) is not reported as unreadable: `status` shows `off`, the tick does nothing, and
+`on` treats it as a fresh period and overwrites it.
 
 **A sync is blocked.** `bosun ratchet status` shows `sync conflict: no new cycle` or
-`sync red: no new cycle`, and the summary PR has a sync-blocked notice. Nothing was pushed and neither
-side was dropped; the check log is
-`~/.local/state/bosun/<project>/checks/sync.log`. Settle it in the away branch yourself: merge the
-integration branch into it, resolve the conflict or fix the red check, and push. Then run
-`bosun ratchet sync --project <project>` (or let the coordinator run it); when the away branch already
-has the integration branch it clears the block. While the period is draining, `bosun ratchet drained`
-performs the same sync and still refuses on conflict or red.
+`sync red: no new cycle`; the summary PR gets a sync-blocked notice on the next tick, not immediately
+when `sync` records the block. Nothing was pushed and neither side was dropped. A conflict stops before
+checks run; a red check logs to `~/.local/state/bosun/<project>/checks/sync.log`. Settle it in the away
+branch yourself: merge the integration branch into it, resolve the conflict or fix the red check, and
+push. Then run `bosun ratchet sync --project <project>` (or let the coordinator run it); when the away
+branch already has the integration branch it clears the block. While the period is draining,
+`bosun ratchet drained` performs the same sync and still refuses on conflict or red.
