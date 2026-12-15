@@ -18,7 +18,8 @@ edits the project's files.
 4. The coordinator merges on your yes, or on a **standing yes**: an approval you gave once, in your own
    words, for cases like this one.
 5. While you are away, the **ratchet** (only when you turn it on) keeps improving the product on an
-   `away/<date>` branch. It merges into that branch only, and you review the summary PR.
+   `away/<date>` branch. It merges into that branch only, and you review the summary PR. The
+   [ratchet guide](ratchet.md) covers turning it on, the tick timer, what you see and coming back.
 
 The full rules are in [the tenets](tenets.md#from-issue-to-merge).
 

@@ -1,0 +1,216 @@
+# Running the ratchet while you are away
+
+The **ratchet** keeps improving one project without you: it picks a small improvement, builds and
+reviews it, and merges it into an `away/<date>` branch. Nothing reaches your integration branch until
+you read the summary and say yes. This guide covers setting it up for weeks away, what you will see,
+and what to do when you come back. The rules are in [architecture.md](architecture.md#the-ratchet).
+
+## What it does and never does
+
+It runs cycles on one `away/<YYYY-MM-DD>` branch cut from the integration branch. A cycle scouts for
+one improvement, builds it in a lane, has a fresh reviewer check the exact commit, and merges it into
+the away branch with the project's own local checks. Between cycles it merges the integration branch
+into the away branch. CI on the Git host is not required for an item; CI gates only the summary PR.
+
+It never:
+
+- starts without your typed `/ratchet on`, or runs from "goodnight" or "I'm away";
+- merges the away branch into the integration branch. Only you land it, with your typed yes for the
+  summary PR;
+- drops either side of a sync conflict or hides a red check;
+- puts its work ahead of yours: your queued work and open lanes go first, at most one ratchet builder
+  runs at a time, and it takes a free lane slot.
+
+Its title, PRs and branches are public before you land them: the secret and private-name scans run at
+an away merge and on the wrap-up summary.
+
+## Before you leave
+
+- **A registered project.** `bosun project list` lists it; if not, register it as
+  [INSTALL.md](../INSTALL.md) says.
+- **Checks in `.bosun/project.toml`.** The project must name `checks = ["<command>", ...]`, committed to
+  the integration branch. An away merge and a sync are gated on them; with none, every merge and sync
+  is refused. `checks_timeout` sets seconds per check (default 1800).
+- **A coordinator on a box that stays up.** bosun, its state, the coordinator and the lanes run on a
+  machine that stays on, not on a machine that sleeps or shuts down. That box needs a model endpoint
+  the agent program can reach and a Git host where `git` and `gh` are signed in. See
+  [how-it-works.md](how-it-works.md#a-standalone-box).
+
+## Turn it on
+
+In your agent, in the project, type `/ratchet on` (or `/ratchet on <project>`). The skill shows all
+four caps and asks you to confirm them before running `bosun ratchet on`. Nothing starts until you do.
+
+| Cap | What it does | Left out |
+|---|---|---|
+| `--until <time>` | no new item after this time: `HH:MM` (the next such local time) or ISO 8601, such as `2027-01-05T09:00` | until `/ratchet off` |
+| `--max-items <n>` | at most `n` merges; must be 1 or more | no cap |
+| `--focus <text>` | what the scout should prefer | none |
+| `--deny-paths <globs>` | comma-separated globs no item may touch | none |
+
+For a three-week run, give `--until` a date and time after your return, and choose `--max-items` if
+you want a ceiling on what you must review. Deny paths are your guard on files no unattended item
+should change; consider at least your CI configuration (for example `.github/workflows`),
+`.bosun/project.toml`, check scripts, release configuration and secrets. A glob uses fnmatch: `*` also
+crosses `/`, a folder name denies everything under it, and a leading `./` or `/`, a trailing `/` and a
+`**/` segment are also matched as if omitted.
+
+`on` pushes `away/<date>` to origin and opens the draft summary PR into the integration branch, then
+records the period. Check it with `bosun ratchet status --project <project>` (without `--project` it
+shows the project whose checkout you are in, or every registered project when run outside one); one
+line shows the phase, branch, PR, items, end and cycle.
+
+Caps can change while it runs with `bosun ratchet on --project <project> --continue` plus only the caps
+to change; what is left out stays. Raising `--max-items` after a period reached its cap resumes it.
+
+## Install the tick timer
+
+The tick is the watchdog: every 15 minutes it restarts a project's coordinator when it is gone, nudges
+one that is idle with work pending or past its cycle deadline, and posts owner notices on the summary
+PR. Install its systemd user units once per machine, from your bosun checkout:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp -f contrib/systemd/bosun-ratchet-tick.* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now bosun-ratchet-tick.timer
+```
+
+On a box, let the user's services run without a login:
+
+```sh
+sudo loginctl enable-linger -- <user>
+```
+
+The service runs `~/.local/bin/bosun ratchet tick`, where `bosun install` links the CLI, with a
+login-like `PATH` so it can find the orchestrator's and agent program's commands. If bosun lives
+elsewhere or your `PATH` differs, override them:
+
+```sh
+systemctl --user edit bosun-ratchet-tick.service
+```
+
+In the override, clear and replace `ExecStart`, and set the `PATH`:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=<path to bosun> ratchet tick
+Environment=PATH=<login-like PATH with your programs>
+```
+
+Check the timer is scheduled and the service has run:
+
+```sh
+systemctl --user list-timers
+systemctl --user start bosun-ratchet-tick.service
+journalctl --user -u bosun-ratchet-tick -n 50
+```
+
+`list-timers` shows `bosun-ratchet-tick.timer` and its next run. `journalctl` shows what each tick
+printed: a status line for each active project (nothing for a project whose ratchet is off), plus any
+lines from the commands it ran, such as the coordinator start line and `sent to <coordinator>`.
+
+## While you are away
+
+**The draft summary PR** (`away: <date> (<project>)`) is the live record. Its body has a fixed intro,
+the coordinator's summary (filled at wrap-up), and a merged-items list (`items <n>/<max>`, one line per
+merge with PR, title, merge sha and issue). Every away merge and sync refreshes the generated regions;
+do not edit inside the `<!-- bosun:... -->` markers, because a hand-edited region is left alone and
+warns. It stays a draft until wrap-up makes it ready.
+
+**Owner-notice comments** are posted on the summary PR once per new state that stops the ratchet or
+needs you. Each starts `bosun ratchet notice:`:
+
+| Notice | What it means |
+|---|---|
+| `sync blocked (conflict)` or `sync blocked (red)` | the integration branch could not be merged into the away branch; no new cycle starts until a sync lands |
+| `coordinator blocked` | the coordinator is at a prompt; the tick could not start or reach it |
+| `coordinator unknown` | the coordinator is listed with an unknown status; the tick could not start or reach it |
+| `coordinator start failed` | the tick could not start or message the coordinator |
+| `orchestrator unreachable` | the orchestrator could not be asked; nothing was started or sent |
+| `coordinator running again` | a coordinator failure cleared |
+| `wrap-up stalled: draining` or `wrap-up stalled: at its cap` | the period is draining or at its cap with an idle cycle, and the coordinator has not wrapped it up for two ticks |
+| `period wrapped up` | `drained` ran and the summary PR is ready for you |
+
+A failed comment stays pending and is retried on a later tick.
+
+**Scans refuse items.** Before an item's checks run, the away merge scans what it would publish: the
+lines and paths it adds against the away branch tip, its title and its PR body, for secrets, home
+paths, private IPs, tokens, key blocks and (unless the Git host says the repository is private or
+internal) this machine's user name, host name and other registered project names. A hit refuses the
+merge and names the kind and location (never the value). The coordinator fixes what the refusal names
+in a fix round or parks the item; a merge refusal after both review rounds are used parks it. Once
+parked, it is not retried in this period and is listed in the summary with why. `drained` scans the
+coordinator's summary the same way. A scan is not a proof: review the items that change tests or
+checks first.
+
+## Stop it
+
+Type `/ratchet off` (or `/ratchet off <project>`) in your agent. It drains: no new cycle starts, and
+the running item still lands. Reaching `--until` does the same on the next command or tick, and at
+`--max-items` no new cycle starts. The coordinator then wraps up: syncs, writes the summary into the
+PR body, makes the PR ready, posts the wrap-up notice and removes the state. The same command is
+`bosun ratchet off --project <project>`.
+
+## When you come back
+
+1. **Read the summary PR.** It lists each merged item with its PR, merge sha and issue, the items that
+   change tests or checks (read those first), what was parked or skipped and why, and any asks and
+   filed ideas with their ids. Reopen a dropped item's issue if you want it back.
+2. **Drop an item you do not want.** Each item is a `--no-ff` merge commit on the away branch; revert
+   one with `git revert -m 1 <merge sha>` using the sha on its summary line, and push to the away
+   branch. The PR head moves, so wait for CI on the new head before saying yes.
+3. **Say yes to that PR.** When ready, the coordinator gives you the summary PR line with its head
+   sha, CI and mergeability. Reply with your typed yes for that PR; a standing yes never covers it.
+   Only then does the coordinator run `bosun ratchet land --pr <n> --head <sha>`, pinned to the head
+   you saw. It needs the PR open, not a draft, at that sha, every check green (at least one: no checks
+   yet is refused), mergeable and not behind; it merges with a merge commit and keeps the branch. No
+   agent closes the PR.
+
+## Troubleshooting
+
+**The tick exits 1.** `bosun ratchet tick --project <project>` runs one project by hand; it prints a
+status line for that project (nothing if its ratchet is off) and any lines from commands it runs. Exit
+0 means it acted or had nothing to do; exit 1 means it could not act for at least one project:
+unreadable `ratchet.json`, the orchestrator unreachable, a coordinator blocked or unknown with work
+pending, a gone coordinator waiting out its start backoff, a failed start, send or notice post. Common
+lines:
+
+- `<project>: <why>; starting it` — it restarted a gone coordinator; `<why>` is `no coordinator is
+  recorded`, `coordinator <id> at <address> is not listed` or `coordinator <id> at <address> has
+  exited`;
+- `<project>: coordinator idle, pending: ...; the next nudge at <time> at the earliest (backoff)` —
+  it is waiting out the backoff (45, then 90, then 180 minutes while the cause stays); on a tick that
+  actually sends a nudge, it prints only `sent to <coordinator>`;
+- `<project>: coordinator working; nothing to do` — the coordinator is working, or is idle with
+  nothing pending (`coordinator idle; nothing to do`);
+- `<project>: <why>; not started again before <time> (backoff after a start that did not hold)` — the
+  coordinator is gone but its restart is in backoff;
+- `<project>: <why>; nothing started, nothing sent` — the orchestrator could not be asked; `<why>` is
+  `the orchestrator could not be asked (<reason>)`;
+- `<project>: <why>, with work pending: ...` — the coordinator is blocked (waiting at a prompt) or
+  listed with an unknown status; the tick started nothing and sent nothing;
+- `<project>: ratchet.json is unreadable (...); the tick does nothing` — see the next item;
+- `<project>: could not start the coordinator: <error>` — a restart failed.
+
+The notice labels in the table above (`orchestrator unreachable`, `coordinator blocked`,
+`coordinator unknown`) are owner-notice comments, not tick output.
+
+**`bosun ratchet status` says `unreadable`.** `bosun ratchet status --project <project>` prints
+`<project>: unreadable: ...` and exits 1 when
+`~/.local/state/bosun/<project>/ratchet.json` is not valid JSON or holds a JSON value of the wrong
+shape that the commands treat as present. Then nothing starts, the tick does nothing and exits 1,
+`on` refuses to overwrite it, and `land` refuses. It holds the record of what was merged: inspect and
+fix or restore the file rather than deleting it. A file holding a falsy JSON value (`null`, `false`,
+`[]`, `""`, `{}` or `0`) is not reported as unreadable: `status` shows `off`, the tick does nothing, and
+`on` treats it as a fresh period and overwrites it.
+
+**A sync is blocked.** `bosun ratchet status` shows `sync conflict: no new cycle` or
+`sync red: no new cycle`; the summary PR gets a sync-blocked notice on the next tick, not immediately
+when `sync` records the block. Nothing was pushed and neither side was dropped. A conflict stops before
+checks run; a red check logs to `~/.local/state/bosun/<project>/checks/sync.log`. Settle it in the away
+branch yourself: merge the integration branch into it, resolve the conflict or fix the red check, and
+push. Then run `bosun ratchet sync --project <project>` (or let the coordinator run it); when the away
+branch already has the integration branch it clears the block. While the period is draining,
+`bosun ratchet drained` performs the same sync and still refuses on conflict or red.

@@ -14,6 +14,8 @@ and how to run coordinators on a box that keeps working when your own machine is
 Coming from lane-control? [Moving a project from lane-control to bosun](docs/migrating-from-lane-control.md)
 moves one project first, then removes lane-control from the machine once no project uses it.
 
+- [Running the ratchet while you are away](docs/ratchet.md): setup on a box, caps, the tick timer,
+  what you see while away, and coming back.
 - [Tenets](docs/tenets.md): what bosun does and how we work, from issue to merge, and why the core is
   orchestrator-agnostic and is to become agent-agnostic.
 - [Architecture](docs/architecture.md): the contract. It covers ports, the lane pipeline, state and
