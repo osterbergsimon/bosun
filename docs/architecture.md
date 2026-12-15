@@ -762,7 +762,7 @@ commands are `bosun ratchet` (see The CLI).
   owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha}, merges: [{pr, item, sha, at}],
   syncs: [{from, sha, at}], blocked: null or {outcome: conflict|red, reason, from, at}, cycle: {phase, item, lane,
   reviewer, pr, round, lane_started, budget_min, deadline, updated, last_outcome, blocked_item?: {item, lane, fix}},
-  tick?: {last, sent: {start|nudge|deadline|blocked|unreachable: null or {count, next_at}}}}`.
+  tick?: {last, sent: {start|nudge|deadline|blocked|unknown|unreachable: null or {count, next_at, about}}}}`.
   Times are ISO 8601 with offset. A file that is not JSON, has another `v` or another shape is unreadable: it starts
   nothing, `status` says so, and `on` never overwrites it (it holds the record of what was merged).
 - **Events** (`lane_id` null; `data.project` always): `ratchet.on` {branch, pr, end, max_items,
@@ -771,7 +771,7 @@ commands are `bosun ratchet` (see The CLI).
   lane, lane_minutes, sha or findings} (the ledger); `ratchet.drained` {branch, integration, pr, merged, items,
   started}; `ratchet.sync` {outcome: `merged`|`current`|`conflict`|`red`, branch, integration, from, sha
   or reason}; `current` only when a sync clears a block (one with nothing to take in otherwise records
-  nothing); `ratchet.tick` {action: `start`|`nudge`|`deadline`|`blocked`|`unreachable`, ok, reason,
+  nothing); `ratchet.tick` {action: `start`|`nudge`|`deadline`|`blocked`|`unknown`|`unreachable`, ok, reason,
   pending, count} for each action of the tick.
 - **Priority.** The owner's work and open lanes come first. `ratchet cycle` refuses to start a new cycle while
   an item of the owner's queue (not an epic or decision) is ready or has an open lane, or the queue cannot be
@@ -835,20 +835,27 @@ commands are `bosun ratchet` (see The CLI).
   under the ratchet lock, it applies the lazy end rule (writing the drain and its `ratchet.off`), decides
   and writes the `tick` field before it acts, so a crash never repeats an action; then it acts, with one
   `ratchet.tick` event per action. The coordinator is what the orchestrator says (invariant 8):
-  - **gone** (no record, `exited`, or `unknown` to an orchestrator that answered): `bosun coordinator
+  - **gone** (no record, `exited`, or not listed by an orchestrator that answered): `bosun coordinator
     start <project>` at its recorded tier, then the message `bosun ratchet tick started you: <why>.
-    Pending: <…>. Read bosun ratchet status and follow bosun-ratchet.` Never beside a live one.
+    Pending: <…>. Read bosun ratchet status and follow bosun-ratchet.` Never beside a live one: a start
+    holds the project's coordinator lock (`.coordinator.json.lock`) across its live check, spawn and record,
+    so a tick and the owner's start at once make one coordinator.
   - **unreachable** (the orchestrator cannot be listed): nothing started, nothing sent, exit 1.
-  - **working:** left alone. **blocked** (at a prompt) with work pending: never typed to; exit 1.
+  - **working:** left alone. **blocked** (at a prompt), or **unknown** (listed, status not known: alive)
+    with work pending: never started again, never typed to; exit 1.
   - **idle or done** with work pending, or a running cycle past its `deadline`: one message naming it all,
     ending `Read bosun ratchet status and follow bosun-ratchet.`
-  Work pending: an open lane's report not answered yet, a lane that exited without one, messages in the
-  coordinator's inbox, a draining period (wrap up, or land the running item first), an idle cycle a new one
-  may follow (on, below its caps, no sync block, the owner's queue not holding it back), and a running cycle
-  none of whose lanes is open. Backoff per kind (`start`, `nudge`, `deadline`, `blocked`,
-  `unreachable`): 45, then 90, then 180 minutes between repeats; a kind whose cause has gone (the
-  coordinator works again, the deadline is no longer passed) starts again from 45. Exit 1 when it could
-  not act: unreadable, unreachable, blocked with work pending, a start or send that failed. Install, once
+  Work pending: an open lane's report not answered yet (unless its status is `blocked`: a question for the
+  owner), a lane that exited without one, messages in the coordinator's inbox, a draining period whose cycle
+  is idle (wrap up; or, with a sync block recorded, tell the owner), an idle cycle a new one may follow (on,
+  below its caps, no sync block, the owner's queue not holding it back), and a running cycle none of whose
+  lanes is open (a running lane at work is not pending, draining or not). Backoff per kind (`start`,
+  `nudge`, `deadline`, `blocked`, `unknown`, `unreachable`): 45, then 90, then 180 minutes between
+  repeats. Each record keeps what it is `about` (the pending lines' hash, the deadline); the backoff starts
+  again from 45 only when that changes or goes (a start's when the coordinator is seen alive), never
+  because the coordinator worked in between. Exit 1 when it could not act: unreadable, unreachable,
+  blocked or unknown with work pending, gone and waiting out its start backoff, a start or send that
+  failed. Install, once
   per machine (on a box add `loginctl enable-linger`, so it runs without a login):
   `mkdir -p ~/.config/systemd/user && cp contrib/systemd/bosun-ratchet-tick.* ~/.config/systemd/user/ &&
   systemctl --user daemon-reload && systemctl --user enable --now bosun-ratchet-tick.timer`. The service
