@@ -142,7 +142,16 @@ class BeadsTracker:
         self._call("update", issue_id, "--remove-label", f"{LANE_LABEL}{lane_id}")
 
     def close(self, issue_id: str, reason: str) -> None:
-        self._call("close", issue_id, "--reason", reason)
+        try:
+            self._call("close", issue_id, "--reason", reason)
+            return
+        except PortError as exc:
+            try:
+                closed = self.get(issue_id).status == "closed"
+            except PortError:
+                closed = False
+            if not closed:
+                raise exc
 
     def comment(self, issue_id: str, text: str) -> None:
         self._call("comments", "add", issue_id, text)

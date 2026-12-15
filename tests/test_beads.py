@@ -171,6 +171,16 @@ class BeadsTest(unittest.TestCase):
         self.assertEqual(f.calls[0][0], ("bd", "--json", "close", "x-1", "--reason", "done"))
         self.assertEqual(f.calls[1][0], ("bd", "--json", "comments", "add", "x-1", "hi"))
 
+    def test_close_counts_an_already_closed_issue_as_closed(self):
+        bd = Script(fail=["close"], err="issue is already closed", show=[row("x-1", "closed")])
+        self.tracker(bd).close("x-1", "merged")
+        self.assertEqual(bd.calls, [("close", "x-1", "--reason", "merged"), ("show", "x-1")])
+
+    def test_close_refusal_on_an_open_issue_raises(self):
+        bd = Script(fail=["close"], err="blocked by open issues", show=[row("x-1", "open")])
+        with self.assertRaises(PortError):
+            self.tracker(bd).close("x-1", "merged")
+
     def test_error_summarised(self):
         with self.assertRaises(PortError) as cm:
             self.tracker(Fake(code=1, err="Error:\n  no issue\n" + "x" * 1000)).close("x-1", "r")
