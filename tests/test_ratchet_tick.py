@@ -1,6 +1,5 @@
 """bosun ratchet tick: the watchdog a systemd timer runs (bosun-7qc.4), and its decisions in ratchet.py."""
 
-import json
 import os
 import sys
 import time

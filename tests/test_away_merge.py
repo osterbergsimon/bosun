@@ -17,7 +17,7 @@ TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS))
 
-from bosun import away, cli, ratchet, scan  # noqa: E402
+from bosun import away, cli, ratchet, ratchet_summary, scan  # noqa: E402
 from bosun.config import ConfigError, load_config  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
@@ -773,7 +773,7 @@ class AwayMergeTest(CliCase):
         return (self.fakebin / "pr-body.txt").read_text()
 
     def region_content(self, name):
-        state, m = cli._find_region(self.pr_body(), name)
+        state, m = ratchet_summary._find_region(self.pr_body(), name)
         self.assertEqual(state, "ok", self.pr_body())
         return m.group(2)
 
@@ -818,7 +818,7 @@ class AwayMergeTest(CliCase):
         sha = self.ratchet_lane()
         self.set_pr(sha)
         body = self.pr_body()
-        state, m = cli._find_region(body, "away-items")
+        state, m = ratchet_summary._find_region(body, "away-items")
         self.assertEqual(state, "ok")
         edited = body[:m.start(2)] + "- #41 my own note" + body[m.end(2):]
         (self.fakebin / "pr-body.txt").write_text(edited)

@@ -6,14 +6,13 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "adapters" / "orca"), str(ROOT / "tests")]
 
 from bosun.errors import PortError
 from bosun.model import LaunchSpec
-from bosun_orca import OrcaOrchestrator, OrcaResult
+from bosun_orca import OrcaOrchestrator
 from bosun_orca.setup import REPORT_LINE, SETUP_TIMEOUT
 from test_orca_workspace import Case, FakeOrca, git, request
 
