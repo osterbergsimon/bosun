@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .builtin import DEFAULT_HARNESS, register_builtins
-from .builtin.gates import LaneCap
+from .builtin.gates import LaneCap, MachineLaneCap
 from .builtin.remote_worktree import MachineWorkspaces, RemoteWorktreeProvider
 from .config import (Config, ConfigError, RoleKit, _checks, build_registry, check_model, check_tiers,
                      load_config, tier_harness)
@@ -401,12 +401,16 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
     # built-in remote provider, through the orchestrator; every other lane from the configured one.
     workspace = MachineWorkspaces(create(reg, "Workspace", cfg.workspace, ctx),
                                   RemoteWorktreeProvider(orchestrator, repo, name, ctx["base"]))
+    gates = [create(reg, "Gate", g, ctx, cfg.gate_options.get(g)) for g in cfg.gates]
+    if cfg.max_lanes is not None:
+        # Machine-only and independent of the project's gates: a project cannot remove or override it.
+        gates.append(MachineLaneCap(store, cfg.max_lanes, lambda: tuple(sorted(read_projects()))))
     return Ports(
         tracker=create(reg, "Tracker", cfg.tracker, ctx),
         workspace=workspace,
         harness=create(reg, "Harness", harness, ctx) if harness else None,
         orchestrator=orchestrator,
-        gates=tuple(create(reg, "Gate", g, ctx, cfg.gate_options.get(g)) for g in cfg.gates),
+        gates=tuple(gates),
         wrappers=tuple(create(reg, "Wrapper", w, ctx) for w in cfg.wrappers),
         hooks=tuple(create(reg, "Hook", h, ctx) for h in cfg.hooks),
         model=model or (ctx["tiers"].get(tier, "") if tier else ""),
