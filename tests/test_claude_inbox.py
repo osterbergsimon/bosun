@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 from unittest import mock
 
@@ -44,6 +45,14 @@ def counted(seconds):
 time.sleep = counted
 sys.exit(hook.main(sys.argv[1:]))
 """
+
+
+def setUpModule():  # never the owner's own Claude Code settings (an enabled plugin changes the prompt)
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    patcher = unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": home.name})
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 def req(role="builder", tier="standard", lane="abc-1"):

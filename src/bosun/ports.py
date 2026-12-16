@@ -84,7 +84,8 @@ class Harness(Protocol):
     machine's default harness and the project does not set them; `requires() -> [program]`: programs
     that must be on PATH (`bosun doctor`); `skill_dirs() -> [Path]`: where this agent program reads
     skills (`bosun install`); `trust_problem(repo) -> str | None`: an owner action when an agent there
-    would stop at a folder-trust prompt.
+    would stop at a folder-trust prompt; `simplifier() -> str`: whether its lanes get a code-simplifier
+    agent for the pre-PR simplification pass, in a few words (`enabled`, `not enabled`; `bosun doctor`).
 
     Optional, found with getattr: `inbox(request, workspace) -> bool`: True when the program `launch`
     starts for this request reads its lane's inbox, `<workspace>/.bosun/lanes/<lane>/inbox/`. The core

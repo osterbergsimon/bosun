@@ -1,9 +1,11 @@
 import hashlib
 import json
+import os
 import sys
 from dataclasses import replace
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -270,8 +272,9 @@ class PipelineTest(unittest.TestCase):
         from bosun.builtin.claude import ClaudeHarness
         h = ClaudeHarness({"standard": "claude:opus"})
         ws = Workspace(Path("/tmp/ws"), "b", "main")
-        self.assertNotIn("--append-system-prompt", h.launch(self.request(), "", "t", ws).argv)
-        self.assertIn("--append-system-prompt", h.launch(self.request(), "p", "t", ws).argv)
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.tmp.name}):  # not the owner's settings
+            self.assertNotIn("--append-system-prompt", h.launch(self.request(), "", "t", ws).argv)
+            self.assertIn("--append-system-prompt", h.launch(self.request(), "p", "t", ws).argv)
 
     def test_files_placed_in_workspace(self):
         class FilesWrapper(Wrapper):
