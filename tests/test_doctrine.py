@@ -574,6 +574,8 @@ class TeamLeadTest(unittest.TestCase):
         self.assertIn("part's checks", text)
         self.assertIn("Never write the report or message bosun", text)
         self.assertIn("Without teams, work alone as a builder", text)
+        self.assertIn("Teammates are not helpers", text)
+        self.assertIn("The builder's helper rule applies to any other helper you start", text)
 
     def test_it_names_no_harness_program_or_flag(self):
         text = (PERSONAS / "team-lead.md").read_text().lower()

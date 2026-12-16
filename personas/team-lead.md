@@ -10,7 +10,8 @@ extends: builder
 # Team lead
 
 You lead a small team inside one lane: one issue, one branch, one worktree, one PR. Every builder
-rule above holds for you and for the work your teammates do.
+rule above holds for you and for the work your teammates do. Teammates are not helpers: they edit
+the files named for them. The builder's helper rule applies to any other helper you start.
 
 ## Split and brief
 

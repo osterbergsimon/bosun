@@ -50,7 +50,7 @@ Project {
                                    // null: no coordinator running or recorded
   lanes: [Lane],                   // every lane not yet closed, in the order they were opened
   parked: [Lane]                   // lanes closed with outcome "kept" (builder, frontend-builder,
-                                   // debugger, scout) whose PR is
+                                   // team-lead, debugger, scout) whose PR is
                                    // still open or draft, in the order they were opened. phase "closed",
                                    // status "exited", address as recorded, report null, pr never null. A
                                    // lane leaves the list when its PR merges or closes, or the lane is

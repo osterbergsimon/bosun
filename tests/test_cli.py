@@ -892,6 +892,15 @@ class LaneFlowTest(CliCase):
         self.set_gh("OPEN")
         self.assertEqual(len(self.parked()), 1)
 
+    def test_status_parks_a_kept_team_lead_lane_while_its_pr_is_open(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "team-lead", "--tier", "standard")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        (lane,) = self.parked()
+        self.assertEqual((lane["lane_id"], lane["role"], lane["phase"], lane["status"]),
+                         ("abc-1", "team-lead", "closed", "exited"))
+        self.assertEqual(lane["pr"], {"number": 41, "state": "open", "checks": "pending", "url": PR_URL})
+
     def test_status_does_not_park_an_abandoned_lane(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
