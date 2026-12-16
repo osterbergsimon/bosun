@@ -85,8 +85,14 @@ posts one `coordinator keeps dying` notice instead; a start that holds for a ful
 count. With no ratchet cycle step or close for 12 hours while the period is on, it posts one
 `no progress since <time>; N nudges sent` notice per stall. On the first tick at or after your morning
 hour (default 08:00 local, `--digest-hour HH:MM` on `bosun ratchet tick`) it posts one fixed-wording daily
-digest comment per project per day on the summary PR. Install its systemd user units once per
-machine, from your bosun checkout:
+digest comment per project per day on the summary PR.
+
+**On a box**, `box timer` makes the units with the box's own paths, for a container, Quadlet or `native`
+box: `./box timer --install` (`--native` there), then enable it as the
+[box guide](../adapters/orca/box/README.md#the-ratchets-tick-timer) shows. The steps below are for a
+machine that is not a box.
+
+Install its systemd user units once per machine, from your bosun checkout:
 
 ```sh
 mkdir -p ~/.config/systemd/user
@@ -95,7 +101,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now bosun-ratchet-tick.timer
 ```
 
-On a box, let the user's services run without a login:
+On a machine you do not stay logged in to, let the user's services run without a login:
 
 ```sh
 sudo loginctl enable-linger -- <user>

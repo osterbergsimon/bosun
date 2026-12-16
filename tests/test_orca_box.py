@@ -1293,9 +1293,117 @@ class DefaultsTest(BundleCase):
             self.assertIn(line, manifest)
 
 
+def unit_section(text, name):
+    """The lines of one [section] of a unit file, comments left out."""
+    body = text.split(f"[{name}]\n", 1)[1].split("\n[", 1)[0]
+    return [line for line in body.splitlines() if line and not line.startswith("#")]
+
+
+class TimerTest(BoxCase):
+    engines = ("docker", "podman")
+
+    def units(self):
+        return self.home / ".config" / "systemd" / "user"
+
+    def test_it_prints_the_units_for_the_configured_engine_and_name_and_writes_nothing(self):
+        out = self.ok("--engine", "docker", "--name", "orchard", "timer").stdout
+        self.assertIn(f"ExecStart={self.bin}/docker exec orchard timeout 1h bosun ratchet tick\n", out)
+        self.assertIn("After=orchard.service", out)
+        self.assertIn(f"# {self.units()}/orchard-ratchet-tick.service\n", out)
+        self.assertIn(f"# {self.units()}/orchard-ratchet-tick.timer\n", out)
+        self.assertNotIn("%h", out)
+        self.assertFalse((self.home / ".config").exists())
+        self.assertEqual(self.calls(), [])
+
+    def test_install_writes_both_units_and_says_how_to_start_them(self):
+        config = self.tmp / "config-home"
+        done = self.ok("timer", "--install", XDG_CONFIG_HOME=str(config), BOX_NAME="demo", BOX_ENGINE="docker")
+        units = config / "systemd" / "user"
+        self.assertIn(f"ExecStart={self.bin}/docker exec demo ", (units / "demo-ratchet-tick.service").read_text())
+        timer = (units / "demo-ratchet-tick.timer").read_text()
+        contrib = (ROOT / "contrib" / "systemd" / "bosun-ratchet-tick.timer").read_text()
+        for section in ("Timer", "Install"):
+            self.assertEqual(unit_section(timer, section), unit_section(contrib, section))
+        self.assertIn("systemctl --user daemon-reload && systemctl --user enable --now demo-ratchet-tick.timer",
+                      done.stdout)
+        self.assertIn("enable-linger", done.stdout)
+        self.assertEqual(self.calls(), [])  # it starts nothing and needs no running box
+
+    def test_as_root_the_units_are_the_systems(self):
+        real_id = shutil.which("id")
+        self.fake("id", f'#!/bin/sh\nif [ "$1" = -u ]; then echo 0; exit 0; fi\nexec {real_id} "$@"\n')
+        done = self.ok("timer")
+        self.assertIn("# /etc/systemd/system/bosun-box-ratchet-tick.service\n", done.stdout)
+        self.assertIn("systemctl daemon-reload && systemctl enable --now bosun-box-ratchet-tick.timer", done.stderr)
+        self.assertNotIn("--user", done.stderr)
+        self.assertNotIn("enable-linger", done.stderr)
+
+    def test_a_name_no_unit_can_carry_is_refused(self):
+        for name in ("or chard", "a/b", "-x", "a%b"):
+            with self.subTest(name):
+                self.assertEqual(self.box("--name", name, "timer", "--install").returncode, 2)
+        self.assertFalse((self.home / ".config").exists())
+
+    def test_the_options_belong_to_timer(self):
+        for args in (("status", "--install"), ("status", "--native"), ("timer", "--bind", "192.0.2.10")):
+            with self.subTest(args):
+                self.assertEqual(self.box(*args).returncode, 2)
+
+
+class NativeTimerTest(BundleCase):
+    engines = ()
+
+    def native(self, **env):
+        (self.tools / "python3").symlink_to(sys.executable)
+        self.made("--no-image")
+        done = self.box("native", str(self.dir), **env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_it_runs_the_installed_bosun_with_the_box_units_path_and_environment(self):
+        env = {"HOME": str(self.tmp / "home dir"), "XDG_DATA_HOME": str(self.tmp / "data%dir"),
+               "XDG_CONFIG_HOME": str(self.tmp / "config-home"), "XDG_STATE_HOME": str(self.tmp / "state home")}
+        Path(env["HOME"]).mkdir()
+        self.native(**env)
+        self.ok("--name", "orchard", "timer", "--native", "--install", **env)
+        service = (Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "orchard-ratchet-tick.service").read_text()
+
+        def escaped(path):
+            return str(path).replace("%", "%%").replace(" ", r"\x20")
+
+        share = Path(env["XDG_DATA_HOME"]) / "bosun-box"
+        local = Path(env["HOME"]) / ".local" / "bin"
+        self.assertTrue((share / "bosun" / "bin" / "bosun").exists())
+        self.assertIn(f"ExecStart={escaped(share / 'bosun' / 'bin' / 'bosun')} ratchet tick\n", service)
+        self.assertIn(f"Environment=PATH={escaped(local)}:/usr/local/bin:/usr/bin:/bin\n", service)
+        self.assertIn(f"EnvironmentFile=-{env['XDG_CONFIG_HOME']}/bosun-box.env\n", service)
+        for variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+            self.assertIn(f"Environment={variable}={escaped(env[variable])}\n", service)
+
+    def test_default_paths_set_no_xdg_variable(self):
+        self.native()
+        out = self.ok("timer", "--native", XDG_STATE_HOME="relative/state").stdout
+        self.assertIn(f"ExecStart={self.home}/.local/share/bosun-box/bosun/bin/bosun ratchet tick\n", out)
+        self.assertNotIn("Environment=XDG_", out)
+
+    def test_without_a_native_install_it_is_refused(self):
+        done = self.box("timer", "--native", "--install")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("box native", done.stderr)
+        self.assertFalse((self.home / ".config").exists())
+
+
 class GuideTest(unittest.TestCase):
     def setUp(self):
         self.guide = (BOX / "README.md").read_text()
+
+    def test_the_tick_timer_is_one_copyable_step_in_each_mode(self):
+        guide = self.guide[self.guide.index("## The ratchet's tick timer"):]
+        guide = guide[:guide.index("\n## ", 3)]
+        for text in ("./box timer --install", "systemctl --user enable --now bosun-box-ratchet-tick.timer",
+                     "kit/box timer --native --install"):
+            self.assertIn(text, guide)
+        ratchet = (ROOT / "docs" / "ratchet.md").read_text()
+        self.assertIn("box timer --install", ratchet)
 
     def test_no_command_starts_a_server_that_would_print_a_pairing_link(self):
         lines = [l for l in self.guide.splitlines() if "--reclaim-stale-lock" in l]
