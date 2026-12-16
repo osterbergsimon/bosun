@@ -52,8 +52,8 @@ REPORT_HEADINGS = (
 MAX_LINES = {"coordinator": 160}
 
 # Each lane role's workspace (bosun-eny.15). The coordinator is not a lane: it runs in the main checkout.
-WORKSPACES = {"builder": "branch", "frontend-builder": "branch", "debugger": "branch", "reviewer": "commit", "design-reviewer": "commit",
-              "scout": "none"}
+WORKSPACES = {"builder": "branch", "frontend-builder": "branch", "team-lead": "branch", "debugger": "branch",
+              "reviewer": "commit", "design-reviewer": "commit", "scout": "none"}
 MAX_LINES_DEFAULT = 75
 
 
@@ -551,6 +551,35 @@ class FrontendBuilderTest(unittest.TestCase):
     def test_it_names_no_skill_or_tool(self):
         text = (PERSONAS / "frontend-builder.md").read_text().lower()
         for name in ("playwright", "frontend-design", "modern-web-guidance", "ui-ux-pro-max", "mcp", "storybook"):
+            self.assertNotIn(name, text)
+
+
+class TeamLeadTest(unittest.TestCase):
+    """bosun-qcf.6: the team lead extends builder, splits one lane's issue across teammates and carries
+    the teammate rules in every first message."""
+
+    def test_it_extends_builder_and_carries_the_teammate_rules(self):
+        path = PERSONAS / "team-lead.md"
+        data = frontmatter(path.read_text())
+        self.assertEqual(data["extends"], "builder")
+        self.assertEqual(data["default_tier"], "team")
+        text = " ".join(path.read_text().split())
+        self.assertIn("## Teammate rules", text)
+        self.assertIn("2–3 parts", text)
+        self.assertIn("disjoint files", text)
+        self.assertIn("at most 3 teammates", text)
+        self.assertIn("first message", text)
+        self.assertIn("Only these files", text)
+        self.assertIn("no git writes", text)
+        self.assertIn("part's checks", text)
+        self.assertIn("Never write the report or message bosun", text)
+        self.assertIn("Without teams, work alone as a builder", text)
+        self.assertIn("Teammates are not helpers", text)
+        self.assertIn("The builder's helper rule applies to any other helper you start", text)
+
+    def test_it_names_no_harness_program_or_flag(self):
+        text = (PERSONAS / "team-lead.md").read_text().lower()
+        for name in ("claude-team", "claude-agent-teams", "claude ", "opencode", "--model", "herdr", "orca"):
             self.assertNotIn(name, text)
 
 

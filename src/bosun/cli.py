@@ -2584,7 +2584,7 @@ def capacity_of(store: StateStore, project: str, gate: Any) -> dict[str, Any]:
             "reviewers": {"used": counts(project, True), "cap": caps[1]}}
 
 
-PARKED_ROLES = ("builder", "frontend-builder", "debugger", "scout")  # a reviewer's branch is the builder's: its PR shows there
+PARKED_ROLES = ("builder", "frontend-builder", "team-lead", "debugger", "scout")  # a reviewer's branch is the builder's: its PR shows there
 
 
 def branch_exists(repo: Path, branch: str | None) -> bool:

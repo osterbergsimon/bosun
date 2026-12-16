@@ -182,8 +182,8 @@ class ProjectMergeTest(ConfigCase):
             self.load(project='[extensions]\nx = { module = "x" }')
 
     def test_tiers(self):
-        c = self.load(project='tiers = { swift = "none", deep = "claude:opus" }')
-        self.assertEqual(c.tiers, {"swift": "none", "deep": "claude:opus"})
+        c = self.load(project='tiers = { swift = "none", deep = "claude:opus", team = "claude-team:opus+sonnet" }')
+        self.assertEqual(c.tiers, {"swift": "none", "deep": "claude:opus", "team": "claude-team:opus+sonnet"})
 
     def test_bad_tier_name_and_value(self):
         with self.assertRaisesRegex(ConfigError, "unknown tier 'huge'"):
@@ -213,6 +213,10 @@ class RolesTest(ConfigCase):
         self.assertEqual(c.roles["builder"], RoleKit(("tidy", "lint-fix"), ("browser",)))
         self.assertNotIn("reviewer", c.roles)
         self.assertEqual(self.load().roles, {})
+
+    def test_a_team_lead_role_table_is_accepted(self):
+        c = self.load(self.ROLES, project='[roles.team-lead]\nskills = ["lanes"]\n')
+        self.assertEqual(c.roles["team-lead"], RoleKit(("lanes",), ()))
 
     def test_a_project_list_replaces_the_machines(self):
         c = self.load(self.ROLES, project='[roles.builder]\nskills = ["house-style"]\n')
