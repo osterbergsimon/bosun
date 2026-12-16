@@ -13,7 +13,7 @@ import subprocess
 import time
 from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 from urllib.parse import quote
@@ -213,8 +213,8 @@ class HerdrOrchestrator:
                "sh", "-lc", 'exec "$@"', "sh", *argv]
         res = self._run(cmd, secs + EXEC_SLACK)
         if res.returncode != 0:
-            kind = _error_kind(res.stderr)
-            raise PortError(f"herdr: cannot run {argv[0]} on {machine}: {_hc_message(res)}{_todo(kind, machine)}")
+            raise PortError(f"herdr: cannot run {argv[0]} on {machine}: {_hc_message(res)}"
+                            f"{_todo(_error_kind(res.stderr), machine)}")
         out = _loads(res.stdout)
         if out.get("timed_out"):
             raise PortError(f"herdr: {argv[0]} on {machine} did not finish in {secs} s (hc exec's limit is {EXEC_MAX} s)")
@@ -234,8 +234,8 @@ class HerdrOrchestrator:
         is absolute or from the home folder there. PortError when hc fails or takes over READ_TIMEOUT."""
         res = self._run(["hc", "file", "write", "--json", "--on", machine, path], READ_TIMEOUT, input=text)
         if res.returncode != 0:
-            kind = _error_kind(res.stderr)
-            raise PortError(f"herdr: cannot write {path} on {machine}: {_hc_message(res)}{_todo(kind, machine)}")
+            raise PortError(f"herdr: cannot write {path} on {machine}: {_hc_message(res)}"
+                            f"{_todo(_error_kind(res.stderr), machine)}")
 
     def spawn(self, spec: LaunchSpec) -> LaneHandle:
         """`hc run --bg --json --name N --cwd C --label k=v... [--on M] [--parent P] [--keep]
@@ -340,7 +340,7 @@ class HerdrOrchestrator:
             self._others.discard(handle.address)  # an address a non-lane held before is this lane's now
         if send_after is not None:
             try:
-                self._call(["hc", "wait", handle.address, "--timeout", "60"])
+                self._run_checked(["hc", "wait", handle.address, "--timeout", "60"])
                 self.send(handle, send_after)
             except PortError as e:
                 self._undelivered[handle.address] = e.reason
@@ -365,8 +365,7 @@ class HerdrOrchestrator:
         cmd = ["hc", "file", "write", "--on", machine, f"{REMOTE_TEMPLATES_DIR}/{name}.md"]
         res = self._run(cmd, None, input=content)
         if res.returncode != 0:
-            msg = _hc_message(res)
-            raise PortError(f"herdr: could not copy template {name} to {machine}: {msg}")
+            raise PortError(f"herdr: could not copy template {name} to {machine}: {_hc_message(res)}")
 
     def undelivered(self, handle: LaneHandle) -> str | None:
         """Why spawn's first message did not reach this terminal, or None (delivered, or there was
@@ -374,7 +373,7 @@ class HerdrOrchestrator:
         return self._undelivered.get(handle.address)
 
     def send(self, handle: LaneHandle, text: str) -> None:
-        self._call(["hc", "send", handle.address, text])
+        self._run_checked(["hc", "send", handle.address, text])
 
     def stop(self, handle: LaneHandle) -> None:
         """`hc kill` (unless it already finished), then `hc rm` so finished lanes do not pile up in
@@ -394,7 +393,7 @@ class HerdrOrchestrator:
         self._forget(address)  # first: a concurrent `lane wait` must not see the end of a lane being stopped
         if got.get("state") != "finished":
             try:
-                self._call(["hc", "kill", address])
+                self._run_checked(["hc", "kill", address])
             except PortError:
                 # It may have finished (or vanished) on its own since the read; only a live one is a failure.
                 res = self._run(["hc", "get", "--json", address], None)
@@ -455,7 +454,7 @@ class HerdrOrchestrator:
         with self._persisted():
             old = self._seen.get(address)
             if old is not None:
-                self._seen[address] = _Seen(AgentStatus.EXITED, old.raw, old.turn, old.lane_id)
+                self._seen[address] = replace(old, status=AgentStatus.EXITED)
 
     def list(self) -> list[LaneStatus]:
         if self._seen_path is not None:
@@ -629,12 +628,12 @@ class HerdrOrchestrator:
                     self._others.add(address)  # bosun sets bosun.* labels only at `hc run`: it never becomes a lane
                     continue
                 lane_id = lane_labels.get(LANE_LABEL) or str(got.get("name") or address)
-            status = _status(t.get("status", got.get("status")), t.get("state", got.get("state")))
-            handle = LaneHandle(lane_id, address, machine=_machine(address))
             raw = t.get("status", got.get("status"))
+            status = _status(raw, t.get("state", got.get("state")))
             raw = raw.get("state") if isinstance(raw, dict) else raw
+            handle = LaneHandle(lane_id, address, machine=_machine(address))
             parent = t.get("parent", got.get("parent"))
-            out[str(address)] = (
+            out[address] = (
                 LaneStatus(handle, status, lane_labels, str(parent) if parent else None),
                 _Seen(status, raw, int(t.get("turn", got.get("turn", 0)) or 0), lane_id),
             )
@@ -705,9 +704,6 @@ class HerdrOrchestrator:
         if res.returncode != 0:
             raise PortError(f"herdr: `{' '.join(cmd[:3])}` failed: {_hc_message(res)}")
         return res
-
-    def _call(self, cmd: list[str]) -> HcResult:
-        return self._run_checked(cmd)
 
     def _json(self, cmd: list[str], timeout: float | None = None) -> dict:
         return _loads(self._run_checked(cmd, timeout).stdout)

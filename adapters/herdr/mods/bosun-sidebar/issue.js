@@ -16,6 +16,12 @@ export function fenced(text) {
   return `${fence}text\n${text}\n${fence}`;
 }
 
+function closeButton(t, id, ui) {
+  return h_flex().id(id).size(22).flex_none().items_center().justify_center().rounded(5)
+    .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .tooltip("Close (Esc)").on_click(() => ui.close()).child("✕");
+}
+
 export function renderIssue(t, st, ui) {
   const body = st.error
     ? div().p(12).text_color(t.blocked).child(st.error)
@@ -26,19 +32,16 @@ export function renderIssue(t, st, ui) {
     .child(h_flex().h(34).flex_none().px(12).gap(8).items_center()
       .child(div().flex_none().text_size(11.5).text_color(t.dim).child(st.id))
       .child(div().flex_1().min_w(0).truncate().font_semibold().child(st.title ?? ""))
-      .child(h_flex().id("bs-issue-close").size(22).flex_none().items_center().justify_center().rounded(5)
-        .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .tooltip("Close (Esc)").on_click(() => ui.close()).child("✕")))
+      .child(closeButton(t, "bs-issue-close", ui)))
     .child(v_flex().id("bs-issue-scroll").flex_1().min_h(0).px(12).pb(12).overflow_y_scrollbar().child(body));
 }
 
 export function renderLane(t, st, ui) {
   const line = (l, i) => {
     if (l.kind === "blank") return div().h(8);
-    const text = div().flex_1().min_w(0).child(l.text);
     if (l.kind === "heading") return div().mt(i === 0 ? 0 : 14).text_size(15).font_bold().text_color(t.accent).child(l.text);
     if (l.kind === "bullet") return h_flex().pl(l.indent * 4).gap(6).items_start()
-      .child(div().flex_none().text_color(t.dim).child(l.marker)).child(text);
+      .child(div().flex_none().text_color(t.dim).child(l.marker)).child(div().flex_1().min_w(0).child(l.text));
     return div().pl(l.indent * 4).child(l.text);
   };
   const lines = st.loaded && st.text != null ? docLines(st.text) : [];
@@ -55,9 +58,7 @@ export function renderLane(t, st, ui) {
       .when(Boolean(st.url), (el) => el.child(h_flex().id("bs-lane-pr").flex_none().h(22).px(6).items_center().rounded(5)
         .text_size(11).text_color(t.accent).cursor_pointer().hover((s) => s.bg(t.hover))
         .tooltip(st.url).on_click(() => ui.openUrl(st.url)).child("Open PR")))
-      .child(h_flex().id("bs-lane-close").size(22).flex_none().items_center().justify_center().rounded(5)
-        .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .tooltip("Close (Esc)").on_click(() => ui.close()).child("✕")))
+      .child(closeButton(t, "bs-lane-close", ui)))
     .child(v_flex().id("bs-lane-scroll").flex_1().min_h(0).px(12).pb(12).overflow_y_scrollbar().child(body))
     .when(lines.length > SCROLLS_AFTER, (el) => el.child(div().flex_none().h(20).px(12).text_size(11).text_color(t.foreground)
       .child("↓ scroll for more")));

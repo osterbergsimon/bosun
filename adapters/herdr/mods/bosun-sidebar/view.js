@@ -8,7 +8,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { menuItems } from "./lane.js";
-import { WORD, dotStatus, markColor, prBadge, sharesPr, railLanes, priorityChip, capacityBadge, CAPACITY_SHARE, needsYou, needsShown, NEEDS_SHOWN, QUIET_SHARE, TITLE_SHARE, quietTitle, parkedSummary, railTip, ratchetBadge, ageText, LIVE, coordinatorLine, lineTwo, rowTip, rowTitle, urgent } from "./tree.js";
+import { WORD, dotStatus, markColor, prBadge, sharesPr, railLanes, priorityChip, capacityBadge, CAPACITY_SHARE, needsYou, needsShown, NEEDS_SHOWN, QUIET_SHARE, TITLE_SHARE, quietTitle, parkedSummary, railTip, ratchetBadge, ageText, LIVE, REVIEWERS, coordinatorLine, lineTwo, rowTip, rowTitle, urgent } from "./tree.js";
 
 const ICON = (name) => `mods/bosun-sidebar/${name}.svg`;
 const INDENT = 10; // per level: project > coordinator > lane > reviewer
@@ -146,7 +146,7 @@ function laneRows(t, p, l, ui, depth, parent = null, grp = "row") {
       .child(div().flex_1().min_w(0).truncate().text_color(titleColor(t, l)).child(title))
       .when(Boolean(shownStatus) && shownStatus !== "idle", (el) => el.child(dot(t, shownStatus, 6))))
     // Line 2: meta on the left (truncates), the PR on the right (never cut).
-    .when(Boolean(meta) || Boolean(age) || Boolean(pr) || Boolean(mark), (el) => el.child(h_flex().w_full().min_w(0).gap(6).items_center()
+    .when(Boolean(meta || age || pr || mark), (el) => el.child(h_flex().w_full().min_w(0).gap(6).items_center()
       .pl(16 + 14 + 12).text_size(11).line_height(`${LINE_2}px`).text_color(t.dim)
       // Only a report's mark opens the report: "needs you" or an age alone is Herdr's word, not the report's.
       .when(Boolean(mark), (e) => e.child(l.mark && l.doc && !pr
@@ -330,7 +330,7 @@ function railRows(t, tree, ui) {
       .child(p.name.slice(0, 2)));
     if (p.coordinator) out.push(cell(`bs-rc-${p.name}`, p.coordinator, `${p.name} coordinator`));
     for (const { lane, up } of railLanes(p.lanes)) {
-      const nested = Boolean(up) && ["reviewer", "design-reviewer"].includes(lane.role);
+      const nested = Boolean(up) && REVIEWERS.includes(lane.role);
       out.push(cell(`bs-rl-${p.name}/${lane.lane_id}`, lane, railTip(lane, up), nested ? 6 : 8));
     }
     const sum = parkedSummary(p.parked);
