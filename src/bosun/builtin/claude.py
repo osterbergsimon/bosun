@@ -66,6 +66,8 @@ def folder_trusted(repo: Path, config: Path | None = None) -> bool | None:
 
 
 class ClaudeHarness:
+    name = "claude"  # the "harness" part of the tier entries and models this class launches
+
     def __init__(self, tiers: Mapping[str, str] | None = None, extra_args: Sequence[str] = (),
                  config: str | Path | None = None) -> None:
         self._table = dict(tiers or {})
@@ -100,7 +102,7 @@ class ClaudeHarness:
         out = {}
         for tier, entry in self._table.items():
             harness, _, model = entry.partition(":")
-            if harness == "claude" and model:
+            if harness == self.name and model:
                 out[tier] = model
         return out
 
@@ -119,25 +121,34 @@ class ClaudeHarness:
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec:
         if request.model is not None:
             harness, _, model = request.model.partition(":")
-            if harness != "claude" or not model:
-                raise PortError(f"claude: {request.model!r} is not a claude model")
+            if harness != self.name or not model:
+                raise PortError(f"{self.name}: {request.model!r} is not a {self.name} model")
         else:
             entry = self._table.get(request.tier, "none")
             model = self.tiers().get(request.tier)
             if model is None:
-                raise PortError(f"claude: tier {request.tier!r} is mapped to {entry!r}, not a claude model")
+                raise PortError(f"{self.name}: tier {request.tier!r} is mapped to {entry!r}, "
+                                f"not a {self.name} model")
+        model, settings = self.model_settings(model)
         argv = ["claude", "--model", model, *self._extra]
         first = f"Read {request.brief} and do what it says." if request.brief else task
         files = {}
         if self.inbox(request, workspace):
             rel = LANE_DIR / request.lane_id / HOOK_SCRIPT.name
             files[str(rel)] = HOOK_SCRIPT.read_text()
-            settings = inbox_settings(Path(workspace.path) / rel, inbox_dir(workspace.path, request.lane_id))
+            settings = {**settings, **inbox_settings(Path(workspace.path) / rel,
+                                                     inbox_dir(workspace.path, request.lane_id))}
+        if settings:
             argv += ["--settings", json.dumps(settings, separators=(",", ":"))]
         if persona.strip():
             argv += ["--append-system-prompt", persona]
         return LaunchSpec(argv=tuple(argv), cwd=workspace.path, name=request.lane_id,
                           machine=workspace.machine, task=first, parent=request.parent, files=files)
+
+    def model_settings(self, model: str) -> tuple[str, dict]:
+        """For subclasses: the `--model` value for a model string, and the `--settings` keys it adds
+        (besides the inbox hooks). Raises PortError for a string this harness cannot run."""
+        return model, {}
 
     def resume(self, handle: LaneHandle) -> LaunchSpec | None:
         # Not supported yet: `claude --resume` needs the Claude session id, which bosun does not
