@@ -9,24 +9,19 @@ Layout under the root (default $XDG_STATE_HOME/bosun, else ~/.local/state/bosun)
 
 from __future__ import annotations
 
-import errno
 import json
 import os
 import re
-import sys
-import tempfile
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
-try:
-    import fcntl
-except ImportError:  # not POSIX: no lock, the old last-writer-wins
-    fcntl = None  # type: ignore[assignment]
-
+from .fsutil import atomic_write, locked
 from .model import Event, LaneHandle, LaneRequest, Workspace
+
+_atomic_write = atomic_write  # pipeline.py still imports the old name
 
 PHASES = ("requested", "started", "reported", "merged", "closed", "failed")
 DELIVERIES = ("terminal", "inbox")
@@ -156,48 +151,7 @@ def event_to_line(e: Event) -> bytes:
     return (json.dumps(obj, separators=(",", ":")) + "\n").encode()
 
 
-def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-        raise
-
-
-_NO_FLOCK = {errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOSYS}
 DELETE = object()  # from an update_ratchet change: remove the file
-
-
-@contextmanager
-def _locked(path: Path, waiting: str | None = None) -> Iterator[None]:
-    """An exclusive flock on a hidden lock file beside `path` (not *.json, so listings never see it).
-    `waiting`: a line for stderr when another process holds it."""
-    fd = os.open(path.with_name("." + path.name + ".lock"), os.O_WRONLY | os.O_CREAT, 0o644)
-    try:
-        if fcntl is not None:
-            try:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    if waiting:
-                        print(waiting, file=sys.stderr)
-                    fcntl.flock(fd, fcntl.LOCK_EX)
-            except OSError as e:
-                if e.errno not in _NO_FLOCK:
-                    raise
-                # A mount without flock: go on unlocked (last writer wins), as without fcntl.
-        yield
-    finally:
-        os.close(fd)  # drops the lock
 
 
 class StateStore:
@@ -210,7 +164,7 @@ class StateStore:
 
     def write_lane(self, record: LaneRecord) -> None:
         q = record.request
-        _atomic_write(self._lane_path(q.project, q.lane_id),
+        atomic_write(self._lane_path(q.project, q.lane_id),
                       json.dumps(record_to_dict(record), indent=2, sort_keys=True) + "\n")
 
     def read_lane(self, project: str, lane_id: str) -> LaneRecord:
@@ -232,7 +186,7 @@ class StateStore:
         path = self._lane_path(project, lane_id)
         if not path.exists():
             raise FileNotFoundError(path)  # before the lock file and its folders are made
-        with _locked(path):
+        with locked(path):
             old = self.read_lane(project, lane_id)
             new = change(old)
             if new is None:
@@ -264,8 +218,7 @@ class StateStore:
         """An exclusive lock on the project's coordinator record, held across a start's live check, spawn
         and record, so two starts at once never make two coordinators."""
         path = self._coordinator_path(project)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with _locked(path, f"bosun: waiting for {project}'s coordinator lock (another coordinator start holds it)"):
+        with locked(path, f"bosun: waiting for {project}'s coordinator lock (another coordinator start holds it)"):
             yield
 
     def put_coordinator(self, project: str, data: Mapping[str, Any] | None) -> None:
@@ -274,7 +227,7 @@ class StateStore:
         if data is None:
             path.unlink(missing_ok=True)
         else:
-            _atomic_write(path, json.dumps(dict(data), indent=2, sort_keys=True) + "\n")
+            atomic_write(path, json.dumps(dict(data), indent=2, sort_keys=True) + "\n")
 
     # -- ratchet
     def _ratchet_path(self, project: str) -> Path:
@@ -287,7 +240,7 @@ class StateStore:
             return {}
 
     def put_ratchet(self, project: str, data: Mapping[str, Any]) -> None:
-        _atomic_write(self._ratchet_path(project), json.dumps(dict(data), indent=2, sort_keys=True) + "\n")
+        atomic_write(self._ratchet_path(project), json.dumps(dict(data), indent=2, sort_keys=True) + "\n")
 
     def update_ratchet(self, project: str, change: Callable[[dict[str, Any]], Any]) -> Any:
         """Read, change and write ratchet.json under an exclusive lock on the project, as `update_lane`
@@ -295,8 +248,7 @@ class StateStore:
         it is now ({} when there is none) and returns (new state or None to leave it, or DELETE to
         remove the file; a value given back to the caller). A file that is not JSON raises ValueError."""
         path = self._ratchet_path(project)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with _locked(path, f"bosun: waiting for {project}'s ratchet lock (another bosun ratchet command holds it)"):
+        with locked(path, f"bosun: waiting for {project}'s ratchet lock (another bosun ratchet command holds it)"):
             new, value = change(self.get_ratchet(project))
             if new is DELETE:
                 path.unlink(missing_ok=True)

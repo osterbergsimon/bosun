@@ -19,6 +19,7 @@ from typing import Callable, Iterable, Iterator
 from urllib.parse import quote
 
 from bosun.errors import PortError
+from bosun.fsutil import atomic_write, locked
 from bosun.model import ROLES, TIERS, AgentStatus, CommandResult, Event, LaneHandle, LaneStatus, LaunchSpec
 from bosun.ports import LABELS, PARENT_CHILD, PERSONA_TEMPLATES, PROMPT_FLAG, REMOTE, REMOTE_REPORT, UI
 
@@ -504,12 +505,7 @@ class HerdrOrchestrator:
             if path.is_file() and path.read_text() == content:
                 os.utime(path)  # in use again: restart the prune grace period
             else:
-                tmp = path.with_name(f".{name}.{os.getpid()}.tmp")
-                try:
-                    tmp.write_text(content)
-                    os.replace(tmp, path)  # a concurrent `hc run` never reads half a file
-                finally:
-                    tmp.unlink(missing_ok=True)
+                atomic_write(path, content)  # a concurrent `hc run` never reads half a file
             self._prune(keep=name, used=used)
         return name
 
@@ -568,20 +564,10 @@ class HerdrOrchestrator:
             yield
             return
         path = self._seen_path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path.with_name(path.name + ".lock"), "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)  # released on close
+        with locked(path):
             self._load(path)
             yield
-            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            try:
-                with open(tmp, "w") as f:
-                    f.write(json.dumps(self._dump(), sort_keys=True) + "\n")
-                    f.flush()
-                    os.fsync(f.fileno())  # never an empty file after a crash
-                os.replace(tmp, path)
-            finally:
-                tmp.unlink(missing_ok=True)
+            atomic_write(path, json.dumps(self._dump(), sort_keys=True) + "\n")
 
     def _load(self, path: Path) -> None:
         try:
