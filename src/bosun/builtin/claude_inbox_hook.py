@@ -280,7 +280,7 @@ def main(argv: list[str]) -> int:
             limit = float(argv[2]) if len(argv) == 3 else WAIT_LIMIT
         except ValueError:
             limit = WAIT_LIMIT
-        return wait(Path(argv[1]), limit=limit, agent=subagent_call(raw))
+        return wait(Path(argv[1]), limit=limit, poll=POLL, agent=subagent_call(raw))
     print("usage: claude_inbox_hook.py mark <inbox> | drain <Event> <inbox> | wait <inbox> [seconds]",
           file=sys.stderr)
     return 0  # never block or wake the session over a bad call

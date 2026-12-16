@@ -341,7 +341,8 @@ class RemoteLaneCli(CliCase):
             self.assertIn("reason=report unreadable", self.turn_ends()[1])
             self.assertEqual(len(reads), 1)
             self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)
-            self.assertEqual(self.run_cli("lane", "wait", "--timeout", "3")[0], 2)  # spans more than one slice
+            with mock.patch.object(cli, "WAIT_SLICE", 0.1):
+                self.assertEqual(self.run_cli("lane", "wait", "--timeout", "1.5")[0], 2)  # spans more than one slice
             self.assertEqual(len(reads), 1)  # within the interval: not read again
             with mock.patch.object(cli, "REMOTE_RETRY_AFTER", 0.0):
                 self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)

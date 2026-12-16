@@ -200,7 +200,7 @@ def main(argv: list[str]) -> int:
         leave_trace(Path(__file__))
 
     try:
-        wrong = watch(child, session, model, give_up)
+        wrong = watch(child, session, model, give_up, first_look=FIRST_LOOK)
     finally:
         stop(child)
     if wrong is None:

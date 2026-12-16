@@ -184,10 +184,10 @@ class AwayMergeTest(CliCase):
         self.assert_untouched()
 
     def test_a_check_past_its_timeout_fails(self):
-        self.project(checks=["python3 -c \"import time; time.sleep(30)\""], timeout=0.5)
+        self.project(checks=["python3 -c \"import time; time.sleep(30)\""], timeout=0.2)
         sha = self.ratchet_lane()
         self.set_pr(sha)
-        self.assertIn("timed out after 0.5s", self.refused("abc-1", sha))
+        self.assertIn("timed out after 0.2s", self.refused("abc-1", sha))
         self.assert_untouched()
 
     def test_ci_red_with_checks_green_still_merges_and_says_so(self):

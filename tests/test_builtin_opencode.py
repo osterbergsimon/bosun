@@ -214,6 +214,8 @@ class SessionModelsTest(unittest.TestCase):
 FAKE = f"""#!{sys.executable}
 import json, os, signal, sys, time
 if sys.argv[1:3] == ["session", "export"]:
+    if not os.path.exists(os.environ["CALLS"]):  # no session to show before the stand-in has started
+        sys.exit(1)
     try:
         print(open(os.environ["EXPORT"]).read())
     except OSError:
@@ -231,6 +233,27 @@ sys.exit(7)
 """
 
 
+# The launcher with some of its constants changed. It leaves <marks>/looked once a look at the session showed
+# a model, and <marks>/stopping once it ignores further stop signals.
+WRAPPER = """import json, pathlib, sys
+source, marks = sys.argv.pop(1), pathlib.Path(sys.argv.pop(1))
+sys.path.insert(0, source)
+import opencode_launcher as launcher
+vars(launcher).update(json.loads(sys.argv.pop(1)))
+look, ignore_stops = launcher.look, launcher.ignore_stops
+def looked(*args):
+    seen = look(*args)
+    if seen[0]:
+        (marks / "looked").touch()
+    return seen
+def ignoring():
+    ignore_stops()
+    (marks / "stopping").touch()
+launcher.look, launcher.ignore_stops = looked, ignoring
+sys.exit(launcher.main(sys.argv[1:]))
+"""
+
+
 class LauncherTest(unittest.TestCase):
     """The launcher as the lane terminal runs it, against the stand-in."""
 
@@ -242,14 +265,17 @@ class LauncherTest(unittest.TestCase):
         fake.chmod(0o755)
         self.hold, self.calls, self.export = self.tmp / "hold", self.tmp / "calls", self.tmp / "export"
 
-    def start(self, content=None):
+    def start(self, content=None, **constants):
         env = {**os.environ, "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
                "CALLS": str(self.calls), "HOLD": str(self.hold), "EXPORT": str(self.export),
                "STUBBORN": str(self.tmp / "stubborn")}
         env.pop("OPENCODE_CONFIG_CONTENT", None)
         if content is not None:
             env["OPENCODE_CONFIG_CONTENT"] = content
-        argv = [sys.executable, str(LAUNCHER), "--model", "demo/big", "--", "opencode", "--standalone",
+        program = [str(LAUNCHER)]
+        if constants:  # the same main() and argv, with shorter times
+            program = ["-c", WRAPPER, str(LAUNCHER.parent), str(self.tmp), json.dumps(constants)]
+        argv = [sys.executable, *program, "--model", "demo/big", "--", "opencode", "--standalone",
                 "--session", "ses_x", "--prompt", "- be good"]
         proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
@@ -263,11 +289,14 @@ class LauncherTest(unittest.TestCase):
         self.addCleanup(end)
         return proc
 
-    def call(self):
+    def wait_for(self, path, why):
         end = time.monotonic() + 20
-        while not self.calls.exists():
-            self.assertLess(time.monotonic(), end, "opencode never started")
+        while not path.exists():
+            self.assertLess(time.monotonic(), end, why)
             time.sleep(0.02)
+
+    def call(self):
+        self.wait_for(self.calls, "opencode never started")
         return json.loads(self.calls.read_text())
 
     def test_opencode_gets_the_merged_document_and_its_exit_code_is_passed_on(self):
@@ -290,7 +319,7 @@ class LauncherTest(unittest.TestCase):
     def test_a_session_on_another_model_is_stopped(self):
         self.hold.write_text("")
         self.export.write_text(export("demo/big", "user/recent"))
-        proc = self.start('{"apiKey": "not-a-real-key"}')
+        proc = self.start('{"apiKey": "not-a-real-key"}', FIRST_LOOK=0.1)
         out, _ = proc.communicate(timeout=30)
         self.assertEqual(proc.returncode, 3)
         self.assertIn("opencode ran user/recent, not the lane's model demo/big", out)
@@ -302,9 +331,10 @@ class LauncherTest(unittest.TestCase):
     def test_a_session_on_the_lanes_model_goes_on(self):
         self.hold.write_text("")
         self.export.write_text(export("demo/big", "demo/big"))
-        proc = self.start()
+        proc = self.start(FIRST_LOOK=0.1)
         self.call()
-        time.sleep(launcher.FIRST_LOOK + 1)
+        self.wait_for(self.tmp / "looked", "no look showed the session's model")
+        time.sleep(0.5)  # long enough to act on it
         self.assertIsNone(proc.poll())
         self.hold.unlink()
         self.assertEqual(proc.wait(20), 7)
@@ -312,11 +342,12 @@ class LauncherTest(unittest.TestCase):
     def test_a_second_signal_does_not_leave_a_slow_opencode_running(self):
         self.hold.write_text("")
         (self.tmp / "stubborn").write_text("")
-        proc = self.start()
+        proc = self.start(GRACE=2.0)
         child = self.call()["pid"]
         proc.send_signal(signal.SIGHUP)
-        time.sleep(0.5)
+        self.wait_for(self.tmp / "stopping", "the launcher never began to stop")
         proc.send_signal(signal.SIGTERM)
+        self.assertIsNone(proc.poll())  # the second signal met a launcher still stopping opencode
         self.assertEqual(proc.wait(20), 128 + signal.SIGHUP)
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
