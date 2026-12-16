@@ -23,9 +23,9 @@ sys.path.insert(0, str(TESTS))
 from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
 from bosun.config import SEND_TIMEOUT, ConfigError, load_config  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
-from bosun.model import CommandResult, LaneHandle, LaneRequest  # noqa: E402
+from bosun.model import LaneRequest  # noqa: E402
 from bosun import cli, pipeline  # noqa: E402
-from bosun.pipeline import Ports, inbox_dir, message_header, open_lane, send_message  # noqa: E402
+from bosun.pipeline import Ports, inbox_dir, open_lane, send_message  # noqa: E402
 from bosun.state import LaneRecord, StateStore, record_from_dict, record_to_dict  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402  (first: it puts tests/clifake on sys.path)
 import bosun_clifake  # noqa: E402
