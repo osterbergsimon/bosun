@@ -275,17 +275,13 @@ def main(argv: list[str]) -> int:
         return mark(Path(argv[1]), subagent_call(raw))
     if len(argv) == 3 and argv[0] == "drain":
         return drain(argv[1], Path(argv[2]), subagent_call(raw))
-    if len(argv) in (2, 3, 4) and argv[0] == "wait":
+    if len(argv) in (2, 3) and argv[0] == "wait":
         try:
-            limit = float(argv[2]) if len(argv) >= 3 else WAIT_LIMIT
+            limit = float(argv[2]) if len(argv) == 3 else WAIT_LIMIT
         except ValueError:
             limit = WAIT_LIMIT
-        try:
-            poll = float(argv[3]) if len(argv) == 4 else POLL
-        except ValueError:
-            poll = POLL
-        return wait(Path(argv[1]), limit=limit, poll=poll, agent=subagent_call(raw))
-    print("usage: claude_inbox_hook.py mark <inbox> | drain <Event> <inbox> | wait <inbox> [seconds] [poll]",
+        return wait(Path(argv[1]), limit=limit, poll=POLL, agent=subagent_call(raw))
+    print("usage: claude_inbox_hook.py mark <inbox> | drain <Event> <inbox> | wait <inbox> [seconds]",
           file=sys.stderr)
     return 0  # never block or wake the session over a bad call
 

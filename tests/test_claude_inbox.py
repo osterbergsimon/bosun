@@ -29,7 +29,21 @@ from test_pipeline import Log, LoggedOrchestrator, Tracker, Workspaces  # noqa: 
 
 TIERS = {"standard": "claude:sonnet", "deep": "claude:opus", "top": "opencode:x"}
 HEADER = message_header("coordinator orchard-coord", "lane abc-1")
-TEST_POLL = 0.1  # the waiter's test poll, shorter than the script's default 0.5
+TEST_POLL = 0.1  # the waiter's poll in tests, shorter than the script's 0.5
+# The script's main() with the argv a harness gives it, but polling every TEST_POLL and adding a byte to
+# <polls>/<pid> before each sleep, so a test can wait for polls instead of for time.
+WAITER = f"""import os, sys, time
+script, polls = sys.argv.pop(1), sys.argv.pop(1)
+sys.path.insert(0, script)
+import claude_inbox_hook as hook
+hook.POLL, sleep = {TEST_POLL}, time.sleep
+def counted(seconds):
+    with open(os.path.join(polls, str(os.getpid())), "a") as f:
+        f.write(".")
+    sleep(seconds)
+time.sleep = counted
+sys.exit(hook.main(sys.argv[1:]))
+"""
 
 
 def req(role="builder", tier="standard", lane="abc-1"):
@@ -152,9 +166,9 @@ class HookCase(unittest.TestCase):
                              input=stdin, capture_output=True, text=True, timeout=30)
         self.assertEqual((res.returncode, res.stdout), (0, ""), res.stderr)
 
-    def waiter(self, *limit, stdin=None, poll=TEST_POLL):
-        extra = [str(x) for x in limit] or [str(hook.WAIT_LIMIT)]  # the script's default
-        p = subprocess.Popen([sys.executable, str(HOOK_SCRIPT), "wait", str(self.inbox), *extra, str(poll)],
+    def waiter(self, *limit, stdin=None):
+        p = subprocess.Popen([sys.executable, "-c", WAITER, str(HOOK_SCRIPT.parent), str(self.tmp),
+                              "wait", str(self.inbox), *limit],
                              stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(p)
@@ -170,6 +184,13 @@ class HookCase(unittest.TestCase):
                 return True
             time.sleep(0.05)
         return False
+
+    def polled(self, p):
+        """`p` went round its wait loop again, at least once in full, and so saw all that was there before."""
+        count = self.tmp / str(p.pid)
+        size = lambda: count.stat().st_size if count.exists() else 0
+        end = size() + 2  # one byte per sleep: two more are a full pass in between
+        self.assertTrue(self.until(lambda: size() >= end), "the waiter stopped polling")
 
     def armed(self):
         """Some process holds the waiter lock."""
@@ -294,6 +315,12 @@ class DrainTest(HookCase):
 
 
 class WaitTest(HookCase):
+    def one_poll(self, **kw):
+        """Run the waiter here for one look at the inbox: at its sleep a newer Stop's waiter takes over."""
+        newer = lambda _: (self.inbox / hook.WAITER).write_text("newer")
+        with mock.patch.object(hook.time, "sleep", newer):
+            return hook.wait(self.inbox, **kw)
+
     def test_the_waiter_wakes_the_session_with_the_message(self):
         (self.inbox / hook.BUSY).touch()  # the turn that just ended
         w = self.waiter()
@@ -309,7 +336,10 @@ class WaitTest(HookCase):
 
     def test_a_message_already_waiting_wakes_at_once(self):
         name = self.write("codeword OSPREY")
-        w = self.waiter()
+        # the script run as the harness wires it: `wait <inbox>`, nothing else
+        w = subprocess.Popen([sys.executable, str(HOOK_SCRIPT), "wait", str(self.inbox)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.procs.append(w)
         self.assertEqual(w.wait(timeout=10), 2)
         self.assertIn("OSPREY", w.stderr.read())
         self.assertEqual(self.delivered(), [name])
@@ -324,7 +354,8 @@ class WaitTest(HookCase):
         self.assertIsNone(second.poll())
         third, fourth = self.waiter(), self.waiter()  # Stops close together: still one waits
         self.assertEqual(second.wait(timeout=10), 0)
-        time.sleep(10 * TEST_POLL)
+        self.assertTrue(self.until(lambda: third.poll() is not None or fourth.poll() is not None))
+        self.polled(fourth if third.poll() is not None else third)
         self.assertEqual(sorted(p.poll() is None for p in (third, fourth)), [False, True])
         name = self.write("codeword WREN")
         woke = [p for p in (third, fourth) if p.poll() is None][0]
@@ -335,11 +366,11 @@ class WaitTest(HookCase):
     def test_a_later_stop_re_arms_a_full_wait(self):
         """M1: waiter A is armed; a later turn ends while A still waits; A's own time runs out; a message
         that arrives after that still wakes the session."""
-        a = self.waiter("0.4")
+        a = self.waiter("1.5")
         self.assertTrue(self.until(self.armed))
         b = self.waiter()  # the later Stop
         self.assertEqual(a.wait(timeout=10), 0)
-        time.sleep(0.7)  # past A's limit
+        time.sleep(2.5)  # past A's limit
         self.assertIsNone(b.poll())
         name = self.write("codeword AUK")
         self.assertEqual(b.wait(timeout=10), 2)
@@ -351,7 +382,7 @@ class WaitTest(HookCase):
         self.assertTrue(self.until(self.armed))
         self.assertIsNone(self.drain("UserPromptSubmit"))  # the owner starts a turn
         name = self.write("codeword KITE")
-        time.sleep(4 * TEST_POLL)
+        self.polled(w)
         self.assertIsNone(w.poll())
         self.assertEqual(self.left(), [name])  # not claimed while busy
         self.assertIn("KITE", self.drain("PostToolUse"))  # the next tool step takes it
@@ -367,7 +398,7 @@ class WaitTest(HookCase):
             time.sleep(TEST_POLL * (i % 4) / 3)  # sometimes the waiter's turn first, sometimes the drain's
             text = self.drain() or ""
             if text:  # the drain won and a turn runs: the waiter stays armed, claiming nothing
-                time.sleep(TEST_POLL)
+                self.polled(w)
                 w.kill()
             err = w.communicate(timeout=10)[1]
             self.assertEqual((text + err).count(f"codeword R{i}\n"), 1, (text, err))
@@ -402,20 +433,22 @@ class WaitTest(HookCase):
 
     def test_a_wake_that_cannot_be_written_gives_the_message_back(self):
         name = self.write("codeword GANNET")
+        tried = []
 
         class Gone:
             def write(self, text):
+                tried.append(text)
                 raise BrokenPipeError("session gone")
 
             def flush(self):
                 pass
 
-        self.assertEqual(hook.wait(self.inbox, err=Gone(), limit=0.2, poll=0.05), 0)
-        self.assertEqual((self.left(), self.delivered()), ([name], []))
+        self.assertEqual(self.one_poll(err=Gone()), 0)
+        self.assertEqual((len(tried), self.left(), self.delivered()), (1, [name], []))
 
     def test_a_malformed_file_does_not_wake(self):
         bad = self.write("", raw=b"garbage")
-        self.assertEqual(hook.wait(self.inbox, limit=0.2, poll=0.05), 0)
+        self.assertEqual(self.one_poll(), 0)
         self.assertEqual(self.left(), [bad])
 
     def test_the_waiter_leaves_when_the_inbox_goes(self):
@@ -509,7 +542,7 @@ class TeamTest(HookCase):
         self.mark(teammate("PreToolUse", agent_id="a1", agent_type="Explore", tool_name="Bash"))
         self.assertTrue(hook.busy(self.inbox))
         name = self.write("codeword SCOTER")
-        time.sleep(4 * TEST_POLL)
+        self.polled(w)
         self.assertIsNone(w.poll())  # no wake mid-turn
         self.assertEqual(self.left(), [name])
         self.assertIn("SCOTER", self.drain())  # the lane agent's next step
