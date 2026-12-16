@@ -262,11 +262,8 @@ def _role_tables(data: Mapping[str, Any], path: Path) -> dict[str, dict[str, Any
 
 def _merge_role(role: str, key: str, machine: list[str], project: list[str], path: Path) -> list[str]:
     """A project's list replaces the machine's, or edits it when every entry is +name or -name."""
-    edits = [e[:1] in ("+", "-") for e in project]
-    if not any(edits):
+    if not _edit_mode(f"roles.{role}.{key}", project, path):
         return list(project)
-    if not all(edits):
-        raise ConfigError(f"{path}: roles.{role}.{key} mixes +/- edits and plain names; use one or the other")
     return _merge_list(f"roles.{role}.{key}", machine, project, frozenset(), path)
 
 
@@ -301,11 +298,11 @@ def _policy_layer(role: str, table: object, path: Path) -> dict[str, Any]:
     return out
 
 
-def _policy_edit_mode(role: str, key: str, entries: list[str], path: Path) -> bool:
+def _edit_mode(field_name: str, entries: list[str], path: Path) -> bool:
+    """Whether a list edits the one below it (every entry +name or -name) rather than replacing it."""
     marks = [e[:1] in ("+", "-") for e in entries]
     if any(marks) and not all(marks):
-        raise ConfigError(f"{path}: roles.{role}.policy.{key} mixes +/- edits and plain names; "
-                          "use one or the other")
+        raise ConfigError(f"{path}: {field_name} mixes +/- edits and plain names; use one or the other")
     return bool(entries) and all(marks)
 
 
@@ -331,7 +328,7 @@ def _apply_policy(state: dict[str, Any], layer: Mapping[str, Any], role: str, pa
         if key not in layer:
             continue
         entries = layer[key]
-        if _policy_edit_mode(role, key, entries, path):
+        if _edit_mode(f"roles.{role}.policy.{key}", entries, path):
             state[key] = _merge_list(f"roles.{role}.policy.{key}", state[key], entries, frozenset(), path)
         elif key in POLICY_DENY_FIELDS:
             for name in entries:  # a plain deny list is a union with the lower layers
@@ -343,7 +340,7 @@ def _apply_policy(state: dict[str, Any], layer: Mapping[str, Any], role: str, pa
         v = layer["web"]
         if isinstance(v, str):
             state["web"] = v
-        elif _policy_edit_mode(role, "web", v, path):
+        elif _edit_mode(f"roles.{role}.policy.web", v, path):
             if isinstance(state["web"], str):
                 raise ConfigError(f"{path}: roles.{role}.policy.web: +/- edits need a domain list, "
                                   f'not {state["web"]!r}')
@@ -387,10 +384,6 @@ def _builtin_policy_states() -> dict[str, dict[str, Any]]:
         _apply_policy(state, _policy_layer(role, roles[role], path), role, path)
         out[role] = state
     return out
-
-
-def _tiers(data: Mapping[str, Any], path: Path) -> dict[str, str]:
-    return check_tiers(data.get("tiers", {}), path)
 
 
 def check_tiers(table: object, path: str | Path) -> dict[str, str]:
@@ -493,11 +486,10 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             orchestrator, workspace, environment = own_orchestrator, own_workspace, own_environment
         else:
             workspace, environment = own_workspace or workspace, own_environment or environment
-        tiers = _tiers(pdata, ppath)
+        tiers = check_tiers(pdata.get("tiers", {}), ppath)
         for f in LIST_FIELDS:
             lists[f] = _merge_list(f, lists[f], _names(pdata, f, ppath), frozenset(required), ppath)
-        if "lessons" in pdata:
-            lessons = _str(pdata, "lessons", ppath)
+        lessons = _str(pdata, "lessons", ppath)
         checks, checks_timeout = _checks(pdata, ppath), _checks_timeout(pdata, ppath)
         project_gates = _gate_tables(pdata, ppath)
         _check_gate_option_names(project_gates, ppath)

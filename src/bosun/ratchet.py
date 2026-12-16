@@ -46,14 +46,22 @@ def parse_time(text: str) -> datetime:
     return datetime.fromisoformat(text)
 
 
+def _time_of_day(text: str, flag: str) -> tuple[int, int] | None:
+    """(hour, minute) of an `HH:MM` text; None when it is not in that shape."""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", text.strip())
+    if not m:
+        return None
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if hour > 23 or minute > 59:
+        raise RatchetError(f"{flag} {text!r}: not a time of day")
+    return hour, minute
+
+
 def parse_until(text: str, at: datetime) -> datetime:
     """`HH:MM` (the next such local time after `at`) or an ISO 8601 time (local when it has no offset)."""
-    m = re.fullmatch(r"(\d{1,2}):(\d{2})", text.strip())
-    if m:
-        hour, minute = int(m.group(1)), int(m.group(2))
-        if hour > 23 or minute > 59:
-            raise RatchetError(f"--until {text!r}: not a time of day")
-        end = at.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    hm = _time_of_day(text, "--until")
+    if hm is not None:
+        end = at.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0)
         return end if end > at else end + timedelta(days=1)
     try:
         end = datetime.fromisoformat(text.strip())
@@ -67,13 +75,10 @@ def parse_until(text: str, at: datetime) -> datetime:
 
 def parse_digest_hour(text: str) -> tuple[int, int]:
     """`HH:MM` (local time of day) for the daily digest; refuses anything else."""
-    m = re.fullmatch(r"(\d{1,2}):(\d{2})", text.strip())
-    if not m:
+    hm = _time_of_day(text, "--digest-hour")
+    if hm is None:
         raise RatchetError(f"--digest-hour {text!r}: give HH:MM")
-    hour, minute = int(m.group(1)), int(m.group(2))
-    if hour > 23 or minute > 59:
-        raise RatchetError(f"--digest-hour {text!r}: not a time of day")
-    return hour, minute
+    return hm
 
 
 def away_branch(at: datetime) -> str:
@@ -274,9 +279,8 @@ def step(state: Mapping[str, Any], at: datetime, phase: str, item: str | None = 
         held = {"item": cycle.get("item"), "lane": cycle["lane"], "fix": False}
     if phase == "idle":
         return {**state, "cycle": idle_cycle(at, cycle.get("last_outcome"), held)}
-    if phase == old:  # the same phase again: fill in what is now known (the lane id, the PR)
-        pass
-    elif phase not in NEXT[old]:
+    # The same phase again is allowed: it fills in what is now known (the lane id, the PR).
+    if phase != old and phase not in NEXT[old]:
         allowed = ", ".join((*NEXT[old], "idle"))
         hint = " (close it: --close merged or parked)" if old == "merge" else ""
         raise RatchetError(f"the cycle is at {old}; next is {allowed}, not {phase}{hint}")
@@ -301,7 +305,6 @@ def step(state: Mapping[str, Any], at: datetime, phase: str, item: str | None = 
         raise RatchetError("--budget-min is set when a lane starts (scout, or a build after a scout or idle)")
     if phase == "review" and old == "build":
         cycle["round"] += 1
-    if phase == "review" and old == "build":
         cycle["reviewer"] = None  # a fresh reviewer each round
     if lane:  # the builder (or scout) is `lane`; a reviewer is its own lane, beside it
         cycle["reviewer" if phase == "review" else "lane"] = lane
@@ -726,15 +729,20 @@ def tick_owner_set(state: Mapping[str, Any], owner: Mapping[str, Any]) -> dict[s
     return {**state, "tick": tick}
 
 
+def _items_and_pr(state: Mapping[str, Any]) -> tuple[str, str]:
+    """`items <merged>/<cap>` and `PR #<n>` (or `no PR`), from bosun's own fields only."""
+    pr = state["git"].get("pr")
+    pr_text = f"PR #{pr}" if isinstance(pr, int) and not isinstance(pr, bool) else "no PR"
+    most = state["caps"].get("max_items")
+    most_text = str(most) if isinstance(most, int) and not isinstance(most, bool) else "-"
+    return f"items {len(state.get('merges') or [])}/{most_text}", pr_text
+
+
 def owner_notice_text(state: Mapping[str, Any], at: datetime, kind: str, issue: str | None = None) -> str:
     """Fixed wording for an owner notice, filled only from bosun's own fields (phase, state kind, PR and
     item counts, issue id, times). No lane- or agent-written text is used, so there is nothing to scan."""
-    g, caps, c = state["git"], state["caps"], state["cycle"]
-    pr = g.get("pr")
-    pr_text = f"PR #{pr}" if isinstance(pr, int) and not isinstance(pr, bool) else "no PR"
-    most = caps.get("max_items")
-    most_text = str(most) if isinstance(most, int) and not isinstance(most, bool) else "-"
-    items = f"items {len(state.get('merges') or [])}/{most_text}"
+    c = state["cycle"]
+    items, pr_text = _items_and_pr(state)
     issue_text = f"; issue {issue}" if issue else ""
     fields = (f"state kind {kind}; phase {state['phase']} (cycle {c['phase']}); {items}; {pr_text}"
               f"{issue_text}; at {stamp(at)}")
@@ -794,12 +802,8 @@ def tick_digest_text(state: Mapping[str, Any], at: datetime) -> str:
     """Fixed wording for the once-a-day digest, filled only from bosun's own fields: counts in the last
     DIGEST_WINDOW_H hours, the phase, the next deadline, the PR, and the time. No item text or other
     agent-written text is used."""
-    g, caps, c = state["git"], state["caps"], state["cycle"]
-    pr = g.get("pr")
-    pr_text = f"PR #{pr}" if isinstance(pr, int) and not isinstance(pr, bool) else "no PR"
-    most = caps.get("max_items")
-    most_text = str(most) if isinstance(most, int) and not isinstance(most, bool) else "-"
-    items = f"items {len(state.get('merges') or [])}/{most_text}"
+    c = state["cycle"]
+    items, pr_text = _items_and_pr(state)
     merged = _events_in_window(state.get("merges"), at)
     parked = _events_in_window(state.get("parks"), at)
     syncs = _events_in_window(state.get("syncs"), at)

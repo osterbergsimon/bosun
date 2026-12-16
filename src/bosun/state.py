@@ -21,8 +21,6 @@ from typing import Any, Callable, Iterator, Mapping
 from .fsutil import atomic_write, locked
 from .model import Event, LaneHandle, LaneRequest, Workspace
 
-_atomic_write = atomic_write  # pipeline.py still imports the old name
-
 PHASES = ("requested", "started", "reported", "merged", "closed", "failed")
 DELIVERIES = ("terminal", "inbox")
 

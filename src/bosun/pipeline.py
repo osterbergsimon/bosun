@@ -19,11 +19,12 @@ from typing import Any, Callable, Mapping
 
 from .config import REMOTE_CONFIG_PATH, SEND_TIMEOUT, ConfigError, accepted_homes
 from .errors import PortError
+from .fsutil import atomic_write
 from .model import (
     Decision, Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Workspace,
 )
 from .ports import PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT, Gate, Harness, Hook, Orchestrator, Tracker, Wrapper, WorkspaceProvider
-from .state import LaneRecord, StateStore, _atomic_write
+from .state import LaneRecord, StateStore
 
 PersonaLoader = Callable[[str], str]  # role -> persona text
 
@@ -167,15 +168,21 @@ def _task(issue: Issue, request: LaneRequest) -> str:
     return text
 
 
-def _place_files(files: Mapping[str, str], root: Path) -> list[Path]:
-    """Write each `spec.files` entry under `root`. Absolute paths and `..` are refused (PortError)
-    before anything is written. Returns the paths written."""
-    targets = []
+def _relative_paths(files: Mapping[str, str]) -> list[Path]:
+    """Each `spec.files` path; an absolute one or one with `..` is refused (PortError)."""
+    paths = []
     for rel in files:
         p = Path(rel)
         if p.is_absolute() or ".." in p.parts or not p.parts:
             raise PortError(f"spec.files path {rel!r} must be relative to the workspace, without '..'")
-        targets.append(root / p)
+        paths.append(p)
+    return paths
+
+
+def _place_files(files: Mapping[str, str], root: Path) -> list[Path]:
+    """Write each `spec.files` entry under `root`. Absolute paths and `..` are refused (PortError)
+    before anything is written. Returns the paths written."""
+    targets = [root / p for p in _relative_paths(files)]
     for target, content in zip(targets, files.values()):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
@@ -270,12 +277,7 @@ def _place_remote_files(orchestrator: Orchestrator, machine: str, files: Mapping
     write = getattr(orchestrator, "write_file", None)
     if not callable(write):
         raise PortError(f"the orchestrator cannot write files on {machine}")
-    targets = []
-    for rel in files:
-        p = Path(rel)
-        if p.is_absolute() or ".." in p.parts or not p.parts:
-            raise PortError(f"spec.files path {rel!r} must be relative to the workspace, without '..'")
-        targets.append(str(root / p))
+    targets = [str(root / p) for p in _relative_paths(files)]
     for target, content in zip(targets, files.values()):
         write(machine, target, content)
     return targets
@@ -488,7 +490,7 @@ def send_message(
 
     if machine is None:
         try:
-            _atomic_write(path, body)  # a hidden temp file in the same folder, then rename
+            atomic_write(path, body)  # a hidden temp file in the same folder, then rename
         except OSError as exc:
             return typed(None, f"its inbox could not be written ({exc})")
     else:
@@ -650,7 +652,6 @@ def open_lane(
     run = _Run(ports, state, request.project)
     undo: list[tuple[str, Callable[[], None]]] = []  # pushed in step order, run in reverse
     step = 1
-    workspace: Workspace | None = None
 
     def unwind() -> None:
         for what, fn in reversed(undo):
@@ -661,7 +662,7 @@ def open_lane(
 
     def failed(reason: str) -> OpenResult:
         unwind()
-        return OpenResult("failed", request, workspace=None, reason=reason, step=step,
+        return OpenResult("failed", request, reason=reason, step=step,
                           errors=tuple(run.errors))
 
     try:
@@ -694,8 +695,7 @@ def open_lane(
             return OpenResult("denied", request, reason=problem, step=4, errors=tuple(run.errors))
         # The workspace provider gets the request with the model that will run the lane: a provider that
         # writes the lane on first sight (a sidebar comment) needs it before the record exists.
-        workspace = ports.workspace.create(replace(request, model=resolved_model))
-        ws = workspace
+        ws = ports.workspace.create(replace(request, model=resolved_model))
         if ws.created:
             undo.append(("workspace", lambda: ports.workspace.remove(ws, force=False)))
         if ws.mode != request.workspace:  # a provider that ignores the mode must not pass as one that has it
