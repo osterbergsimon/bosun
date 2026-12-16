@@ -8,9 +8,19 @@ The Claude harness places this file in the lane folder (`spec.files`) and wires 
     wait <inbox>            Stop, with asyncRewake: while the session is idle, wait for a message, then
                             write it on stderr and exit 2, which wakes the session.
 
-Each reads the hook's JSON input. A tool call inside a subagent (its input carries `agent_id`) only marks
-the turn busy: its additionalContext would reach the subagent, not the lane's agent, so it hands nothing
-over and the message waits for the lane's agent's next step.
+Each reads the hook's JSON input. Input that carries `agent_id` is another agent's, not the lane agent's: a
+subagent's tool call, inside the lane agent's turn, or an agent-team teammate's, which runs outside it (the
+lane agent is the team lead; hook input marks a teammate only by `agent_id`, so the two look alike). Such a
+hook hands nothing over (its additionalContext would reach that agent, not the lane's), never arms or
+replaces the waiter, and never starts a turn: it keeps `.busy` fresh only while the lane agent's own turn
+already holds it, so a subagent keeps its caller's turn busy as before, and a teammate working while the
+lead is idle leaves the waiter free to wake the lead.
+
+The lead's Stop ends its turn even while teammates still run (its input lists them in `background_tasks`):
+the lead is idle and its prompt empty, so the waiter arms as after any turn and a message wakes the lead.
+Holding it until the teammates finish would leave the message to be typed after bosun's send timeout. A
+teammate's report reaches the lead as a UserPromptSubmit whose prompt is `<agent-message from=...>`, with
+no `agent_id`: that is a lead turn like any other, so it marks the turn busy and hands over what waits.
 
 A message is `<inbox>/<name>.md`, written by bosun in place by rename; hidden files are not messages. A
 reader claims one by renaming it into `<inbox>/delivered/` and reads it only after that rename succeeded,
@@ -18,7 +28,8 @@ so a message is handed over once: by whichever hook renamed it first, never by b
 claimed but not handed over (the output could not be written) is renamed back into the inbox. A file that
 is not a bosun message (unreadable, not UTF-8, no bosun header) is skipped and left where it is.
 
-`<inbox>/.busy` says a turn runs: every hook but Stop rewrites it with its event, Stop removes it. The
+`<inbox>/.busy` says the lane agent's turn runs: its hooks but Stop rewrite it with their event (another
+agent's only while it is fresh, never creating it), Stop removes it. The
 waiter claims nothing while it is fresh, so a message that arrives mid-turn goes in at the next step, not
 after the turn. A turn that ends without Stop (the owner pressed Esc, an API error) leaves it behind, so it
 goes stale: BUSY_STALE seconds after its last write, or TOOL_STALE after a PreToolUse (a tool may run long).
@@ -150,21 +161,35 @@ def busy(inbox: Path, now: float | None = None) -> bool:
     return age < (TOOL_STALE if event == "PreToolUse" else BUSY_STALE)
 
 
-def mark(inbox: Path) -> int:
-    """PreToolUse: a tool starts."""
+def keep_busy(inbox: Path, event: str) -> None:
+    """Another agent's hook: rewrite `.busy` only while the lane agent's turn holds it fresh, never create
+    it. Opened without O_CREAT, so a Stop that removes it in between wins."""
+    if not busy(inbox):
+        return
+    try:
+        fd = os.open(inbox / BUSY, os.O_WRONLY | os.O_TRUNC)
+    except OSError:
+        return
+    with os.fdopen(fd, "w") as f:
+        f.write(event)
+
+
+def mark(inbox: Path, agent: bool = False) -> int:
+    """PreToolUse: a tool starts. `agent`: the call is a subagent's or a teammate's."""
     if inbox.is_dir():
-        set_busy(inbox, "PreToolUse")
+        (keep_busy if agent else set_busy)(inbox, "PreToolUse")
     return 0
 
 
 def drain(event: str, inbox: Path, subagent: bool = False, out=sys.stdout) -> int:
     """PostToolUse / UserPromptSubmit: a turn is running; hand over what waits, unless the hook ran for
-    a subagent's tool call."""
+    another agent's call (`subagent`: a subagent's or a teammate's)."""
     if not inbox.is_dir():
         return 0
-    set_busy(inbox, event)
     if subagent:
+        keep_busy(inbox, event)
         return 0
+    set_busy(inbox, event)
 
     def write(text: str) -> None:
         out.write(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
@@ -174,10 +199,11 @@ def drain(event: str, inbox: Path, subagent: bool = False, out=sys.stdout) -> in
     return 0
 
 
-def wait(inbox: Path, err=sys.stderr, limit: float = WAIT_LIMIT, poll: float = POLL) -> int:
+def wait(inbox: Path, err=sys.stderr, limit: float = WAIT_LIMIT, poll: float = POLL, agent: bool = False) -> int:
     """Stop (asyncRewake): the turn ended. Take over from any older waiter, then wait while idle; exit 2
-    with the messages on stderr to wake the session."""
-    if not inbox.is_dir():
+    with the messages on stderr to wake the session. A Stop from another agent (`agent`; Claude Code fires
+    none for a teammate) touches nothing: waking it would hand the lane's message to the wrong agent."""
+    if agent or not inbox.is_dir():
         return 0
     set_busy(inbox, None)
     me = f"{os.getpid()}-{time.time_ns()}"
@@ -231,7 +257,7 @@ def _wait(inbox: Path, me: str, err, limit: float, poll: float) -> int:
 
 
 def subagent_call(raw: str) -> bool:
-    """The hook input is from a tool call inside a subagent (it names the agent)."""
+    """The hook input is another agent's, a subagent's or a teammate's: it carries `agent_id`."""
     try:
         data = json.loads(raw)
     except ValueError:
@@ -245,7 +271,7 @@ def main(argv: list[str]) -> int:
     except (OSError, ValueError):
         raw = ""
     if len(argv) == 2 and argv[0] == "mark":
-        return mark(Path(argv[1]))
+        return mark(Path(argv[1]), subagent_call(raw))
     if len(argv) == 3 and argv[0] == "drain":
         return drain(argv[1], Path(argv[2]), subagent_call(raw))
     if len(argv) in (2, 3) and argv[0] == "wait":
@@ -253,7 +279,7 @@ def main(argv: list[str]) -> int:
             limit = float(argv[2]) if len(argv) == 3 else WAIT_LIMIT
         except ValueError:
             limit = WAIT_LIMIT
-        return wait(Path(argv[1]), limit=limit)
+        return wait(Path(argv[1]), limit=limit, agent=subagent_call(raw))
     print("usage: claude_inbox_hook.py mark <inbox> | drain <Event> <inbox> | wait <inbox> [seconds]",
           file=sys.stderr)
     return 0  # never block or wake the session over a bad call

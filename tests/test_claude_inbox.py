@@ -146,11 +146,19 @@ class HookCase(unittest.TestCase):
         self.assertEqual(out["hookEventName"], event)
         return out["additionalContext"]
 
-    def waiter(self, *limit):
+    def mark(self, stdin='{"hook_event_name": "PreToolUse", "session_id": "s1"}'):
+        res = subprocess.run([sys.executable, str(HOOK_SCRIPT), "mark", str(self.inbox)],
+                             input=stdin, capture_output=True, text=True, timeout=30)
+        self.assertEqual((res.returncode, res.stdout), (0, ""), res.stderr)
+
+    def waiter(self, *limit, stdin=None):
         p = subprocess.Popen([sys.executable, str(HOOK_SCRIPT), "wait", str(self.inbox), *limit],
-                             stdin=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(p)
+        if stdin is not None:
+            p.stdin.write(stdin)
+            p.stdin.close()
         return p
 
     def until(self, cond, timeout=10.0):
@@ -237,6 +245,7 @@ class DrainTest(HookCase):
         """The message is the lane agent's: a subagent's PostToolUse leaves it for the agent's next step."""
         name = self.write("codeword PLOVER")
         sub = '{"hook_event_name": "PostToolUse", "agent_id": "a1", "agent_type": "Explore", "tool_name": "Grep"}'
+        self.mark()  # the lane agent's Agent call starts the subagent, inside its turn
         self.assertIsNone(self.drain(stdin=sub))
         self.assertEqual((self.left(), self.delivered()), ([name], []))
         self.assertTrue(hook.busy(self.inbox))  # the turn still runs
@@ -429,3 +438,98 @@ class WaitTest(HookCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# Hook input as an agent-team lead and its in-process teammates give it (docs/research/agent-teams.md,
+# Claude Code 2.1.349): `agent_id` is the only teammate marker on tool events, and `agent_type` is the
+# teammate's name; Stop never fires for a teammate; the lead's Stop lists running teammates in
+# `background_tasks`; a teammate's report reaches the lead as a UserPromptSubmit with an agent-message.
+TEAMMATE = {"session_id": "s1", "transcript_path": "/p/s1.jsonl", "cwd": "/w/abc-1", "permission_mode": "auto",
+            "agent_id": "aalpha-0123456789abcdef", "agent_type": "alpha", "model": "claude-sonnet-5-5"}
+
+
+def teammate(event, **more):
+    return json.dumps({**TEAMMATE, "hook_event_name": event, **more})
+
+
+TEAMMATE_PRE = teammate("PreToolUse", tool_name="Bash", tool_input={"command": "pwd > alpha.txt"})
+TEAMMATE_POST = teammate("PostToolUse", tool_name="Bash", tool_input={"command": "pwd > alpha.txt"})
+LEAD_STOP = json.dumps({"session_id": "s1", "transcript_path": "/p/s1.jsonl", "cwd": "/w/abc-1",
+                        "hook_event_name": "Stop", "stop_hook_active": False,
+                        "background_tasks": [{"id": "t1", "type": "teammate", "status": "running",
+                                              "description": "alpha writes pwd"}]})
+AGENT_MESSAGE = json.dumps({"session_id": "s1", "hook_event_name": "UserPromptSubmit",
+                            "prompt": '<agent-message from="alpha">\nwrote alpha.txt\n</agent-message>'})
+
+
+class TeamTest(HookCase):
+    """bosun-qcf.3: with teammates running, a lane send reaches the lead, through the inbox."""
+
+    def test_a_teammates_tool_calls_never_claim_or_mark_the_idle_lead_busy(self):
+        name = self.write("codeword TERN")
+        self.mark(TEAMMATE_PRE)
+        self.assertIsNone(self.drain(stdin=TEAMMATE_POST))
+        self.assertEqual((self.left(), self.delivered()), ([name], []))
+        self.assertFalse((self.inbox / hook.BUSY).exists())  # the lead stays idle
+
+    def test_a_teammate_never_revives_a_stale_turn(self):
+        """The lead's turn ended without Stop (Esc): teammates at work must not keep it busy."""
+        hook.set_busy(self.inbox, "PostToolUse")
+        old = time.time() - hook.BUSY_STALE - 1
+        os.utime(self.inbox / hook.BUSY, (old, old))
+        self.mark(TEAMMATE_PRE)
+        self.assertIsNone(self.drain(stdin=TEAMMATE_POST))
+        self.assertFalse(hook.busy(self.inbox))
+
+    def test_a_subagent_keeps_its_callers_turn_busy(self):
+        """An ordinary lane as before: a subagent's calls run inside the lane agent's turn and keep it busy."""
+        sub_pre = teammate("PreToolUse", agent_id="a1", agent_type="Explore", tool_name="Grep")
+        self.mark()  # the lane agent's Agent call
+        flag = self.inbox / hook.BUSY
+        old = time.time() - 60
+        os.utime(flag, (old, old))
+        self.mark(sub_pre)
+        self.assertGreater(flag.stat().st_mtime, old + 30)
+        self.assertEqual(flag.read_text(), "PreToolUse")
+        self.assertIsNone(self.drain(stdin=teammate("PostToolUse", agent_id="a1", agent_type="Explore")))
+        self.assertEqual(flag.read_text(), "PostToolUse")
+        self.assertTrue(hook.busy(self.inbox))
+
+    def test_a_teammate_stop_neither_arms_nor_replaces_nor_wakes(self):
+        lead = self.waiter(stdin=LEAD_STOP)
+        self.assertTrue(self.until(self.armed))
+        owner = (self.inbox / hook.WAITER).read_text()
+        hook.set_busy(self.inbox, "UserPromptSubmit")  # a lead turn runs
+        mate = self.waiter(stdin=teammate("Stop"))
+        self.assertEqual(mate.wait(timeout=10), 0)
+        self.assertEqual(mate.stderr.read(), "")
+        self.assertEqual((self.inbox / hook.WAITER).read_text(), owner)  # the lead's waiter still waits
+        self.assertEqual((self.inbox / hook.BUSY).read_text(), "UserPromptSubmit")  # untouched
+        hook.set_busy(self.inbox, None)
+        name = self.write("codeword PETREL")
+        self.assertEqual(lead.wait(timeout=10), 2)
+        self.assertIn("PETREL", lead.stderr.read())
+        self.assertEqual(self.delivered(), [name])
+
+    def test_the_lead_stop_with_running_teammates_still_wakes_the_lead(self):
+        """The lead's turn ended while teammates run: it is idle, so a message wakes it, not a teammate."""
+        hook.set_busy(self.inbox, "PostToolUse")  # the lead's turn that spawned the team
+        w = self.waiter(stdin=LEAD_STOP)
+        self.assertTrue(self.until(self.armed))
+        self.assertFalse((self.inbox / hook.BUSY).exists())
+        self.mark(TEAMMATE_PRE)  # teammates work on while the lead is idle
+        self.assertIsNone(self.drain(stdin=TEAMMATE_POST))
+        name = self.write("codeword FULMAR")
+        for _ in range(3):
+            self.mark(TEAMMATE_PRE)
+            self.assertIsNone(self.drain(stdin=TEAMMATE_POST))
+        self.assertEqual(w.wait(timeout=10), 2)
+        self.assertIn("FULMAR", w.stderr.read())
+        self.assertEqual(self.delivered(), [name])
+
+    def test_a_teammates_report_is_a_lead_turn(self):
+        """A teammate's message wakes the lead with no agent_id: the lead's turn, so it gets what waits."""
+        name = self.write("codeword SHAG")
+        self.assertIn("SHAG", self.drain("UserPromptSubmit", stdin=AGENT_MESSAGE))
+        self.assertEqual(self.delivered(), [name])
+        self.assertEqual((self.inbox / hook.BUSY).read_text(), "UserPromptSubmit")
