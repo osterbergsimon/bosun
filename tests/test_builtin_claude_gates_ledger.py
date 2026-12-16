@@ -165,6 +165,31 @@ class GateTest(unittest.TestCase):
                 self.assertEqual(v.reason, "2 review lanes active in demo (reviewers cap 2)")
             self.assertEqual(LaneCap(store, reviewers=3).check(req(role="reviewer")).decision, Decision.ALLOW)
 
+    def test_machine_wide_cap_counts_across_registered_projects(self):
+        def at(project, lane, role="builder"):
+            return LaneRequest(project, f"{project}-1", role, "standard", lane)
+        with tempfile.TemporaryDirectory() as d:
+            store = StateStore(d)
+            store.write_lane(LaneRecord(at("alpha", "A"), phase="started"))
+            store.write_lane(LaneRecord(at("beta", "R", "reviewer"), phase="reported"))
+            store.write_lane(LaneRecord(at("alpha", "C", "coordinator"), phase="started"))
+            store.write_lane(LaneRecord(at("alpha", "Done"), phase="merged"))
+            store.write_lane(LaneRecord(at("gamma", "G"), phase="started"))  # unregistered
+            registered = lambda: ("alpha", "beta")  # noqa: E731
+            self.assertEqual(LaneCap(store, max=3, reviewers=3).check(
+                at("beta", "new")).decision, Decision.ALLOW)
+            self.assertEqual(LaneCap(store, max=3, reviewers=3, max_lanes=3,
+                                     projects=registered).check(at("beta", "new")).decision,
+                             Decision.ALLOW)
+            v = LaneCap(store, max=3, reviewers=3, max_lanes=2,
+                        projects=registered).check(at("beta", "new"))
+            self.assertEqual((v.decision, v.retry_after), (Decision.DEFER, 300))
+            self.assertEqual(v.reason, "2 lanes active across 2 projects (machine cap 2)")
+            # Reviewers count toward the machine cap too (the per-project reviewer cap has room).
+            v = LaneCap(store, max=3, reviewers=3, max_lanes=2,
+                        projects=registered).check(at("beta", "new", "reviewer"))
+            self.assertEqual(v.decision, Decision.DEFER)
+
     def test_review_and_coordinator_lanes_do_not_count_toward_max(self):
         with tempfile.TemporaryDirectory() as d:
             store = StateStore(d)

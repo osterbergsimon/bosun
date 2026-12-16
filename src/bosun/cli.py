@@ -400,12 +400,14 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
     # built-in remote provider, through the orchestrator; every other lane from the configured one.
     workspace = MachineWorkspaces(create(reg, "Workspace", cfg.workspace, ctx),
                                   RemoteWorktreeProvider(orchestrator, repo, name, ctx["base"]))
+    gate_ctx = {**ctx, "max_lanes": cfg.max_lanes,
+                "projects": lambda: tuple(sorted(read_projects()))}
     return Ports(
         tracker=create(reg, "Tracker", cfg.tracker, ctx),
         workspace=workspace,
         harness=create(reg, "Harness", harness, ctx) if harness else None,
         orchestrator=orchestrator,
-        gates=tuple(create(reg, "Gate", g, ctx, cfg.gate_options.get(g)) for g in cfg.gates),
+        gates=tuple(create(reg, "Gate", g, gate_ctx, cfg.gate_options.get(g)) for g in cfg.gates),
         wrappers=tuple(create(reg, "Wrapper", w, ctx) for w in cfg.wrappers),
         hooks=tuple(create(reg, "Hook", h, ctx) for h in cfg.hooks),
         model=model or (ctx["tiers"].get(tier, "") if tier else ""),

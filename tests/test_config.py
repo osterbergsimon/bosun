@@ -91,6 +91,15 @@ class LoadTest(ConfigCase):
         with self.assertRaisesRegex(ConfigError, "box1:cfg: unknown key 'accept'"):
             accepted_homes('accept = ["hub"]', "box1:cfg")
 
+    def test_max_lanes_is_machine_only_and_off_by_default(self):
+        self.assertIsNone(self.load().max_lanes)
+        self.assertEqual(self.load(machine="max_lanes = 40\n" + MACHINE).max_lanes, 40)
+        with self.assertRaisesRegex(ConfigError, "unknown key 'max_lanes'"):
+            self.load(project='max_lanes = 4\n')
+        for bad in ("0", "-1", '"4"', "true", "1.5"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "max_lanes must be a positive integer"):
+                self.load(machine=f"max_lanes = {bad}\n" + MACHINE)
+
     def test_environment_defaults_to_unset_and_a_project_overrides_it(self):
         self.assertEqual(self.load().environment, "")
         self.assertEqual(self.load(machine='environment = "box"\n' + MACHINE).environment, "box")
