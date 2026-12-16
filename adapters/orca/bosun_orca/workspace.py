@@ -49,7 +49,7 @@ class OrcaWorktreeProvider:
         self._base = base
         self._runner = runner or subprocess_runner
         self._environment = environment or "local"
-        self._program = program
+        self._program = program_name(program)  # reject a bad configured name before any call
         self._local = GitWorktreeProvider(self._repo, base=base)  # for its git helpers
         self._sidebar = Sidebar(store, self._orca, self._environment)
 

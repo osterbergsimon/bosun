@@ -1,6 +1,7 @@
 """The `orca-worktree` provider against real git and a fake Orca. No test here runs the real `orca-ide`."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -92,6 +93,9 @@ class Case(unittest.TestCase):
         patch = mock.patch.object(subprocess, "run", guarded_run)
         patch.start()
         self.addCleanup(patch.stop)
+        env = mock.patch.dict(os.environ, {"ORCA_PROGRAM": "orca-ide"})
+        env.start()
+        self.addCleanup(env.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
@@ -248,6 +252,12 @@ class CreateTest(Case):
         self.orca.program = "orca-server"
         provider = OrcaWorktreeProvider(self.repo, runner=self.orca, program="orca-server")
         self.assertTrue(provider.create(request()).created)
+
+    def test_a_program_named_orca_is_refused(self):
+        for name in ("orca", "/usr/bin/orca"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(PortError, "refusing.*screen reader"):
+                    OrcaWorktreeProvider(self.repo, runner=self.orca, program=name)
 
 
 class RemoveTest(Case):

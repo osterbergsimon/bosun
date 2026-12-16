@@ -12,7 +12,8 @@ open terminals in the box, and the agents in it push with your GitHub login.
 tarball's `bin/orca-ide` under that name, and `box`, `serve.sh` and the native steps use `orca-server`.
 `orca-ide` is the full desktop IDE's command. bosun's Orca adapter runs `orca-server` when it is on PATH
 and `orca-ide` otherwise, so a desktop host and an older box whose link is still `orca-ide` both work
-without setup.
+without setup. When both are on PATH, `orca-server` wins; a desktop with both installed sets
+`ORCA_PROGRAM=orca-ide`.
 
 **How far it has been tried.** A box built by hand on the same lines (docker, Orca 1.4.308, paired desktop,
 coordinator on the box) worked on 2026-12-14. This kit's `box` script, image and Quadlet unit have **not**

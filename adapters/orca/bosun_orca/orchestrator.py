@@ -64,9 +64,13 @@ Runner = Callable[[list[str], float], OrcaResult]
 def program_name(program: str = "") -> str:
     """The Orca CLI to run: `program`, else $ORCA_PROGRAM, else the first of `orca-server` (a box's
     headless server) and `orca-ide` (a desktop install) that is on PATH. Never `orca`: on Linux that is
-    the GNOME screen reader. With neither on PATH the fallback `orca-ide` is named in the error."""
-    chosen = program or os.environ.get(PROGRAM_ENV) or ""
+    the GNOME screen reader, so a configured program whose basename is `orca` is refused. When both are
+    on PATH, `orca-server` wins. With neither on PATH the fallback `orca-ide` is named in the error."""
+    chosen = (program or os.environ.get(PROGRAM_ENV) or "").strip()
     if chosen:
+        if Path(chosen).name == "orca":
+            raise PortError(f"orca: refusing `{chosen}`: on Linux `orca` is the GNOME screen reader; "
+                            f"use `orca-server` or `orca-ide`")
         return chosen
     for name in PROGRAMS:
         if shutil.which(name):
@@ -224,7 +228,7 @@ class OrcaOrchestrator:
         self._clock = clock
         self._store = store
         self._environment = environment or "local"
-        self._program = program
+        self._program = program_name(program)  # reject a bad configured name before any call
         self._seen = Seen(store, self.caller_address(), self._environment)
         self._sidebar = Sidebar(store, self._run, self._environment)
         self._delay = FIRST_DELAY

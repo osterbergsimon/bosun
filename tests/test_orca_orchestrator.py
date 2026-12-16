@@ -124,6 +124,9 @@ class Guarded(unittest.TestCase):
         patch = mock.patch.object(module.subprocess, "run", guarded_run)
         patch.start()
         self.addCleanup(patch.stop)
+        env = mock.patch.dict(os.environ, {"ORCA_PROGRAM": "orca-ide"})
+        env.start()
+        self.addCleanup(env.stop)
 
 
 class PortTest(Guarded):
@@ -158,17 +161,40 @@ class PortTest(Guarded):
         fake = Fake()
         OrcaOrchestrator(fake, program="orca-by-config").list()
         self.assertEqual(fake.calls[0][0], "orca-by-config")
+        with mock.patch.dict(os.environ, {"ORCA_PROGRAM": "orca-ide"}), \
+                mock.patch.object(module.shutil, "which", return_value="/bin/x"):
+            self.assertEqual(module.program_name(), "orca-ide")
+            self.assertEqual(OrcaOrchestrator.requires(), ["orca-ide"])
+
+    def test_a_program_named_orca_is_refused_even_as_a_path(self):
+        for name in ("orca", "/usr/bin/orca", "./bin/orca/"):
+            with self.subTest(name=name):
+                with mock.patch.dict(os.environ, {"ORCA_PROGRAM": name}):
+                    with self.assertRaisesRegex(PortError, "refusing.*screen reader"):
+                        module.program_name()
+                    with self.assertRaisesRegex(PortError, "refusing.*screen reader"):
+                        OrcaOrchestrator.requires()
+                    with self.assertRaisesRegex(PortError, "refusing.*screen reader"):
+                        OrcaOrchestrator(Fake())
+                with mock.patch.dict(os.environ, {"ORCA_PROGRAM": ""}):
+                    with self.assertRaisesRegex(PortError, "refusing.*screen reader"):
+                        module.program_name(name)
+                    with self.assertRaisesRegex(PortError, "refusing.*screen reader"):
+                        OrcaOrchestrator(Fake(), program=name)
 
     def test_the_default_where_orca_ide_is_the_only_orchestrator_program(self):
-        with mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "orca-ide" else None):
+        with mock.patch.dict(os.environ, {"ORCA_PROGRAM": ""}), \
+                mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "orca-ide" else None):
             self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "orca")
 
     def test_the_default_where_orca_server_is_the_only_orchestrator_program(self):
-        with mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "orca-server" else None):
+        with mock.patch.dict(os.environ, {"ORCA_PROGRAM": ""}), \
+                mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "orca-server" else None):
             self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "orca")
 
     def test_herdr_stays_the_default_where_both_are_installed(self):
-        with mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
+        with mock.patch.dict(os.environ, {"ORCA_PROGRAM": ""}), \
+                mock.patch.object(cli.shutil, "which", return_value="/bin/x"):
             self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "herdr")
 
 

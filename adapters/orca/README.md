@@ -10,9 +10,11 @@ Lanes need the `orca-worktree` workspace (below).
 
 The CLI is `orca-server` on a box (the headless server tarball's `bin/orca-ide`, linked as
 `orca-server`) and `orca-ide` on a desktop Orca install (the IDE's CLI). Never `orca`: on Linux `orca` is
-the GNOME screen reader. The adapter runs `orca-server` when it is on PATH, else `orca-ide`, so a box and
-a desktop both work without setup; set `ORCA_PROGRAM` to force a program name or path. With no
-`orchestrator` configured, bosun picks this adapter when either command is on PATH and no orchestrator
+the GNOME screen reader, and a configured program whose basename is `orca` is refused. The adapter runs
+`orca-server` when it is on PATH, else `orca-ide`, so a box and a desktop both work without setup; when
+both are on PATH `orca-server` wins, so a desktop with both installed sets `ORCA_PROGRAM=orca-ide`. Set
+`ORCA_PROGRAM` to a program name or path to force another.
+With no `orchestrator` configured, bosun picks this adapter when either command is on PATH and no orchestrator
 earlier by name (`herdr`) is usable; `orchestrator = "orca"` in `~/.config/bosun/config.toml` always
 chooses it. With no `workspace` configured it then uses `orca-worktree` (below); with another one
 configured, `bosun doctor` warns.
