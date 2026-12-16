@@ -1,7 +1,8 @@
-"""Orchestrator over `orca-ide`. Every call goes through an injectable runner (argv -> OrcaResult).
+"""Orchestrator over the Orca CLI (`orca-server` on a box, `orca-ide` on a desktop). Every call goes
+through an injectable runner (argv -> OrcaResult).
 
-The program is `orca-ide`, never `orca`: on Linux `orca` is the GNOME screen reader. JSON shapes are
-those of Orca 1.4.308."""
+The program is never `orca`: on Linux `orca` is the GNOME screen reader. JSON shapes are those of Orca
+1.4.308."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import time
 import unicodedata
@@ -26,7 +28,9 @@ from .events import Seen, caller_lanes, diff
 from .setup import await_setup
 from .sidebar import Sidebar
 
-PROGRAM = "orca-ide"
+PROGRAMS = ("orca-server", "orca-ide")  # a box's server CLI, then a desktop install's IDE CLI
+PROGRAM = "orca-ide"  # fallback when neither is on PATH, so the error names a real Orca CLI
+PROGRAM_ENV = "ORCA_PROGRAM"  # an explicit program name (or path) overrides the search
 TIMEOUT = 30.0  # seconds per call: a hung Orca must not hang bosun
 LIMIT = 10000  # `terminal list` gives 200 rows unless asked for more
 # Orca's error codes for a terminal that no longer exists: stopping it is done.
@@ -57,11 +61,24 @@ class OrcaResult:
 Runner = Callable[[list[str], float], OrcaResult]
 
 
+def program_name(program: str = "") -> str:
+    """The Orca CLI to run: `program`, else $ORCA_PROGRAM, else the first of `orca-server` (a box's
+    headless server) and `orca-ide` (a desktop install) that is on PATH. Never `orca`: on Linux that is
+    the GNOME screen reader. With neither on PATH the fallback `orca-ide` is named in the error."""
+    chosen = program or os.environ.get(PROGRAM_ENV) or ""
+    if chosen:
+        return chosen
+    for name in PROGRAMS:
+        if shutil.which(name):
+            return name
+    return PROGRAM
+
+
 def subprocess_runner(argv: list[str], timeout: float) -> OrcaResult:
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
-        raise PortError(f"orca: `{PROGRAM}` not found on PATH") from None
+        raise PortError(f"orca: `{argv[0]}` not found on PATH") from None
     except subprocess.TimeoutExpired:
         raise PortError(f"orca: `{' '.join(argv[:3])}` timed out") from None
     except (OSError, UnicodeDecodeError) as e:
@@ -115,14 +132,16 @@ def _status(terminal: dict, agent: dict | None, all_agents: bool) -> AgentStatus
 
 
 def run_orca(runner: Runner, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False,
-             environment: str = "local") -> dict:
-    """The one way the adapter calls Orca: run `orca-ide ARGV... --environment <environment> --json` and give
-    the `result` of its `{ok, result, error}` answer. Anything else is a PortError (OrcaError, with
-    `error.code`, when Orca says why). `any_exit`: give the result of an `ok: true` answer whatever the
-    exit status, for `terminal wait` and `send`, which exit 1 to say no and put why in the result.
-    `environment` is the saved Orca environment (id or name) to drive; `local` is this machine's own Orca."""
-    what = f"`{PROGRAM} {' '.join(argv[:2])}`"
-    res = runner([PROGRAM, *argv, "--environment", environment or "local", "--json"], timeout)
+             environment: str = "local", program: str = "") -> dict:
+    """The one way the adapter calls Orca: run `<program> ARGV... --environment <environment> --json` (see
+    `program_name`) and give the `result` of its `{ok, result, error}` answer. Anything else is a PortError
+    (OrcaError, with `error.code`, when Orca says why). `any_exit`: give the result of an `ok: true` answer
+    whatever the exit status, for `terminal wait` and `send`, which exit 1 to say no and put why in the
+    result. `environment` is the saved Orca environment (id or name) to drive; `local` is this machine's
+    own Orca."""
+    program = program_name(program)
+    what = f"`{program} {' '.join(argv[:2])}`"
+    res = runner([program, *argv, "--environment", environment or "local", "--json"], timeout)
     try:
         out = json.loads(res.stdout)
     except ValueError:
@@ -151,14 +170,15 @@ def rows(result: dict, key: str) -> list[dict]:
     return found
 
 
-def _environment_problem(runner: Runner, environment: str) -> str | None:
+def _environment_problem(runner: Runner, environment: str, program: str = "") -> str | None:
     """Why Orca cannot drive `environment`, or None. `local` is this machine's own Orca and is not asked
     about. Any other is asked with the read-only `environment show`, which resolves an id or a name as
     `--environment` does. Its answer holds the pairing, so only Orca's error message is ever passed on."""
     if environment in ("", "local"):
         return None
+    exe = program_name(program)
     try:
-        res = runner([PROGRAM, "environment", "show", "--environment", environment, "--json"], TIMEOUT)
+        res = runner([exe, "environment", "show", "--environment", environment, "--json"], TIMEOUT)
         out = json.loads(res.stdout)
         if out.get("ok") is True:
             return None
@@ -166,8 +186,8 @@ def _environment_problem(runner: Runner, environment: str) -> str | None:
     except PortError as e:
         return f"cannot check the environment {environment!r}: {e.reason}"
     except (ValueError, AttributeError, KeyError, TypeError):
-        return f"cannot check the environment {environment!r}: `orca-ide environment show` gave no answer"
-    return (f"Orca does not know the environment {environment!r} ({why}); see `orca-ide environment list`, "
+        return f"cannot check the environment {environment!r}: `{exe} environment show` gave no answer"
+    return (f"Orca does not know the environment {environment!r} ({why}); see `{exe} environment list`, "
             f"or unset `environment`")
 
 
@@ -184,7 +204,7 @@ class OrcaOrchestrator:
     @staticmethod
     def requires() -> list[str]:
         """Programs that must be on PATH for this to be usable (read off the class, no instance)."""
-        return [PROGRAM]
+        return [program_name()]
 
     @staticmethod
     def workspaces() -> list[str]:
@@ -198,12 +218,13 @@ class OrcaOrchestrator:
 
     def __init__(self, runner: Runner | None = None, sleep: Callable[[float], None] = time.sleep,
                  store: StateStore | None = None, clock: Callable[[], float] = time.monotonic,
-                 environment: str = "") -> None:
+                 environment: str = "", program: str = "") -> None:
         self._runner = runner or subprocess_runner
         self._sleep = sleep
         self._clock = clock
         self._store = store
         self._environment = environment or "local"
+        self._program = program
         self._seen = Seen(store, self.caller_address(), self._environment)
         self._sidebar = Sidebar(store, self._run, self._environment)
         self._delay = FIRST_DELAY
@@ -234,7 +255,7 @@ class OrcaOrchestrator:
             # there) and the whole first message is one argv word the program submits as the session opens.
             spec = replace(spec, argv=(*spec.argv, prompt_flag, spec.task), task="")
         command = _command(spec)  # first: a spec it refuses waits for nothing
-        await_setup(spec.cwd, self._sleep, self._clock)
+        await_setup(spec.cwd, self._sleep, self._clock, program_name(self._program))
         address = self._create(spec, command)
         handle = LaneHandle(lane_id=spec.labels.get("bosun.lane") or spec.name, address=address)
         if spec.task:
@@ -335,7 +356,7 @@ class OrcaOrchestrator:
     # -- internals ---------------------------------------------------------
 
     def _run(self, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
-        return run_orca(self._runner, argv, timeout, any_exit, self._environment)
+        return run_orca(self._runner, argv, timeout, any_exit, self._environment, self._program)
 
     def _pane_file(self, address: str) -> Path | None:
         return None if self._store is None else self._store.root / "orca" / f"pane-{quote(address, safe='')}.json"
@@ -459,7 +480,7 @@ class OrcaOrchestrator:
             if isinstance(e, OrcaError) and e.code in NO_WORKTREE:
                 raise PortError(f"{e.reason}; Orca runs terminals only in worktrees it knows: set "
                                 f'`workspace = "orca-worktree"` and add the project with '
-                                f"`orca-ide repo add --path <main checkout>`") from None
+                                f"`{program_name(self._program)} repo add --path <main checkout>`") from None
             if not _unknown_outcome(e):
                 raise
             failure = e
@@ -468,7 +489,7 @@ class OrcaOrchestrator:
         if len(new) == 1:
             return new[0]
         left = f"these new terminals are titled {spec.name}: {', '.join(new)}" if new else "it may have left one"
-        raise PortError(f"{failure.reason}; {left}; check `orca-ide terminal list`")
+        raise PortError(f"{failure.reason}; {left}; check `{program_name(self._program)} terminal list`")
 
     def _titled(self, spec: LaunchSpec) -> set[str] | None:
         """The handles of spec.cwd's terminals titled spec.name; None when Orca cannot list them all."""

@@ -45,7 +45,8 @@ def _read(path: Path) -> str | None:
         raise PortError(f"orca: could not read {path}: {e}") from None
 
 
-def await_setup(worktree: Path, sleep: Callable[[float], None], clock: Callable[[], float]) -> None:
+def await_setup(worktree: Path, sleep: Callable[[float], None], clock: Callable[[], float],
+                program: str = "orca-ide") -> None:
     """Return once the setup Orca started in `worktree` has succeeded. Nothing to wait for outside a
     worktree bosun made, or where Orca prepared no setup. A failed or unreported setup is a PortError,
     and the worktree is held: the workspace provider then refuses to remove it without force."""
@@ -75,5 +76,5 @@ def await_setup(worktree: Path, sleep: Callable[[float], None], clock: Callable[
     except OSError as e:
         warn(f"could not hold {worktree}, so it may be removed: {e}")
     raise PortError(f"orca: the setup script (orca.yaml scripts.setup) in {worktree} {what}; no agent was "
-                    f"started. See the Setup tab of that worktree in Orca, then remove it with `orca-ide "
+                    f"started. See the Setup tab of that worktree in Orca, then remove it with `{program} "
                     f"worktree rm --worktree path:{worktree} --force` and delete its branch, if it has one")

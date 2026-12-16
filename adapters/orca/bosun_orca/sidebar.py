@@ -87,7 +87,7 @@ class Sidebar:
     def __init__(self, store: StateStore | None, call: Callable[[list[str]], dict],
                  environment: str = "local") -> None:
         self.store = store
-        self._call = call  # `orca-ide <argv>` -> its result, or PortError
+        self._call = call  # Orca `<argv>` -> its result, or PortError
         self.environment = environment or "local"
 
     def opened(self, request: LaneRequest, path: Path) -> None:

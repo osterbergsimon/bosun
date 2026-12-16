@@ -37,7 +37,7 @@ if argv[:2] == ["container", "inspect"]:
 elif argv[:1] == ["save"]:
     with open(argv[argv.index("-o") + 1], "w") as f:
         f.write("base image")
-elif "devices" in argv:
+elif any("devices" in arg for arg in argv):
     print("device d1  laptop  {LINK}")
     print("web http://192.0.2.10:6768/#pairing=SECRETCODE")
 elif "pair" in argv[-1]:
@@ -372,7 +372,7 @@ class PairTest(BoxCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(LINK, os.read(leader, 4096).decode())
         (call,) = self.calls("exec")
-        self.assertIn('orca-ide pair --address "$BOX_PAIRING_ADDRESS"', call[-1])
+        self.assertIn('orca-server pair --address "$BOX_PAIRING_ADDRESS"', call[-1])
 
     def test_pair_refuses_to_write_the_link_to_a_file_or_pipe(self):
         done = self.box("pair", state="running")
@@ -391,8 +391,9 @@ class StatusTest(BoxCase):
         self.assertNotIn("SECRET", out)
         self.assertNotIn("someone@example.invalid", out)
         inside = [" ".join(c) for c in self.calls("exec")]
-        for command in ("orca-ide status", "orca-ide pair devices", "bosun doctor"):
-            self.assertTrue(any(c.endswith(command) for c in inside), command)
+        for command in ("orca-server status", "orca-server pair devices"):
+            self.assertTrue(any(command in c for c in inside), command)
+        self.assertTrue(any(c.endswith("bosun doctor") for c in inside))
 
     def test_status_of_a_box_that_is_not_running_fails(self):
         done = self.box("status", state="stopped")
@@ -457,20 +458,28 @@ class ProjectTest(BoxCase):
 
 
 class ServeTest(BoxCase):
-    def test_the_servers_output_carries_no_pairing_link(self):
-        self.fake("orca-ide", "#!/bin/sh\n"
+    def serve(self, program):
+        self.fake(program, "#!/bin/sh\n"
                   f'echo "args: $*"\necho "Pair: {LINK} now"\n'
                   'echo "Web: http://192.0.2.10:6768/web#pairing=SECRETCODE" >&2\n'
                   'echo "Listening on ws://0.0.0.0:6768"\n')
         self.fake("bosun", f'#!/bin/sh\necho "$*" >> "{self.tmp}/bosun-calls"\n')
-        done = subprocess.run([str(self.tools / "bash"), str(BOX / "serve.sh"), "--bind", "0.0.0.0"],
+        return subprocess.run([str(self.tools / "bash"), str(BOX / "serve.sh"), "--bind", "0.0.0.0"],
                               env=self.env, capture_output=True, text=True, timeout=30)
+
+    def test_the_servers_output_carries_no_pairing_link(self):
+        done = self.serve("orca-server")
         self.assertEqual(done.returncode, 0, done.stderr)
         out = done.stdout + done.stderr
         self.assertIn("args: serve --bind 0.0.0.0", out)
         self.assertIn("Listening on ws://0.0.0.0:6768", out)
         self.assertNotIn("SECRET", out)
         self.assertEqual((self.tmp / "bosun-calls").read_text(), "install\n")
+
+    def test_an_older_box_with_only_orca_ide_still_starts_the_server(self):
+        done = self.serve("orca-ide")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("args: serve --bind 0.0.0.0", done.stdout + done.stderr)
 
 
 CURL = f"""#!{sys.executable}
@@ -831,8 +840,9 @@ class NativeTest(BundleCase):
     def test_it_installs_from_the_folder_and_writes_a_user_unit(self):
         done = self.native("--bind", "192.0.2.10")
         self.assertEqual(done.returncode, 0, done.stderr)
-        for program in ("orca-ide", "bosun", "bd", "gh", "claude", "node", "npm"):
+        for program in ("orca-server", "bosun", "bd", "gh", "claude", "node", "npm"):
             self.assertTrue((self.local / program).exists(), program)
+        self.assertFalse((self.local / "orca-ide").exists())
         unit = (self.home / ".config" / "systemd" / "user" / "bosun-box.service").read_text()
         self.assertIn("/.local/share/bosun-box/kit/serve.sh --bind 192.0.2.10 --port 6768 "
                       "--pairing-address 192.0.2.10 --refuse-public", unit)
@@ -939,6 +949,8 @@ class ImageTest(unittest.TestCase):
         self.assertIn("sha256sum -c --ignore-missing orca-server-sha256sums.txt", text)
         self.assertIn("sha256sum -c --ignore-missing checksums.txt", text)
         self.assertIn("ARG ORCA_VERSION=1.4.308", text)
+        self.assertIn("ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-server", text)
+        self.assertNotIn("/usr/local/bin/orca-ide", text)
         self.assertIn("\nUSER ${BOX_USER}\n", text)
         for arg in ("ARG BOX_USER=box", "ARG BOX_GROUP=box", "ARG BOX_HOME=/home/box",
                     "ARG BOX_PROJECTS=/home/box/projects", "WORKDIR ${BOX_HOME}",
@@ -948,6 +960,8 @@ class ImageTest(unittest.TestCase):
 
     def test_the_offline_image_takes_the_same_identity_build_args(self):
         offline = (BOX / "Dockerfile.offline").read_text()
+        self.assertIn("ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-server", offline)
+        self.assertNotIn("/usr/local/bin/orca-ide", offline)
         for arg in ("ARG BOX_USER=box", "ARG BOX_GROUP=box", "ARG BOX_HOME=/home/box",
                     "ARG BOX_PROJECTS=/home/box/projects", "USER ${BOX_USER}", "WORKDIR ${BOX_HOME}",
                     "PATH=${BOX_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin",

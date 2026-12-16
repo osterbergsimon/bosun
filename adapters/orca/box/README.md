@@ -8,6 +8,12 @@ This guide takes you from a host with podman or docker to a coordinator you talk
 **It is a test setup, not a hardened service.** A paired desktop, and anyone who holds a pairing link, can
 open terminals in the box, and the agents in it push with your GitHub login.
 
+**Which command is which.** On a box the Orca server's CLI is `orca-server`: the kit links the server
+tarball's `bin/orca-ide` under that name, and `box`, `serve.sh` and the native steps use `orca-server`.
+`orca-ide` is the full desktop IDE's command. bosun's Orca adapter runs `orca-server` when it is on PATH
+and `orca-ide` otherwise, so a desktop host and an older box whose link is still `orca-ide` both work
+without setup.
+
 **How far it has been tried.** A box built by hand on the same lines (docker, Orca 1.4.308, paired desktop,
 coordinator on the box) worked on 2026-12-14. This kit's `box` script, image and Quadlet unit have **not**
 been run against a real engine yet, and nothing here has been run on Rocky, CentOS or Fedora, under
@@ -154,8 +160,8 @@ Send:
 **Do not send** a pairing link or anything `./box pair` printed, a GitHub or Claude token or sign-in code,
 the home volume or files from it (`~/.claude*`, `~/.config/gh`, `~/.config/orca`), `~/.config/bosun-box.env` (it may hold your model
 endpoint's token), or a screenshot that
-shows any of these. If a link got out: `./box shell orca-ide pair devices`, then
-`./box shell orca-ide pair revoke <id>`.
+shows any of these. If a link got out: `./box shell orca-server pair devices`, then
+`./box shell orca-server pair revoke <id>`.
 
 ## Pitfalls
 
@@ -206,12 +212,12 @@ Without internet, use [`box native`](#without-a-container-air-gapped), which doe
    done
    sha256sum -c --ignore-missing orca-server-sha256sums.txt
    mkdir -p ~/orca-server && tar -xzf orca-server-linux-x64.tar.gz -C ~/orca-server --strip-components=1
-   ln -s ~/orca-server/bin/orca-ide ~/.local/bin/orca-ide
-   orca-ide --version                      # if this fails, the host cannot run the tarball: use the container
+   ln -s ~/orca-server/bin/orca-ide ~/.local/bin/orca-server
+   orca-server --version                   # if this fails, the host cannot run the tarball: use the container
    git clone https://github.com/osterbergsimon/bosun.git ~/bosun && ~/bosun/bin/bosun install
    mkdir -p ~/.config/bosun && cp ~/bosun/adapters/orca/box/config.toml ~/.config/bosun/
    ```
-4. Check that a new login shell finds the programs: `bash -lc "type -a claude orca-ide bosun python3"`.
+4. Check that a new login shell finds the programs: `bash -lc "type -a claude orca-server bosun python3"`.
 5. Save this as `~/.config/systemd/user/bosun-box.service`. `serve.sh` keeps pairing links out of the
    journal. `KillMode=process` is meant to leave lanes running when the server restarts.
    ```ini
@@ -235,7 +241,7 @@ Without internet, use [`box native`](#without-a-container-air-gapped), which doe
    ```
    Reach the user's systemd through a real login (`ssh <user>@host`), not `su`.
 7. Open the firewall port ([above](#the-firewall)). Then sign in (`gh auth login`, `gh auth setup-git`,
-   `claude`), set your git identity, run `orca-ide pair --address 192.0.2.10`, and add a project as in
+   `claude`), set your git identity, run `orca-server pair --address 192.0.2.10`, and add a project as in
    "A first lane" in bosun's `adapters/orca/README.md` (`~/bosun/adapters/orca/README.md` from step 3).
 
 ## Air-gapped
@@ -390,7 +396,7 @@ Settings for your endpoint and CA: the `env` block of `~/.claude/settings.json`,
 `NAME=value` in `~/.config/bosun-box.env`, which the unit reads (then restart it). Add your CA to the host's
 store (`sudo cp ca.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust`); if Claude Code still
 refuses it, set `NODE_EXTRA_CA_CERTS=/etc/pki/tls/certs/ca-bundle.crt` there. Then
-`gh auth login --hostname ...`, `gh auth setup-git --hostname ...`, your git identity, `orca-ide pair
+`gh auth login --hostname ...`, `gh auth setup-git --hostname ...`, your git identity, `orca-server pair
 --address 192.0.2.10`, and the steps of "A first lane" in bosun's `adapters/orca/README.md` (the bundle
 holds it: `~/.local/share/bosun-box/bosun/adapters/orca/README.md` after `native`,
 `/opt/bosun/adapters/orca/README.md` inside the container).

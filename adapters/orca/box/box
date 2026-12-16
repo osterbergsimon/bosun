@@ -400,7 +400,7 @@ logins)
 pair)
     need_running
     [ -t 1 ] || die "pair prints a password, so it only writes to a terminal (over ssh: \`ssh -t\`)"
-    inside sh -c 'exec orca-ide pair --address "$BOX_PAIRING_ADDRESS"'
+    inside sh -c 'if command -v orca-server >/dev/null 2>&1; then exec orca-server pair --address "$BOX_PAIRING_ADDRESS"; else exec orca-ide pair --address "$BOX_PAIRING_ADDRESS"; fi'
     echo >&2
     echo "Paste the link into your desktop Orca: Settings, Remote Orca Servers, Add Server." >&2
     echo "Anyone with it can open terminals on the box. Do not save or send it." >&2
@@ -423,7 +423,8 @@ else
     fi
 fi
 bd list >/dev/null 2>&1 || echo "box: this repo has no beads database yet: in \`box shell\`, run \`bd bootstrap\` (it has .beads) or \`bd init\` (it has none) in $dir"
-orca-ide repo add --path "$PWD"
+orca=$(command -v orca-server || command -v orca-ide) || { echo "box: neither orca-server nor orca-ide is in the box" >&2; exit 1; }
+"$orca" repo add --path "$PWD"
 checks=()
 for check in "$@"; do checks+=(--check "$check"); done
 bosun project init "$PWD" --key "$key" ${checks[@]+"${checks[@]}"}
@@ -464,13 +465,13 @@ status)
     esac
     echo "container $name: running"
     echo "--- server"
-    inside orca-ide status 2>&1 | redact || echo "the server does not answer; see \`$engine logs $name\`"
+    inside sh -c 'if command -v orca-server >/dev/null 2>&1; then exec orca-server status; else exec orca-ide status; fi' 2>&1 | redact || echo "the server does not answer; see \`$engine logs $name\`"
     echo "--- logins (on the box)"
     if inside gh auth status >/dev/null 2>&1; then echo "gh login: yes"; else echo "gh login: no"; fi
     if inside claude auth status >/dev/null 2>&1; then echo "claude login: yes"; else echo "claude login: no"; fi
     if inside git config --global user.email >/dev/null 2>&1; then echo "git identity: yes"; else echo "git identity: no"; fi
     echo "--- paired devices"
-    inside orca-ide pair devices 2>&1 | redact || echo "could not list them"
+    inside sh -c 'if command -v orca-server >/dev/null 2>&1; then exec orca-server pair devices; else exec orca-ide pair devices; fi' 2>&1 | redact || echo "could not list them"
     echo "--- bosun doctor"
     inside bosun doctor 2>&1 | redact || echo "doctor reports problems (above)"
     ;;

@@ -137,13 +137,34 @@ class PortTest(Guarded):
         self.assertEqual(o.capabilities(), frozenset())
         self.assertIsNone(o.install_persona("builder", "standard", "text", ["claude"]))
 
-    def test_requires_orca_ide_never_the_screen_reader(self):
-        self.assertEqual(OrcaOrchestrator.requires(), ["orca-ide"])
-        reg = Registry()
-        register(reg)
+    def test_program_prefers_orca_server_then_orca_ide_and_never_the_screen_reader(self):
+        cases = (((True, True), "orca-server"), ((True, False), "orca-server"),
+                 ((False, True), "orca-ide"), ((False, False), "orca-ide"))
+        for (server, ide), expected in cases:
+            with self.subTest(server=server, ide=ide):
+                def found(p, server=server, ide=ide):
+                    return "/bin/x" if (p == "orca-server" and server) or (p == "orca-ide" and ide) else None
+                with mock.patch.dict(os.environ, {"ORCA_PROGRAM": ""}), \
+                        mock.patch.object(module.shutil, "which", side_effect=found):
+                    self.assertEqual(module.program_name(), expected)
+                    self.assertEqual(OrcaOrchestrator.requires(), [expected])
+                    self.assertNotEqual(expected, "orca")
+
+    def test_a_configured_program_wins_over_the_path(self):
+        with mock.patch.dict(os.environ, {"ORCA_PROGRAM": "orca-custom"}), \
+                mock.patch.object(module.shutil, "which", return_value="/bin/x"):
+            self.assertEqual(module.program_name(), "orca-custom")
+            self.assertEqual(OrcaOrchestrator.requires(), ["orca-custom"])
+        fake = Fake()
+        OrcaOrchestrator(fake, program="orca-by-config").list()
+        self.assertEqual(fake.calls[0][0], "orca-by-config")
 
     def test_the_default_where_orca_ide_is_the_only_orchestrator_program(self):
         with mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "orca-ide" else None):
+            self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "orca")
+
+    def test_the_default_where_orca_server_is_the_only_orchestrator_program(self):
+        with mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "orca-server" else None):
             self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "orca")
 
     def test_herdr_stays_the_default_where_both_are_installed(self):
@@ -1022,12 +1043,12 @@ class SubprocessTest(Guarded):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.bin = Path(tmp.name)
-        patch = mock.patch.dict(os.environ, {"PATH": str(self.bin)})
+        patch = mock.patch.dict(os.environ, {"PATH": str(self.bin), "ORCA_PROGRAM": ""})
         patch.start()
         self.addCleanup(patch.stop)
 
-    def stub(self, body):
-        path = self.bin / "orca-ide"
+    def stub(self, body, name="orca-ide"):
+        path = self.bin / name
         path.write_text(f"#!{sys.executable}\n{body}\n")
         path.chmod(0o755)
 
@@ -1035,6 +1056,12 @@ class SubprocessTest(Guarded):
         answers = {"terminal": ok({"terminals": [terminal(1)], "truncated": False}).stdout,
                    "agent": ok({"agents": [agent(1, "done")], "truncated": False}).stdout}
         self.stub(f"import sys\nprint({answers!r}[sys.argv[1]])")
+        self.assertEqual([s.status for s in OrcaOrchestrator().list()], [AgentStatus.DONE])
+
+    def test_list_through_an_orca_server_stub(self):
+        answers = {"terminal": ok({"terminals": [terminal(1)], "truncated": False}).stdout,
+                   "agent": ok({"agents": [agent(1, "done")], "truncated": False}).stdout}
+        self.stub(f"import sys\nprint({answers!r}[sys.argv[1]])", "orca-server")
         self.assertEqual([s.status for s in OrcaOrchestrator().list()], [AgentStatus.DONE])
 
     def test_missing_program(self):
@@ -1049,7 +1076,7 @@ class SubprocessTest(Guarded):
     def test_the_guard_fails_a_test_that_would_run_the_real_program(self):
         outside = str(Path(sys.executable).resolve())  # any program outside the temp dir
         with mock.patch.object(shutil, "which", return_value=outside):
-            with self.assertRaisesRegex(AssertionError, "would run the real orca-ide"):
+            with self.assertRaisesRegex(AssertionError, "would run the real orca-server"):
                 OrcaOrchestrator().list()
 
 

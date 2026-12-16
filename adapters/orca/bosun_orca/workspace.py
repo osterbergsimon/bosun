@@ -1,7 +1,8 @@
 """Workspace provider `orca-worktree`: lanes in worktrees Orca makes, so Orca can run terminals in them.
 
 The modes and removal rules are git-worktree's, whose checks are reused; only making and removing the
-checkout goes through `orca-ide`. branch: `worktree create` on the lane's branch from origin/<base>.
+checkout goes through the Orca CLI (`orca-server` on a box, `orca-ide` on a desktop). branch: `worktree
+create` on the lane's branch from origin/<base>.
 commit: `worktree create` at the commit under review, then detached with git (Orca always makes a
 branch) and that branch deleted. none: the main checkout; nothing is created or removed.
 
@@ -19,7 +20,7 @@ from bosun.errors import PortError
 from bosun.model import LaneRequest, Workspace
 from bosun.state import StateStore
 
-from .orchestrator import LIMIT, OrcaError, Runner, rows, run_orca, subprocess_runner
+from .orchestrator import LIMIT, OrcaError, Runner, program_name, rows, run_orca, subprocess_runner
 from .setup import HOLD, MARKER, warn
 from .sidebar import Sidebar
 
@@ -43,11 +44,12 @@ class _Checks(GitWorktreeProvider):
 
 class OrcaWorktreeProvider:
     def __init__(self, repo: str | Path, base: str = "main", runner: Runner | None = None,
-                 store: StateStore | None = None, environment: str = "") -> None:
+                 store: StateStore | None = None, environment: str = "", program: str = "") -> None:
         self._repo = Path(repo).expanduser()
         self._base = base
         self._runner = runner or subprocess_runner
         self._environment = environment or "local"
+        self._program = program
         self._local = GitWorktreeProvider(self._repo, base=base)  # for its git helpers
         self._sidebar = Sidebar(store, self._orca, self._environment)
 
@@ -120,15 +122,15 @@ class OrcaWorktreeProvider:
 
     def _orca(self, argv: list[str], timeout: float | None = None) -> dict:
         if timeout is None:
-            return run_orca(self._runner, argv, environment=self._environment)
-        return run_orca(self._runner, argv, timeout, environment=self._environment)
+            return run_orca(self._runner, argv, environment=self._environment, program=self._program)
+        return run_orca(self._runner, argv, timeout, environment=self._environment, program=self._program)
 
     def _require_repo(self) -> None:
         try:
             self._orca(["repo", "show", "--repo", f"path:{self._repo}"])
         except OrcaError as e:
             raise PortError(f"{e.reason}; if Orca does not have this project yet, add it with "
-                            f"`orca-ide repo add --path {self._repo}`") from None
+                            f"`{program_name(self._program)} repo add --path {self._repo}`") from None
 
     def _create_detached(self, request: LaneRequest, branch: str) -> Workspace:
         commit = request.commit or ""
@@ -171,7 +173,7 @@ class OrcaWorktreeProvider:
         # Only a checkout of this repo that was not there before is ours to use, or to remove.
         if not where or path.resolve() in worktrees or path.resolve() not in self._worktrees():
             raise PortError(f"orca: `worktree create` gave no new worktree of {self._repo} "
-                            f"(got {where or 'no path'}); check `orca-ide worktree list`")
+                            f"(got {where or 'no path'}); check `{program_name(self._program)} worktree list`")
         try:
             check(path)
         except PortError as e:
