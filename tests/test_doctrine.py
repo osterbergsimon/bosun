@@ -1,6 +1,7 @@
 """Doctrine checks: personas have valid frontmatter, no doctrine names an orchestrator, and the report
 template defines every heading the CLI parses."""
 
+import dataclasses
 import re
 import shlex
 import sys
@@ -12,7 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from bosun import ratchet  # noqa: E402
 from bosun.cli import parser  # noqa: E402
-from bosun.model import ROLES, TIERS, WORKSPACE_MODES  # noqa: E402
+from bosun.model import ROLES, TIERS, WORKSPACE_MODES, Policy  # noqa: E402
 
 PERSONAS = ROOT / "personas"
 TEMPLATES = ROOT / "templates"
@@ -106,6 +107,22 @@ class PersonaTest(unittest.TestCase):
             with self.subTest(persona=path.name):
                 limit = MAX_LINES.get(path.stem, MAX_LINES_DEFAULT)
                 self.assertLessEqual(len(path.read_text().splitlines()), limit)
+
+
+class PolicyDoctrineTest(unittest.TestCase):
+    """bosun-ero.58.2: personas name no policy keys; policy lives in defaults and config, never doctrine."""
+
+    def test_personas_name_no_policy_keys(self):
+        self.assertEqual({f.name for f in dataclasses.fields(Policy)},
+                         {"write", "read_deny", "web", "bash_allow", "bash_deny", "net_commands"})
+        for path in sorted(PERSONAS.glob("*.md")):
+            text = path.read_text()
+            rel = path.relative_to(ROOT).as_posix()
+            for key in ("read_deny", "bash_allow", "bash_deny", "net_commands"):
+                self.assertNotRegex(text, rf"\b{key}\b", f"{rel} names policy key {key!r}")
+            for key in ("write", "web"):
+                self.assertNotRegex(text, rf"`{key}`|\b{key}\s*=", f"{rel} names policy key {key!r}")
+                self.assertNotIn(f'"{key}"', text, f"{rel} names policy key {key!r}")
 
 
 class SkillTest(unittest.TestCase):

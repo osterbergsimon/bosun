@@ -1,0 +1,85 @@
+# Built-in lane policy defaults (docs/architecture.md, "Lane policy").
+#
+# Honest-agent guards, not a sandbox. Every role starts with [common]; a role table overrides the scalar
+# fields it names, replaces write and bash_allow when it names them, and adds to the deny lists.
+# deny: "denies are a union and always beat allows".
+
+[common]
+write = ["{workspace}", "{tmp}"]
+read_deny = [
+    "~/.ssh/**",
+    "~/.gnupg/**",
+    "~/.aws/**",
+    "~/.claude/.credentials.json",
+    "~/.claude.json",
+    "~/.local/share/opencode/auth.json",
+    "~/.config/gh/**",
+]
+web = "*"
+bash_allow = []
+bash_deny = [
+    "gh pr merge *",
+    "git push --force *",
+    "git push -f *",
+    "git push * main",
+    "sudo *",
+    "rm -rf /*",
+    "rm -rf ~*",
+]
+net_commands = true
+
+# Builders (and a team lead and its teammates) take [common] unchanged.
+[roles.builder]
+
+[roles.frontend-builder]
+
+[roles.debugger]
+
+[roles.team-lead]
+
+[roles.reviewer]
+write = ["{lane}"]
+net_commands = false
+bash_deny = [
+    "git commit *",
+    "git push *",
+    "gh pr create *",
+    "gh pr comment *",
+    "gh pr review *",
+    "bd create *",
+    "gh pr view *--comments*",
+    "gh api *",
+]
+
+[roles.design-reviewer]
+write = ["{lane}"]
+net_commands = false
+bash_deny = [
+    "git commit *",
+    "git push *",
+    "gh pr create *",
+    "gh pr comment *",
+    "gh pr review *",
+    "bd create *",
+]
+
+[roles.scout]
+write = ["{lane}"]
+net_commands = false
+bash_deny = [
+    "git commit *",
+    "git push *",
+    "gh pr create *",
+    "gh pr comment *",
+    "gh pr review *",
+    "bd create *",
+    "bd update *",
+]
+
+[roles.coordinator]
+write = ["{workspace}/.bosun/**", "{tmp}"]
+net_commands = false
+bash_deny = [
+    "git commit *",
+    "git push *",
+]

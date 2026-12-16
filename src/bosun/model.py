@@ -42,6 +42,31 @@ class Queue:
     waiting: tuple[Issue, ...] = ()  # queued and open, but blocked or deferred
 
 
+# The bash denies `net_commands = false` adds (docs/architecture.md, Lane policy).
+NET_COMMAND_DENIES = ("curl *", "wget *", "nc *", "ssh *", "scp *")
+
+
+@dataclass(frozen=True)
+class Policy:
+    """What a lane may do, from its role's built-in defaults and the machine and project config. The core
+    builds it on the request; a harness translates it into its own rules. It holds honest agents, not a
+    hostile one: patterns miss interpreters, absolute paths and shell wrappers."""
+    write: tuple[str, ...] = ()  # path globs file tools may change; tokens {workspace}, {lane}, {tmp}
+    read_deny: tuple[str, ...] = ()  # path globs never read
+    web: str | tuple[str, ...] = "*"  # "*", "none", or allowed domains
+    bash_allow: tuple[str, ...] = ()  # command globs pre-approved
+    bash_deny: tuple[str, ...] = ()  # command globs denied; they beat the allows
+    net_commands: bool = True  # off adds NET_COMMAND_DENIES to bash_deny when the core builds the policy
+
+    def __post_init__(self) -> None:
+        for key in ("write", "read_deny", "bash_allow", "bash_deny"):
+            value = getattr(self, key)
+            if not isinstance(value, tuple):
+                object.__setattr__(self, key, tuple(value))
+        if isinstance(self.web, list):
+            object.__setattr__(self, "web", tuple(self.web))
+
+
 @dataclass(frozen=True)
 class LaneRequest:
     project: str
@@ -56,6 +81,7 @@ class LaneRequest:
     machine: str | None = None  # the machine to place the lane on, as the orchestrator names it; None: here
     base: str | None = None  # the branch a new branch is cut from (a ratchet lane: the away branch); None: the default
     model: str | None = None  # the "harness:model" the owner named (wins over the tier's); None: the tier's mapping
+    policy: Policy = field(default_factory=Policy)  # the role policy built from config and defaults
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:

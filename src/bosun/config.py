@@ -12,6 +12,9 @@ check) are project-only too: a ratchet item merges into the away branch only whe
 `max_lanes` (the machine-wide lane cap across every registered project) is machine-only; unset means off.
 `orchestrator` and `workspace` may be set in either file; a project's value wins. A project that names its
 own orchestrator but no workspace gets the workspace that orchestrator declares, not the machine's.
+A role's `[roles.<role>.policy]` layers over the built-in role defaults (src/bosun/policy_defaults.toml):
+allows and write globs replace when given plain, or edit the lower layer with +x/-x; denies are a union
+across layers and only an explicit -x removes one. The coordinator takes only a policy table.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from .model import ROLES, TIERS
+from .model import NET_COMMAND_DENIES, ROLES, TIERS, Policy
 from .registry import Registry
 
 LIST_FIELDS = ("gates", "wrappers", "hooks")
@@ -39,7 +42,11 @@ CHECKS_TIMEOUT = 1800.0  # seconds a project check may run before it counts as f
 # and still bounds the sender's wait. A lane inside a longer step gets the message typed, as before.
 SEND_TIMEOUT = 30.0
 LANE_ROLES = tuple(r for r in ROLES if r != "coordinator")  # the coordinator gets no brief to carry them
-ROLE_KEYS = ("skills", "tools")
+ROLE_KEYS = ("skills", "tools", "policy")
+POLICY_KEYS = ("write", "read_deny", "web", "bash_allow", "bash_deny", "net_commands")
+POLICY_LIST_FIELDS = ("write", "read_deny", "bash_allow", "bash_deny")
+POLICY_DENY_FIELDS = ("read_deny", "bash_deny")
+POLICY_DEFAULTS = Path(__file__).with_name("policy_defaults.toml")
 
 
 class ConfigError(Exception):
@@ -80,6 +87,7 @@ class Config:
     machine: str = ""  # this machine's name, as the machines it places lanes on know it; "" = unnamed
     accept_lanes_from: tuple[str, ...] = ()  # remote homes whose lanes may be placed here (opt-in)
     roles: Mapping[str, RoleKit] = field(default_factory=dict)  # lane role -> its skills and tools
+    policies: Mapping[str, Policy] = field(default_factory=dict)  # every role -> its layered lane policy
     checks: tuple[tuple[str, ...], ...] = ()  # the project's local checks, each an argv (no shell)
     checks_timeout: float = CHECKS_TIMEOUT  # seconds per check
     send_timeout: float = SEND_TIMEOUT  # machine: seconds an inbox lane has to take a message before it is typed
@@ -221,20 +229,25 @@ def _merge_list(field_name: str, machine: list[str], edits: list[str], required:
     return result
 
 
-def _role_tables(data: Mapping[str, Any], path: Path) -> dict[str, dict[str, list[str]]]:
+def _role_tables(data: Mapping[str, Any], path: Path) -> dict[str, dict[str, Any]]:
     table = data.get("roles", {})
     if not isinstance(table, dict):
         raise ConfigError(f"{path}: [roles] must be a table")
     out = {}
     for role, spec in table.items():
-        if role not in LANE_ROLES:
-            raise ConfigError(f"{path}: unknown role {role!r} in [roles]; one of {', '.join(LANE_ROLES)}")
+        if role not in ROLES:
+            raise ConfigError(f"{path}: unknown role {role!r} in [roles]; one of {', '.join(ROLES)}")
         if not isinstance(spec, dict):
-            raise ConfigError(f"{path}: roles.{role} must be a table with skills and tools")
+            raise ConfigError(f"{path}: roles.{role} must be a table with skills, tools and policy")
+        allowed = ("policy",) if role == "coordinator" else ROLE_KEYS
         for k in spec:
-            if k not in ROLE_KEYS:
+            if k not in allowed:
+                if role == "coordinator":
+                    raise ConfigError(f"{path}: roles.{role}: unknown key {k!r}; the coordinator takes only policy")
                 raise ConfigError(f"{path}: roles.{role}: unknown key {k!r}; one of {', '.join(ROLE_KEYS)}")
-        out[role] = {k: _names(spec, k, path) for k in ROLE_KEYS if k in spec}
+        out[role] = {k: _names(spec, k, path) for k in ("skills", "tools") if k in spec}
+        if "policy" in spec:
+            out[role]["policy"] = _policy_layer(role, spec["policy"], path)
     return out
 
 
@@ -246,6 +259,123 @@ def _merge_role(role: str, key: str, machine: list[str], project: list[str], pat
     if not all(edits):
         raise ConfigError(f"{path}: roles.{role}.{key} mixes +/- edits and plain names; use one or the other")
     return _merge_list(f"roles.{role}.{key}", machine, project, frozenset(), path)
+
+
+def _policy_layer(role: str, table: object, path: Path) -> dict[str, Any]:
+    """Validate one `[roles.<role>.policy]` table into its fields (list entries are kept raw for edits)."""
+    if not isinstance(table, Mapping):
+        raise ConfigError(f"{path}: roles.{role}.policy must be a table")
+    for k in table:
+        if k not in POLICY_KEYS:
+            raise ConfigError(f"{path}: roles.{role}.policy: unknown key {k!r}; one of {', '.join(POLICY_KEYS)}")
+    out: dict[str, Any] = {}
+    for key in POLICY_LIST_FIELDS:
+        if key not in table:
+            continue
+        v = table[key]
+        if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
+            raise ConfigError(f"{path}: roles.{role}.policy.{key} must be a list of globs")
+        out[key] = list(v)
+    if "web" in table:
+        v = table["web"]
+        if isinstance(v, str) and v in ("*", "none"):
+            out["web"] = v
+        elif isinstance(v, list) and all(isinstance(x, str) and x for x in v):
+            out["web"] = list(v)
+        else:
+            raise ConfigError(f'{path}: roles.{role}.policy.web must be "*", "none" or a list of domains')
+    if "net_commands" in table:
+        v = table["net_commands"]
+        if not isinstance(v, bool):
+            raise ConfigError(f"{path}: roles.{role}.policy.net_commands must be true or false")
+        out["net_commands"] = v
+    return out
+
+
+def _policy_edit_mode(role: str, key: str, entries: list[str], path: Path) -> bool:
+    marks = [e[:1] in ("+", "-") for e in entries]
+    if any(marks) and not all(marks):
+        raise ConfigError(f"{path}: roles.{role}.policy.{key} mixes +/- edits and plain names; "
+                          "use one or the other")
+    return bool(entries) and all(marks)
+
+
+def _empty_policy_state() -> dict[str, Any]:
+    return {"write": [], "read_deny": [], "web": "*", "bash_allow": [], "bash_deny": [], "net_commands": True}
+
+
+def _apply_policy(state: dict[str, Any], layer: Mapping[str, Any], role: str, path: Path) -> None:
+    """Apply one parsed policy layer to `state` in place: denies union (or +/- edit), allows and write
+    replace (or +/- edit), web and net_commands override; net_commands off adds NET_COMMAND_DENIES."""
+    if "net_commands" in layer:
+        new = layer["net_commands"]
+        if new != state["net_commands"]:
+            if new:
+                state["bash_deny"] = [p for p in state["bash_deny"] if p not in NET_COMMAND_DENIES]
+            else:
+                for p in NET_COMMAND_DENIES:
+                    if p not in state["bash_deny"]:
+                        state["bash_deny"].append(p)
+            state["net_commands"] = new
+    for key in POLICY_LIST_FIELDS:
+        if key not in layer:
+            continue
+        entries = layer[key]
+        if _policy_edit_mode(role, key, entries, path):
+            state[key] = _merge_list(f"roles.{role}.policy.{key}", state[key], entries, frozenset(), path)
+        elif key in POLICY_DENY_FIELDS:
+            for name in entries:  # a plain deny list is a union with the lower layers
+                if name not in state[key]:
+                    state[key].append(name)
+        else:
+            state[key] = list(entries)
+    if "web" in layer:
+        v = layer["web"]
+        if isinstance(v, str):
+            state["web"] = v
+        elif _policy_edit_mode(role, "web", v, path):
+            if isinstance(state["web"], str):
+                raise ConfigError(f"{path}: roles.{role}.policy.web: +/- edits need a domain list, "
+                                  f'not {state["web"]!r}')
+            state["web"] = _merge_list(f"roles.{role}.policy.web", state["web"], v, frozenset(), path)
+        else:
+            state["web"] = list(v)
+
+
+def _policy_from_state(state: Mapping[str, Any]) -> Policy:
+    web = state["web"]
+    return Policy(write=tuple(state["write"]), read_deny=tuple(state["read_deny"]),
+                  web=web if isinstance(web, str) else tuple(web),
+                  bash_allow=tuple(state["bash_allow"]), bash_deny=tuple(state["bash_deny"]),
+                  net_commands=state["net_commands"])
+
+
+def _builtin_policy_states() -> dict[str, dict[str, Any]]:
+    """Each role's built-in policy state, read from the shipped defaults data file."""
+    path = POLICY_DEFAULTS
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise ConfigError(f"{path}: invalid built-in policy defaults: {e}") from None
+    _check_keys(data, {"common", "roles"}, path)
+    common, roles = data.get("common", {}), data.get("roles", {})
+    if not isinstance(common, Mapping):
+        raise ConfigError(f"{path}: [common] must be a table")
+    if not isinstance(roles, Mapping) or not all(isinstance(v, Mapping) for v in roles.values()):
+        raise ConfigError(f"{path}: [roles] must map each role to a table")
+    if set(roles) != set(ROLES):
+        missing, extra = sorted(set(ROLES) - set(roles)), sorted(set(roles) - set(ROLES))
+        raise ConfigError(f"{path}: [roles] must have one table per role (missing: {', '.join(missing) or 'none'}; "
+                          f"unknown: {', '.join(extra) or 'none'})")
+    base = _empty_policy_state()
+    _apply_policy(base, _policy_layer("common", common, path), "common", path)
+    out = {}
+    for role in ROLES:
+        state = {k: (list(v) if isinstance(v, list) else v) for k, v in base.items()}
+        _apply_policy(state, _policy_layer(role, roles[role], path), role, path)
+        out[role] = state
+    return out
 
 
 def _tiers(data: Mapping[str, Any], path: Path) -> dict[str, str]:
@@ -328,9 +458,14 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
     project_key, tiers = "", {}
     checks: tuple[tuple[str, ...], ...] = ()
     checks_timeout = CHECKS_TIMEOUT
+    policy_states = _builtin_policy_states()
     roles = _role_tables(mdata, mpath)
     for role, spec in roles.items():
+        if "policy" in spec:
+            _apply_policy(policy_states[role], spec["policy"], role, mpath)
         for key, names in spec.items():
+            if key == "policy":
+                continue
             if any(n[:1] in ("+", "-") for n in names):
                 raise ConfigError(f"{mpath}: roles.{role}.{key}: only a project's table can use +name or -name")
 
@@ -361,8 +496,11 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             gate_tables.setdefault(name, {}).update(opts)
         for role, spec in _role_tables(pdata, ppath).items():
             mine = roles.setdefault(role, {})
-            for key, names in spec.items():
-                mine[key] = _merge_role(role, key, mine.get(key, []), names, ppath)
+            for key, value in spec.items():
+                if key == "policy":
+                    _apply_policy(policy_states[role], value, role, ppath)
+                else:
+                    mine[key] = _merge_role(role, key, mine.get(key, []), value, ppath)
 
     return Config(
         machine=_str(mdata, "machine", mpath), accept_lanes_from=tuple(_names(mdata, "accept_lanes_from", mpath)),
@@ -373,6 +511,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         required_gates=frozenset(required), project_key=project_key, tiers=dict(tiers),
         roles={r: RoleKit(tuple(spec.get("skills", ())), tuple(spec.get("tools", ())))
                for r, spec in roles.items() if spec.get("skills") or spec.get("tools")},
+        policies={r: _policy_from_state(state) for r, state in policy_states.items()},
         checks=checks, checks_timeout=checks_timeout, send_timeout=_send_timeout(mdata, mpath),
         max_lanes=_max_lanes(mdata, mpath), environment=environment,
     )
