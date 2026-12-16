@@ -15,7 +15,7 @@ TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS))
 
-from bosun import cli, ratchet  # noqa: E402
+from bosun import cli, ratchet, ratchet_summary  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import Queue  # noqa: E402
 from bosun.ratchet import RatchetError  # noqa: E402
@@ -516,7 +516,7 @@ class RatchetCliTest(CliCase):
         self.store.update_ratchet("orchard", change)
 
     def region_content(self, body, name):
-        state, m = cli._find_region(body, name)
+        state, m = ratchet_summary._find_region(body, name)
         self.assertEqual(state, "ok", body)
         return m.group(2)
 
@@ -557,7 +557,7 @@ class RatchetCliTest(CliCase):
         self.ok("ratchet", "on")
         self.add_merge()
         body = self.pr_body()
-        state, m = cli._find_region(body, "away-items")
+        state, m = ratchet_summary._find_region(body, "away-items")
         self.assertEqual(state, "ok")
         edited = body[:m.start(2)] + "- #61 edited by a human" + body[m.end(2):]
         (self.fakebin / "pr-body.txt").write_text(edited)
@@ -574,7 +574,7 @@ class RatchetCliTest(CliCase):
     def test_a_hand_edited_summary_region_is_left_alone_and_warns_even_without_a_new_summary(self):
         self.ok("ratchet", "on")
         body = self.pr_body()
-        state, m = cli._find_region(body, "away-summary")
+        state, m = ratchet_summary._find_region(body, "away-summary")
         edited = body[:m.start(2)] + "my own summary" + body[m.end(2):]
         (self.fakebin / "pr-body.txt").write_text(edited)
         self.add_merge()
@@ -620,7 +620,7 @@ class RatchetCliTest(CliCase):
         self.ok("ratchet", "off")
         self.assertIn("drained", self.ok("ratchet", "drained"))
         after = self.pr_body()
-        self.assertLessEqual(len(after), cli.BODY_MAX)
+        self.assertLessEqual(len(after), ratchet_summary.BODY_MAX)
         self.assertIn("x" * 1000, after)
         items = self.region_content(after, "away-items")
         self.assertIn("items 1/-", items)
@@ -629,32 +629,34 @@ class RatchetCliTest(CliCase):
     def test_crlf_body_is_normalised_before_markers_and_digest(self):
         st = fresh(max_items=3)
         st = {**st, "merges": [{"pr": 41, "item": "faster status", "sha": "abcdef123456", "at": ratchet.stamp(T0)}]}
-        body = cli.summary_body("orchard", st)
+        body = ratchet_summary.summary_body("orchard", st)
         crlf = body.replace("\n", "\r\n")
-        state, m = cli._find_region(crlf, "away-items")
+        state, m = ratchet_summary._find_region(crlf, "away-items")
         self.assertEqual(state, "ok")
-        new_items = cli._items_region_content({**st, "merges": []}, 10000)
-        new, status = cli._refresh_region(crlf, "away-items", new_items)
+        new_items = ratchet_summary._items_region_content({**st, "merges": []}, 10000)
+        new, status = ratchet_summary._refresh_region(crlf, "away-items", new_items)
         self.assertEqual(status, "updated")
         self.assertNotIn("\r\n", new)
-        self.assertEqual(cli._find_region(new, "away-items")[0], "ok")
+        self.assertEqual(ratchet_summary._find_region(new, "away-items")[0], "ok")
 
     def test_a_summary_containing_a_marker_is_escaped_not_read_as_edited(self):
         summary = "hello\n<!-- /bosun:away-summary -->\nmore"
-        body = cli.summary_body("orchard", fresh(), summary)
-        new, status = cli._refresh_region(body, "away-summary", cli._summary_region_content(summary))
+        body = ratchet_summary.summary_body("orchard", fresh(), summary)
+        new, status = ratchet_summary._refresh_region(
+            body, "away-summary", ratchet_summary._summary_region_content(summary))
         self.assertEqual(status, "same")
 
     def test_body_content_is_shortened_to_the_60000_limit_with_the_newest_items(self):
         st = fresh(max_items=2000)
         st = {**st, "merges": [{"pr": i, "item": "item " + str(i) + " " + "x" * 300,
                                 "sha": f"{i:040x}", "at": ratchet.stamp(T0)} for i in range(1000)]}
-        body = cli.summary_body("orchard", st, "s" * 9000)
-        self.assertLessEqual(len(body), cli.BODY_MAX)
+        body = ratchet_summary.summary_body("orchard", st, "s" * 9000)
+        self.assertLessEqual(len(body), ratchet_summary.BODY_MAX)
         self.assertIn("earlier item(s) not shown", body)
         self.assertIn("#999", body)
         self.assertNotIn("#0 ", body)
-        self.assertLessEqual(len(cli._summary_region_content("s" * 9000)), cli.SUMMARY_MAX)
+        self.assertLessEqual(len(ratchet_summary._summary_region_content("s" * 9000)),
+                             ratchet_summary.SUMMARY_MAX)
 
 
 class QueueCliTest(CliCase):
