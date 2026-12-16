@@ -1,0 +1,93 @@
+# Built-in lane policy defaults (docs/architecture.md, "Lane policy").
+#
+# Honest-agent guards, not a sandbox. Every role starts with [common]; a role table overrides the scalar
+# fields it names, replaces write and bash_allow when it names them, and adds to the deny lists.
+# deny: "denies are a union and always beat allows".
+
+[common]
+write = ["{workspace}", "{tmp}"]
+read_deny = [
+    "~/.ssh/**",
+    "~/.gnupg/**",
+    "~/.aws/**",
+    "~/.claude/.credentials.json",
+    "~/.claude.json",
+    "~/.local/share/opencode/auth.json",
+    "~/.config/gh/**",
+]
+web = "*"
+web_deny = []
+bash_allow = []
+bash_deny = [
+    "git push --force *",
+    "git push -f *",
+    "git push * main",
+    "sudo *",
+    "rm -rf /*",
+    "rm -rf ~*",
+]
+net_commands = true
+
+# Builders (and a team lead and its teammates) take [common] plus the lane merge deny.
+[roles.builder]
+bash_deny = ["gh pr merge *"]
+
+[roles.frontend-builder]
+bash_deny = ["gh pr merge *"]
+
+[roles.debugger]
+bash_deny = ["gh pr merge *"]
+
+[roles.team-lead]
+bash_deny = ["gh pr merge *"]
+
+[roles.reviewer]
+write = ["{lane}"]
+net_commands = false
+bash_deny = [
+    "gh pr merge *",
+    "git commit *",
+    "git push *",
+    "gh pr create *",
+    "gh pr comment *",
+    "gh pr review *",
+    "bd create *",
+    "gh pr view *--comments*",
+]
+
+[roles.design-reviewer]
+write = ["{lane}"]
+net_commands = false
+bash_deny = [
+    "gh pr merge *",
+    "git commit *",
+    "git push *",
+    "gh pr create *",
+    "gh pr comment *",
+    "gh pr review *",
+    "bd create *",
+    "gh pr view *--comments*",
+]
+
+[roles.scout]
+write = ["{lane}"]
+net_commands = false
+bash_deny = [
+    "gh pr merge *",
+    "git commit *",
+    "git push *",
+    "gh pr create *",
+    "gh pr comment *",
+    "gh pr review *",
+    "bd create *",
+    "bd update *",
+]
+
+# The coordinator may merge a PR and keeps bosun, bd and gh read commands.
+[roles.coordinator]
+write = ["{workspace}/.bosun/**", "{tmp}"]
+net_commands = false
+bash_deny = [
+    "git commit *",
+    "git push *",
+]

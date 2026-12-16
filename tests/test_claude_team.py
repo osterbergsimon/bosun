@@ -1,5 +1,6 @@
-"""The claude-team harness (bosun-qcf.4): launches as claude does, plus agent teams on, in-process teammates
-and the teammates' model, in the one `--settings` JSON. claude itself never runs."""
+"""The claude-team harness (bosun-qcf.4): launches as claude does, plus agent teams on, in-process teammates,
+the teammates' model and the teammate guard hook (bosun-qcf.5), in the one `--settings` JSON. claude itself
+never runs."""
 
 import json
 import shutil
@@ -13,8 +14,8 @@ sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS))
 
 from bosun.builtin import register_builtins  # noqa: E402
-from bosun.builtin.claude import HOOK_SCRIPT, ClaudeHarness, inbox_settings  # noqa: E402
-from bosun.builtin.claude_team import ClaudeTeamHarness  # noqa: E402
+from bosun.builtin.claude import HOOK_SCRIPT, ClaudeHarness, inbox_settings, merge_hooks  # noqa: E402
+from bosun.builtin.claude_team import GUARD_SCRIPT, ClaudeTeamHarness, guard_hooks  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import LaneRequest, Workspace  # noqa: E402
 from bosun.pipeline import Ports, inbox_dir, open_lane  # noqa: E402
@@ -25,6 +26,7 @@ from test_pipeline import Log, LoggedOrchestrator, Tracker, Workspaces  # noqa: 
 
 TIERS = {"standard": "claude:sonnet", "deep": "claude:opus", "team": "claude-team:opus+sonnet"}
 WS = Workspace(Path("/w/abc-1"), "b", "main")
+GUARD_REL = ".bosun/lanes/abc-1/claude_team_guard.py"
 
 
 def req(tier="team", role="team-lead", lane="abc-1", model=None):
@@ -53,7 +55,7 @@ class ClaudeTeamTest(unittest.TestCase):
         self.assertEqual(tiers["team"], "none")
         self.assertEqual({k: v for k, v in tiers.items() if k != "team"}, ClaudeHarness().default_tiers())
 
-    def test_launch_settings_hold_teams_in_process_model_and_inbox_hooks(self):
+    def test_launch_settings_hold_teams_in_process_model_inbox_and_guard_hooks(self):
         h = ClaudeTeamHarness(TIERS, ["--foo"])
         spec = h.launch(req(), "lead well", "do it", WS)
         self.assertEqual(spec.argv[:3], ("claude", "--model", "opus"))
@@ -64,34 +66,51 @@ class ClaudeTeamTest(unittest.TestCase):
             self.assertNotIn(bad, spec.argv)
         self.assertNotIn("\n", " ".join(spec.argv))
         rel = ".bosun/lanes/abc-1/claude_inbox_hook.py"
-        self.assertEqual(dict(spec.files), {rel: HOOK_SCRIPT.read_text()})
-        expected_hooks = inbox_settings(WS.path / rel, inbox_dir(WS.path, "abc-1"))["hooks"]
+        self.assertEqual(dict(spec.files), {rel: HOOK_SCRIPT.read_text(), GUARD_REL: GUARD_SCRIPT.read_text()})
+        expected_hooks = merge_hooks(inbox_settings(WS.path / rel, inbox_dir(WS.path, "abc-1"))["hooks"],
+                                     guard_hooks(WS.path / GUARD_REL))
+        self.assertEqual(len(expected_hooks["PreToolUse"]), 2)  # the inbox's mark, then the guard
         self.assertEqual(settings_of(spec), {
             "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1", "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"},
             "teammateMode": "in-process",
             "hooks": expected_hooks,
         })
 
-    def test_the_same_launch_as_claude_but_for_the_settings(self):
+    def test_the_same_launch_as_claude_but_for_the_settings_and_the_guard(self):
         team = ClaudeTeamHarness(TIERS).launch(req(model="claude-team:opus+sonnet"), "p", "t", WS)
         plain = ClaudeHarness(TIERS).launch(req(model="claude:opus"), "p", "t", WS)
         def without_settings(argv):
             i = argv.index("--settings")
             return argv[:i] + argv[i + 2:]
         self.assertEqual(without_settings(team.argv), without_settings(plain.argv))
-        self.assertEqual((team.cwd, team.name, team.task, dict(team.files)),
-                         (plain.cwd, plain.name, plain.task, dict(plain.files)))
-        self.assertEqual(settings_of(team)["hooks"], settings_of(plain)["hooks"])
+        self.assertEqual((team.cwd, team.name, team.task), (plain.cwd, plain.name, plain.task))
+        self.assertEqual(dict(team.files), {**plain.files, GUARD_REL: GUARD_SCRIPT.read_text()})
+        self.assertEqual(settings_of(team)["hooks"],
+                         merge_hooks(settings_of(plain)["hooks"], guard_hooks(WS.path / GUARD_REL)))
+        self.assertNotIn(GUARD_SCRIPT.name, " ".join(plain.argv))  # claude lanes get no guard
+        self.assertNotIn(GUARD_REL, plain.files)
         self.assertNotIn("env", settings_of(plain))  # claude stays unchanged: never a team
         self.assertNotIn("teammateMode", settings_of(plain))
 
-    def test_no_inbox_still_turns_teams_on(self):
+    def test_no_inbox_still_turns_teams_on_and_guards_from_bosuns_own_copy(self):
         spec = ClaudeTeamHarness(TIERS).launch(req(), "", "x", Workspace(Path("/r"), "", "main", mode="none"))
-        self.assertEqual(dict(spec.files), {})
+        self.assertEqual(dict(spec.files), {})  # nothing is placed in the main checkout
         settings = settings_of(spec)
-        self.assertNotIn("hooks", settings)
+        self.assertEqual(settings["hooks"], guard_hooks(GUARD_SCRIPT))
         self.assertEqual(settings["teammateMode"], "in-process")
         self.assertEqual(settings["env"]["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"], "1")
+
+    def test_a_remote_lane_without_a_worktree_is_refused_rather_than_unguarded(self):
+        ws = Workspace(Path("/r"), "", "main", mode="none", machine="box")
+        with self.assertRaises(PortError):
+            ClaudeTeamHarness(TIERS).launch(req(), "", "x", ws)
+        remote = ClaudeTeamHarness(TIERS).launch(req(), "", "x", Workspace(Path("/w/abc-1"), "b", "main",
+                                                                           machine="box"))
+        self.assertIn(GUARD_REL, remote.files)
+
+    def test_requires_python3_for_the_guard(self):
+        self.assertEqual(ClaudeTeamHarness().requires(), ["claude", "python3"])
+        self.assertEqual(ClaudeHarness().requires(), ["claude"])
 
     def test_a_lead_alone_leaves_the_teammates_model_unset(self):
         spec = ClaudeTeamHarness(TIERS).launch(req(model="claude-team:opus"), "", "x", WS)
@@ -129,6 +148,9 @@ class TeamOpenTest(unittest.TestCase):
         self.assertEqual(settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "sonnet")
         self.assertIn("Stop", settings["hooks"])
         self.assertTrue((tmp / "ws" / ".bosun" / "lanes" / "abc-1" / "claude_inbox_hook.py").is_file())
+        guard = tmp / "ws" / ".bosun" / "lanes" / "abc-1" / "claude_team_guard.py"
+        self.assertEqual(guard.read_text(), GUARD_SCRIPT.read_text())
+        self.assertIn(str(guard), json.dumps(settings["hooks"]["PreToolUse"]))
 
 
 if __name__ == "__main__":

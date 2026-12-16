@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from bosun.config import ConfigError, RoleKit, accepted_homes, build_registry, load_config  # noqa: E402
 from bosun.errors import ApiMismatch  # noqa: E402
+from bosun.model import NET_COMMAND_DENIES, ROLES, Policy  # noqa: E402
 
 MACHINE = """
 orchestrator = "herdr"
@@ -248,7 +249,7 @@ class RolesTest(ConfigCase):
 
     def test_bad_role_tables(self):
         for text, msg in (('[roles.chef]\nskills = ["x"]', "unknown role 'chef'"),
-                          ('[roles.coordinator]\nskills = ["x"]', "unknown role 'coordinator'"),
+                          ('[roles.coordinator]\nskills = ["x"]', "coordinator takes only policy"),
                           ('[roles.builder]\nmcp = ["x"]', "unknown key 'mcp'"),
                           ('[roles.builder]\nskills = "x"', "must be a list of names"),
                           ('roles = 1', r"\[roles\] must be a table")):
@@ -270,6 +271,223 @@ class W:
 def register(registry):
     registry.add_wrapper("cfg-ext", W)
 '''
+
+
+class PolicyTest(ConfigCase):
+    """Lane policy defaults and [roles.<role>.policy] layering (bosun-ero.58.2)."""
+
+    def test_builtin_defaults_for_every_role_are_frozen(self):
+        c = self.load()
+        self.assertEqual(set(c.policies), set(ROLES))
+        builder = c.policies["builder"]
+        self.assertEqual(builder.write, ("{workspace}", "{tmp}"))
+        self.assertEqual(builder.web, "*")
+        self.assertEqual(builder.web_deny, ())
+        self.assertTrue(builder.net_commands)
+        for deny in ("gh pr merge *", "git push --force *", "git push -f *", "git push * main",
+                     "sudo *", "rm -rf /*", "rm -rf ~*"):
+            self.assertIn(deny, builder.bash_deny)
+        for path in ("~/.ssh/**", "~/.gnupg/**", "~/.aws/**", "~/.config/gh/**",
+                     "~/.claude/.credentials.json", "~/.claude.json", "~/.local/share/opencode/auth.json"):
+            self.assertIn(path, builder.read_deny)
+        self.assertNotIn("curl *", builder.bash_deny)
+        for role in ("frontend-builder", "debugger", "team-lead"):
+            self.assertEqual(c.policies[role], builder)
+        reviewer = c.policies["reviewer"]
+        self.assertEqual(reviewer.write, ("{lane}",))
+        self.assertFalse(reviewer.net_commands)
+        for deny in (*NET_COMMAND_DENIES, "gh pr merge *", "git commit *", "git push *", "gh pr create *",
+                     "gh pr comment *", "gh pr review *", "bd create *", "gh pr view *--comments*"):
+            self.assertIn(deny, reviewer.bash_deny)
+        self.assertNotIn("gh api *", reviewer.bash_deny)
+        design = c.policies["design-reviewer"]
+        self.assertEqual(design.write, ("{lane}",))
+        self.assertFalse(design.net_commands)
+        for deny in ("gh pr merge *", "git commit *", "gh pr create *", "bd create *",
+                     "gh pr view *--comments*"):
+            self.assertIn(deny, design.bash_deny)
+        self.assertNotIn("gh api *", design.bash_deny)
+        scout = c.policies["scout"]
+        self.assertEqual(scout.write, ("{lane}",))
+        self.assertIn("gh pr merge *", scout.bash_deny)
+        self.assertIn("bd update *", scout.bash_deny)
+        self.assertNotIn("bd update *", reviewer.bash_deny)
+        self.assertNotIn("gh pr view *--comments*", scout.bash_deny)
+        coordinator = c.policies["coordinator"]
+        self.assertEqual(coordinator.write, ("{workspace}/.bosun/**", "{tmp}"))
+        self.assertFalse(coordinator.net_commands)
+        self.assertIn("git commit *", coordinator.bash_deny)
+        self.assertIn("git push *", coordinator.bash_deny)
+        self.assertNotIn("gh pr merge *", coordinator.bash_deny)
+        self.assertNotIn("bd create *", coordinator.bash_deny)
+        with self.assertRaises(FrozenInstanceError):
+            builder.write = ()
+        self.assertIsInstance(Policy(), Policy)
+
+    def test_policy_switch_is_machine_only_and_off_by_default(self):
+        self.assertFalse(self.load().policy)
+        self.assertTrue(self.load(machine="policy = true\n" + MACHINE).policy)
+        with self.assertRaisesRegex(ConfigError, "unknown key 'policy'"):
+            self.load(project='policy = true\n')
+        for bad in ("1", '"true"', "[]"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "policy must be true or false"):
+                self.load(machine=f"policy = {bad}\n" + MACHINE)
+
+    def test_denies_union_across_layers_and_beat_allows(self):
+        c = self.load(MACHINE + '''
+            [roles.builder.policy]
+            read_deny = ["+~/.kube/**"]
+            bash_deny = ["+gh api *"]
+        ''', project='''
+            [roles.builder.policy]
+            bash_allow = ["+gh pr merge *"]
+            bash_deny = ["+bb *"]
+        ''')
+        p = c.policies["builder"]
+        # Built-in, machine and project denies all stand, and an allow does not cancel one.
+        for deny in ("gh pr merge *", "gh api *", "bb *"):
+            self.assertIn(deny, p.bash_deny)
+        self.assertIn("gh pr merge *", p.bash_allow)
+        self.assertIn("~/.ssh/**", p.read_deny)
+        self.assertIn("~/.kube/**", p.read_deny)
+
+    def test_plain_deny_list_unions_and_only_minus_removes(self):
+        c = self.load(MACHINE + '''
+            [roles.reviewer.policy]
+            bash_deny = ["+machine-only *"]
+        ''', project='''
+            [roles.reviewer.policy]
+            bash_deny = []
+        ''')
+        p = c.policies["reviewer"]
+        self.assertIn("gh pr view *--comments*", p.bash_deny)
+        self.assertIn("machine-only *", p.bash_deny)
+        c = self.load(MACHINE + '''
+            [roles.builder.policy]
+            bash_deny = ["-sudo *"]
+        ''', project='''
+            [roles.reviewer.policy]
+            bash_deny = ["-gh pr view *--comments*"]
+            read_deny = ["-~/.aws/**"]
+        ''')
+        builder = c.policies["builder"]
+        self.assertNotIn("sudo *", builder.bash_deny)
+        self.assertIn("gh pr merge *", builder.bash_deny)
+        reviewer = c.policies["reviewer"]
+        self.assertNotIn("gh pr view *--comments*", reviewer.bash_deny)
+        self.assertIn("git commit *", reviewer.bash_deny)
+        self.assertNotIn("~/.aws/**", reviewer.read_deny)
+        self.assertIn("~/.ssh/**", reviewer.read_deny)
+        with self.assertRaisesRegex(ConfigError, "ghost"):
+            self.load(MACHINE, project='[roles.builder.policy]\nbash_deny = ["-ghost *"]\n')
+
+    def test_allows_and_write_replace_or_edit_with_plus_minus(self):
+        c = self.load(MACHINE + '''
+            [roles.builder.policy]
+            write = ["{workspace}"]
+            bash_allow = ["git status *"]
+        ''', project='''
+            [roles.builder.policy]
+            write = ["+{tmp}"]
+            bash_allow = ["+git diff *"]
+        ''')
+        p = c.policies["builder"]
+        self.assertEqual(p.write, ("{workspace}", "{tmp}"))
+        self.assertEqual(p.bash_allow, ("git status *", "git diff *"))
+        c = self.load(MACHINE + '''
+            [roles.builder.policy]
+            bash_allow = ["git status *"]
+        ''', project='''
+            [roles.builder.policy]
+            bash_allow = ["git log *"]
+        ''')
+        self.assertEqual(c.policies["builder"].bash_allow, ("git log *",))
+
+    def test_coordinator_slot_accepts_policy_only(self):
+        c = self.load(MACHINE + '''
+            [roles.coordinator.policy]
+            write = ["{workspace}"]
+            bash_deny = ["+git tag *"]
+        ''', project='''
+            [roles.coordinator.policy]
+            bash_deny = ["-git push *"]
+        ''')
+        p = c.policies["coordinator"]
+        self.assertEqual(p.write, ("{workspace}",))
+        self.assertIn("git tag *", p.bash_deny)
+        self.assertNotIn("git push *", p.bash_deny)
+        self.assertIn("git commit *", p.bash_deny)
+        self.assertNotIn("coordinator", c.roles)
+        self.assertEqual(c.roles, {})
+        with self.assertRaisesRegex(ConfigError, "coordinator takes only policy"):
+            self.load(MACHINE, project='[roles.coordinator]\ntools = ["browser"]\n')
+
+    def test_web_deny_layers_like_other_denies(self):
+        machine = MACHINE + '''
+            [roles.builder.policy]
+            web_deny = ["example.com"]
+        '''
+        c = self.load(machine, project='''
+            [roles.builder.policy]
+            web_deny = ["+*.example.org"]
+        ''')
+        self.assertEqual(c.policies["builder"].web_deny, ("example.com", "*.example.org"))
+        c = self.load(machine, project='''
+            [roles.builder.policy]
+            web_deny = ["-example.com"]
+        ''')
+        self.assertEqual(c.policies["builder"].web_deny, ())
+        c = self.load(machine, project='''
+            [roles.builder.policy]
+            web_deny = ["blocked.test"]
+        ''')
+        self.assertEqual(c.policies["builder"].web_deny, ("example.com", "blocked.test"))
+        with self.assertRaisesRegex(ConfigError, "ghost.test"):
+            self.load(MACHINE, project='[roles.builder.policy]\nweb_deny = ["-ghost.test"]\n')
+
+    def test_web_and_net_commands_layer(self):
+        c = self.load(MACHINE + '''
+            [roles.builder.policy]
+            web = ["example.test", "docs.test"]
+        ''', project='''
+            [roles.builder.policy]
+            web = ["+third.test"]
+            net_commands = false
+        ''')
+        p = c.policies["builder"]
+        self.assertEqual(p.web, ("example.test", "docs.test", "third.test"))
+        self.assertFalse(p.net_commands)
+        for deny in NET_COMMAND_DENIES:
+            self.assertIn(deny, p.bash_deny)
+        c = self.load(MACHINE, project='''
+            [roles.reviewer.policy]
+            web = "none"
+            net_commands = true
+        ''')
+        reviewer = c.policies["reviewer"]
+        self.assertEqual(reviewer.web, "none")
+        self.assertTrue(reviewer.net_commands)
+        for deny in NET_COMMAND_DENIES:
+            self.assertNotIn(deny, reviewer.bash_deny)
+        self.assertIn("git commit *", reviewer.bash_deny)
+        c = self.load(MACHINE, project='[roles.reviewer.policy]\nbash_deny = ["-curl *"]\n')
+        self.assertNotIn("curl *", c.policies["reviewer"].bash_deny)
+        self.assertIn("wget *", c.policies["reviewer"].bash_deny)
+
+    def test_bad_policy_tables(self):
+        cases = [
+            ('[roles.builder]\npolicy = 1\n', "roles.builder.policy must be a table"),
+            ('[roles.builder.policy]\nperm = []\n', "unknown key 'perm'"),
+            ('[roles.builder.policy]\nwrite = "x"\n', "must be a list of globs"),
+            ('[roles.builder.policy]\nweb_deny = "example.com"\n', "must be a list of globs"),
+            ('[roles.builder.policy]\nweb = "example.test"\n', r'must be "\*", "none" or a list'),
+            ('[roles.builder.policy]\nnet_commands = 1\n', "must be true or false"),
+            ('[roles.builder.policy]\nbash_deny = ["+a", "b"]\n', "mixes"),
+            ('[roles.builder.policy]\nweb = ["+example.test"]\n', "domain list"),
+        ]
+        for text, msg in cases:
+            with self.subTest(text=text), self.assertRaisesRegex(ConfigError, msg):
+                self.load(MACHINE + text)
 
 
 class MachineRoleEditTest(ConfigCase):

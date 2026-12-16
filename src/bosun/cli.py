@@ -895,7 +895,7 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
                            f"{status.value}); `bosun coordinator stop {name}` first")
     lane_id = coordinator_id(name)
     request = LaneRequest(project=name, issue="", role="coordinator", tier=tier, lane_id=lane_id,
-                          model=args.model)
+                          model=args.model, policy=cfg.policies["coordinator"])
     branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], repo) or ""
     ws = Workspace(path=repo, branch=branch, base=default_base(repo), created=False)
     persona = persona_loader()("coordinator")
@@ -1424,7 +1424,7 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     request = LaneRequest(project=name, issue=args.issue, role=args.role, tier=tier, lane_id=lane_id,
                           brief=LANE_DIR / lane_id / "brief.md", parent=parent, workspace=mode,
                           commit=args.commit if mode == "commit" else None, machine=args.machine or None,
-                          base=base, model=args.model)
+                          base=base, model=args.model, policy=cfg.policies[args.role])
     ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text, ports.orchestrator,
                                                              kit_line(cfg.roles.get(args.role))))
     if args.ratchet:  # every push the lane makes is scanned first (docs/ratchet.md, The push scan)
