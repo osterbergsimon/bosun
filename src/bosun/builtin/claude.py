@@ -34,6 +34,11 @@ def inbox_settings(script: Path, inbox: Path) -> dict:
     }}
 
 
+def merge_hooks(a: dict, b: dict) -> dict:
+    """Two `--settings` "hooks" tables as one: each event's matcher groups, a's first."""
+    return {event: [*a.get(event, []), *b.get(event, [])] for event in dict.fromkeys([*a, *b])}
+
+
 def claude_config_path() -> Path:
     """Where Claude Code keeps its own state, including folder trust: `$CLAUDE_CONFIG_DIR/.claude.json`
     when that is set, else `~/.claude.json`."""
@@ -138,6 +143,10 @@ class ClaudeHarness:
             files[str(rel)] = HOOK_SCRIPT.read_text()
             settings = {**settings, **inbox_settings(Path(workspace.path) / rel,
                                                      inbox_dir(workspace.path, request.lane_id))}
+        more_files, hooks = self.lane_hooks(request, workspace)
+        if hooks:
+            files.update(more_files)
+            settings = {**settings, "hooks": merge_hooks(settings.get("hooks", {}), hooks)}
         if settings:
             argv += ["--settings", json.dumps(settings, separators=(",", ":"))]
         if persona.strip():
@@ -149,6 +158,10 @@ class ClaudeHarness:
         """For subclasses: the `--model` value for a model string, and the `--settings` keys it adds
         (besides the inbox hooks). Raises PortError for a string this harness cannot run."""
         return model, {}
+
+    def lane_hooks(self, request: LaneRequest, workspace: Workspace) -> tuple[dict[str, str], dict]:
+        """For subclasses: `spec.files` and `--settings` hooks the lane adds besides the inbox's."""
+        return {}, {}
 
     def resume(self, handle: LaneHandle) -> LaunchSpec | None:
         # Not supported yet: `claude --resume` needs the Claude session id, which bosun does not

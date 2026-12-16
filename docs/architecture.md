@@ -198,7 +198,16 @@ alone does not), `teammateMode = "in-process"` (the documented settings key, not
 would start a terminal server of their own that `lane close` does not stop) and, for a model
 `<lead>+<teammates>` (`claude-team:opus+sonnet`), `env.CLAUDE_CODE_SUBAGENT_MODEL = <teammates>`;
 `--model` is the lead's. A model of just `<lead>` leaves the teammates' model to Claude Code. Any other
-model is refused. It is optional and off: its `default_tiers()` are `claude`'s plus `team = "none"`, so a
+model is refused. Teammates share the lane's worktree, so only the lead writes git state: every team lane
+also gets a teammate guard, `claude_team_guard.py`, a stdlib `PreToolUse` hook (matcher `*`) placed in the
+lane folder like the inbox hook (in the main checkout, run from bosun's own copy; a remote lane without a
+worktree is refused, and so is a lane here without `python3`). For input with `agent_id` (a teammate's) it
+denies git writes (any git subcommand not known to read: commit, push, branch creation, checkout and switch,
+stash, rebase, reset, worktree add, add, merge and aliases among them), `gh` PR writes and write calls to
+`gh api`, an `Agent` call with `isolation`, the worktree tools, and writes into a `.git` folder, with a
+reason that hands the step to the lead. It reads every part of a shell command (chains, pipes, subshells,
+`$(...)`, backticks, `sh -c`, `eval`, wrappers such as `env` or `xargs`) and denies one it cannot split;
+what a script file does is not seen. The lead's calls (no `agent_id`) pass untouched. It is optional and off: its `default_tiers()` are `claude`'s plus `team = "none"`, so a
 project gets a team only by mapping a tier (normally `team`) to `claude-team:...`. `claude` never turns
 teams on, so its helper agents stay subagents. `opencode` runs the full TUI, `opencode --standalone`: interactive, with
 a server of its own so the agent's commands run in the lane's terminal. bosun passes no `--auto`, but
