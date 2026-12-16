@@ -5,6 +5,7 @@ user-invocable: false
 ---
 
 # Running lanes
+
 A lane is one issue and one worker agent, reached only through `bosun`: a builder or debugger on a new
 branch in a worktree, a reviewer in a detached checkout, a scout in the main checkout. When to run one, and
 what to ask the owner, is your coordinator persona. A ratchet item's lanes also follow `bosun-ratchet`.
@@ -16,6 +17,7 @@ against the cap, costs several sessions of usage, and its lead may show idle whi
 it by its report, not its idle state.
 
 ## Open
+
 1. `bd search`, then one issue per lane. `bosun lane open` claims it.
 2. Write the brief from `templates/brief.md` to a file outside the repo; `templates/` and `docs/` are two
    folders above this skill's real folder. How to fill and quote it is at the top of that template. For an
@@ -27,6 +29,7 @@ it by its report, not its idle state.
    - Brief not delivered (a warning): resend with `bosun lane send`; do not open a second lane.
 
 ## Wait and talk
+
 - `bosun lane wait` returns the next event on one line: kind, lane, project, the report's result and
   `report=<path>`. `--timeout <seconds>` exits 2 when nothing came.
 - `bosun lane send` answers or instructs a lane, and asks where it stands after an event with no `report=`.
@@ -39,11 +42,13 @@ it by its report, not its idle state.
   ```
 
 ## Take the report
+
 - `status: done`: check it yourself before you believe it. `blocked`: answer with `bosun lane send`. Your
   persona (Taking a report; Decide or ask) says who answers, which lanes to park and replace after
   `needs-tier` or `failed`, and when to ask the owner; Closing and parking covers the old PR.
 
 ## Review and merge
+
 1. Review as your persona says (which reviewers, what tier), each opened with `--commit <the builder's
    head, full sha>`. Fix rounds: your persona, Review (at most two rounds); `templates/brief.md`, For a review lane.
 2. Once a reviewer's report says `verdict: approve` or `block` (a `blocked` one stays open), copy it next to
@@ -55,6 +60,7 @@ it by its report, not its idle state.
    - Printed `merged`, exit 1: tell the owner the error; issue open: rerun `bosun lane close <lane> --outcome merged`.
 
 ## Close
+
 `bosun lane close <lane> --outcome <outcome> --reason "<why>"`. `lane merge` closes the lane itself.
 Before a close or a merge (the report goes with the worktree): if it holds something a later lane of this
 project would need, and a search finds no note saying it, record it: `bosun lessons add --title '<title>'`,
