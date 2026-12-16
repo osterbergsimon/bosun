@@ -15,6 +15,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -3766,7 +3767,7 @@ def lanes_pending(repo: Path, store: StateStore, name: str, coord: Mapping[str, 
 
 
 def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
-                 digest_hour: tuple[int, int] = (8, 0)) -> bool:
+                 digest_hour: tuple[int, int] = (8, 0), hook_sink: list[Any] | None = None) -> bool:
     """One tick of one project's ratchet. False when it could not act (or the state is unreadable)."""
     try:
         raw = store.get_ratchet(name)
@@ -3778,6 +3779,8 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
         return False
     cfg = load(repo)
     hooks = project_hooks(name, repo, cfg, store)
+    if hook_sink is not None:
+        hook_sink.extend(hooks)
     if ratchet.owner_of(raw)["drained"] is not None:
         # `drained` got the PR ready and recorded its notice, but posting it failed: retry here, then finish.
         if not flush_owner_notices(name, repo, store):
@@ -3892,6 +3895,25 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
     return ok
 
 
+class _TickTimeout(BaseException):
+    """One project's tick ran past its time limit."""
+
+
+def tick_with_timeout(seconds: float, fn: Callable[[], Any]) -> Any:
+    """Run one project's tick under its own time limit (SIGALRM); past it raise _TickTimeout. The signal
+    interrupts whatever the tick is waiting on, cancels the timer and restores the old handler."""
+    def expired(signum: int, frame: Any) -> None:
+        raise _TickTimeout
+
+    old = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        return fn()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
 def cmd_ratchet_tick(args: argparse.Namespace) -> int:
     try:
         digest_hour = ratchet.parse_digest_hour(args.digest_hour)
@@ -3904,14 +3926,25 @@ def cmd_ratchet_tick(args: argparse.Namespace) -> int:
         names = sorted(read_projects())
     projects = read_projects()
     orchs = Orchestrators(store)
+    limit = ratchet.TICK_PROJECT_TIMEOUT
     ok = True
     for name in names:
         repo = projects[name]
-        try:
+        hooks: list[Any] = []
+
+        def tick_one(name: str = name, repo: Path = repo, hooks: list[Any] = hooks) -> bool:
             why = lane_caller(name, load(repo), store)
             if why:
                 raise CliError(f"refused: lanes never run the ratchet tick ({why})")
-            ok = tick_project(name, repo, store, orchs, digest_hour) and ok
+            return tick_project(name, repo, store, orchs, digest_hour, hooks)
+
+        try:
+            ok = tick_with_timeout(limit, tick_one) and ok
+        except _TickTimeout:
+            reason = f"the tick timed out after {limit:g}s"
+            warn(f"{name}: {reason}")
+            emit(store, hooks, "ratchet.tick", None, project=name, action="timeout", ok=False, reason=reason)
+            ok = False
         except (CliError, ConfigError, ApiMismatch, PortError, OSError) as e:
             warn(f"{name}: {e.reason if isinstance(e, PortError) else e}")
             ok = False

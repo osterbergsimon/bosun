@@ -74,7 +74,10 @@ to change; what is left out stays. Raising `--max-items` after a period reached 
 
 The tick is the watchdog: every 15 minutes it restarts a project's coordinator when it is gone, nudges
 one that is idle with work pending or past its cycle deadline, and posts owner notices on the summary
-PR. Past three coordinator starts in a rolling six-hour window it stops starting the coordinator and
+PR. Each project's tick has its own 120-second time limit: a hung orchestrator or `gh` call fails only
+that project (exit 1 and a `ratchet.tick` `timeout` event) and the other projects are still ticked; the
+service itself has no total time limit. Past three coordinator starts in a rolling six-hour window it
+stops starting the coordinator and
 posts one `coordinator keeps dying` notice instead; a start that holds for a full window resets the
 count. With no ratchet cycle step or close for 12 hours while the period is on, it posts one
 `no progress since <time>; N nudges sent` notice per stall. On the first tick at or after your morning
@@ -224,7 +227,7 @@ that only nudges the coordinator prints just `sent to <coordinator id>`. Exit
 0 means it acted or had nothing to do; exit 1 means it could not act for at least one project:
 unreadable `ratchet.json`, the orchestrator unreachable, a coordinator blocked or unknown with work
 pending, a gone coordinator waiting out its start backoff, the crash-loop breaker stopping a start, a
-failed start, send or notice post. Common lines:
+failed start, send or notice post, or a project's tick timing out. Common lines:
 
 - `<project>: <why>; starting it` — it restarted a gone coordinator; `<why>` is `no coordinator is
   recorded`, `coordinator <id> at <address> is not listed` or `coordinator <id> at <address> has
@@ -243,6 +246,8 @@ failed start, send or notice post. Common lines:
 - `<project>: <why>, with work pending: ...` — the coordinator is blocked (waiting at a prompt) or
   listed with an unknown status; the tick started nothing and sent nothing;
 - `<project>: ratchet.json is unreadable (...); the tick does nothing` — see the next item;
+- `<project>: the tick timed out after 120s` — that project's tick ran past its own time limit and was
+  stopped; the projects after it still ran, and the next tick tries it again;
 - `<project>: could not start the coordinator: <error>` — a restart failed.
 
 The notice labels in the table above (`orchestrator unreachable`, `coordinator blocked`,
