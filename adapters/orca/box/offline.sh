@@ -20,12 +20,11 @@ claude_base=https://downloads.claude.ai/claude-code-releases
 # The files `bundle` fetches, under their upstream names, each with its address.
 list_urls() {
     local node=$NODE_VERSION claude=$claude_version file flags=""
-    [ "$orca_version" = "$ORCA_VERSION" ] || flags="$flags --orca-version $orca_version"
+    [ "$orca_version" = "$ORCA_VERSION" ] || { flags="$flags --orca-version $orca_version" node="<NODE>"; }
     [ "$bd_version" = "$BD_VERSION" ] || flags="$flags --bd-version $bd_version"
     [ "$gh_version" = "$GH_VERSION" ] || flags="$flags --gh-version $gh_version"
     [ "$claude_version" = "$CLAUDE_VERSION" ] || flags="$flags --claude-version $claude_version"
     [ "$bosun_ref" = "$BOSUN_REF" ] || flags="$flags --bosun-ref $bosun_ref"
-    [ "$orca_version" = "$ORCA_VERSION" ] || node="<NODE>"
     [ "$claude" != latest ] || claude="<CLAUDE>"
     echo "# Put these files, under these names, in one folder: then \`box bundle DIR --from <that folder>$flags\`."
     [ "$node" != "<NODE>" ] || echo "# <NODE>: the 'node' line of the VERSION file inside the Orca tarball."
@@ -45,7 +44,7 @@ list_urls() {
     echo "claude  $claude_base/$claude/linux-x64/claude"
     cat <<OTHER
 # Not a download. bosun, on a machine with git:
-#   git clone $bosun_repo && git -C bosun bundle create ../bosun.bundle $bosun_ref
+#   git clone $bosun_repo bosun && git -C bosun bundle create ../bosun.bundle $bosun_ref
 # Optional, the container's base image as base.tar (guide: Air-gapped).
 OTHER
 }
@@ -155,7 +154,7 @@ bundle() {
     if [ -n "$from" ]; then
         source=$(cd "$from" && pwd)/bosun.bundle depth=()
         [ -f "$source" ] || die "$from has no bosun.bundle: where there is git, \`git clone" \
-            "$bosun_repo\`, then \`git bundle create bosun.bundle $bosun_ref\` in it"
+            "$bosun_repo bosun\`, then \`git bundle create bosun.bundle $bosun_ref\` in it"
     fi
     tmp=$(mktemp -d)
     scratch=$tmp

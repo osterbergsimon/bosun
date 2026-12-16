@@ -46,7 +46,8 @@ WORKDIR ${BOX_HOME}
 # No updates or other calls home: a newer Claude Code comes in a newer bundle.
 ENV SHELL=/bin/bash LANG=C.UTF-8 PATH=${BOX_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin \
     DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
-    NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+    NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt \
+    BOX_IMAGE_CLAUDE=/usr/local/bin/claude
 RUN mkdir -p .config/bosun .local/bin
 RUN echo 'export PATH="$HOME/.local/bin:$PATH"' | tee -a .profile >> .bashrc
 COPY --chown=${BOX_USER}:${BOX_GROUP} kit/config.toml .config/bosun/config.toml

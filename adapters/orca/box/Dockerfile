@@ -89,7 +89,7 @@ RUN set -eu; \
 USER ${BOX_USER}
 WORKDIR ${BOX_HOME}
 ENV SHELL=/bin/bash LANG=C.UTF-8 PATH=${BOX_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin \
-    DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+    DISABLE_AUTOUPDATER=1 BOX_IMAGE_CLAUDE=/usr/local/bin/claude
 RUN mkdir -p .config/bosun .local/bin
 # Orca's terminals run a login shell, which rebuilds PATH.
 RUN echo 'export PATH="$HOME/.local/bin:$PATH"' | tee -a .profile >> .bashrc

@@ -145,7 +145,8 @@ From then on `systemctl --user stop|restart bosun-box` stops and starts it, `./b
 so instead of acting, and `./box up` only rebuilds the image: it does not apply `--bind`, `--port`,
 `--memory` or other run options. To change those, write the unit again with `./box quadlet`, then
 `systemctl --user daemon-reload` and restart. Give `quadlet` every `--memory`, `--cpus`, `--port` and
-`--pairing-address` you want to keep; one you leave out takes its default. **Stopping or restarting the container stops
+`--pairing-address` you want to keep; one you leave out takes its default. It refuses the version options:
+the unit runs the image `up` built, so give those to `up`. **Stopping or restarting the container stops
 its lanes.** For rootful podman, run `box` with `sudo`, save the unit under `/etc/containers/systemd/` and
 use `systemctl` without `--user` (no linger needed).
 
@@ -211,6 +212,9 @@ that shows any of these. If a link got out: `./box shell orca-server pair device
   `./box up --bind 192.0.2.10 --no-cache --recreate` (add `--orca-version`, `--bd-version`,
   `--gh-version`, `--claude-version`, `--bosun-ref` or `--bosun-repo` to pick one). This stops running
   lanes. The home volume stays, so logins and projects stay.
+- Claude Code in the box does not update itself: rebuild as above. A box from an older kit has its own
+  natively installed `claude` on the home volume; the new image removes that link (`~/.local/bin/claude`)
+  when the server starts, so the image's version runs.
 - `./box down` stops the box. `./box rm` removes the container. `./box rm --volume` also deletes the home
   volume: logins, projects, unpushed work and pairings.
 

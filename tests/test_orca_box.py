@@ -6,6 +6,7 @@ import io
 import json
 import os
 import pty
+import re
 import shutil
 import subprocess
 import sys
@@ -445,6 +446,15 @@ class QuadletTest(BoxCase):
         self.assertIn("systemctl --user start bosun-box", done.stderr)
 
 
+    def test_version_flags_are_refused_not_ignored(self):
+        for flag in ("--orca-version", "--bd-version", "--gh-version", "--claude-version", "--bosun-ref",
+                     "--bosun-repo"):
+            with self.subTest(flag):
+                done = self.box("quadlet", "--bind", "192.0.2.10", flag, "9.9.9")
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(f"quadlet does not take {flag}", done.stderr)
+
+
 class LoginsTest(BoxCase):
     def test_an_internal_github_and_no_claude_sign_in(self):
         self.ok("logins", "--git-name", "Ada", "--git-email", "ada@example.invalid",
@@ -605,6 +615,40 @@ class ServeTest(BoxCase):
         done = self.serve("orca-ide")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("args: serve --bind 0.0.0.0", done.stdout + done.stderr)
+
+    def native_claude(self):
+        version = self.home / ".local" / "share" / "claude" / "versions" / "1.0.0"
+        link = self.home / ".local" / "bin" / "claude"
+        for folder in (version.parent, link.parent):
+            folder.mkdir(parents=True, exist_ok=True)
+        version.write_text("")
+        link.symlink_to(version)
+        return link
+
+    def test_in_an_image_an_old_native_claude_on_the_volume_no_longer_shadows_the_images(self):
+        link = self.native_claude()
+        self.fake("claude", "#!/bin/sh\n")
+        self.env["BOX_IMAGE_CLAUDE"] = str(self.bin / "claude")
+        self.assertEqual(self.serve("orca-server").returncode, 0)
+        self.assertFalse(link.is_symlink())
+
+    def test_a_claude_that_is_the_users_own_is_left_alone(self):
+        link = self.native_claude()
+        self.fake("claude", "#!/bin/sh\n")
+        image_claude = str(self.bin / "claude")
+        # Without a container nothing names an image's claude; an image without one removes nothing.
+        for env in ({}, {"BOX_IMAGE_CLAUDE": str(self.tmp / "absent")}):
+            with self.subTest(env=env):
+                self.env.pop("BOX_IMAGE_CLAUDE", None)
+                self.env.update(env)
+                (self.bin / "orca-server").unlink(missing_ok=True)
+                self.assertEqual(self.serve("orca-server").returncode, 0)
+                self.assertTrue(link.is_symlink())
+        link.unlink()
+        link.symlink_to(image_claude)  # not the native installer's
+        self.env["BOX_IMAGE_CLAUDE"] = image_claude
+        self.assertEqual(self.serve("orca-server").returncode, 0)
+        self.assertTrue(link.is_symlink())
 
 
 CURL = f"""#!{sys.executable}
@@ -881,6 +925,11 @@ class FromTest(BundleCase):
         self.assertIn("gh_2.108.0_linux_amd64.tar.gz", out)
         self.assertIn("/9.9.9/linux-x64/claude", out)
         self.assertNotIn("24.22.3", out)
+
+    def test_the_clone_hint_names_the_folder_whatever_the_repository_is_called(self):
+        repo = "https://git.example.invalid/orchard.git"
+        out = self.ok("bundle", "--list-urls", "--bosun-repo", repo).stdout
+        self.assertIn(f"git clone {repo} bosun && git -C bosun bundle create", out)
 
     def test_list_urls_does_not_guess_the_node_of_another_orca(self):
         out = self.ok("bundle", "--list-urls", "--orca-version", "1.4.309").stdout
@@ -1320,7 +1369,7 @@ class DefaultsPinTest(unittest.TestCase):
             "BOSUN_REPO": "https://github.com/osterbergsimon/bosun.git"})
         for name in ("box", "offline.sh", "Dockerfile", "Dockerfile.offline", "README.md"):
             text = (BOX / name).read_text()
-            for pin in ("1.4.308", "24.22.3", "1.4.0", "2.107.0"):
+            for pin in (value for value in defaults.values() if re.fullmatch(r"[0-9.]+", value)):
                 self.assertNotIn(pin, text, f"{name} repeats {pin}")
             self.assertNotIn("claude_version=latest", text, name)
 
@@ -1339,6 +1388,9 @@ class ImageTest(unittest.TestCase):
         self.assertIn('sha256sum -c --ignore-missing "gh_${GH_VERSION}_checksums.txt"', text)
         self.assertIn("https://downloads.claude.ai/claude-code-releases/$claude", text)
         self.assertIn("DISABLE_AUTOUPDATER=1", text)
+        # It would turn off Remote Control, among other things; an online box needs only the line above.
+        self.assertNotIn("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", text)
+        self.assertIn("BOX_IMAGE_CLAUDE=/usr/local/bin/claude", text)
         self.assertNotIn("cli.github.com/packages", text)
         self.assertNotIn("claude.ai/install.sh", text)
         for arg in ("ARG ORCA_VERSION\n", "ARG BD_VERSION\n", "ARG GH_VERSION\n",
@@ -1359,6 +1411,7 @@ class ImageTest(unittest.TestCase):
         offline = (BOX / "Dockerfile.offline").read_text()
         self.assertIn("ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-server", offline)
         self.assertNotIn("/usr/local/bin/orca-ide", offline)
+        self.assertIn("BOX_IMAGE_CLAUDE=/usr/local/bin/claude", offline)
         for arg in ("ARG BOX_USER=box", "ARG BOX_GROUP=box", "ARG BOX_HOME=/home/box",
                     "ARG BOX_PROJECTS=/home/box/projects", "USER ${BOX_USER}", "WORKDIR ${BOX_HOME}",
                     "PATH=${BOX_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin",
