@@ -24,7 +24,7 @@ COPY kit/serve.sh kit/redact.sh /opt/box/
 RUN update-ca-certificates \
  && chmod 0755 /opt/box/serve.sh \
  && ln -s /opt/box/serve.sh /usr/local/bin/box-serve \
- && ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-ide \
+ && ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-server \
  && ln -s /opt/bosun/bin/bosun /usr/local/bin/bosun \
  && for program in node npm npx; do ln -s "/opt/node/bin/$program" "/usr/local/bin/$program"; done \
  && bd --version

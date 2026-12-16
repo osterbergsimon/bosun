@@ -270,7 +270,7 @@ link() {
     fi
     found=$(command -v "$1" || true)
     case $1 in
-        orca-ide|bosun) ;;
+        orca-server|bosun) ;;
         *)
             if [ -n "$found" ] && [ "$found" != "$bin/$1" ] && ! ours "$found"; then
                 echo "kept your own $1: $found"
@@ -301,7 +301,7 @@ native() {
 
     orca=$(grep '^orca ' "$dir/manifest.txt" | cut -d' ' -f2)
     unpack "$dir/orca-server-linux-x64.tar.gz" "$share/orca-$orca" --strip-components=1
-    link orca-ide "$share/orca-$orca/bin/orca-ide"
+    link orca-server "$share/orca-$orca/bin/orca-ide"
     "$share/orca-$orca/bin/orca-ide" --version >/dev/null \
         || die "this host cannot run the Orca server tarball; use the container"
 
@@ -380,7 +380,7 @@ UNIT
 Installed. Wrote $unit. Next:
   systemctl --user daemon-reload && systemctl --user enable $name && systemctl --user restart $name
   sudo loginctl enable-linger $(id -un)      so it runs without you logged in, and after a reboot
-  open port $port if this host runs firewalld, then set up sign-in (guide: Air-gapped) and \`orca-ide pair\`
+  open port $port if this host runs firewalld, then set up sign-in (guide: Air-gapped) and \`orca-server pair\`
 NEXT
     else
         echo "Installed. Pass --bind ADDR to also write the systemd user unit."
