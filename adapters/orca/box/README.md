@@ -214,7 +214,9 @@ that shows any of these. If a link got out: `./box shell orca-server pair device
   lanes. The home volume stays, so logins and projects stay.
 - Claude Code in the box does not update itself: rebuild as above. A box from an older kit has its own
   natively installed `claude` on the home volume; the new image removes that link (`~/.local/bin/claude`)
-  when the server starts, so the image's version runs.
+  when the server starts, so the image's version runs. `claude doctor` on such an upgraded box still
+  reports a missing or broken native install and says to run `claude install`: that is expected, do not
+  run it.
 - `./box down` stops the box. `./box rm` removes the container. `./box rm --volume` also deletes the home
   volume: logins, projects, unpushed work and pairings.
 

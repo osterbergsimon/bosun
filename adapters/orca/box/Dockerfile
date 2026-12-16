@@ -21,12 +21,14 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git python3 tmux procps less openssh-client \
  && rm -rf /var/lib/apt/lists/*
 
+# A kept home volume's ~/.gitconfig names gh by the path `gh auth setup-git` ran it from, so both paths work.
 RUN mkdir /tmp/gh && cd /tmp/gh \
  && curl -fsSLO "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
  && curl -fsSLO "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_checksums.txt" \
  && sha256sum -c --ignore-missing "gh_${GH_VERSION}_checksums.txt" \
  && tar -xzf "gh_${GH_VERSION}_linux_amd64.tar.gz" -C /tmp/gh \
  && install -m 0755 "/tmp/gh/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh \
+ && ln -s /usr/local/bin/gh /usr/bin/gh \
  && cd / && rm -rf /tmp/gh && gh --version
 
 RUN mkdir /tmp/bd && cd /tmp/bd \

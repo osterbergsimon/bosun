@@ -26,6 +26,7 @@ RUN update-ca-certificates \
  && ln -s /opt/box/serve.sh /usr/local/bin/box-serve \
  && ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-server \
  && ln -s /opt/bosun/bin/bosun /usr/local/bin/bosun \
+ && ln -s /usr/local/bin/gh /usr/bin/gh \
  && for program in node npm npx; do ln -s "/opt/node/bin/$program" "/usr/local/bin/$program"; done \
  && bd --version
 

@@ -1418,6 +1418,12 @@ class ImageTest(unittest.TestCase):
                     "COPY --chown=${BOX_USER}:${BOX_GROUP}"):
             self.assertIn(arg, offline)
 
+    def test_gh_stays_at_the_path_a_kept_volumes_git_config_names(self):
+        # `gh auth setup-git` wrote `/usr/bin/gh` (older online image) or `/usr/local/bin/gh`
+        # (older bundle image) into ~/.gitconfig, and either volume may move to either image.
+        for name in ("Dockerfile", "Dockerfile.offline"):
+            self.assertIn("ln -s /usr/local/bin/gh /usr/bin/gh", (BOX / name).read_text(), name)
+
     def test_the_offline_image_fetches_nothing_and_has_the_online_packages(self):
         offline = (BOX / "Dockerfile.offline").read_text()
         for word in ("curl ", "apt-get", "http://", "https://", "git fetch", "ADD "):
