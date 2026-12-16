@@ -20,7 +20,7 @@ sys.path.insert(0, str(TESTS / "clifake"))
 import bosun_clifake  # noqa: E402
 from bosun import cli, scan  # noqa: E402
 from bosun.config import load_config  # noqa: E402
-from bosun.model import AgentStatus, Issue  # noqa: E402
+from bosun.model import AgentStatus, Issue, Policy  # noqa: E402
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_NOSYSTEM": "1"}
@@ -460,9 +460,23 @@ class RoleKitTest(CliCase):
 
 
 class PolicyRequestTest(CliCase):
-    """bosun-ero.58.2: lane open and coordinator start build the role policy onto the request."""
+    """bosun-ero.58.2: lane open and coordinator start build the role policy onto the request, while the
+    machine has `policy = true` (bosun-ero.58.3); with it off the request carries the empty policy."""
 
     def test_lane_open_and_coordinator_start_carry_the_layered_role_policy(self):
+        config = self.tmp / "config" / "bosun" / "config.toml"
+        config.write_text("policy = true\n" + config.read_text())
+        seen = self.open_and_start()
+        cfg = cli.load(self.repo)
+        self.assertEqual([r.role for r in seen], ["builder", "coordinator"])
+        self.assertEqual(seen[0].policy, cfg.policies["builder"])
+        self.assertEqual(seen[1].policy, cfg.policies["coordinator"])
+        self.assertNotEqual(seen[0].policy, seen[1].policy)
+
+    def test_policy_off_carries_the_empty_policy(self):
+        self.assertEqual([r.policy for r in self.open_and_start()], [Policy(), Policy()])
+
+    def open_and_start(self):
         from bosun.builtin.claude import ClaudeHarness
         self.init_project()
         seen = []
@@ -475,11 +489,7 @@ class PolicyRequestTest(CliCase):
         with mock.patch.object(ClaudeHarness, "launch", launch):
             self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
             self.ok("coordinator", "start", "orchard")
-        cfg = cli.load(self.repo)
-        self.assertEqual([r.role for r in seen], ["builder", "coordinator"])
-        self.assertEqual(seen[0].policy, cfg.policies["builder"])
-        self.assertEqual(seen[1].policy, cfg.policies["coordinator"])
-        self.assertNotEqual(seen[0].policy, seen[1].policy)
+        return seen
 
 
 class ProjectTest(CliCase):

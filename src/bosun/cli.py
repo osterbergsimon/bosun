@@ -33,7 +33,7 @@ from .config import (Config, ConfigError, RoleKit, _checks, build_registry, chec
 from .errors import ApiMismatch, PortError
 from .lessons import private_data, shared_data
 from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Lesson,
-                    Queue, Workspace)
+                    Policy, Queue, Workspace)
 from .pipeline import (LANE_DIR, OUTCOMES, Ports, SendResult, close_lane, delivery_of, file_persona_loader,
                        inbox_claimed_at, inbox_dir, inbox_pending, inbox_unseen,
                        make_inbox, message_header, model_label, open_lane, record_merged, send_message,
@@ -885,6 +885,11 @@ def cmd_coordinator_start(args: argparse.Namespace) -> int:
         return _start_coordinator(args, name, repo, store, cfg, tier, ports, orch, orchs)
 
 
+def lane_policy(cfg: Config, role: str) -> Policy:
+    """The policy a lane's request carries: its role's when the machine turns policy on, else none."""
+    return cfg.policies[role] if cfg.policy else Policy()
+
+
 def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: StateStore, cfg: Config, tier: str,
                        ports: Ports, orch: Any, orchs: Orchestrators) -> int:
     old = store.get_coordinator(name)
@@ -895,7 +900,7 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
                            f"{status.value}); `bosun coordinator stop {name}` first")
     lane_id = coordinator_id(name)
     request = LaneRequest(project=name, issue="", role="coordinator", tier=tier, lane_id=lane_id,
-                          model=args.model, policy=cfg.policies["coordinator"])
+                          model=args.model, policy=lane_policy(cfg, "coordinator"))
     branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], repo) or ""
     ws = Workspace(path=repo, branch=branch, base=default_base(repo), created=False)
     persona = persona_loader()("coordinator")
@@ -1424,7 +1429,7 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     request = LaneRequest(project=name, issue=args.issue, role=args.role, tier=tier, lane_id=lane_id,
                           brief=LANE_DIR / lane_id / "brief.md", parent=parent, workspace=mode,
                           commit=args.commit if mode == "commit" else None, machine=args.machine or None,
-                          base=base, model=args.model, policy=cfg.policies[args.role])
+                          base=base, model=args.model, policy=lane_policy(cfg, args.role))
     ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text, ports.orchestrator,
                                                              kit_line(cfg.roles.get(args.role))))
     if args.ratchet:  # every push the lane makes is scanned first (docs/ratchet.md, The push scan)
