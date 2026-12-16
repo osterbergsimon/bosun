@@ -190,7 +190,7 @@ class TickMachineTest(unittest.TestCase):
                                             "stall": 3}}}
         self.assertEqual(ratchet.owner_of(st), {
             "sync": "", "coord": "", "wrap": {"count": 0, "announced": False}, "pending": [], "drained": None,
-            "stall": ""})
+            "stall": "", "digest": ""})
 
     def test_no_progress_notice_after_twelve_hours_once_per_stall_and_again_after_progress(self):
         st = ratchet.step(fresh(), T0, "scout", lane="orc-scout", budget_min=30)
@@ -206,6 +206,71 @@ class TickMachineTest(unittest.TestCase):
         moved = ratchet.step(two, T0 + timedelta(hours=12, minutes=15), "build", item="x", lane="orc-b1")
         later = ratchet.tick_owner_observe(moved, T0 + timedelta(hours=24, minutes=15), "working", False, None)
         self.assertEqual([n["kind"] for n in ratchet.owner_of(later)["pending"]], ["no-progress", "no-progress"])
+
+    def test_daily_digest_is_queued_once_on_the_first_tick_at_or_after_the_hour(self):
+        st = fresh()
+        before = datetime(2026, 12, 12, 7, 59, tzinfo=TZ)
+        self.assertEqual(ratchet.tick_digest(st, before, (8, 0)), st)
+        one = ratchet.tick_digest(st, before + timedelta(minutes=1), (8, 0))
+        self.assertEqual(ratchet.owner_of(one)["digest"], "2026-12-12")
+        (notice,) = ratchet.owner_of(one)["pending"]
+        self.assertEqual(notice["kind"], "digest")
+        self.assertTrue(notice["text"].startswith("bosun ratchet digest: last 24h:"))
+        self.assertEqual(ratchet.tick_digest(one, before + timedelta(minutes=16), (8, 0)), one)
+        next_day = ratchet.tick_digest(one, before + timedelta(days=1, minutes=1), (8, 0))
+        self.assertEqual(ratchet.owner_of(next_day)["digest"], "2026-12-13")
+        self.assertEqual([n["kind"] for n in ratchet.owner_of(next_day)["pending"]], ["digest", "digest"])
+
+    def test_old_state_without_parks_reads_empty_and_a_parked_close_records_it(self):
+        st = fresh()
+        old = {k: v for k, v in st.items() if k != "parks"}
+        self.assertEqual(ratchet.check(old), old)
+        parked, _ = ratchet.close(ratchet.step(old, T0, "build", item="x"), T0, "parked", findings="f")
+        self.assertEqual(parked["parks"], [{"item": "x", "pr": None, "at": ratchet.stamp(T0)}])
+        with self.assertRaises(ratchet.RatchetError):
+            ratchet.check({**old, "parks": {}})
+
+    def test_digest_hour_must_be_a_time_of_day(self):
+        self.assertEqual(ratchet.parse_digest_hour("06:30"), (6, 30))
+        for bad in ("8", "24:00", "08:60", "x"):
+            with self.assertRaises(ratchet.RatchetError):
+                ratchet.parse_digest_hour(bad)
+
+    def test_digest_text_counts_the_last_24_hours_from_bosun_fields_only(self):
+        end = datetime(2026, 12, 12, 12, 0, tzinfo=TZ)
+        st = fresh(end=end)
+        st = ratchet.step(st, T0, "scout", lane="s")
+        st = ratchet.step(st, T0, "build", item="secret item", lane="b")
+        st = ratchet.step(st, T0, "review", lane="r", pr=7)
+        st = ratchet.step(st, T0, "merge")
+        st, _ = ratchet.close(st, T0, "merged", sha="abcdef1", pr=7)
+        st = ratchet.step(st, T0, "build", item="private parked item", lane="b2")
+        st, _ = ratchet.close(st, T0, "parked", findings="private /home/owner/x")
+        st, _ = ratchet.synced(st, T0, "a" * 40, "b" * 40)
+        st = ratchet.tick_record(st, T0, ["start", "nudge", "deadline"], [], {})
+        old = ratchet.stamp(T0 - timedelta(hours=25))
+        st = {**st,
+              "merges": [*st["merges"], {"pr": 1, "item": "old", "sha": "1111111", "at": old}],
+              "parks": [*st["parks"], {"item": "old parked", "pr": None, "at": old}],
+              "syncs": [*st["syncs"], {"from": "a" * 40, "sha": "c" * 40, "at": old}]}
+        st["tick"]["actions"] = [{"kind": "start", "at": old}, *st["tick"]["actions"]]
+        at = datetime(2026, 12, 12, 8, 0, tzinfo=TZ)
+        text = ratchet.tick_digest_text(st, at)
+        self.assertIn("1 merged, 1 parked, 1 syncs, 2 nudges sent, 1 starts sent", text)
+        self.assertIn("phase on (cycle idle)", text)
+        self.assertIn(f"next deadline {ratchet.stamp(end)}", text)
+        self.assertIn("items 2/-", text)
+        self.assertIn("no PR", text)
+        self.assertNotIn("secret", text)
+        self.assertNotIn("private", text)
+        self.assertNotIn("old", text)
+
+    def test_next_deadline_is_the_earlier_of_the_cycle_and_period(self):
+        st = ratchet.step(fresh(end=T0 + timedelta(hours=5)), T0, "scout", lane="s", budget_min=60)
+        self.assertEqual(ratchet.next_deadline(st), ratchet.stamp(T0 + timedelta(minutes=60)))
+        st2 = ratchet.step(fresh(end=T0 + timedelta(minutes=30)), T0, "scout", lane="s", budget_min=60)
+        self.assertEqual(ratchet.next_deadline(st2), ratchet.stamp(T0 + timedelta(minutes=30)))
+        self.assertEqual(ratchet.next_deadline(fresh()), "none")
 
     def test_no_progress_notice_counts_nudges_and_only_applies_while_on(self):
         st = fresh()
@@ -243,7 +308,12 @@ class TickCliTest(CliCase):
         return log.read_text().splitlines() if log.exists() else []
 
     def comments(self):
-        return [line for line in self.gh_log() if line.startswith("pr comment")]
+        return [line for line in self.gh_log() if line.startswith("pr comment")
+                and "bosun ratchet notice:" in line]
+
+    def digests(self):
+        return [line for line in self.gh_log() if line.startswith("pr comment")
+                and "bosun ratchet digest:" in line]
 
     def coord_handle(self):
         coord = self.store.get_coordinator("orchard")
@@ -548,11 +618,13 @@ class TickCliTest(CliCase):
         (self.fakebin / "gh-fail").write_text("")
         _, err = self.tick(rc=1)
         self.assertIn("posting the owner notice on PR #50 failed", err)
-        self.assertEqual(len(ratchet.owner_of(self.store.get_ratchet("orchard"))["pending"]), 1)
+        self.assertEqual([p["kind"] for p in ratchet.owner_of(self.store.get_ratchet("orchard"))["pending"]],
+                         ["sync", "digest"])
         self.later(15)
         _, err = self.tick(rc=1)
         self.assertIn("posting the owner notice on PR #50 failed", err)
-        self.assertEqual(len(ratchet.owner_of(self.store.get_ratchet("orchard"))["pending"]), 1)
+        self.assertEqual([p["kind"] for p in ratchet.owner_of(self.store.get_ratchet("orchard"))["pending"]],
+                         ["sync", "digest"])
         (self.fakebin / "gh-fail").unlink()
         self.later(15)
         self.tick()
@@ -803,6 +875,63 @@ class TickCliTest(CliCase):
             other[0].join(10)
         self.assertEqual(len(posts), 1)
         self.assertEqual(ratchet.owner_of(self.store.get_ratchet("orchard"))["pending"], [])
+
+    def test_daily_digest_posts_once_on_the_first_tick_after_the_hour_and_again_next_day(self):
+        self.ok("ratchet", "on")
+        self.ok("coordinator", "start", "orchard")
+        self.set_coord(AgentStatus.WORKING)
+        self.clock = datetime(2026, 12, 12, 7, 45, tzinfo=TZ)
+        self.tick()
+        self.later(10)
+        self.tick()
+        self.assertEqual(self.digests(), [])
+        self.later(5)  # the set hour: 08:00
+        self.tick()
+        (digest,) = self.digests()
+        self.assertIn("bosun ratchet digest: last 24h:", digest)
+        self.assertIn("phase on (cycle idle)", digest)
+        self.assertIn("PR #50", digest)
+        self.later(15)
+        self.tick()
+        self.assertEqual(len(self.digests()), 1)
+        self.later(24 * 60)
+        self.tick()
+        self.assertEqual(len(self.digests()), 2)
+
+    def test_digest_hour_is_configurable_and_validated(self):
+        self.ok("ratchet", "on")
+        self.ok("coordinator", "start", "orchard")
+        self.set_coord(AgentStatus.WORKING)
+        self.clock = datetime(2026, 12, 12, 8, 30, tzinfo=TZ)
+        self.tick()  # default 08:00: due
+        self.assertEqual(len(self.digests()), 1)
+        self.later(24 * 60)
+        self.run_cli("ratchet", "tick", "--digest-hour", "09:00")
+        self.assertEqual(len(self.digests()), 1)  # 08:30 next day is before 09:00
+        self.later(30)  # 09:00
+        self.run_cli("ratchet", "tick", "--digest-hour", "09:00")
+        self.assertEqual(len(self.digests()), 2)
+        rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "25:00")
+        self.assertEqual(rc, 1)
+        self.assertIn("not a time of day", err)
+
+    def test_a_failed_digest_post_stays_pending_and_retries_without_a_second_digest(self):
+        self.ok("ratchet", "on")
+        self.ok("coordinator", "start", "orchard")
+        self.set_coord(AgentStatus.WORKING)
+        self.clock = datetime(2026, 12, 12, 8, 0, tzinfo=TZ)
+        (self.fakebin / "gh-comment-fail").write_text("")
+        _, err = self.tick(rc=1)
+        self.assertIn("posting the digest on PR #50 failed", err)
+        self.assertEqual(ratchet.owner_of(self.store.get_ratchet("orchard"))["digest"], "2026-12-12")
+        self.assertEqual(len(self.digests()), 1)  # the failed attempt
+        (self.fakebin / "gh-comment-fail").unlink()
+        self.later(15)
+        self.tick()
+        self.assertEqual(len(self.digests()), 2)  # the retry
+        self.later(15)
+        self.tick()
+        self.assertEqual(len(self.digests()), 2)  # the same day: no second digest
 
     def test_the_unit_files_run_the_tick_every_15_minutes(self):
         unit = TESTS.parent / "contrib" / "systemd"
