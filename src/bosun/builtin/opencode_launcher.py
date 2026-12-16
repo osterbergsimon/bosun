@@ -1,7 +1,8 @@
 """bosun's launcher for an opencode lane: what runs in the lane terminal. Standard library only, one file, so
 it can be copied to where the lane runs.
 
-    opencode_launcher.py --model <provider/model> -- opencode ... --session <id> ... [--prompt <message>]
+    opencode_launcher.py --model <provider/model> [--first-look S] [--grace S] --
+        opencode ... --session <id> ... [--prompt <message>]
 
 The interface takes no `--model`, so the model goes in `OPENCODE_CONFIG_CONTENT`, the config document that
 outranks the user's global and project files. The launcher takes the one it inherited, if any, adds the model
@@ -116,13 +117,13 @@ def leave_trace(script: Path) -> None:
         pass
 
 
-def stop(child: subprocess.Popen) -> None:
+def stop(child: subprocess.Popen, grace: float = GRACE) -> None:
     ignore_stops()  # a second one must not cut this short and leave opencode running
     if child.poll() is not None:
         return
     child.terminate()
     try:
-        child.wait(GRACE)
+        child.wait(grace)
     except subprocess.TimeoutExpired:
         child.kill()
         child.wait()
@@ -162,12 +163,35 @@ def watch(child: subprocess.Popen, session: str, model: str, unverified: Callabl
         delay = min(delay * 2, SLOW)
 
 
+def parse(argv: list[str]) -> tuple[str, list[str], float, float] | None:
+    """Parse `--model M [--first-look S] [--grace S] -- command...`; None when it does not fit."""
+    if len(argv) < 4 or argv[0] != "--model":
+        return None
+    model, first_look, grace, i = argv[1], FIRST_LOOK, GRACE, 2
+    while i < len(argv) and argv[i] != "--":
+        if i + 1 >= len(argv) or argv[i] not in ("--first-look", "--grace"):
+            return None
+        try:
+            seconds = float(argv[i + 1])
+        except ValueError:
+            return None
+        if argv[i] == "--first-look":
+            first_look = seconds
+        else:
+            grace = seconds
+        i += 2
+    if i >= len(argv) or "--session" not in argv[i + 1:-1]:
+        return None
+    return model, argv[i + 1:], first_look, grace
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) < 4 or argv[0] != "--model" or argv[2] != "--" or "--session" not in argv[3:-1]:
-        print("usage: opencode_launcher.py --model <provider/model> -- opencode ... --session <id> ...",
-              file=sys.stderr)
+    parsed = parse(argv)
+    if parsed is None:
+        print("usage: opencode_launcher.py --model <provider/model> [--first-look S] [--grace S] -- opencode ... "
+              "--session <id> ...", file=sys.stderr)
         return 2
-    model, command = argv[1], argv[3:]
+    model, command, first_look, grace = parsed
     session = command[command.index("--session") + 1]
     try:
         env = {**os.environ, ENV: merged(os.environ.get(ENV), model)}
@@ -200,9 +224,9 @@ def main(argv: list[str]) -> int:
         leave_trace(Path(__file__))
 
     try:
-        wrong = watch(child, session, model, give_up)
+        wrong = watch(child, session, model, give_up, first_look=first_look)
     finally:
-        stop(child)
+        stop(child, grace)
     if wrong is None:
         if unverified:
             print(f"bosun: {UNVERIFIED}", file=sys.stderr)
