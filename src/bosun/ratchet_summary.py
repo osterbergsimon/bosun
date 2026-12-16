@@ -116,17 +116,24 @@ def _find_region(body: str, name: str) -> tuple[str, Any]:
     return "ok", m
 
 
+def _gap(text: str) -> str:
+    """What to put after `text` so a blank line follows it."""
+    if text.endswith("\n\n"):
+        return ""
+    if text.endswith("\n"):
+        return "\n"
+    return "\n\n"
+
+
 def _insert_region(body: str, name: str, block: str) -> str:
     if name == "away-summary":
         idx = body.find("<!-- bosun:away-items ")
         if idx >= 0:
             prefix = body[:idx]
-            sep = "" if prefix.endswith("\n\n") else ("\n" if prefix.endswith("\n") else "\n\n")
-            return prefix + sep + block + "\n\n" + body[idx:]
+            return prefix + _gap(prefix) + block + "\n\n" + body[idx:]
     if not body:
         return block + "\n"
-    sep = "" if body.endswith("\n\n") else ("\n" if body.endswith("\n") else "\n\n")
-    return body + sep + block + "\n"
+    return body + _gap(body) + block + "\n"
 
 
 def _refresh_region(body: str, name: str, content: str) -> tuple[str, str]:
@@ -196,9 +203,9 @@ def _update_summary_body(project: str, repo: Path, st: Mapping[str, Any], summar
 
     if not isinstance(pr, int) or isinstance(pr, bool):
         return fail_if_strict_or_warn(f"{project}: no draft summary PR is recorded; the body was not refreshed")
+    tail = "; still draining, run `drained` again" if strict else "; it will catch up on the next merge or drained"
     raw, why = _read_pr_body(pr, repo)
     if raw is None:
-        tail = "; still draining, run `drained` again" if strict else "; it will catch up on the next merge or drained"
         return fail_if_strict_or_warn(f"{project}: reading the summary PR #{pr} failed ({why}){tail}")
     old = raw.replace("\r\n", "\n")
     body = old
@@ -223,18 +230,15 @@ def _update_summary_body(project: str, repo: Path, st: Mapping[str, Any], summar
         if state == "missing":
             body, status = _refresh_region(body, "away-summary", _summary_region_content(None))
         elif state == "malformed":
-            edited = True
-            warn(f"{project}: PR #{pr}'s generated away-summary region has malformed markers; left as it is")
+            note("malformed", "away-summary")
         elif _digest(m.group(2)) != m.group(1):
-            edited = True
-            warn(f"{project}: PR #{pr}'s generated away-summary region was edited by hand; left as it is")
+            note("edited", "away-summary")
     # Size the items region from the actual body: text outside the markers counts too.
     state_items, m_items = _find_region(body, "away-items")
     if state_items == "ok":
         fixed = len(body) - len(m_items.group(0))
     elif state_items == "missing":
-        sep_len = 0 if not body or body.endswith("\n\n") else (1 if body.endswith("\n") else 2)
-        fixed = len(body) + sep_len + 1
+        fixed = len(body) + (len(_gap(body)) if body else 0) + 1
     else:
         fixed = len(body)
     items_limit = max(0, BODY_MAX - fixed - len(_region_text("away-items", "")))
@@ -247,7 +251,6 @@ def _update_summary_body(project: str, repo: Path, st: Mapping[str, Any], summar
         body = old  # normalise CRLF when the regions themselves did not change
     ok, why = _write_pr_body(pr, body, repo)
     if not ok:
-        tail = "; still draining, run `drained` again" if strict else "; it will catch up on the next merge or drained"
         return fail_if_strict_or_warn(f"{project}: writing the summary into PR #{pr} failed ({why}){tail}")
     return True
 

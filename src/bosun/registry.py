@@ -43,12 +43,7 @@ class Registry:
             raise KeyError(f"no {port} named {name!r} (registered: {known})") from None
 
     def create(self, port: str, name: str, **config: object) -> object:
-        try:
-            factory = self._impls[port][name]
-        except KeyError:
-            known = ", ".join(self.names(port)) or "none"
-            raise KeyError(f"no {port} named {name!r} (registered: {known})") from None
-        impl = factory(**config)
+        impl = self.factory(port, name)(**config)
         if not isinstance(impl, PORTS[port]):
             raise TypeError(f"{port} {name!r} does not implement the {port} port")
         return impl
