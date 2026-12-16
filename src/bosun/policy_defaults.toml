@@ -16,9 +16,9 @@ read_deny = [
     "~/.config/gh/**",
 ]
 web = "*"
+web_deny = []
 bash_allow = []
 bash_deny = [
-    "gh pr merge *",
     "git push --force *",
     "git push -f *",
     "git push * main",
@@ -28,19 +28,24 @@ bash_deny = [
 ]
 net_commands = true
 
-# Builders (and a team lead and its teammates) take [common] unchanged.
+# Builders (and a team lead and its teammates) take [common] plus the lane merge deny.
 [roles.builder]
+bash_deny = ["gh pr merge *"]
 
 [roles.frontend-builder]
+bash_deny = ["gh pr merge *"]
 
 [roles.debugger]
+bash_deny = ["gh pr merge *"]
 
 [roles.team-lead]
+bash_deny = ["gh pr merge *"]
 
 [roles.reviewer]
 write = ["{lane}"]
 net_commands = false
 bash_deny = [
+    "gh pr merge *",
     "git commit *",
     "git push *",
     "gh pr create *",
@@ -48,25 +53,27 @@ bash_deny = [
     "gh pr review *",
     "bd create *",
     "gh pr view *--comments*",
-    "gh api *",
 ]
 
 [roles.design-reviewer]
 write = ["{lane}"]
 net_commands = false
 bash_deny = [
+    "gh pr merge *",
     "git commit *",
     "git push *",
     "gh pr create *",
     "gh pr comment *",
     "gh pr review *",
     "bd create *",
+    "gh pr view *--comments*",
 ]
 
 [roles.scout]
 write = ["{lane}"]
 net_commands = false
 bash_deny = [
+    "gh pr merge *",
     "git commit *",
     "git push *",
     "gh pr create *",
@@ -76,6 +83,7 @@ bash_deny = [
     "bd update *",
 ]
 
+# The coordinator may merge a PR and keeps bosun, bd and gh read commands.
 [roles.coordinator]
 write = ["{workspace}/.bosun/**", "{tmp}"]
 net_commands = false

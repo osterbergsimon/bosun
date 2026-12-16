@@ -114,11 +114,11 @@ class PolicyDoctrineTest(unittest.TestCase):
 
     def test_personas_name_no_policy_keys(self):
         self.assertEqual({f.name for f in dataclasses.fields(Policy)},
-                         {"write", "read_deny", "web", "bash_allow", "bash_deny", "net_commands"})
+                         {"write", "read_deny", "web", "web_deny", "bash_allow", "bash_deny", "net_commands"})
         for path in sorted(PERSONAS.glob("*.md")):
             text = path.read_text()
             rel = path.relative_to(ROOT).as_posix()
-            for key in ("read_deny", "bash_allow", "bash_deny", "net_commands"):
+            for key in ("read_deny", "web_deny", "bash_allow", "bash_deny", "net_commands"):
                 self.assertNotRegex(text, rf"\b{key}\b", f"{rel} names policy key {key!r}")
             for key in ("write", "web"):
                 self.assertNotRegex(text, rf"`{key}`|\b{key}\s*=", f"{rel} names policy key {key!r}")

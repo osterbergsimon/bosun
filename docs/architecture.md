@@ -441,6 +441,7 @@ machine = "box1"                      # this machine's name, as the machines it 
 accept_lanes_from = ["hub"]           # remote homes whose coordinators may place lanes here; default [] (none)
 send_timeout = 30                     # seconds an inbox lane has to take a `lane send` before it is typed (0-3600)
 max_lanes = 40                        # machine-wide lane cap across every registered project; unset: off
+policy = false                        # lanes turn policy on only when true; default false until a harness reads it
 
 [roles.frontend-builder]              # what a lane role's brief tells it to use; default: nothing
 skills = ["frontend-design", "modern-web-guidance", "ui-ux-pro-max"]
@@ -526,50 +527,58 @@ tools is dropped from the role kit. Skills are folder names in a skill folder (b
 
 **Lane policy.** A frozen `Policy` in `src/bosun/model.py` rides on `LaneRequest.policy`; `lane open` and
 `coordinator start` build it from the built-in role defaults in `src/bosun/policy_defaults.toml`, layered
-with the machine's and then the project's `[roles.<role>.policy]`. No harness reads it yet: when one does,
-the policy reaches it only on the request (argv or env at launch), never through a file the agent can
-write. The fields are:
+with the machine's and then the project's `[roles.<role>.policy]`. Policy is off until the machine config
+sets `policy = true` (the `Config.policy` field, default false; the first lane whose harness reads policy
+wires it). No harness reads it yet: when one does, the policy reaches it only on the request (argv or env
+at launch), never through a file the agent can write. The fields are:
 
 | Field | Meaning |
 |---|---|
 | `write` | Path globs the agent's file tools may change. Tokens: `{workspace}` (the lane's workspace), `{lane}` (`.bosun/lanes/<id>`) and `{tmp}`. |
 | `read_deny` | Path globs never read. |
 | `web` | `"*"`, a list of allowed domains, or `"none"`; it covers web fetch and web search. |
+| `web_deny` | Domains or URLs never fetched/searched, for example `example.com` or `*.example.org`. |
 | `bash_allow`, `bash_deny` | Command globs in the subset both harnesses share. `*` goes anywhere, and a trailing ` *` also matches the bare command (`git status *`). |
 | `net_commands` | On or off. Off adds `curl *`, `wget *`, `nc *`, `ssh *` and `scp *` to `bash_deny`. |
 
-Unlisted actions keep whatever the harness and the owner's mode decide. bosun never sets `ask`, because an
-unattended lane would hang on it. Denies are a union across layers and always beat allows; a rule in both
-`bash_allow` and `bash_deny` stays denied. A plain list in `write`, `bash_allow`, or a domain `web` list
-replaces the lower layer's list; a list whose entries are all `+x` or `-x` edits it (mixing is an error, as
-is `-x` for an entry not there). A plain list in `read_deny` or `bash_deny` unions with the lower layers;
+Path rules stay fields so a harness can turn each (`write`, `read_deny`) into its own file-tool rules and
+bash patterns, as it does for `web`/`web_deny` and network commands naming those domains. Unlisted actions
+keep whatever the harness and the owner's mode decide. bosun never sets `ask`, because an unattended lane
+would hang on it. Denies are a union across layers and always beat allows; a rule in both `bash_allow` and
+`bash_deny` stays denied. A plain list in `write`, `bash_allow`, or a domain `web` list replaces the lower
+layer's list; a list whose entries are all `+x` or `-x` edits it (mixing is an error, as is `-x` for an
+entry not there). A plain list in `read_deny`, `web_deny` or `bash_deny` unions with the lower layers;
 `+x` adds and `-x` removes, so a built-in deny can be removed only by a machine or project `-x`.
 `web = "*"` or `"none"` replaces the lower value; a domain list edits by `+x`/`-x` only when the lower value
 is a domain list. `net_commands` is a plain boolean and overrides the lower value. Unlike skills and tools,
 a machine file's policy table may also use `+x`/`-x` edits against the built-in defaults. The coordinator
-has a `[roles.coordinator.policy]` slot too; its row accepts no `skills` or `tools`.
+has a `[roles.coordinator.policy]` slot too; its row accepts no `skills` or `tools`. Only the owner widens a
+role's policy, through config.
 
 The built-in defaults are honest-agent guards, not a sandbox (patterns miss interpreters, absolute paths and
-shell wrappers). Every role gets `web = "*"`, `read_deny` for `~/.ssh/**`, `~/.gnupg/**`, `~/.aws/**`,
-`~/.config/gh/**` and the harnesses' login files (`~/.claude/.credentials.json`, `~/.claude.json`,
-`~/.local/share/opencode/auth.json`), and `bash_deny` for `gh pr merge *`, `git push --force *`,
-`git push -f *`, `git push * main`, `sudo *`, `rm -rf /*` and `rm -rf ~*`. Builders (builder,
-frontend-builder, debugger and team-lead, whose teammates run under its rules) get `write = [{workspace},
-{tmp}]` and leave `net_commands` on. Readonly roles turn `net_commands` off and get `write = [{lane}]`:
+shell wrappers). Every role gets `web = "*"`, an empty `web_deny`, `read_deny` for `~/.ssh/**`, `~/.gnupg/**`,
+`~/.aws/**`, `~/.config/gh/**` and the harnesses' login files (`~/.claude/.credentials.json`, `~/.claude.json`,
+`~/.local/share/opencode/auth.json`), and `bash_deny` for `git push --force *`, `git push -f *`,
+`git push * main`, `sudo *`, `rm -rf /*` and `rm -rf ~*`. Every role except the coordinator also denies
+`gh pr merge *`; the coordinator's defaults let it merge a PR. Builders (builder, frontend-builder, debugger
+and team-lead, whose teammates run under its rules) get `write = [{workspace}, {tmp}]` and leave
+`net_commands` on. Readonly roles turn `net_commands` off and get `write = [{lane}]`:
 
 | Role | Extra `bash_deny` |
 |---|---|
-| `reviewer` | `git commit *`, `git push *`, `gh pr create *`, `gh pr comment *`, `gh pr review *`, `bd create *`, `gh pr view *--comments*`, `gh api *` |
-| `design-reviewer` | `git commit *`, `git push *`, `gh pr create *`, `gh pr comment *`, `gh pr review *`, `bd create *` |
-| `scout` | the same as `design-reviewer` plus `bd update *` |
-| `coordinator` | `git commit *`, `git push *`; it keeps `bosun *`, `bd *` and `gh pr view`/`diff`/`checks` |
+| `reviewer` | `git commit *`, `git push *`, `gh pr create *`, `gh pr comment *`, `gh pr review *`, `bd create *`, `gh pr view *--comments*` |
+| `design-reviewer` | `git commit *`, `git push *`, `gh pr create *`, `gh pr comment *`, `gh pr review *`, `bd create *`, `gh pr view *--comments*` |
+| `scout` | the same as `design-reviewer` without `gh pr view *--comments*`, plus `bd update *` |
+| `coordinator` | `git commit *`, `git push *`; it keeps `bosun *`, `bd *`, `gh pr merge` and `gh pr view`/`diff`/`checks` |
 
-The design reviewer keeps its browser tools and local network: these rules do not bind browser tools or a
-local server it starts. A widening line is a project or machine policy edit, for example:
+Reviewers deny `gh pr view *--comments*` (viewing a PR with its comments) but not `gh api`. The design
+reviewer keeps its browser tools and local network: these rules do not bind browser tools or a local server
+it starts. A widening line is a project or machine policy edit, for example:
 ```toml
 [roles.reviewer.policy]
-bash_deny = ["-gh api *"]           # remove a built-in deny
-# bash_allow = ["+npm publish *"]   # add an allow to the role's list
+bash_deny = ["-gh pr view *--comments*"]  # remove a built-in deny
+# web_deny = ["example.com", "*.example.org"]  # also deny domains/URLs, or edit with +x/-x
+# bash_allow = ["+npm publish *"]        # add an allow to the role's list
 ```
 
 With no machine file at all, bosun uses the first installed orchestrator adapter that declares `requires()`

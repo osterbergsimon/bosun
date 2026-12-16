@@ -14,7 +14,8 @@ check) are project-only too: a ratchet item merges into the away branch only whe
 own orchestrator but no workspace gets the workspace that orchestrator declares, not the machine's.
 A role's `[roles.<role>.policy]` layers over the built-in role defaults (src/bosun/policy_defaults.toml):
 allows and write globs replace when given plain, or edit the lower layer with +x/-x; denies are a union
-across layers and only an explicit -x removes one. The coordinator takes only a policy table.
+across layers and only an explicit -x removes one. The coordinator takes only a policy table. `policy`
+(machine-only, false by default) records whether lanes turn policy on; no harness reads it yet.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from .registry import Registry
 LIST_FIELDS = ("gates", "wrappers", "hooks")
 MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wrappers", "hooks", "lessons",
                 "shared_lessons", "extensions", "gate", "machine", "accept_lanes_from", "roles", "send_timeout",
-                "environment", "max_lanes"}
+                "environment", "max_lanes", "policy"}
 # Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
 REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
 PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "checks_timeout", "environment"}
@@ -43,9 +44,9 @@ CHECKS_TIMEOUT = 1800.0  # seconds a project check may run before it counts as f
 SEND_TIMEOUT = 30.0
 LANE_ROLES = tuple(r for r in ROLES if r != "coordinator")  # the coordinator gets no brief to carry them
 ROLE_KEYS = ("skills", "tools", "policy")
-POLICY_KEYS = ("write", "read_deny", "web", "bash_allow", "bash_deny", "net_commands")
-POLICY_LIST_FIELDS = ("write", "read_deny", "bash_allow", "bash_deny")
-POLICY_DENY_FIELDS = ("read_deny", "bash_deny")
+POLICY_KEYS = ("write", "read_deny", "web", "web_deny", "bash_allow", "bash_deny", "net_commands")
+POLICY_LIST_FIELDS = ("write", "read_deny", "web_deny", "bash_allow", "bash_deny")
+POLICY_DENY_FIELDS = ("read_deny", "web_deny", "bash_deny")
 POLICY_DEFAULTS = Path(__file__).with_name("policy_defaults.toml")
 
 
@@ -88,6 +89,7 @@ class Config:
     accept_lanes_from: tuple[str, ...] = ()  # remote homes whose lanes may be placed here (opt-in)
     roles: Mapping[str, RoleKit] = field(default_factory=dict)  # lane role -> its skills and tools
     policies: Mapping[str, Policy] = field(default_factory=dict)  # every role -> its layered lane policy
+    policy: bool = False  # machine: whether lanes turn policy on; off by default until a harness reads it
     checks: tuple[tuple[str, ...], ...] = ()  # the project's local checks, each an argv (no shell)
     checks_timeout: float = CHECKS_TIMEOUT  # seconds per check
     send_timeout: float = SEND_TIMEOUT  # machine: seconds an inbox lane has to take a message before it is typed
@@ -168,6 +170,13 @@ def _max_lanes(data: Mapping[str, Any], path: Path) -> int | None:
     v = data["max_lanes"]
     if isinstance(v, bool) or not isinstance(v, int) or v < 1:
         raise ConfigError(f"{path}: max_lanes must be a positive integer")
+    return v
+
+
+def _policy_flag(data: Mapping[str, Any], path: Path) -> bool:
+    v = data.get("policy", False)
+    if not isinstance(v, bool):
+        raise ConfigError(f"{path}: policy must be true or false")
     return v
 
 
@@ -301,7 +310,8 @@ def _policy_edit_mode(role: str, key: str, entries: list[str], path: Path) -> bo
 
 
 def _empty_policy_state() -> dict[str, Any]:
-    return {"write": [], "read_deny": [], "web": "*", "bash_allow": [], "bash_deny": [], "net_commands": True}
+    return {"write": [], "read_deny": [], "web": "*", "web_deny": [], "bash_allow": [], "bash_deny": [],
+            "net_commands": True}
 
 
 def _apply_policy(state: dict[str, Any], layer: Mapping[str, Any], role: str, path: Path) -> None:
@@ -346,6 +356,7 @@ def _policy_from_state(state: Mapping[str, Any]) -> Policy:
     web = state["web"]
     return Policy(write=tuple(state["write"]), read_deny=tuple(state["read_deny"]),
                   web=web if isinstance(web, str) else tuple(web),
+                  web_deny=tuple(state["web_deny"]),
                   bash_allow=tuple(state["bash_allow"]), bash_deny=tuple(state["bash_deny"]),
                   net_commands=state["net_commands"])
 
@@ -513,7 +524,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
                for r, spec in roles.items() if spec.get("skills") or spec.get("tools")},
         policies={r: _policy_from_state(state) for r, state in policy_states.items()},
         checks=checks, checks_timeout=checks_timeout, send_timeout=_send_timeout(mdata, mpath),
-        max_lanes=_max_lanes(mdata, mpath), environment=environment,
+        max_lanes=_max_lanes(mdata, mpath), environment=environment, policy=_policy_flag(mdata, mpath),
     )
 
 

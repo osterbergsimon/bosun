@@ -54,12 +54,13 @@ class Policy:
     write: tuple[str, ...] = ()  # path globs file tools may change; tokens {workspace}, {lane}, {tmp}
     read_deny: tuple[str, ...] = ()  # path globs never read
     web: str | tuple[str, ...] = "*"  # "*", "none", or allowed domains
+    web_deny: tuple[str, ...] = ()  # denied domains or URLs (for example example.com, *.example.org)
     bash_allow: tuple[str, ...] = ()  # command globs pre-approved
     bash_deny: tuple[str, ...] = ()  # command globs denied; they beat the allows
     net_commands: bool = True  # off adds NET_COMMAND_DENIES to bash_deny when the core builds the policy
 
     def __post_init__(self) -> None:
-        for key in ("write", "read_deny", "bash_allow", "bash_deny"):
+        for key in ("write", "read_deny", "web_deny", "bash_allow", "bash_deny"):
             value = getattr(self, key)
             if not isinstance(value, tuple):
                 object.__setattr__(self, key, tuple(value))
