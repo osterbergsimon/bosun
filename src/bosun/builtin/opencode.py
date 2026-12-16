@@ -19,7 +19,10 @@ The session gets an id made here, which the launcher's check and the inbox use. 
 machine reads its inbox: `opencode_inbox.js`, placed in the worktree's `.opencode/plugins/`, queues each
 message in that session: the agent sees it when its current turn ends, and the plugin then writes the
 message's seen marker (`inbox_queues`). git is told to ignore that file in the repo's `info/exclude`. The id
-is in argv, so an orchestrator with persona templates keeps one template per launch."""
+is in argv, so an orchestrator with persona templates keeps one template per launch.
+
+Such a lane of a role that simplifies before its PR also gets `opencode_simplifier.md`, a subagent without a
+model of its own, in `.opencode/agents/`, ignored the same way, and a line in its first message naming it."""
 
 from __future__ import annotations
 
@@ -33,10 +36,16 @@ from ..errors import PortError
 from ..model import LaneHandle, LaneRequest, LaunchSpec, Workspace
 from ..pipeline import LANE_DIR
 from ..ports import PROMPT_FLAG
+from .claude import SIMPLIFY_ROLES
 
 INBOX_PLUGIN = Path(__file__).with_name("opencode_inbox.js")
 LAUNCHER = Path(__file__).with_name("opencode_launcher.py")
 EXCLUDE = ".opencode/plugins/bosun-inbox-*.js"
+SIMPLIFIER = Path(__file__).with_name("opencode_simplifier.md")
+SIMPLIFIER_PATH = ".opencode/agents/bosun-code-simplifier.md"
+SIMPLIFIER_LINE = ("For the simplification pass before you push for a PR, start the bosun-code-simplifier "
+                   "subagent on this lane's own diff, telling it the base branch: it may edit only files that "
+                   "diff already changes. Check what it changed, then rerun the checks.")
 
 
 def _plugin_path(lane_id: str) -> str:
@@ -52,8 +61,8 @@ def _git(cwd: Path, *args: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def _hide(worktree: Path, lane_id: str) -> bool:
-    """Make git ignore the lane's plugin, through the repo's own `info/exclude` (never committed, shared by
+def _hide(worktree: Path, pattern: str, path: str) -> bool:
+    """Make git ignore a placed file (`path`, by the line `pattern`), through the repo's own `info/exclude` (never committed, shared by
     its worktrees): an untracked file would stop the close, or be committed. False when it would still show,
     as under a `.gitignore` that re-includes it."""
     found = _git(worktree, "rev-parse", "--git-path", "info/exclude")
@@ -62,14 +71,14 @@ def _hide(worktree: Path, lane_id: str) -> bool:
     exclude = worktree / found
     try:
         text = exclude.read_bytes() if exclude.exists() else b""
-        if EXCLUDE.encode() not in text.splitlines():
+        if pattern.encode() not in text.splitlines():
             exclude.parent.mkdir(parents=True, exist_ok=True)
             gap = b"\n" if text and not text.endswith(b"\n") else b""
             with exclude.open("ab") as out:
-                out.write(gap + EXCLUDE.encode() + b"\n")
+                out.write(gap + pattern.encode() + b"\n")
     except OSError:
         return False
-    return _git(worktree, "check-ignore", "-q", _plugin_path(lane_id)) is not None
+    return _git(worktree, "check-ignore", "-q", path) is not None
 
 
 class OpencodeHarness:
@@ -93,13 +102,17 @@ class OpencodeHarness:
                 out[tier] = model
         return out
 
+    def simplifier(self) -> str:
+        """Optional: what `bosun doctor` shows about the pre-PR code-simplifier agent."""
+        return "bundled"
+
     def inbox(self, request: LaneRequest, workspace: Workspace) -> bool:
         """Optional: whether the lane reads its inbox. The plugin that does is one of `launch`'s files, and
         none are placed in a main checkout: not for a lane without a worktree, nor for the coordinator. Nor
         where git could not be told to ignore it: on another machine, or see `_hide`."""
         if workspace.mode == "none" or request.role == "coordinator" or workspace.machine is not None:
             return False
-        return _hide(workspace.path, request.lane_id)
+        return _hide(workspace.path, EXCLUDE, _plugin_path(request.lane_id))
 
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec:
         if request.model is not None:
@@ -133,6 +146,10 @@ class OpencodeHarness:
                                        "patience": 30000})
             files[_plugin_path(request.lane_id)] = (
                 INBOX_PLUGIN.read_text().replace("__BOSUN_CONFIG__", inbox_config))
+        if (request.role in SIMPLIFY_ROLES and workspace.mode != "none" and workspace.machine is None
+                and _hide(workspace.path, SIMPLIFIER_PATH, SIMPLIFIER_PATH)):
+            files[SIMPLIFIER_PATH] = SIMPLIFIER.read_text()
+            first = f"{first}\n\n{SIMPLIFIER_LINE}"
         argv = ("python3", str(script), "--model", model, "--", "opencode", "--standalone", "--session", session,
                 *self._extra)
         return LaunchSpec(argv=argv, cwd=workspace.path, name=request.lane_id, files=files,
