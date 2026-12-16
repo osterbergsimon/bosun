@@ -42,7 +42,7 @@ Project {
                                    // cycle is idle. on stays true until `bosun ratchet drained`.
   capacity: { builders: Usage, reviewers: Usage },
                                    // lanes working or awaiting review, counted always: builders (builder,
-                                   // frontend-builder, debugger, scout) and reviewers (reviewer, design-reviewer) apart; the
+                                   // frontend-builder, team-lead, debugger, scout) and reviewers (reviewer, design-reviewer) apart; the
                                    // coordinator counts toward neither. cap comes from the lane-cap gate
   coordinator: { lane_id: string, address: string or null, status: Status, model: string or null, pending: number or null } or null,
                                    // model: as on a Lane (the model that runs it; null for one recorded before)
@@ -82,8 +82,8 @@ Lane {                            // also the shape of a `parked` entry
   lane_id: string,
   issue: string,                   // tracker id, e.g. "bosun-hka.3"
   issue_title: string or null,
-  role: "builder" | "frontend-builder" | "reviewer" | "design-reviewer" | "debugger" | "scout",
-  tier: "swift" | "standard" | "deep" | "top",
+  role: "builder" | "frontend-builder" | "team-lead" | "reviewer" | "design-reviewer" | "debugger" | "scout",
+  tier: "swift" | "standard" | "deep" | "top" | "team",
   model: string or null,           // the model that ran the lane, the same display value as the bosun.model
                                    // label: the model part on the project's default harness (the harness of
                                    // its standard tier), else harness:model; null for a lane recorded before
