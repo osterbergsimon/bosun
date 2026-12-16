@@ -49,9 +49,7 @@ name=${BOX_NAME:-bosun-box}
 box_user=${BOX_USER:-box}
 box_group=${BOX_GROUP:-$box_user}
 box_home=${BOX_HOME:-/home/box}
-while [ "$box_home" != / ] && [ "${box_home%/}" != "$box_home" ]; do box_home=${box_home%/}; done
-projects=${BOX_PROJECTS:-$box_home/projects}
-while [ "$projects" != / ] && [ "${projects%/}" != "$projects" ]; do projects=${projects%/}; done
+projects=${BOX_PROJECTS:-}
 bind="" pairing="" port=6768 memory=4g cpus=2 orca_version=1.4.308 bosun_ref=main bosun_repo=""
 no_cache="" recreate="" git_name="" git_email="" volume_too="" key="" cmd=""
 offline="" bd_version=1.4.0 gh_version=2.107.0 claude_version=latest no_image="" gh_host="" skip_claude=""
@@ -148,6 +146,11 @@ esac
 case $box_home in
     *[!A-Za-z0-9._/-]*) bad "BOX_HOME must use only letters, digits, '.', '_', '/' and '-'" ;;
 esac
+case $box_home in
+    *//*|*/.|*/..|*/./*|*/../*) bad "BOX_HOME must not contain '.', '..' or empty path components" ;;
+esac
+while [ "$box_home" != / ] && [ "${box_home%/}" != "$box_home" ]; do box_home=${box_home%/}; done
+projects=${projects:-$box_home/projects}
 case $projects in
     /*) ;;
     *) bad "BOX_PROJECTS must be an absolute path" ;;
@@ -155,6 +158,10 @@ esac
 case $projects in
     *[!A-Za-z0-9._/-]*) bad "BOX_PROJECTS must use only letters, digits, '.', '_', '/' and '-'" ;;
 esac
+case $projects in
+    *//*|*/.|*/..|*/./*|*/../*) bad "BOX_PROJECTS must not contain '.', '..' or empty path components" ;;
+esac
+while [ "$projects" != / ] && [ "${projects%/}" != "$projects" ]; do projects=${projects%/}; done
 case $projects in
     "$box_home"|"$box_home"/*) ;;
     *) bad "BOX_PROJECTS must be inside BOX_HOME ($box_home) so projects stay on the home volume" ;;

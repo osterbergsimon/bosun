@@ -71,7 +71,8 @@ command to use another identity; the defaults keep today's box as it is:
 For example, `BOX_USER=orchard BOX_GROUP=orchard BOX_HOME=/home/orchard ./box up --bind 192.0.2.10`.
 `box` passes all four as build args to `Dockerfile` and `Dockerfile.offline`, so rebuild with
 `--recreate` after changing them, and use the same values on later commands. A `BOX_PROJECTS` outside
-`BOX_HOME` is refused: only the home volume persists across `up --recreate`. Under systemd (Quadlet),
+`BOX_HOME`, or either path with `.`, `..` or an empty component, is refused: only the home volume persists
+across `up --recreate`. Under systemd (Quadlet),
 `up` only rebuilds the image and leaves the installed unit alone: write the unit again with
 `./box quadlet` under the same `BOX_*` values, then `systemctl --user daemon-reload && systemctl --user
 restart bosun-box` (or the matching system `systemctl` and unit path). If a base image already has the
