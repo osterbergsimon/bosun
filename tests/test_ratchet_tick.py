@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,7 +18,7 @@ from bosun import ratchet  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import AgentStatus  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
-from test_cli import CliCase  # noqa: E402
+from test_cli import CliCase, git  # noqa: E402
 from ghfake import write_gh  # noqa: E402
 import bosun_clifake  # noqa: E402  (test_cli puts it on the path)
 
@@ -933,12 +934,73 @@ class TickCliTest(CliCase):
         self.tick()
         self.assertEqual(len(self.digests()), 2)  # the same day: no second digest
 
+    def test_a_hung_project_times_out_and_the_projects_after_it_are_still_ticked(self):
+        alpha = self.tmp / "alpha"
+        alpha.mkdir()
+        git("init", "-q", "-b", "main", cwd=alpha)
+        (alpha / "README.md").write_text("alpha\n")
+        git("add", ".", cwd=alpha)
+        git("commit", "-q", "-m", "init", cwd=alpha)
+        self.ok("project", "init", "--key", "ALP", "--name", "alpha", cwd=alpha)
+        self.store.put_ratchet("alpha", ratchet.start(T0, "main", "abc1234", None, None))
+        self.ok("ratchet", "on")
+        self.ok("coordinator", "start", "alpha")
+        self.ok("coordinator", "start", "orchard")
+        real_list = bosun_clifake.ORCH.list
+        calls = []
+
+        def hang_first():
+            calls.append(1)
+            if len(calls) == 1:  # alpha's headless orchestrator hangs in list()
+                time.sleep(60)
+            return real_list()
+
+        with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.2), \
+                mock.patch.object(bosun_clifake.ORCH, "list", hang_first):
+            out, err = self.tick(rc=1)
+        self.assertIn("alpha: the tick timed out after 0.2s", err)
+        self.assertIn("orchard: coordinator working; nothing to do", out, f"out={out!r} err={err!r}")
+        (event,) = self.ticks()
+        self.assertEqual((event["project"], event["action"], event["ok"]), ("alpha", "timeout", False))
+        self.assertEqual(event["reason"], "the tick timed out after 0.2s")
+        self.assertEqual(self.store.get_ratchet("orchard")["tick"]["last"], ratchet.stamp(T0))
+        rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")  # handler restored, lock free
+        self.assertEqual(rc, 0, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertIn("alpha: coordinator working; nothing to do", out)
+        self.assertIn("orchard: coordinator working; nothing to do", out)
+
+    def test_a_timeout_inside_coordinator_spawn_still_records_it_and_the_next_tick_starts_no_second(self):
+        self.ok("ratchet", "on")
+        real_spawn = bosun_clifake.ORCH.spawn
+        hung = []
+
+        def spawn_then_hang(spec):
+            handle = real_spawn(spec)  # the terminal exists before spawn returns
+            if not hung:
+                hung.append(1)
+                time.sleep(0.4)
+            return handle
+
+        with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.2), \
+                mock.patch.object(bosun_clifake.ORCH, "spawn", spawn_then_hang):
+            rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
+        self.assertEqual(rc, 1, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertIn("orchard: the tick timed out after 0.2s", err)
+        self.assertEqual(self.store.get_coordinator("orchard")["lane_id"], "orchard-coord")
+        self.assertEqual([s.handle.address for s in bosun_clifake.ORCH.list()], ["h1"])
+        self.later(46)
+        rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
+        self.assertEqual(rc, 0, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertEqual([s.handle.address for s in bosun_clifake.ORCH.list()], ["h1"])
+        self.assertIn("orchard: coordinator working; nothing to do", out)
+
     def test_the_unit_files_run_the_tick_every_15_minutes(self):
         unit = TESTS.parent / "contrib" / "systemd"
         service = (unit / "bosun-ratchet-tick.service").read_text()
         timer = (unit / "bosun-ratchet-tick.timer").read_text()
         self.assertRegex(service, r"(?m)^ExecStart=.*bosun ratchet tick$")
         self.assertRegex(service, r"(?m)^Type=oneshot$")
+        self.assertRegex(service, r"(?m)^TimeoutStartSec=1h$")
         self.assertRegex(timer, r"(?m)^OnUnitActiveSec=15min$")
         self.assertRegex(timer, r"(?m)^Persistent=true$|^OnBootSec=")
 
