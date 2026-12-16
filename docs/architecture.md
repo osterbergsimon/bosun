@@ -772,6 +772,7 @@ commands are `bosun ratchet` (see The CLI).
   reports: [{kind: "scouts-empty"} or {kind: "parked-ask", issue}], cycle: {phase, item, lane,
   reviewer, pr, round, lane_started, budget_min, deadline, updated, last_outcome, blocked_item?: {item, lane, fix}},
   tick?: {last, sent: {start|nudge|deadline|blocked|unknown|unreachable: null or {count, next_at, about}},
+  starts: [<ISO 8601 start time>],
   owner?: {sync, coord, wrap: {count, announced}, pending: [{kind, text}], drained: null or {text}}}}`.
   `reports` holds only the coordinator-only state kind and, for a parked item, its bosun issue id: never
   agent-written text. A file from before it reads as an empty list.
@@ -914,7 +915,11 @@ commands are `bosun ratchet` (see The CLI).
     start <project>` at its recorded tier, then the message `bosun ratchet tick started you: <why>.
     Pending: <…>. Read bosun ratchet status and follow bosun-ratchet.` Never beside a live one: a start
     holds the project's coordinator lock (`.coordinator.json.lock`) across its live check, spawn and record,
-    so a tick and the owner's start at once make one coordinator.
+    so a tick and the owner's start at once make one coordinator. The crash-loop breaker counts starts in
+    a rolling six-hour window (each recorded in `tick.starts` before the start acts): past three starts in
+    that window it starts nothing more, queues one `coordinator keeps dying` owner notice, and exits 1. A
+    start that holds for a full window leaves the window and resets the count; a coordinator seen alive
+    clears only the start backoff, not this count.
   - **unreachable** (the orchestrator cannot be listed): nothing started, nothing sent, exit 1.
   - **working:** left alone. **blocked** (at a prompt), or **unknown** (listed, status not known: alive)
     with work pending: never started again, never typed to; exit 1.
@@ -929,12 +934,13 @@ commands are `bosun ratchet` (see The CLI).
   repeats. Each record keeps what it is `about` (the pending lines' hash, the deadline); the backoff starts
   again from 45 only when that changes or goes (a start's when the coordinator is seen alive), never
   because the coordinator worked in between. Exit 1 when it could not act: unreadable, unreachable,
-  blocked or unknown with work pending, gone and waiting out its start backoff, a start or send that
-  failed, or an owner-notice comment it could not post.
+  blocked or unknown with work pending, gone and waiting out its start backoff, the crash-loop breaker
+  holding a start, a start or send that failed, or an owner-notice comment it could not post.
   - **Owner notice on the summary PR.** The tick comments on the period's draft summary PR once for each
     new state it sees that stops the ratchet or needs the owner: a sync block recorded; a coordinator the
     tick cannot start or reach (`blocked`, `unknown`, a failed start, the orchestrator unreachable), once
-    the tick has failed; a period that is draining or at its cap with an idle cycle the coordinator has not
+    the tick has failed; a coordinator it stopped starting because it keeps dying (three starts in the
+    rolling six-hour window); a period that is draining or at its cap with an idle cycle the coordinator has not
     wrapped up for two ticks running; and the period wrapped up (`drained` ran). The coordinator also
     records two states the tick cannot see, with `bosun ratchet cycle` itself: both scout passes came up
     empty (`--phase idle --scouts-empty`) and an item parked with a question for the owner (`--close parked
