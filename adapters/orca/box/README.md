@@ -15,10 +15,16 @@ and `orca-ide` otherwise, so a desktop host and an older box whose link is still
 without setup. When both are on PATH, `orca-server` wins; a desktop with both installed sets
 `ORCA_PROGRAM=orca-ide`.
 
-**How far it has been tried.** A box built by hand on the same lines (docker, Orca 1.4.308, paired desktop,
-coordinator on the box) worked on 2026-12-14. This kit's `box` script, image and Quadlet unit have **not**
-been run against a real engine yet, and nothing here has been run on Rocky, CentOS or Fedora, under
-podman, with SELinux enforcing or behind firewalld. Those parts are what you are testing.
+**Versions.** The default Orca, Node, bd, gh and Claude Code versions and the bosun source live in
+`versions.env` beside `box`. The online image, bundles, `--list-urls` and `native` all read them from
+there. `--orca-version`, `--bd-version`, `--gh-version`, `--claude-version`, `--bosun-ref` and
+`--bosun-repo` override them for a build or bundle; `up --offline` and `native` take the versions
+recorded in the bundle.
+
+**How far it has been tried.** A box built by hand on the same lines (docker, the kit's default Orca,
+paired desktop, coordinator on the box) worked on 2026-12-14. This kit's `box` script, image and Quadlet
+unit have **not** been run against a real engine yet, and nothing here has been run on Rocky, CentOS or
+Fedora, under podman, with SELinux enforcing or behind firewalld. Those parts are what you are testing.
 
 ## You need
 
@@ -28,7 +34,7 @@ podman, with SELinux enforcing or behind firewalld. Those parts are what you are
 - An address of the host that your desktop can reach, on a LAN or VPN such as Tailscale. Below it is
   `192.0.2.10`. The box refuses clients from public addresses.
 - A GitHub account that can push to the project, and a Claude account.
-- A desktop Orca (tested floor 1.4.308) on your own machine.
+- A desktop Orca (tested floor: the kit's default Orca version in `versions.env`) on your own machine.
 
 ## Set it up
 
@@ -139,7 +145,8 @@ From then on `systemctl --user stop|restart bosun-box` stops and starts it, `./b
 so instead of acting, and `./box up` only rebuilds the image: it does not apply `--bind`, `--port`,
 `--memory` or other run options. To change those, write the unit again with `./box quadlet`, then
 `systemctl --user daemon-reload` and restart. Give `quadlet` every `--memory`, `--cpus`, `--port` and
-`--pairing-address` you want to keep; one you leave out takes its default. **Stopping or restarting the container stops
+`--pairing-address` you want to keep; one you leave out takes its default. It refuses the version options:
+the unit runs the image `up` built, so give those to `up`. **Stopping or restarting the container stops
 its lanes.** For rootful podman, run `box` with `sudo`, save the unit under `/etc/containers/systemd/` and
 use `systemctl` without `--user` (no linger needed).
 
@@ -201,9 +208,13 @@ that shows any of these. If a link got out: `./box shell orca-server pair device
 
 ## Upgrade, stop, remove
 
-- A newer bosun or Orca: `git pull`, then `./box up --bind 192.0.2.10 --no-cache --recreate` (add
-  `--orca-version` or `--bosun-ref` to pick one). This stops running lanes. The home volume stays, so
-  logins and projects stay; Claude Code in it updates itself.
+- A newer bosun, Orca, bd, gh or Claude Code: `git pull`, then
+  `./box up --bind 192.0.2.10 --no-cache --recreate` (add `--orca-version`, `--bd-version`,
+  `--gh-version`, `--claude-version`, `--bosun-ref` or `--bosun-repo` to pick one). This stops running
+  lanes. The home volume stays, so logins and projects stay.
+- Claude Code in the box does not update itself: rebuild as above. A box from an older kit has its own
+  natively installed `claude` on the home volume; the new image removes that link (`~/.local/bin/claude`)
+  when the server starts, so the image's version runs.
 - `./box down` stops the box. `./box rm` removes the container. `./box rm --volume` also deletes the home
   volume: logins, projects, unpushed work and pairings.
 
@@ -226,6 +237,7 @@ unit. The placeholders in this section hold:
 | `<bin-dir>` | `$HOME/.local/bin` |
 | `<data-dir>` | `${XDG_DATA_HOME:-$HOME/.local/share}/bosun-box` |
 | `<config-dir>` | `${XDG_CONFIG_HOME:-$HOME/.config}` |
+| `<orca-version>` | the `ORCA_VERSION` value in this folder's `versions.env` |
 
 Those values are shell expressions; systemd does not expand `$HOME` or `${VAR:-default}`, so the unit in
 step 5 needs the resolved absolute paths: for `<user>` = `demo` with the default XDG settings they are
@@ -246,7 +258,7 @@ step 5 needs the resolved absolute paths: for `<user>` = `demo` with the default
 3. Unpack the server and install bosun into the bundled layout, as in
    [the Orca guide](../README.md#get-the-headless-server):
    ```sh
-   v=1.4.308
+   v=<orca-version>
    for f in orca-server-linux-x64.tar.gz orca-server-sha256sums.txt; do
      curl -fsSLO "https://github.com/stablyai/orca/releases/download/v$v/$f"
    done
@@ -326,10 +338,11 @@ bosun/adapters/orca/box/box bundle ~/box-bundle          # about 500 MB, plus th
 ```
 
 It downloads the Orca server tarball, the Node that tarball carries (from nodejs.org, checked to be the same
-binary), bosun at `--bosun-ref` (default `main`), `bd`, `gh` and Claude Code, checks each against its
-publisher's checksums, saves the base image as `base.tar`, copies this kit into `kit/`, and writes
-`manifest.txt` (versions) and `SHA256SUMS`. For a host without an engine, `--no-image` leaves `base.tar` out.
-`--orca-version`, `--bd-version`, `--gh-version` and `--claude-version` pick others.
+binary), bosun at `--bosun-ref` (default from `versions.env`), `bd`, `gh` and Claude Code, checks each
+against its publisher's checksums, saves the base image as `base.tar`, copies this kit into `kit/`, and
+writes `manifest.txt` (versions) and `SHA256SUMS`. For a host without an engine, `--no-image` leaves
+`base.tar` out. `--orca-version`, `--bd-version`, `--gh-version`, `--claude-version`, `--bosun-ref` and
+`--bosun-repo` pick others.
 
 **Write down the hash it prints** and carry it apart from the folder. On the other side, **before you run
 anything from the folder**:

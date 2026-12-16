@@ -1,21 +1,33 @@
 # A standalone Orca box for bosun. Build it with `./box up`. x86_64 only.
 FROM docker.io/library/debian:bookworm-slim
 
-ARG ORCA_VERSION=1.4.308
-ARG BD_VERSION=1.4.0
-ARG BOSUN_REPO=https://github.com/osterbergsimon/bosun.git
-ARG BOSUN_REF=main
+ARG ORCA_VERSION
+ARG BD_VERSION
+ARG GH_VERSION
+ARG CLAUDE_VERSION
+ARG BOSUN_REPO
+ARG BOSUN_REF
 ARG BOX_USER=box
 ARG BOX_GROUP=box
 ARG BOX_HOME=/home/box
 ARG BOX_PROJECTS=/home/box/projects
 
+# Every version and the bosun source come from versions.env through `box up`.
+RUN [ -n "$ORCA_VERSION" ] && [ -n "$BD_VERSION" ] && [ -n "$GH_VERSION" ] && \
+    [ -n "$CLAUDE_VERSION" ] && [ -n "$BOSUN_REPO" ] && [ -n "$BOSUN_REF" ] || \
+    { echo "box: missing version build args; build with ./box up" >&2; exit 1; }
+
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git python3 tmux procps less openssh-client \
- && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
- && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
- && apt-get update && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir /tmp/gh && cd /tmp/gh \
+ && curl -fsSLO "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
+ && curl -fsSLO "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_checksums.txt" \
+ && sha256sum -c --ignore-missing "gh_${GH_VERSION}_checksums.txt" \
+ && tar -xzf "gh_${GH_VERSION}_linux_amd64.tar.gz" -C /tmp/gh \
+ && install -m 0755 "/tmp/gh/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh \
+ && cd / && rm -rf /tmp/gh && gh --version
 
 RUN mkdir /tmp/bd && cd /tmp/bd \
  && curl -fsSLO "https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}/beads_${BD_VERSION}_linux_amd64.tar.gz" \
@@ -23,6 +35,27 @@ RUN mkdir /tmp/bd && cd /tmp/bd \
  && sha256sum -c --ignore-missing checksums.txt \
  && tar -xzf "beads_${BD_VERSION}_linux_amd64.tar.gz" -C /usr/local/bin bd \
  && cd / && rm -rf /tmp/bd && bd --version
+
+RUN set -eu; claude="${CLAUDE_VERSION}"; \
+    if [ "$claude" = latest ]; then \
+        claude=$(curl -fsSL https://downloads.claude.ai/claude-code-releases/latest); \
+    fi; \
+    echo "$claude" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' \
+        || { echo "box: not a Claude Code version: $CLAUDE_VERSION" >&2; exit 1; }; \
+    url="https://downloads.claude.ai/claude-code-releases/$claude"; \
+    mkdir /tmp/claude && cd /tmp/claude; \
+    curl -fsSL "$url/manifest.json" -o manifest.json; \
+    curl -fsSL "$url/linux-x64/claude" -o claude; \
+    grep -Eq "\"version\"[[:space:]]*:[[:space:]]*\"$claude\"" manifest.json \
+        || { echo "box: manifest.json is not for Claude Code $claude" >&2; exit 1; }; \
+    want=$(tr -d '\n\r\t' < manifest.json | sed -nE \
+        's/.*"linux-x64"[[:space:]]*:[[:space:]]*\{[^{}]*"checksum"[[:space:]]*:[[:space:]]*"([0-9a-f]{64})".*/\1/p'); \
+    [ -n "$want" ] || { echo "box: manifest.json names no linux-x64 checksum" >&2; exit 1; }; \
+    [ "$(sha256sum claude | cut -d' ' -f1)" = "$want" ] \
+        || { echo "box: claude does not match manifest.json" >&2; exit 1; }; \
+    install -m 0755 claude /usr/local/bin/claude; \
+    cd / && rm -rf /tmp/claude; \
+    claude --version
 
 # Outside /home: the home folder is a volume, which a rebuilt image does not update.
 RUN mkdir /tmp/orca /opt/orca-server && cd /tmp/orca \
@@ -55,10 +88,9 @@ RUN set -eu; \
     chown "$BOX_USER:$BOX_GROUP" "$BOX_HOME" "$BOX_PROJECTS"
 USER ${BOX_USER}
 WORKDIR ${BOX_HOME}
-ENV SHELL=/bin/bash LANG=C.UTF-8 PATH=${BOX_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin
-RUN mkdir -p .config/bosun .local/bin \
- && curl -fsSL https://claude.ai/install.sh -o /tmp/claude-install.sh \
- && bash /tmp/claude-install.sh && rm /tmp/claude-install.sh
+ENV SHELL=/bin/bash LANG=C.UTF-8 PATH=${BOX_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin \
+    DISABLE_AUTOUPDATER=1 BOX_IMAGE_CLAUDE=/usr/local/bin/claude
+RUN mkdir -p .config/bosun .local/bin
 # Orca's terminals run a login shell, which rebuilds PATH.
 RUN echo 'export PATH="$HOME/.local/bin:$PATH"' | tee -a .profile >> .bashrc
 COPY --chown=${BOX_USER}:${BOX_GROUP} config.toml .config/bosun/config.toml
