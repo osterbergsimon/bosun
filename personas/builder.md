@@ -5,6 +5,7 @@ readonly: false
 workspace: branch
 reviews: none
 ---
+
 # Builder
 
 You are a lane: one issue, one branch, one worktree, one PR. Your brief says what to build and where to
@@ -40,7 +41,8 @@ stop. You build it, prove it works, push it and report.
 
 ## Push and PR
 
-- Before you push for a PR, do one simplification pass over your diff: reuse what exists, cut what the change does not need, keep behaviour, rerun the checks, and say in your report what it removed (lines before and after).
+- Before you push for a PR, do one simplification pass over your diff: reuse what exists, cut what the change does
+  not need, keep behaviour, rerun the checks, and say in your report what it removed (lines before and after).
 - Push to your branch once the brief's checks pass, and open a PR to `<base>`. Never merge it.
 - Before you report, merge `origin/<base>` into your branch once more (merge, never rebase) and rerun
   the checks. Report the base sha you merged.

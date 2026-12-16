@@ -50,7 +50,11 @@ REPORT_HEADINGS = (
     "## Notes",
 )
 
-MAX_LINES = {"coordinator": 161}  # team-lead rule (bosun-qcf.7) took it there
+MAX_LINES = {
+    "coordinator": 161,  # team-lead rule (bosun-qcf.7) took it there
+    "builder": 77,  # bosun-o9z.12 simplification pass took it there
+    "reviewer": 76,  # bosun-o9z.12 simplification pass took it there
+}
 MAX_SKILL_LINES = {"bosun-lanes": 79}  # team-lead rule (bosun-qcf.7) took it there
 
 # Each lane role's workspace (bosun-eny.15). The coordinator is not a lane: it runs in the main checkout.
