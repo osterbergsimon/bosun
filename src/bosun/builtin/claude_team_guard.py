@@ -21,7 +21,7 @@ REASON = ("bosun: teammates make no git writes ({what}): no commits, branches, s
 
 SEPARATORS = set(";&|()")
 PREFIXES = {"!", "{", "}", "if", "then", "else", "elif", "do", "while", "until", "time", "exec", "command"}
-# a command run by one of these: find the git or gh word among its arguments
+# a command run by one of these: check its arguments from the first word that runs something we read
 WRAPPERS = {"env", "sudo", "doas", "nice", "nohup", "timeout", "xargs", "stdbuf", "find", "watch", "flock"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 INTERPRETERS = {"python", "python3", "node", "perl", "ruby"}
@@ -31,13 +31,16 @@ WRITERS = {"rm", "mv", "cp", "ln", "tee", "touch", "truncate", "chmod", "dd", "s
 
 GIT_READS = {"status", "log", "diff", "show", "blame", "grep", "ls-files", "ls-tree", "ls-remote", "rev-parse",
              "rev-list", "describe", "shortlog", "cat-file", "merge-base", "name-rev", "for-each-ref", "show-ref",
-             "check-ignore", "version", "help", "diff-tree", "range-diff", "format-patch", "cherry"}
+             "check-ignore", "version", "help", "diff-tree", "range-diff", "format-patch", "cherry", "var",
+             "annotate", "check-attr", "check-ref-format", "show-branch", "count-objects", "archive", "fsck",
+             "verify-commit", "verify-tag", "whatchanged", "diff-files", "diff-index", "get-tar-commit-id"}
 GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
-GIT_SUBS = {"stash": {"list", "show"}, "worktree": {"list"}, "remote": {"", "-v", "show", "get-url"}}
+GIT_SUBS = {"stash": {"list", "show"}, "worktree": {"list"}, "remote": {"", "-v", "show", "get-url"},
+            "reflog": {"", "show", "exists"}}
 LISTING = {"-l", "--list", "-a", "--all", "-r", "--remotes", "--contains", "--merged", "--no-merged",
            "--points-at", "--show-current"}
 REF_WRITES = {"branch": {"-d", "-D", "--delete", "-m", "-M", "-c", "-C", "-f", "--force", "-u",
-                         "--set-upstream-to", "--unset-upstream", "-t", "--track"},
+                         "--set-upstream-to", "--unset-upstream", "-t", "--track", "--edit-description"},
               "tag": {"-d", "--delete", "-a", "-s", "-u", "-f", "--force", "-m", "-F"}}
 GH_READS = {"", "view", "list", "diff", "checks", "status", "download"}
 
@@ -89,7 +92,7 @@ def shell(text: str, depth: int = 0) -> str | None:
                 if why:
                     return why
                 words = []
-            redirect = bool(set(token) & set("<>"))
+            redirect = bool(set(token) & set("<>")) and "(" not in token  # <(...) runs a command
             continue
         if not token.startswith("'"):
             for inner in re.findall(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)?", token):
@@ -122,7 +125,9 @@ def simple(words: list[str], depth: int) -> str | None:
         return None
     prog, args = os.path.basename(words[0].lstrip("\\")), words[1:]
     if prog in WRAPPERS:
-        at = next((i for i, a in enumerate(args) if os.path.basename(a) in ("git", "gh")), None)
+        if prog == "env" and any(a == "-S" or a.startswith("--split-string") for a in args):
+            raise Unsure(f"{prog} -S")
+        at = next((i for i, a in enumerate(args) if _runs(os.path.basename(a))), None)
         return None if at is None else simple(args[at:], depth)
     if prog == "git":
         return git(args)
@@ -140,6 +145,12 @@ def simple(words: list[str], depth: int) -> str | None:
     if prog in WRITERS and any(in_git_dir(a) for a in args):
         return f"{prog} in a .git folder"
     return None
+
+
+def _runs(prog: str) -> bool:
+    """A program whose arguments this guard reads."""
+    return (prog in ("git", "gh", "eval") or prog in SHELLS or prog in WRITERS
+            or prog.rstrip("0123456789.") in INTERPRETERS)
 
 
 def git(args: list[str]) -> str | None:

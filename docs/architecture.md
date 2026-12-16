@@ -203,7 +203,7 @@ also gets a teammate guard, `claude_team_guard.py`, a stdlib `PreToolUse` hook (
 lane folder like the inbox hook (in the main checkout, run from bosun's own copy; a remote lane without a
 worktree is refused, and so is a lane here without `python3`). For input with `agent_id` (a teammate's) it
 denies git writes (any git subcommand not known to read: commit, push, branch creation, checkout and switch,
-stash, rebase, reset, worktree add, add, merge and aliases among them), `gh` PR writes and write calls to
+stash, rebase, reset, worktree add, add, merge and aliases among them), `gh` writes (any verb but view, list, diff, checks, status or download, so issues too) and write calls to
 `gh api`, an `Agent` call with `isolation`, the worktree tools, and writes into a `.git` folder, with a
 reason that hands the step to the lead. It reads every part of a shell command (chains, pipes, subshells,
 `$(...)`, backticks, `sh -c`, `eval`, wrappers such as `env` or `xargs`) and denies one it cannot split;
