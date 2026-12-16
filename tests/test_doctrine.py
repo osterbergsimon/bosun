@@ -49,7 +49,8 @@ REPORT_HEADINGS = (
     "## Notes",
 )
 
-MAX_LINES = {"coordinator": 160}
+MAX_LINES = {"coordinator": 161}  # team-lead rule (bosun-qcf.7) took it there
+MAX_SKILL_LINES = {"bosun-lanes": 79}  # team-lead rule (bosun-qcf.7) took it there
 
 # Each lane role's workspace (bosun-eny.15). The coordinator is not a lane: it runs in the main checkout.
 WORKSPACES = {"builder": "branch", "frontend-builder": "branch", "team-lead": "branch", "debugger": "branch",
@@ -119,7 +120,7 @@ class SkillTest(unittest.TestCase):
                 self.assertEqual(data["name"], name)
                 self.assertTrue(data.get("description"))
                 self.assertEqual(data.get("user-invocable", "true"), "true" if for_owner else "false")
-                self.assertLessEqual(len(text.splitlines()), MAX_LINES_DEFAULT)
+                self.assertLessEqual(len(text.splitlines()), MAX_SKILL_LINES.get(name, MAX_LINES_DEFAULT))
 
 
 class RatchetSkillsTest(unittest.TestCase):
@@ -581,6 +582,56 @@ class TeamLeadTest(unittest.TestCase):
         text = (PERSONAS / "team-lead.md").read_text().lower()
         for name in ("claude-team", "claude-agent-teams", "claude ", "opencode", "--model", "herdr", "orca"):
             self.assertNotIn(name, text)
+
+
+class TeamLaneDoctrineTest(unittest.TestCase):
+    """bosun-qcf.7: the lanes skill says when to open a team lane, when never to, and how to read one; the
+    coordinator points to it and keeps the needs-tier clause; team lanes stay out of the ratchet."""
+
+    @staticmethod
+    def flat(path):
+        return " ".join(path.read_text().split())
+
+    def test_the_coordinator_points_to_the_lanes_skill_and_keeps_the_needs_tier_clause(self):
+        text = self.flat(PERSONAS / "coordinator.md")
+        self.assertIn("`team-lead` for one issue too big for one lane in parts with disjoint files", text)
+        self.assertIn("the `bosun-lanes` skill says when, and how to read one", text)
+        self.assertIn("`deep`: `team-lead` if mapped", text)
+
+    def test_the_lanes_skill_has_the_full_rule_in_at_most_four_lines(self):
+        lines = (SKILLS / "bosun-lanes" / "SKILL.md").read_text().splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("A `team-lead` lane"))
+        end = start
+        while lines[end].strip():
+            end += 1
+        self.assertLessEqual(end - start, 4)
+        text = " ".join(" ".join(lines[start:end]).split())
+        self.assertIn("one issue with 2+ independent parts in disjoint files", text)
+        self.assertIn("too big for one context", text)
+        self.assertIn("core + adapter + docs", text)
+        self.assertIn("a refactor split by module", text)
+        self.assertIn("after a `deep` builder's `needs-tier` on such an issue", text)
+        self.assertIn("where the project maps the `team` tier (`none` by default)", text)
+        self.assertIn("Never for small fixes, reviewers, scouts, ratchet lanes or parts sharing files", text)
+        self.assertIn("One lane against the cap", text)
+        self.assertIn("several sessions of usage", text)
+        self.assertIn("judge it by its report, not an idle lead", text)
+
+    def test_the_rule_is_written_once(self):
+        coordinator = self.flat(PERSONAS / "coordinator.md")
+        for phrase in ("Never for small fixes", "several sessions of usage", "judge it by its report"):
+            self.assertNotIn(phrase, coordinator)
+
+    def test_team_lanes_are_never_ratchet_lanes(self):
+        self.assertIn("Team lanes are never ratchet lanes",
+                      self.flat(SKILLS / "bosun-ratchet" / "SKILL.md"))
+
+    def test_it_names_no_harness_program_or_flag(self):
+        for path in (PERSONAS / "coordinator.md", SKILLS / "bosun-lanes" / "SKILL.md",
+                     SKILLS / "bosun-ratchet" / "SKILL.md"):
+            text = path.read_text().lower()
+            for name in ("claude-team", "claude-agent-teams", "claude ", "opencode", "--model", "herdr", "orca"):
+                self.assertNotIn(name, text, path.relative_to(ROOT).as_posix())
 
 
 class LiveLayoutIsolationTest(unittest.TestCase):

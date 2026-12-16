@@ -32,7 +32,7 @@ A message starting `bosun ratchet tick` is the watchdog: you were idle with work
      build those unattended. Nothing to build either: `--phase idle --scouts-empty`, note `both scout passes empty` there with the
      period's start and focus, tell the owner and leave the ratchet on.
 2. **Build** (`--phase build --item "<title>"`): `bd search`, one issue, then `bosun lane open <issue> --role <builder
-   role> --tier <tier> --ratchet --brief <file>`. The brief quotes focus and deny paths, and says: a ready PR (not a
+   role> --tier <tier> --ratchet --brief <file>`. Team lanes are never ratchet lanes. The brief quotes focus and deny paths, and says: a ready PR (not a
    draft) into the away branch; done when the project's checks, by command, pass locally; CI is shown, not required.
 3. **Review** (`--phase review --pr <n>`): every item, docs and tests too, gets a fresh reviewer of the exact commit.
    A fix round: `--phase build`, findings to the builder, review again. Not clean after two rounds: park it. Any merge refusal after both review rounds are used parks the item.
