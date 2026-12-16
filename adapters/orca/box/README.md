@@ -178,9 +178,9 @@ Send:
   it, and the bosun commit (`git rev-parse HEAD`).
 
 **Do not send** a pairing link or anything `./box pair` printed, a GitHub or Claude token or sign-in code,
-the home volume or files from it (`~/.claude*`, `~/.config/gh`, `~/.config/orca`), `~/.config/bosun-box.env` (it may hold your model
-endpoint's token), or a screenshot that
-shows any of these. If a link got out: `./box shell orca-server pair devices`, then
+the home volume or files from it (`~/.claude*`, `~/.config/gh`, `~/.config/orca`),
+`${XDG_CONFIG_HOME:-~/.config}/bosun-box.env` (it may hold your model endpoint's token), or a screenshot
+that shows any of these. If a link got out: `./box shell orca-server pair devices`, then
 `./box shell orca-server pair revoke <id>`.
 
 ## Pitfalls
@@ -215,40 +215,64 @@ files and needs one script. Go native when the lanes must use tools or hardware 
 put in an image, or when no container engine is allowed. **This route has not been run on these systems.**
 Without internet, use [`box native`](#without-a-container-air-gapped), which does most of this.
 
-1. Make a user for the box, and do the rest as that user (for example `sudo useradd -m demo`; nothing
-   here needs the name `box`).
+These steps use the same layout as `box native`, under the box user's `HOME` and XDG settings. Do the rest
+as that user, not root: `box native` refuses root because it writes into the user's home and a systemd user
+unit. The placeholders in this section hold:
+
+| Placeholder | Value |
+|---|---|
+| `<user>` | the box's own user, for example `demo` (nothing here needs the name `box`) |
+| `<host>` | the box's host name |
+| `<bin-dir>` | `$HOME/.local/bin` |
+| `<data-dir>` | `${XDG_DATA_HOME:-$HOME/.local/share}/bosun-box` |
+| `<config-dir>` | `${XDG_CONFIG_HOME:-$HOME/.config}` |
+
+1. Make the user and do the rest as that user:
+   ```sh
+   sudo useradd -m <user>
+   sudo -iu <user>        # or ssh <user>@<host>
+   ```
 2. Install git, `gh` ([its dnf repository](https://github.com/cli/cli/blob/trunk/docs/install_linux.md)),
    `bd` ([beads releases](https://github.com/gastownhall/beads/releases), check `checksums.txt`), Claude Code
    and Python 3.11 or newer. On Rocky and CentOS 9 `python3` is 3.9, which bosun refuses:
    ```sh
    sudo dnf install git python3.11
-   mkdir -p ~/.local/bin && ln -s /usr/bin/python3.11 ~/.local/bin/python3
+   mkdir -p "<bin-dir>" && ln -s /usr/bin/python3.11 "<bin-dir>/python3"
    ```
-3. Unpack the server and install bosun, as in [the Orca guide](../README.md#get-the-headless-server):
+3. Unpack the server and install bosun into the bundled layout, as in
+   [the Orca guide](../README.md#get-the-headless-server):
    ```sh
    v=1.4.308
    for f in orca-server-linux-x64.tar.gz orca-server-sha256sums.txt; do
      curl -fsSLO "https://github.com/stablyai/orca/releases/download/v$v/$f"
    done
    sha256sum -c --ignore-missing orca-server-sha256sums.txt
-   mkdir -p ~/orca-server && tar -xzf orca-server-linux-x64.tar.gz -C ~/orca-server --strip-components=1
-   ln -s ~/orca-server/bin/orca-ide ~/.local/bin/orca-server
+   mkdir -p "<data-dir>/orca-$v" "<bin-dir>" "<data-dir>/kit" "<config-dir>/bosun"
+   tar -xzf orca-server-linux-x64.tar.gz -C "<data-dir>/orca-$v" --strip-components=1
+   ln -s "<data-dir>/orca-$v/bin/orca-ide" "<bin-dir>/orca-server"
    orca-server --version                   # if this fails, the host cannot run the tarball: use the container
-   git clone https://github.com/osterbergsimon/bosun.git ~/bosun && ~/bosun/bin/bosun install
-   mkdir -p ~/.config/bosun && cp ~/bosun/adapters/orca/box/config.toml ~/.config/bosun/
+   git clone https://github.com/osterbergsimon/bosun.git "<data-dir>/bosun"
+   "<data-dir>/bosun/bin/bosun" install
+   cp -r "<data-dir>/bosun/adapters/orca/box/." "<data-dir>/kit/"
+   cp "<data-dir>/kit/config.toml" "<config-dir>/bosun/"
    ```
 4. Check that a new login shell finds the programs: `bash -lc "type -a claude orca-server bosun python3"`.
-5. Save this as `~/.config/systemd/user/bosun-box.service`, replacing `<bind-address>`, `<port>` and
-   `<pairing-address>` with your box's values (`BOX_BIND`, `BOX_PORT` and `BOX_PAIRING_ADDRESS`; see
-   [Port, bind and pairing address](#port-bind-and-pairing-address)). `serve.sh` keeps pairing links out
-   of the journal. `KillMode=process` is meant to leave lanes running when the server restarts.
+   If it does not, add `<bin-dir>` to the login shell's `PATH` in your shell profile; `box native` checks
+   this and warns when the directory is missing.
+5. Save this as `<config-dir>/systemd/user/bosun-box.service`, replacing `<bind-address>`, `<port>`,
+   `<pairing-address>` and the path placeholders with your values (`BOX_BIND`, `BOX_PORT` and
+   `BOX_PAIRING_ADDRESS`; see [Port, bind and pairing address](#port-bind-and-pairing-address)).
+   `serve.sh` keeps pairing links out of the journal. `KillMode=process` is meant to leave lanes running
+   when the server restarts.
    ```ini
    [Unit]
    Description=bosun box (Orca server)
 
    [Service]
-   Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-   ExecStart=%h/bosun/adapters/orca/box/serve.sh --bind <bind-address> --port <port> --pairing-address <pairing-address> --refuse-public
+   Environment=PATH=<bin-dir>:/usr/local/bin:/usr/bin:/bin
+   Environment=DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+   EnvironmentFile=-<config-dir>/bosun-box.env
+   ExecStart=<data-dir>/kit/serve.sh --bind <bind-address> --port <port> --pairing-address <pairing-address> --refuse-public
    KillMode=process
    Restart=on-failure
    RestartSec=10
@@ -259,13 +283,13 @@ Without internet, use [`box native`](#without-a-container-air-gapped), which doe
 6. Start it, and let it run without you logged in:
    ```sh
    systemctl --user daemon-reload && systemctl --user enable --now bosun-box
-   sudo loginctl enable-linger "$USER"
+   sudo loginctl enable-linger <user>
    ```
-   Reach the user's systemd through a real login (`ssh <user>@host`), not `su`.
+   Reach the user's systemd through a real login (`ssh <user>@<host>`), not `su`.
 7. Open the firewall port ([above](#the-firewall)). Then sign in (`gh auth login`, `gh auth setup-git`,
    `claude`), set your git identity, run `orca-server pair --address <pairing-address>`, and add a project
-   as in "A first lane" in bosun's `adapters/orca/README.md` (`~/bosun/adapters/orca/README.md` from
-   step 3).
+   as in "A first lane" in bosun's `adapters/orca/README.md` (`<data-dir>/bosun/adapters/orca/README.md`
+   from step 3).
 
 ## Air-gapped
 
@@ -394,36 +418,41 @@ Claude Code in this image does not update itself or send optional traffic. For p
 ### Without a container, air-gapped
 
 On Rocky, CentOS or Fedora. First, from your internal mirror: `git`, `tar` and Python 3.11 or newer
-(`sudo dnf install git tar python3.11`). Then, as the box's own user, after comparing the hash
-([step 1](#1-collect-on-a-machine-with-internet)):
+(`sudo dnf install git tar python3.11`). Then, as the box's own user (not root: `box native` refuses root),
+after comparing the hash ([step 1](#1-collect-on-a-machine-with-internet)):
 
 ```sh
 (cd ~/box-bundle && sha256sum -c SHA256SUMS)             # before anything from the folder runs
 ~/box-bundle/kit/box native ~/box-bundle --bind <bind-address>
 ```
 
-It checks every file, installs under `~/.local/share/bosun-box/` with links in `~/.local/bin/`, writes
-`~/.config/bosun/config.toml` if there is none, and writes the user unit
-`~/.config/systemd/user/bosun-box.service`. It runs nothing as root and starts nothing: run the `systemctl`
-and `loginctl` lines it prints. Your own `node`, `bd`, `gh` or `claude` is kept when you have one.
+It checks every file and follows the user's `HOME` and XDG settings: `<data-dir>` is
+`${XDG_DATA_HOME:-$HOME/.local/share}/bosun-box`, `<bin-dir>` is `$HOME/.local/bin`, and `<config-dir>` is
+`${XDG_CONFIG_HOME:-$HOME/.config}`. It installs the versions and `kit/` under `<data-dir>` with links in
+`<bin-dir>`, writes `<config-dir>/bosun/config.toml` if there is none, and writes the user unit
+`<config-dir>/systemd/user/bosun-box.service`. The unit's ExecStart, EnvironmentFile
+(`<config-dir>/bosun-box.env`) and PATH (`<bin-dir>`) are those resolved paths. `native` checks the
+login shell's PATH for `<bin-dir>` and warns when it is missing. It runs nothing as root and starts
+nothing: run the `systemctl` and `loginctl` lines it prints. Your own `node`, `bd`, `gh` or `claude` is
+kept when you have one.
 
 **Node.** Orca runs the Node inside its server tarball, never yours. The host's Node is for your projects;
 `native` installs the bundle's only when the host has none, and says how yours compares. To check by hand:
 
 ```sh
-grep '^node ' ~/.local/share/bosun-box/orca-*/VERSION           # the version Orca carries
-node --version                                                  # yours
-ls ~/.local/share/bosun-box/orca-*/runtimes/                    # node-<sha256 of Orca's binary>
-sha256sum "$(readlink -f "$(command -v node)")"                 # the same hash: the same binary
+grep '^node ' <data-dir>/orca-*/VERSION           # the version Orca carries
+node --version                                    # yours
+ls <data-dir>/orca-*/runtimes/                    # node-<sha256 of Orca's binary>
+sha256sum "$(readlink -f "$(command -v node)")"   # the same hash: the same binary
 ```
 
 Settings for your endpoint and CA: the `env` block of `~/.claude/settings.json`, or lines like
-`NAME=value` in `~/.config/bosun-box.env`, which the unit reads (then restart it). Add your CA to the host's
-store (`sudo cp ca.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust`); if Claude Code still
-refuses it, set `NODE_EXTRA_CA_CERTS=/etc/pki/tls/certs/ca-bundle.crt` there. Then
+`NAME=value` in `<config-dir>/bosun-box.env`, which the unit reads (then restart it). Add your CA to the
+host's store (`sudo cp ca.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust`); if Claude Code
+still refuses it, set `NODE_EXTRA_CA_CERTS=/etc/pki/tls/certs/ca-bundle.crt` there. Then
 `gh auth login --hostname ...`, `gh auth setup-git --hostname ...`, your git identity, `orca-server pair
 --address <pairing-address>`, and the steps of "A first lane" in bosun's `adapters/orca/README.md` (the
-bundle holds it: `~/.local/share/bosun-box/bosun/adapters/orca/README.md` after `native`,
+bundle holds it: `<data-dir>/bosun/adapters/orca/README.md` after `native`,
 `/opt/bosun/adapters/orca/README.md` inside the container).
 
 ### Update an air-gapped box
@@ -435,6 +464,6 @@ the hash, run `(cd new-bundle && sha256sum -c SHA256SUMS)`, then:
   running lanes; the home volume with logins, settings and projects stays;
 - native: `new-bundle/kit/box native new-bundle --bind <bind-address>`, then
   `systemctl --user daemon-reload && systemctl --user restart bosun-box`. Old versions stay in
-  `~/.local/share/bosun-box/` until you delete them.
+  `<data-dir>/` until you delete them.
 
 `manifest.txt` in each folder says what it holds; send it with a problem report.
