@@ -174,7 +174,15 @@ coordinator or a lane in the main checkout, where no `spec.files` are placed, no
 typed after `send_timeout`): `spec.files` puts a stdlib hook script, `claude_inbox_hook.py`, in the lane
 folder, and `--settings` hooks run it (they add to the owner's hooks). `PostToolUse` and `UserPromptSubmit`
 claim every waiting message and hand it over as `additionalContext`, so the agent sees it at its next step
-or turn; a tool call inside a subagent hands nothing over (it would reach the subagent). `Stop`, with
+or turn. Hook input with `agent_id` is another agent's (a subagent's, inside the agent's turn, or an
+agent-team teammate's, outside it): it hands nothing over (it would reach that agent), never arms or
+replaces the waiter, and rewrites `inbox/.busy` only while it is there, never creating it: a subagent keeps
+its caller's turn busy, and teammates at work after the lead's Stop leave the idle lead free to be woken.
+After a lead turn that ended without Stop (Esc), teammates at work keep `.busy` fresh, so messages are typed
+after `send_timeout` until they stop (hook input cannot tell a teammate from a subagent). The lead's Stop arms the waiter even while
+teammates still run (`background_tasks`): the lead is idle, and holding off would get the message typed.
+A teammate's report reaches the lead as a `UserPromptSubmit` (`<agent-message ...>`, no `agent_id`), a lead
+turn like any other. `Stop`, with
 `asyncRewake`, starts a waiter that wakes an idle session when a message arrives (exit 2, the message on
 stderr); the newest Stop's waiter takes over from an older one (`inbox/.waiter`, `inbox/.waiter.lock`), so
 one waits, with a full wait from the latest turn's end. It claims nothing while a turn runs (`inbox/.busy`,
