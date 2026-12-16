@@ -73,7 +73,7 @@ class CliCase(unittest.TestCase):
         patcher = mock.patch.object(scan, "machine_names", lambda: {"quillon": scan.USER_NAME})
         patcher.start()
         self.addCleanup(patcher.stop)
-        for k in ("BOSUN_LANE", "BOSUN_DEBUG", "HC_TERMINAL_ID"):
+        for k in ("BOSUN_LANE", "BOSUN_DEBUG", "HC_TERMINAL_ID", "CLAUDE_CONFIG_DIR"):
             os.environ.pop(k, None)
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
@@ -1706,6 +1706,19 @@ class HarnessPerTierTest(CliCase):
         (self.fakebin / "fakeagent-bin").chmod(0o755)
         _, out, _ = self.run_cli("doctor")
         self.assertIn(str(self.fakebin / "fakeagent-bin"), self.doctor_line(out, "fakeagent-bin"))
+
+    def test_doctor_shows_the_code_simplifier_per_harness(self):
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("code-simplifier: not enabled (claude)\n", out)
+        settings = Path(os.environ["HOME"]) / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"enabledPlugins": {"code-simplifier@m": True}, "env": {"TOKEN": "s3cret"}}))
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("code-simplifier: enabled (claude)\n", out)
+        self.assertNotIn("s3cret", out)
+        self.init_tiers("deep=fakeagent:big")
+        _, out, _ = self.run_cli("doctor")
+        self.assertNotIn("(fakeagent)", out)  # a harness without the method shows nothing
 
     def test_doctor_names_a_harness_nobody_registered(self):
         self.init_tiers("deep=nosuch:big")

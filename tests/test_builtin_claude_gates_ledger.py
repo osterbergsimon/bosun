@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -9,7 +10,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from bosun.builtin import register_builtins  # noqa: E402
-from bosun.builtin.claude import ClaudeHarness, claude_config_path, folder_trusted  # noqa: E402
+from bosun.builtin.claude import (  # noqa: E402
+    SIMPLIFIER_LINE, ClaudeHarness, claude_config_path, folder_trusted, plugin_enabled,
+)
+from bosun.builtin.claude_team import ClaudeTeamHarness  # noqa: E402
 from bosun.builtin.gates import CleanCheckout, LaneCap, MachineLaneCap  # noqa: E402
 from bosun.builtin.ledger import Ledger  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
@@ -26,6 +30,14 @@ def req(tier="standard", brief=None, lane="D-1", role="builder"):
 
 
 WS = Workspace(Path("/w/D-1"), "b", "main")
+
+
+def setUpModule():  # never the owner's own Claude Code settings (an enabled plugin changes the prompt)
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    patcher = unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": home.name})
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 class ClaudeTrustTest(unittest.TestCase):
@@ -65,6 +77,70 @@ class ClaudeTrustTest(unittest.TestCase):
     def test_config_path_follows_claude_config_dir(self):
         with unittest.mock.patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(self.tmp)}):
             self.assertEqual(claude_config_path(), self.tmp / ".claude.json")
+
+
+class ClaudeSimplifierTest(unittest.TestCase):
+    """The code-simplifier plugin, read from the owner's Claude Code settings (made-up homes here), adds one
+    line to the appended system prompt of the roles that do the pre-PR simplification pass."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bosun-simplifier-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
+        self.settings = self.tmp / "settings.json"
+        patcher = unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write(self, plugins):
+        self.settings.write_text(json.dumps({"enabledPlugins": plugins, "env": {"TOKEN": "secret"}}))
+
+    def prompt(self, role="builder", persona="be good", ws=WS, harness=ClaudeHarness, tier="standard"):
+        argv = harness({**TIERS, "team": "claude-team:opus"}).launch(
+            req(tier, role=role), persona, "do it", ws).argv
+        return argv[argv.index("--append-system-prompt") + 1] if "--append-system-prompt" in argv else None
+
+    def test_enabled_disabled_missing_and_unreadable(self):
+        self.assertIs(plugin_enabled("code-simplifier"), False)  # no settings file
+        self.write({"code-simplifier@some-marketplace": True})
+        self.assertIs(plugin_enabled("code-simplifier"), True)
+        self.write({"code-simplifier@some-marketplace": False, "other@x": True})
+        self.assertIs(plugin_enabled("code-simplifier"), False)
+        self.settings.write_text(json.dumps({"env": {}}))
+        self.assertIs(plugin_enabled("code-simplifier"), False)
+        for bad in ("{not json", "[]", json.dumps({"enabledPlugins": ["code-simplifier"]})):
+            self.settings.write_text(bad)
+            self.assertIsNone(plugin_enabled("code-simplifier"))
+
+    def test_without_claude_config_dir_reads_the_home_folder(self):
+        home = self.tmp / "home"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude" / "settings.json").write_text(json.dumps({"enabledPlugins": {"code-simplifier@m": True}}))
+        with unittest.mock.patch.dict(os.environ, {"HOME": str(home)}):
+            os.environ.pop("CLAUDE_CONFIG_DIR")
+            self.assertIs(plugin_enabled("code-simplifier"), True)
+
+    def test_builder_roles_get_the_line_when_enabled(self):
+        self.assertEqual(self.prompt(), "be good")
+        self.write({"code-simplifier@m": True})
+        self.assertEqual(self.prompt(), f"be good\n\n{SIMPLIFIER_LINE}")
+        self.assertTrue(self.prompt("frontend-builder").endswith(SIMPLIFIER_LINE))
+        self.assertTrue(self.prompt("team-lead", harness=ClaudeTeamHarness, tier="team").endswith(SIMPLIFIER_LINE))
+        self.assertEqual(self.prompt(persona=""), SIMPLIFIER_LINE)  # a persona template: one line, alone
+        self.assertNotIn("\n", SIMPLIFIER_LINE)
+
+    def test_other_roles_and_other_machines_do_not(self):
+        self.write({"code-simplifier@m": True})
+        for role in ("reviewer", "scout", "debugger", "coordinator"):
+            self.assertEqual(self.prompt(role), "be good")
+        self.assertEqual(self.prompt(ws=Workspace(Path("/w/D-1"), "b", "main", machine="box1")), "be good")
+
+    def test_simplifier_for_doctor(self):
+        h = ClaudeHarness()
+        self.assertEqual(h.simplifier(), "not enabled")
+        self.write({"code-simplifier@m": True})
+        self.assertEqual(h.simplifier(), "enabled")
+        self.settings.write_text("{not json")
+        self.assertTrue(h.simplifier().startswith("unknown"))
 
 
 class ClaudeTest(unittest.TestCase):

@@ -18,6 +18,11 @@ from ..pipeline import LANE_DIR, inbox_dir
 HOOK_SCRIPT = Path(__file__).with_name("claude_inbox_hook.py")  # placed in the lane folder by spec.files
 DOMAIN_HOOK = Path(__file__).with_name("domain_deny_hook.py")  # placed like the inbox hook, for web_deny
 WAIT_TIMEOUT = 3600  # seconds Claude Code lets the Stop waiter run; the script stops itself before
+SIMPLIFIER_PLUGIN = "code-simplifier"  # Claude Code's plugin that gives the code-simplifier agent
+SIMPLIFY_ROLES = ("builder", "frontend-builder", "team-lead")  # builder and the roles extending it
+SIMPLIFIER_LINE = ("For the simplification pass before you push for a PR, start the code-simplifier agent "
+                   "(code-simplifier:code-simplifier) on this lane's own diff against its base branch: it may "
+                   "edit only files that diff already changes. Check what it changed, then rerun the checks.")
 
 
 def inbox_settings(script: Path, inbox: Path) -> dict:
@@ -86,6 +91,21 @@ def claude_config_path() -> Path:
     return Path(base).expanduser() / ".claude.json" if base else Path.home() / ".claude.json"
 
 
+def plugin_enabled(plugin: str) -> bool | None:
+    """Is a Claude Code plugin (`<plugin>@<marketplace>`, any marketplace) enabled in the owner's user
+    settings, `$CLAUDE_CONFIG_DIR/settings.json` or `~/.claude/settings.json`? Reads `enabledPlugins` only.
+    False: no settings file, or not enabled there. None: unknown (an unreadable or malformed file)."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR")
+    path = (Path(base).expanduser() if base else Path.home() / ".claude") / "settings.json"
+    try:
+        plugins = json.loads(path.read_text()).get("enabledPlugins", {})
+        return any(k.partition("@")[0] == plugin and v is True for k, v in plugins.items())
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def folder_trusted(repo: Path, config: Path | None = None) -> bool | None:
     """Has the owner accepted Claude Code's folder-trust dialog for this main checkout? Read-only.
 
@@ -118,6 +138,12 @@ class ClaudeHarness:
         self._table = dict(tiers or {})
         self._extra = tuple(extra_args)
         self._config = Path(config).expanduser() if config else None
+
+    def simplifier(self) -> str:
+        """Optional (not part of the port): whether lanes get a code-simplifier agent for the pre-PR
+        simplification pass, as `bosun doctor` shows it."""
+        return {True: "enabled", False: "not enabled",
+                None: "unknown (unreadable Claude Code settings)"}[plugin_enabled(SIMPLIFIER_PLUGIN)]
 
     def trust_problem(self, repo: Path) -> str | None:
         """Optional (not part of the port): a one-line owner action when an interactive session in this
@@ -194,6 +220,8 @@ class ClaudeHarness:
             settings = {**settings, "permissions": permissions}
         if settings:
             argv += ["--settings", json.dumps(settings, separators=(",", ":"))]
+        if request.role in SIMPLIFY_ROLES and workspace.machine is None and plugin_enabled(SIMPLIFIER_PLUGIN):
+            persona = f"{persona.rstrip()}\n\n{SIMPLIFIER_LINE}".lstrip()
         if persona.strip():
             argv += ["--append-system-prompt", persona]
         return LaunchSpec(argv=tuple(argv), cwd=workspace.path, name=request.lane_id,

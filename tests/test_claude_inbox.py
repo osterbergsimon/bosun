@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 from unittest import mock
 
@@ -29,6 +30,14 @@ from test_pipeline import Log, LoggedOrchestrator, Tracker, Workspaces  # noqa: 
 
 TIERS = {"standard": "claude:sonnet", "deep": "claude:opus", "top": "opencode:x"}
 HEADER = message_header("coordinator orchard-coord", "lane abc-1")
+
+
+def setUpModule():  # never the owner's own Claude Code settings (an enabled plugin changes the prompt)
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    patcher = unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": home.name})
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 def req(role="builder", tier="standard", lane="abc-1"):
