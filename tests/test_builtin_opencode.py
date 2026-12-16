@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from bosun.builtin import opencode_launcher as launcher  # noqa: E402
 from bosun.builtin import register_builtins  # noqa: E402
 from bosun.builtin.git_worktree import GitWorktreeProvider  # noqa: E402
-from bosun.builtin.opencode import LAUNCHER, OpencodeHarness  # noqa: E402
+from bosun.builtin.opencode import LAUNCHER, SIMPLIFIER, SIMPLIFIER_LINE, OpencodeHarness  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import LaneRequest, Workspace  # noqa: E402
 from bosun.pipeline import _place_files, delivery_of  # noqa: E402
@@ -25,6 +25,7 @@ from bosun.registry import Registry  # noqa: E402
 TIERS = {"swift": "none", "standard": "claude:sonnet", "deep": "opencode:demo/big", "top": "opencode:big"}
 ENV = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
 LAUNCHER_FILE = ".bosun/lanes/D-1/opencode_launcher.py"
+AGENT_FILE = ".opencode/agents/bosun-code-simplifier.md"
 
 
 def git(cwd, *args):
@@ -77,7 +78,7 @@ class OpencodeTest(unittest.TestCase):
                                   "opencode", "--standalone", "--session", session_of(s)))
         self.assertRegex(session_of(s), r"^ses_bosun_[0-9a-f]{32}$")
         self.assertEqual(s.files[self.placed], LAUNCHER.read_text())
-        self.assertEqual((s.task, s.cwd, s.name), ("do it", self.ws.path, "D-1"))
+        self.assertEqual((s.task, s.cwd, s.name), (f"do it\n\n{SIMPLIFIER_LINE}", self.ws.path, "D-1"))
         self.assertFalse(s.env)  # bosun sets no config variable; a herdr persona template refuses env
         self.assertNotIn("\n", " ".join(s.argv))  # a template command must fit on one line
 
@@ -105,7 +106,7 @@ class OpencodeTest(unittest.TestCase):
 
     def test_persona_leads_the_first_message(self):
         s = OpencodeHarness(TIERS).launch(req(brief="/b.md"), "be good\n", "do it", self.ws)
-        self.assertEqual(s.task, "be good\n\nRead /b.md and do what it says.")
+        self.assertEqual(s.task, f"be good\n\nRead /b.md and do what it says.\n\n{SIMPLIFIER_LINE}")
         self.assertNotIn("be good\n", s.argv)
 
     def test_it_names_the_flag_that_takes_a_first_message(self):
@@ -397,6 +398,64 @@ class WatchTest(unittest.TestCase):
                 self.assertEqual(launcher.look("opencode", "ses_x"), ([], False))
 
 
+class OpencodeSimplifierTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Workspace(temp_repo(self), "b", "main")
+
+    def launch(self, role="builder", ws=None):
+        return OpencodeHarness(TIERS).launch(req(role=role), "be good", "do it", ws or self.ws)
+
+    def test_the_pre_pr_roles_get_the_subagent_and_one_line_naming_it(self):
+        for role in ("builder", "frontend-builder", "team-lead"):
+            with self.subTest(role):
+                spec = self.launch(role)
+                self.assertEqual(spec.files[AGENT_FILE], SIMPLIFIER.read_text())
+                self.assertEqual(spec.task, f"be good\n\ndo it\n\n{SIMPLIFIER_LINE}")
+        self.assertIn("bosun-code-simplifier", SIMPLIFIER_LINE)
+        self.assertNotIn("\n", SIMPLIFIER_LINE)
+
+    def test_git_ignores_the_placed_file(self):
+        spec = self.launch()
+        _place_files(spec.files, self.ws.path)
+        self.assertTrue((self.ws.path / AGENT_FILE).is_file())
+        self.assertNotIn(".opencode", git(self.ws.path, "status", "--porcelain", "--untracked-files=all"))
+        self.launch()
+        exclude = (self.ws.path / ".git" / "info" / "exclude").read_text().splitlines()
+        self.assertEqual(exclude.count(AGENT_FILE), 1)
+
+    def test_other_roles_remote_and_main_checkout_lanes_are_unchanged(self):
+        cases = [(role, None) for role in ("reviewer", "scout", "debugger", "coordinator")]
+        cases += [("builder", Workspace(Path("/there/D-1"), "b", "main", machine="attic")),
+                  ("builder", Workspace(self.ws.path, "", "main", mode="none"))]
+        for role, ws in cases:
+            with self.subTest(role, ws=ws):
+                spec = self.launch(role, ws)
+                self.assertNotIn(AGENT_FILE, spec.files)
+                self.assertEqual(spec.task, "be good\n\ndo it")
+
+    def test_a_file_git_would_still_show_is_not_placed_nor_named(self):
+        (self.ws.path / ".gitignore").write_text("!.opencode/agents/bosun-code-simplifier.md\n")
+        spec = self.launch()
+        self.assertNotIn(AGENT_FILE, spec.files)
+        self.assertNotIn(SIMPLIFIER_LINE, spec.task)
+
+    def test_the_agent_file_is_a_subagent_on_the_lanes_model_with_its_licence_notice(self):
+        _, front, body = SIMPLIFIER.read_text().split("---\n", 2)
+        keys = [line.partition(":")[0] for line in front.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(keys, ["description", "mode"])  # no model: it inherits the lane's
+        self.assertIn("mode: subagent", front)
+        self.assertIn("SPDX-License-Identifier: Apache-2.0", front)
+        self.assertIn("Modified from", front)
+        self.assertIn("AGENTS.md", body)
+        self.assertNotIn("CLAUDE.md", body)
+        root = Path(__file__).resolve().parents[1]
+        self.assertIn(SIMPLIFIER.relative_to(root).as_posix(), (root / "THIRD_PARTY_NOTICES.md").read_text())
+        self.assertIn("Apache License", (root / "LICENSES" / "Apache-2.0.txt").read_text())
+
+    def test_doctor_says_it_is_bundled(self):
+        self.assertIn("bundled", OpencodeHarness().simplifier())
+
+
 class OpencodeInboxTest(unittest.TestCase):
     PLUGIN = ".opencode/plugins/bosun-inbox-D-1.js"
 
@@ -409,7 +468,7 @@ class OpencodeInboxTest(unittest.TestCase):
             with self.subTest(mode=ws.mode):
                 self.assertEqual(delivery_of(h, req(), ws), "inbox")
                 spec = h.launch(req(), "", "do it", ws)
-                self.assertEqual(list(spec.files), [LAUNCHER_FILE, self.PLUGIN])
+                self.assertEqual(list(spec.files), [LAUNCHER_FILE, self.PLUGIN, AGENT_FILE])
                 self.assertIn(session_of(spec), spec.files[self.PLUGIN])
                 self.assertFalse(spec.env)
 
@@ -486,7 +545,7 @@ class OpencodePluginInGitTest(unittest.TestCase):
             with self.subTest(what):
                 _, provider, ws = self.worktree(ignore)
                 delivery, spec = self.open(ws)
-                self.assertEqual((delivery, len(spec.files)), ("inbox", 2))
+                self.assertEqual((delivery, len(spec.files)), ("inbox", 3))
                 self.assertEqual(git(ws.path, "status", "--porcelain", "--untracked-files=all"), "")
                 git(ws.path, "add", "-A")
                 self.assertEqual(git(ws.path, "diff", "--cached", "--name-only"), "")
@@ -496,7 +555,7 @@ class OpencodePluginInGitTest(unittest.TestCase):
     def test_a_repo_whose_gitignore_shows_the_plugin_anyway_gets_no_inbox(self):
         _, provider, ws = self.worktree("!*.js\n")
         delivery, spec = self.open(ws)
-        self.assertEqual((delivery, list(spec.files)), ("terminal", [LAUNCHER_FILE]))
+        self.assertEqual((delivery, list(spec.files)), ("terminal", [LAUNCHER_FILE, AGENT_FILE]))
         provider.remove(ws, force=False)
 
     def test_the_exclude_line_is_added_once_and_keeps_what_is_there(self):
@@ -505,7 +564,7 @@ class OpencodePluginInGitTest(unittest.TestCase):
         exclude.write_text("theirs")  # no newline at the end
         self.open(ws)
         self.open(ws)
-        self.assertEqual(exclude.read_text(), "theirs\n.opencode/plugins/bosun-inbox-*.js\n")
+        self.assertEqual(exclude.read_text(), f"theirs\n.opencode/plugins/bosun-inbox-*.js\n{AGENT_FILE}\n")
 
 
 if __name__ == "__main__":
