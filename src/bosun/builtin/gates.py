@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Iterable, Sequence
 
 from ..model import LaneRequest, Verdict
 from ..state import StateStore
@@ -39,6 +39,12 @@ class CleanCheckout:
         return Verdict.allow()
 
 
+def _active_lanes(store: StateStore, project: str) -> list:
+    """Lanes of the project working or awaiting review, of every role but the coordinator."""
+    return [r for r in store.list_lanes(project)
+            if r.phase in ("started", "reported") and r.request.role != "coordinator"]
+
+
 class LaneCap:
     """DEFER when the project already has its cap of lanes working or awaiting review.
 
@@ -54,9 +60,8 @@ class LaneCap:
 
     def used(self, project: str, review: bool) -> int:
         """Lanes of the project counting toward the review cap (`review`) or the builder cap."""
-        return sum(1 for r in self.store.list_lanes(project)
-                   if r.phase in ("started", "reported") and r.request.role != "coordinator"
-                   and (r.request.role in self.REVIEW_ROLES) == review)
+        return sum(1 for r in _active_lanes(self.store, project)
+                   if (r.request.role in self.REVIEW_ROLES) == review)
 
     def check(self, request: LaneRequest) -> Verdict:
         review = request.role in self.REVIEW_ROLES
@@ -65,4 +70,32 @@ class LaneCap:
         if n >= cap:
             kind, name = ("review lanes", "reviewers cap") if review else ("lanes", "cap")
             return Verdict.defer(f"{n} {kind} active in {request.project} ({name} {cap})", retry_after=300)
+        return Verdict.allow()
+
+
+class MachineLaneCap:
+    """DEFER a non-review lane when active lanes across every registered project reach `max_lanes`.
+
+    Review lanes are never deferred by this cap, so reported work can always drain; they still
+    count in the total for non-review opens. The coordinator is not a lane and does not count."""
+
+    REVIEW_ROLES = LaneCap.REVIEW_ROLES
+
+    def __init__(self, store: StateStore, max_lanes: int,
+                 projects: Iterable[str] | Callable[[], Iterable[str]] = ()) -> None:
+        self.store = store
+        self.max_lanes = int(max_lanes)
+        self.projects = projects
+
+    def check(self, request: LaneRequest) -> Verdict:
+        if request.role in self.REVIEW_ROLES:
+            return Verdict.allow()
+        registered = self.projects() if callable(self.projects) else self.projects
+        names = list(dict.fromkeys([*registered, request.project]))
+        total = sum(len(_active_lanes(self.store, p)) for p in names)
+        if total >= self.max_lanes:
+            scope = "1 project" if len(names) == 1 else f"{len(names)} projects"
+            many = "lanes" if total != 1 else "lane"
+            return Verdict.defer(f"{total} {many} active across {scope} "
+                                 f"(machine cap {self.max_lanes})", retry_after=300)
         return Verdict.allow()

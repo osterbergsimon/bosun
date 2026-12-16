@@ -428,6 +428,7 @@ shared_lessons = "basic-memory:lessons"  # one shared store, beside each project
 machine = "box1"                      # this machine's name, as the machines it places lanes on know it; unset by default
 accept_lanes_from = ["hub"]           # remote homes whose coordinators may place lanes here; default [] (none)
 send_timeout = 30                     # seconds an inbox lane has to take a `lane send` before it is typed (0-3600)
+max_lanes = 40                        # machine-wide lane cap across every registered project; unset: off
 
 [roles.frontend-builder]              # what a lane role's brief tells it to use; default: nothing
 skills = ["frontend-design", "modern-web-guidance", "ui-ux-pro-max"]
@@ -462,6 +463,17 @@ checks_timeout = 1800                 # seconds per check
 skills = ["-ui-ux-pro-max"]           # all +/-: edits the machine's list; plain names replace it
 tools = []                            # this project's UI is not a web page: no browser
 ```
+
+**Machine-wide lane cap.** `max_lanes` in the machine config sets one optional cap on active lanes
+across every registered project (`projects.toml`), sized for the box. It is machine-only and off unless
+set (a positive integer); it is enforced independently of the project's gates, so removing `lane-cap`
+does not disable it, and `max_lanes` or `projects` cannot be set as `[gate.lane-cap]` options. Every
+active lane working or awaiting review counts in the total for a non-review open, including reviewers;
+the coordinator is not a lane and does not count. Review lanes (`reviewer`, `design-reviewer`) are
+never deferred by the machine cap, so reported builder work can always drain and be reviewed; they
+still have their per-project `reviewers` cap. `bosun lane open` checks the machine cap after the
+configured gates and defers when the active total is already at it, with the same retry time (300 s)
+and exit 3 as the per-project cap; its reason names the total, projects and machine cap.
 
 **Per-project orchestrator.** A project may set `orchestrator` and `workspace` in its own file, so one
 machine runs one project on one orchestrator and another on a second at once; the machine's values are

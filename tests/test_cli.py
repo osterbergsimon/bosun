@@ -1862,6 +1862,65 @@ class ErrorTest(CliCase):
         self.assertIn("bd broke", err)
 
 
+class MachineLaneCapTest(CliCase):
+    def setUp(self):
+        super().setUp()
+        self.init_project()
+        origin = self.tmp / "plum.git"
+        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.tmp)
+        self.plum = self.tmp / "plum"
+        git("clone", "-q", str(origin), str(self.plum), cwd=self.tmp)
+        git("checkout", "-q", "-b", "main", cwd=self.plum)
+        (self.plum / "README.md").write_text("plum\n")
+        git("add", ".", cwd=self.plum)
+        git("commit", "-q", "-m", "init", cwd=self.plum)
+        git("push", "-q", "-u", "origin", "main", cwd=self.plum)
+        git("remote", "set-head", "origin", "main", cwd=self.plum)
+        self.ok("project", "init", "--key", "PLM", cwd=self.plum)
+        git("add", ".", cwd=self.plum)
+        git("commit", "-q", "-m", "bosun", cwd=self.plum)
+        git("push", "-q", cwd=self.plum)
+
+    def test_lane_open_defers_past_the_machine_cap_across_projects(self):
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        path.write_text(path.read_text().replace('hooks = ["ledger"]', 'hooks = ["ledger"]\nmax_lanes = 2'))
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--project", "orchard")
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder", "--project", "plum")
+        rc, out, err = self.run_cli("lane", "open", "orchard-abc.3", "--role", "builder", "--project", "plum")
+        self.assertEqual((rc, out), (3, ""))
+        self.assertEqual(err, "bosun: lane abc-3 deferred: 2 lanes active across 2 projects "
+                             "(machine cap 2) (retry after 300s)\n")
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 2)
+        self.assertEqual(bosun_clifake.FakeTracker.issues["orchard-abc.3"].status, "open")
+
+    def test_project_cannot_override_machine_cap_with_gate_options(self):
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        path.write_text(path.read_text().replace('hooks = ["ledger"]', 'hooks = ["ledger"]\nmax_lanes = 1'))
+        toml = self.repo / ".bosun" / "project.toml"
+        toml.write_text(toml.read_text() + '[gate.lane-cap]\nmax_lanes = 999\nprojects = []\n')
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "override cap", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
+        rc, out, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--project", "orchard")
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("max_lanes, projects cannot be set as gate options", err)
+        self.assertEqual(bosun_clifake.ORCH.list(), [])
+
+    def test_machine_cap_survives_project_removing_lane_cap_gate(self):
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        path.write_text(path.read_text().replace('hooks = ["ledger"]', 'hooks = ["ledger"]\nmax_lanes = 1'))
+        toml = self.repo / ".bosun" / "project.toml"
+        toml.write_text(toml.read_text() + 'gates = ["-lane-cap"]\n')
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "remove lane-cap", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--project", "orchard")
+        rc, out, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder", "--project", "orchard")
+        self.assertEqual((rc, out), (3, ""))
+        self.assertEqual(err, "bosun: lane abc-2 deferred: 1 lane active across 2 projects "
+                             "(machine cap 1) (retry after 300s)\n")
+
+
 class PerProjectOrchestratorTest(CliCase):
     """A project's .bosun/project.toml may choose its own orchestrator: orchard runs on the machine's
     (headless-shared, ORCH), plum on headless-other (ORCH2). Both fakes number terminals from h1, so an
