@@ -26,6 +26,10 @@ def _safe(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", text).lstrip(".-")
 
 
+def _output(p: subprocess.CompletedProcess[str]) -> str:
+    return " ".join((p.stderr or p.stdout).split())[:300]
+
+
 def branch_name(request: LaneRequest) -> str:
     """The lane's branch: <lane>-<issue slug>, or the lane id alone when the slug says the same."""
     lane = _safe(request.lane_id)
@@ -41,14 +45,16 @@ class GitWorktreeProvider:
         self._root = Path(root).expanduser()
         self._base = base
 
-    def _git(self, *args: str, cwd: Path | None = None) -> str:
+    def _proc(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         try:
-            p = subprocess.run(["git", *args], cwd=cwd or self._repo, capture_output=True, text=True, check=False)
+            return subprocess.run(["git", *args], cwd=cwd or self._repo, capture_output=True, text=True, check=False)
         except FileNotFoundError:
             raise PortError("git: command not found") from None
+
+    def _git(self, *args: str, cwd: Path | None = None) -> str:
+        p = self._proc(*args, cwd=cwd)
         if p.returncode != 0:
-            msg = " ".join((p.stderr or p.stdout).split())[:300]
-            raise PortError(f"git {args[0]} failed: {msg}")
+            raise PortError(f"git {args[0]} failed: {_output(p)}")
         return p.stdout
 
     def _lane_path(self, request: LaneRequest) -> Path:
@@ -168,16 +174,12 @@ class GitWorktreeProvider:
 
     def _branch_exists(self, branch: str) -> bool:
         """True when refs/heads/<branch> exists. Exit 1 from --quiet means no such ref; anything else raises."""
-        try:
-            p = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
-                               cwd=self._repo, capture_output=True, text=True, check=False)
-        except FileNotFoundError:
-            raise PortError("git: command not found") from None
+        p = self._proc("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
         if p.returncode == 0:
             return True
         if p.returncode == 1 and not p.stderr.strip():
             return False
-        raise PortError(f"git rev-parse failed: {' '.join((p.stderr or p.stdout).split())[:300]}")
+        raise PortError(f"git rev-parse failed: {_output(p)}")
 
     def _remove_detached(self, workspace: Workspace) -> None:
         """Remove a review checkout. The caller's force never applies: a checkout that is on a branch,
@@ -210,11 +212,7 @@ class GitWorktreeProvider:
         self._git("worktree", "remove", "--force", str(path))  # git counts untracked files as dirty
 
     def _run_ok(self, *args: str, cwd: Path) -> bool:
-        try:
-            p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
-        except FileNotFoundError:
-            raise PortError("git: command not found") from None
-        return p.returncode == 0
+        return self._proc(*args, cwd=cwd).returncode == 0
 
     def list(self) -> list[Workspace]:
         out = self._git("worktree", "list", "--porcelain")
