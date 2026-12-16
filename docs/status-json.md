@@ -42,7 +42,7 @@ Project {
                                    // cycle is idle. on stays true until `bosun ratchet drained`.
   capacity: { builders: Usage, reviewers: Usage },
                                    // lanes working or awaiting review, counted always: builders (builder,
-                                   // frontend-builder, debugger, scout) and reviewers (reviewer, design-reviewer) apart; the
+                                   // frontend-builder, team-lead, debugger, scout) and reviewers (reviewer, design-reviewer) apart; the
                                    // coordinator counts toward neither. cap comes from the lane-cap gate
   coordinator: { lane_id: string, address: string or null, status: Status, model: string or null, pending: number or null } or null,
                                    // model: as on a Lane (the model that runs it; null for one recorded before)
@@ -50,7 +50,7 @@ Project {
                                    // null: no coordinator running or recorded
   lanes: [Lane],                   // every lane not yet closed, in the order they were opened
   parked: [Lane]                   // lanes closed with outcome "kept" (builder, frontend-builder,
-                                   // debugger, scout) whose PR is
+                                   // team-lead, debugger, scout) whose PR is
                                    // still open or draft, in the order they were opened. phase "closed",
                                    // status "exited", address as recorded, report null, pr never null. A
                                    // lane leaves the list when its PR merges or closes, or the lane is
@@ -82,8 +82,8 @@ Lane {                            // also the shape of a `parked` entry
   lane_id: string,
   issue: string,                   // tracker id, e.g. "bosun-hka.3"
   issue_title: string or null,
-  role: "builder" | "frontend-builder" | "reviewer" | "design-reviewer" | "debugger" | "scout",
-  tier: "swift" | "standard" | "deep" | "top",
+  role: "builder" | "frontend-builder" | "team-lead" | "reviewer" | "design-reviewer" | "debugger" | "scout",
+  tier: "swift" | "standard" | "deep" | "top" | "team",
   model: string or null,           // the model that ran the lane, the same display value as the bosun.model
                                    // label: the model part on the project's default harness (the harness of
                                    // its standard tier), else harness:model; null for a lane recorded before

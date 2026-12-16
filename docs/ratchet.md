@@ -74,7 +74,9 @@ to change; what is left out stays. Raising `--max-items` after a period reached 
 
 The tick is the watchdog: every 15 minutes it restarts a project's coordinator when it is gone, nudges
 one that is idle with work pending or past its cycle deadline, and posts owner notices on the summary
-PR. Install its systemd user units once per machine, from your bosun checkout:
+PR. Past three coordinator starts in a rolling six-hour window it stops starting the coordinator and
+posts one `coordinator keeps dying` notice instead; a start that holds for a full window resets the
+count. Install its systemd user units once per machine, from your bosun checkout:
 
 ```sh
 mkdir -p ~/.config/systemd/user
@@ -137,6 +139,7 @@ needs you. Each starts `bosun ratchet notice:`:
 | `coordinator blocked` | the coordinator is at a prompt; the tick could not start or reach it |
 | `coordinator unknown` | the coordinator is listed with an unknown status; the tick could not start or reach it |
 | `coordinator start failed` | the tick could not start or message the coordinator |
+| `coordinator keeps dying` | the coordinator was started three times in the last six hours and kept dying; the tick stopped starting it |
 | `orchestrator unreachable` | the orchestrator could not be asked; nothing was started or sent |
 | `coordinator running again` | a coordinator failure cleared |
 | `wrap-up stalled: draining` or `wrap-up stalled: at its cap` | the period is draining or at its cap with an idle cycle, and the coordinator has not wrapped it up for two ticks |
@@ -206,8 +209,8 @@ PR body, makes the PR ready, posts the wrap-up notice and removes the state. The
 that only nudges the coordinator prints just `sent to <coordinator id>`. Exit
 0 means it acted or had nothing to do; exit 1 means it could not act for at least one project:
 unreadable `ratchet.json`, the orchestrator unreachable, a coordinator blocked or unknown with work
-pending, a gone coordinator waiting out its start backoff, a failed start, send or notice post. Common
-lines:
+pending, a gone coordinator waiting out its start backoff, the crash-loop breaker stopping a start, a
+failed start, send or notice post. Common lines:
 
 - `<project>: <why>; starting it` — it restarted a gone coordinator; `<why>` is `no coordinator is
   recorded`, `coordinator <id> at <address> is not listed` or `coordinator <id> at <address> has
@@ -219,6 +222,8 @@ lines:
   nothing pending (`coordinator idle; nothing to do`);
 - `<project>: <why>; not started again before <time> (backoff after a start that did not hold)` — the
   coordinator is gone but its restart is in backoff;
+- `<project>: <why>; coordinator keeps dying (3 starts in 6h); not started again until the window
+  passes` — three starts happened in the rolling six-hour window, so the tick stopped starting it;
 - `<project>: <why>; nothing started, nothing sent` — the orchestrator could not be asked; `<why>` is
   `the orchestrator could not be asked (<reason>)`;
 - `<project>: <why>, with work pending: ...` — the coordinator is blocked (waiting at a prompt) or
