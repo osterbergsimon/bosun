@@ -4,15 +4,12 @@
 # `list_urls` says which. Uses `die` and `here` from `box`.
 
 base_image=localhost/bosun-box-base:local
-kit_files="box offline.sh redact.sh serve.sh config.toml Dockerfile Dockerfile.base Dockerfile.offline README.md"
+kit_files="box offline.sh redact.sh serve.sh config.toml versions.env Dockerfile Dockerfile.base Dockerfile.offline README.md"
 # What a bundle must hold, as patterns: each has to be listed in SHA256SUMS.
 needed=('manifest\.txt' 'orca-server-linux-x64\.tar\.gz' 'node-v[0-9.]+-linux-x64\.tar\.gz' 'bosun\.tar\.gz'
     'beads_[0-9.]+_linux_amd64\.tar\.gz' 'gh_[0-9.]+_linux_amd64\.tar\.gz' 'claude'
-    'kit/box' 'kit/offline\.sh' 'kit/redact\.sh' 'kit/serve\.sh' 'kit/config\.toml' 'kit/Dockerfile\.offline')
-
-# The Node the pinned Orca carries, for `--list-urls`; `bundle` reads it from the tarball itself.
-pinned_orca=1.4.308
-pinned_node=24.22.3
+    'kit/box' 'kit/offline\.sh' 'kit/redact\.sh' 'kit/serve\.sh' 'kit/config\.toml'
+    'kit/versions\.env' 'kit/Dockerfile\.offline')
 
 orca_base() { echo "https://github.com/stablyai/orca/releases/download/v$orca_version"; }
 node_base() { echo "https://nodejs.org/dist/v$1"; }
@@ -22,13 +19,13 @@ claude_base=https://downloads.claude.ai/claude-code-releases
 
 # The files `bundle` fetches, under their upstream names, each with its address.
 list_urls() {
-    local node=$pinned_node claude=$claude_version file flags="" option value
-    for option in orca:1.4.308 bd:1.4.0 gh:2.107.0 claude:latest; do
-        value=${option%:*}_version
-        [ "${!value}" = "${option#*:}" ] || flags="$flags --${option%:*}-version ${!value}"
-    done
-    [ "$bosun_ref" = main ] || flags="$flags --bosun-ref $bosun_ref"
-    [ "$orca_version" = "$pinned_orca" ] || node="<NODE>"
+    local node=$NODE_VERSION claude=$claude_version file flags=""
+    [ "$orca_version" = "$ORCA_VERSION" ] || flags="$flags --orca-version $orca_version"
+    [ "$bd_version" = "$BD_VERSION" ] || flags="$flags --bd-version $bd_version"
+    [ "$gh_version" = "$GH_VERSION" ] || flags="$flags --gh-version $gh_version"
+    [ "$claude_version" = "$CLAUDE_VERSION" ] || flags="$flags --claude-version $claude_version"
+    [ "$bosun_ref" = "$BOSUN_REF" ] || flags="$flags --bosun-ref $bosun_ref"
+    [ "$orca_version" = "$ORCA_VERSION" ] || node="<NODE>"
     [ "$claude" != latest ] || claude="<CLAUDE>"
     echo "# Put these files, under these names, in one folder: then \`box bundle DIR --from <that folder>$flags\`."
     [ "$node" != "<NODE>" ] || echo "# <NODE>: the 'node' line of the VERSION file inside the Orca tarball."
@@ -48,7 +45,7 @@ list_urls() {
     echo "claude  $claude_base/$claude/linux-x64/claude"
     cat <<OTHER
 # Not a download. bosun, on a machine with git:
-#   git clone https://github.com/osterbergsimon/bosun.git && git -C bosun bundle create ../bosun.bundle $bosun_ref
+#   git clone $bosun_repo && git -C bosun bundle create ../bosun.bundle $bosun_ref
 # Optional, the container's base image as base.tar (guide: Air-gapped).
 OTHER
 }
@@ -154,11 +151,11 @@ bundle() {
     chmod 0755 "$dir/claude"
 
     echo "bosun $bosun_ref"
-    local source=${bosun_repo:-https://github.com/osterbergsimon/bosun.git} depth=(--depth 1)
+    local source=$bosun_repo depth=(--depth 1)
     if [ -n "$from" ]; then
         source=$(cd "$from" && pwd)/bosun.bundle depth=()
         [ -f "$source" ] || die "$from has no bosun.bundle: where there is git, \`git clone" \
-            "https://github.com/osterbergsimon/bosun.git\`, then \`git bundle create bosun.bundle $bosun_ref\` in it"
+            "$bosun_repo\`, then \`git bundle create bosun.bundle $bosun_ref\` in it"
     fi
     tmp=$(mktemp -d)
     scratch=$tmp
