@@ -213,6 +213,8 @@ class SessionModelsTest(unittest.TestCase):
 FAKE = f"""#!{sys.executable}
 import json, os, signal, sys, time
 if sys.argv[1:3] == ["session", "export"]:
+    if not os.path.exists(os.environ["CALLS"]):  # no session to show before the stand-in has started
+        sys.exit(1)
     try:
         print(open(os.environ["EXPORT"]).read())
     except OSError:
