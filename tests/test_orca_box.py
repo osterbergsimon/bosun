@@ -157,6 +157,83 @@ class UpTest(BoxCase):
         self.assertIn("logins", done.stdout)
         self.assertIn("firewall-cmd", done.stdout)
 
+    def test_a_custom_port_bind_and_pairing_address_reach_run_and_the_message(self):
+        done = self.ok("up", "--bind", "192.0.2.20", "--port", "7000",
+                       "--pairing-address", "box.example.invalid")
+        (build,), (run,) = self.calls("build"), self.calls("run")
+        self.assertEqual(after(run, "-p"), ["192.0.2.20:7000:7000"])
+        self.assertEqual(after(run, "-e"), ["BOX_PAIRING_ADDRESS=box.example.invalid"])
+        image = after(build, "-t")[0]
+        self.assertEqual(run[run.index(image) + 1:], [
+            "box-serve", "--bind", "0.0.0.0", "--port", "7000",
+            "--pairing-address", "box.example.invalid", "--refuse-public"])
+        self.assertIn("192.0.2.20:7000", done.stdout)
+        self.assertIn("add-port=7000/tcp", done.stdout)
+
+    def test_the_port_bind_and_pairing_address_variables_work_and_a_flag_wins(self):
+        self.ok("up", BOX_BIND="192.0.2.20", BOX_PORT="7000", BOX_PAIRING_ADDRESS="box.example.invalid")
+        (build,), (run,) = self.calls("build"), self.calls("run")
+        self.assertEqual(after(run, "-p"), ["192.0.2.20:7000:7000"])
+        self.assertEqual(after(run, "-e"), ["BOX_PAIRING_ADDRESS=box.example.invalid"])
+        image = after(build, "-t")[0]
+        self.assertEqual(run[run.index(image) + 1:], [
+            "box-serve", "--bind", "0.0.0.0", "--port", "7000",
+            "--pairing-address", "box.example.invalid", "--refuse-public"])
+        self.log.unlink()
+        self.ok("up", "--port", "7001", BOX_BIND="192.0.2.20", BOX_PORT="7000",
+                BOX_PAIRING_ADDRESS="box.example.invalid")
+        (run,) = self.calls("run")
+        self.assertEqual(after(run, "-p"), ["192.0.2.20:7001:7001"])
+
+    def test_an_ipv6_bind_is_bracketed_in_publish_and_kept_raw_for_pairing(self):
+        done = self.ok("up", "--bind", "2001:db8::10", "--port", "7000")
+        (build,), (run,) = self.calls("build"), self.calls("run")
+        self.assertEqual(after(run, "-p"), ["[2001:db8::10]:7000:7000"])
+        self.assertEqual(after(run, "-e"), ["BOX_PAIRING_ADDRESS=2001:db8::10"])
+        image = after(build, "-t")[0]
+        self.assertEqual(run[run.index(image) + 1:], [
+            "box-serve", "--bind", "0.0.0.0", "--port", "7000",
+            "--pairing-address", "2001:db8::10", "--refuse-public"])
+        self.assertIn("[2001:db8::10]:7000", done.stdout)
+
+    def test_the_ipv6_wildcard_bind_needs_a_pairing_address(self):
+        done = self.box("up", "--bind", "::")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("--pairing-address", done.stderr)
+        self.assertEqual(self.calls("build"), [])
+        self.ok("up", "--bind", "::", "--pairing-address", "box.example.invalid")
+        (run,) = self.calls("run")
+        self.assertEqual(after(run, "-p"), ["[::]:6768:6768"])
+
+    def test_an_invalid_port_or_address_is_refused_before_the_engine(self):
+        cases = (
+            (("up",), {"BOX_PORT": "0"}, "port"),
+            (("up",), {"BOX_PORT": "65536"}, "port"),
+            (("up",), {"BOX_PORT": "abc"}, "port"),
+            (("up",), {"BOX_PORT": "7000x"}, "port"),
+            (("up",), {"BOX_PORT": "-1"}, "port"),
+            (("up", "--bind", "192.0.2.10"), {"BOX_PORT": "0"}, "port"),
+            (("up", "--bind", "192.0.2.10", "--port", "65536"), "port"),
+            (("up", "--bind", "192.0.2.10", "--port", "abc"), "port"),
+            (("up",), {"BOX_BIND": "not-an-address"}, "bind"),
+            (("up",), {"BOX_BIND": "999.0.0.1"}, "bind"),
+            (("up",), {"BOX_BIND": "192.0.2.10:80"}, "bind"),
+            (("up",), {"BOX_BIND": "192.0.2.10\nEnvironment=EVIL=1"}, "bind"),
+            (("up", "--bind", "not-an-address"), "bind"),
+            (("up", "--bind", "192.0.2.10"), {"BOX_PAIRING_ADDRESS": "bad host"}, "pairing"),
+            (("up", "--bind", "192.0.2.10"), {"BOX_PAIRING_ADDRESS": "192.0.2.10:80"}, "pairing"),
+            (("up", "--bind", "192.0.2.10"), {"BOX_PAIRING_ADDRESS": "host;evil"}, "pairing"),
+            (("up", "--bind", "192.0.2.10"), {"BOX_PAIRING_ADDRESS": "a::b::c"}, "pairing"),
+            (("up", "--bind", "192.0.2.10", "--pairing-address", "bad host"), "pairing"),
+        )
+        for item in cases:
+            args, env, word = item if len(item) == 3 else (item[0], {}, item[1])
+            with self.subTest(args=args, env=env):
+                done = self.box(*args, **env)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn(word, done.stderr)
+        self.assertEqual(self.calls(), [])
+
     def test_up_needs_an_address(self):
         done = self.box("up")
         self.assertEqual(done.returncode, 2)
@@ -288,6 +365,39 @@ class QuadletTest(BoxCase):
     def test_a_custom_home_is_mounted_in_the_unit(self):
         done = self.ok("quadlet", "--bind", "192.0.2.10", BOX_USER="orchard", BOX_HOME="/home/orchard")
         self.assertIn("Volume=bosun-box-home:/home/orchard:Z", done.stdout.splitlines())
+
+    def test_a_custom_port_bind_and_pairing_address_reach_the_unit(self):
+        done = self.ok("quadlet", "--bind", "192.0.2.20", "--port", "7000",
+                       "--pairing-address", "box.example.invalid")
+        for line in ("PublishPort=192.0.2.20:7000:7000",
+                     "Environment=BOX_PAIRING_ADDRESS=box.example.invalid",
+                     "Exec=box-serve --bind 0.0.0.0 --port 7000 "
+                     "--pairing-address box.example.invalid --refuse-public"):
+            self.assertIn(line, done.stdout.splitlines())
+
+    def test_the_port_bind_and_pairing_address_variables_reach_the_unit(self):
+        done = self.ok("quadlet", BOX_BIND="2001:db8::10", BOX_PORT="7000",
+                       BOX_PAIRING_ADDRESS="box.example.invalid")
+        for line in ("PublishPort=[2001:db8::10]:7000:7000",
+                     "Environment=BOX_PAIRING_ADDRESS=box.example.invalid",
+                     "Exec=box-serve --bind 0.0.0.0 --port 7000 "
+                     "--pairing-address box.example.invalid --refuse-public"):
+            self.assertIn(line, done.stdout.splitlines())
+
+    def test_invalid_values_are_refused_before_the_engine(self):
+        cases = (
+            (("quadlet", "--bind", "192.0.2.10"), {"BOX_PORT": "0"}, "port"),
+            (("quadlet", "--bind", "192.0.2.10", "--port", "65536"), {}, "port"),
+            (("quadlet",), {"BOX_BIND": "not-an-address"}, "bind"),
+            (("quadlet", "--bind", "192.0.2.10"), {"BOX_PAIRING_ADDRESS": "bad host"}, "pairing"),
+            (("quadlet", "--bind", "192.0.2.10", "--pairing-address", "bad host"), {}, "pairing"),
+        )
+        for args, env, word in cases:
+            with self.subTest(args=args, env=env):
+                done = self.box(*args, **env)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn(word, done.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_under_systemd_down_and_rm_send_you_to_systemctl(self):
         self.unit()
@@ -777,6 +887,20 @@ class OfflineUpTest(BundleCase):
             "BOX_PROJECTS=/home/orchard/projects"])
         self.assertEqual(after(run, "-v"), ["bosun-box-home:/home/orchard:Z"])
 
+    def test_a_custom_port_bind_and_pairing_address_reach_an_offline_run(self):
+        self.made()
+        self.log.unlink(missing_ok=True)
+        done = self.box("up", "--offline", str(self.dir), BOX_BIND="192.0.2.20",
+                        BOX_PORT="7000", BOX_PAIRING_ADDRESS="box.example.invalid")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (build,), (run,) = self.calls("build"), self.calls("run")
+        self.assertEqual(after(run, "-p"), ["192.0.2.20:7000:7000"])
+        self.assertEqual(after(run, "-e"), ["BOX_PAIRING_ADDRESS=box.example.invalid"])
+        image = after(build, "-t")[0]
+        self.assertEqual(run[run.index(image) + 1:], [
+            "box-serve", "--bind", "0.0.0.0", "--port", "7000",
+            "--pairing-address", "box.example.invalid", "--refuse-public"])
+
     def test_a_changed_missing_or_unlisted_file_stops_before_the_engine(self):
         self.made()
         listing = (self.dir / "SHA256SUMS").read_text()
@@ -828,8 +952,8 @@ class OfflineUpTest(BundleCase):
 class NativeTest(BundleCase):
     engines = ()
 
-    def native(self, *args):
-        return self.box("native", str(self.dir), *args)
+    def native(self, *args, **env):
+        return self.box("native", str(self.dir), *args, **env)
 
     def setUp(self):
         super().setUp()
@@ -860,6 +984,33 @@ class NativeTest(BundleCase):
         self.assertIn("same binary", done.stdout)
         self.fake("node", "#!/bin/sh\necho v18.0.0\n")
         self.assertIn("v18.0.0", self.native().stdout)
+
+    def test_a_custom_port_bind_and_pairing_address_reach_the_unit(self):
+        done = self.native("--bind", "192.0.2.20", "--port", "7000",
+                           "--pairing-address", "box.example.invalid")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        unit = (self.home / ".config" / "systemd" / "user" / "bosun-box.service").read_text()
+        self.assertIn("/.local/share/bosun-box/kit/serve.sh --bind 192.0.2.20 --port 7000 "
+                      "--pairing-address box.example.invalid --refuse-public", unit)
+        self.assertIn("port 7000", done.stdout)
+        done = self.native(BOX_BIND="2001:db8::10", BOX_PORT="7001",
+                           BOX_PAIRING_ADDRESS="box.example.invalid")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        unit = (self.home / ".config" / "systemd" / "user" / "bosun-box.service").read_text()
+        self.assertIn("/.local/share/bosun-box/kit/serve.sh --bind 2001:db8::10 --port 7001 "
+                      "--pairing-address box.example.invalid --refuse-public", unit)
+        self.assertIn("port 7001", done.stdout)
+
+    def test_an_invalid_port_or_address_is_refused_before_installing(self):
+        for args, env, word in (
+                (("--bind", "192.0.2.10"), {"BOX_PORT": "0"}, "port"),
+                ((), {"BOX_BIND": "not-an-address"}, "bind"),
+                (("--bind", "192.0.2.10"), {"BOX_PAIRING_ADDRESS": "bad host"}, "pairing")):
+            with self.subTest(env=env):
+                done = self.native(*args, **env)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn(word, done.stderr)
+        self.assertFalse(self.local.exists())
 
     def test_your_own_files_are_kept(self):
         self.local.mkdir(parents=True)
@@ -935,6 +1086,21 @@ class GuideTest(unittest.TestCase):
         pitfalls = self.guide[self.guide.index("## Pitfalls"):self.guide.index("## Upgrade")]
         self.assertIn('gates = ["clean-checkout", "lane-cap"]', pitfalls)
         self.assertIn('hooks = ["ledger"]', pitfalls)
+
+    def test_the_firewall_manual_unit_and_offline_requirement_use_placeholders(self):
+        firewall = self.guide[self.guide.index("## The firewall"):self.guide.index("## Keep it running")]
+        self.assertNotIn("6768", firewall)
+        self.assertIn("<port>", firewall)
+        manual = self.guide[self.guide.index("## Without a container"):self.guide.index("## Air-gapped")]
+        self.assertNotIn("192.0.2.10", manual)
+        self.assertNotIn("6768", manual)
+        self.assertIn("--bind <bind-address> --port <port> --pairing-address <pairing-address>", manual)
+        air = self.guide[self.guide.index("## Air-gapped"):]
+        requirement = next(l for l in air.splitlines() if l.startswith("| A route from your desktop"))
+        self.assertNotIn("6768", requirement)
+        self.assertNotIn("192.0.2.10", requirement)
+        for name in ("BOX_PORT", "BOX_BIND", "BOX_PAIRING_ADDRESS"):
+            self.assertIn(name, self.guide)
 
 
 class ImageTest(unittest.TestCase):

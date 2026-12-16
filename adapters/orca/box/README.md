@@ -86,19 +86,38 @@ restart bosun-box` (or the matching system `systemctl` and unit path). If a base
 user or group, the build reuses them when its home and primary group match; if not, it stops and names
 the variable to set.
 
+## Port, bind and pairing address
+
+`up` and `quadlet` publish the box on `--bind ADDR`; `native` writes a unit that listens on it when you
+pass `--bind`. Each option has an environment variable, read by every `box` command; a flag wins over its
+variable. Defaults keep the first setup as it is:
+
+| Variable | Default | What it sets |
+|---|---|---|
+| `BOX_PORT` | `6768` | the TCP port the server serves on and the host publishes |
+| `BOX_BIND` | none | the host address the port is published on, or the address `native` serves on; `up` and `quadlet` need it |
+| `BOX_PAIRING_ADDRESS` | `BOX_BIND` | the address your desktop dials; required when the bind address is `0.0.0.0` or `::` |
+
+For example, `BOX_BIND=192.0.2.20 BOX_PORT=7000 BOX_PAIRING_ADDRESS=box.example.internal ./box up`
+publishes port 7000 on `192.0.2.20` and pairs at `box.example.internal:7000`. `--bind`, `--port` and
+`--pairing-address` override the variables for that command; use the same values on later commands
+(`quadlet`, `native`, `up --recreate`). An IPv6 bind address is given bare (`2001:db8::10`); `-p` and
+`PublishPort` get it bracketed. `box` refuses a port outside 1-65535, an address that is not IPv4 or IPv6
+(or, for `BOX_PAIRING_ADDRESS`, a host name), and any invalid value before it calls the container engine.
+
 ## The firewall
 
 The script never changes the host's firewall. If your desktop cannot reach the box and the host runs
 firewalld:
 
 ```sh
-sudo firewall-cmd --permanent --add-port=6768/tcp && sudo firewall-cmd --reload
+sudo firewall-cmd --permanent --add-port=<port>/tcp && sudo firewall-cmd --reload
 ```
 
-Add `--zone=<zone>` if the address is on an interface outside the default zone (`firewall-cmd
---get-active-zones`). A rootful engine may publish the port past firewalld's rules anyway, so do not count
-on the firewall to hide the box: `--bind` is what limits where it listens. Bind a LAN or VPN address, not
-`0.0.0.0`, on a host with a public interface.
+Use the port your box listens on: `BOX_PORT` (or `--port`). Add `--zone=<zone>` if the address is on an
+interface outside the default zone (`firewall-cmd --get-active-zones`). A rootful engine may publish the
+port past firewalld's rules anyway, so do not count on the firewall to hide the box: `--bind` is what
+limits where it listens. Bind a LAN or VPN address, not `0.0.0.0`, on a host with a public interface.
 
 ## Keep it running
 
@@ -219,15 +238,17 @@ Without internet, use [`box native`](#without-a-container-air-gapped), which doe
    mkdir -p ~/.config/bosun && cp ~/bosun/adapters/orca/box/config.toml ~/.config/bosun/
    ```
 4. Check that a new login shell finds the programs: `bash -lc "type -a claude orca-server bosun python3"`.
-5. Save this as `~/.config/systemd/user/bosun-box.service`. `serve.sh` keeps pairing links out of the
-   journal. `KillMode=process` is meant to leave lanes running when the server restarts.
+5. Save this as `~/.config/systemd/user/bosun-box.service`, replacing `<bind-address>`, `<port>` and
+   `<pairing-address>` with your box's values (`BOX_BIND`, `BOX_PORT` and `BOX_PAIRING_ADDRESS`; see
+   [Port, bind and pairing address](#port-bind-and-pairing-address)). `serve.sh` keeps pairing links out
+   of the journal. `KillMode=process` is meant to leave lanes running when the server restarts.
    ```ini
    [Unit]
    Description=bosun box (Orca server)
 
    [Service]
    Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-   ExecStart=%h/bosun/adapters/orca/box/serve.sh --bind 192.0.2.10 --port 6768 --pairing-address 192.0.2.10 --refuse-public
+   ExecStart=%h/bosun/adapters/orca/box/serve.sh --bind <bind-address> --port <port> --pairing-address <pairing-address> --refuse-public
    KillMode=process
    Restart=on-failure
    RestartSec=10
@@ -242,8 +263,9 @@ Without internet, use [`box native`](#without-a-container-air-gapped), which doe
    ```
    Reach the user's systemd through a real login (`ssh <user>@host`), not `su`.
 7. Open the firewall port ([above](#the-firewall)). Then sign in (`gh auth login`, `gh auth setup-git`,
-   `claude`), set your git identity, run `orca-server pair --address 192.0.2.10`, and add a project as in
-   "A first lane" in bosun's `adapters/orca/README.md` (`~/bosun/adapters/orca/README.md` from step 3).
+   `claude`), set your git identity, run `orca-server pair --address <pairing-address>`, and add a project
+   as in "A first lane" in bosun's `adapters/orca/README.md` (`~/bosun/adapters/orca/README.md` from
+   step 3).
 
 ## Air-gapped
 
@@ -263,7 +285,7 @@ The box does not work without these. **None of them is verified, and this kit pr
 | **A model endpoint for Claude Code** | every coordinator and lane is an agent that calls a model | what your site offers, and how to sign in to it, is yours to find out. Claude Code reads settings such as `ANTHROPIC_BASE_URL` from its `env` settings. It must serve the models in the project's `tiers` (`.bosun/project.toml`), or change those |
 | **A GitHub server** (GitHub Enterprise Server) | lanes push branches and open pull requests with `gh` | a plain Git server takes the pushes, but `gh` cannot open a pull request there |
 | Package mirrors for your project | your checks install and build | only what your project needs |
-| A route from your desktop to the box, port 6768 | pairing and the UI | your desktop also needs Orca, installed your usual way; the bundle does not hold it |
+| A route from your desktop to the box, on the port chosen by `BOX_PORT` | pairing and the UI | your desktop also needs Orca, installed your usual way; the bundle does not hold it |
 
 ### 1. Collect, on a machine with internet
 
@@ -337,9 +359,11 @@ The host needs podman or docker, and nothing else.
 
 After the two checks above:
 
+Replace `<bind-address>` with the host address your desktop can reach (`BOX_BIND`):
+
 ```sh
 cd ~/box-bundle
-kit/box up --offline ~/box-bundle --bind 192.0.2.10
+kit/box up --offline ~/box-bundle --bind <bind-address>
 ```
 
 It checks every file, loads `base.tar` and builds with `--network none`. The base image is Debian slim with
@@ -375,7 +399,7 @@ On Rocky, CentOS or Fedora. First, from your internal mirror: `git`, `tar` and P
 
 ```sh
 (cd ~/box-bundle && sha256sum -c SHA256SUMS)             # before anything from the folder runs
-~/box-bundle/kit/box native ~/box-bundle --bind 192.0.2.10
+~/box-bundle/kit/box native ~/box-bundle --bind <bind-address>
 ```
 
 It checks every file, installs under `~/.local/share/bosun-box/` with links in `~/.local/bin/`, writes
@@ -398,8 +422,8 @@ Settings for your endpoint and CA: the `env` block of `~/.claude/settings.json`,
 store (`sudo cp ca.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust`); if Claude Code still
 refuses it, set `NODE_EXTRA_CA_CERTS=/etc/pki/tls/certs/ca-bundle.crt` there. Then
 `gh auth login --hostname ...`, `gh auth setup-git --hostname ...`, your git identity, `orca-server pair
---address 192.0.2.10`, and the steps of "A first lane" in bosun's `adapters/orca/README.md` (the bundle
-holds it: `~/.local/share/bosun-box/bosun/adapters/orca/README.md` after `native`,
+--address <pairing-address>`, and the steps of "A first lane" in bosun's `adapters/orca/README.md` (the
+bundle holds it: `~/.local/share/bosun-box/bosun/adapters/orca/README.md` after `native`,
 `/opt/bosun/adapters/orca/README.md` inside the container).
 
 ### Update an air-gapped box
@@ -407,9 +431,9 @@ holds it: `~/.local/share/bosun-box/bosun/adapters/orca/README.md` after `native
 Make a **new** bundle folder with internet (`git pull` first, so the kit is current), carry it over, compare
 the hash, run `(cd new-bundle && sha256sum -c SHA256SUMS)`, then:
 
-- container: `new-bundle/kit/box up --offline new-bundle --bind 192.0.2.10 --recreate`. This stops running
-  lanes; the home volume with logins, settings and projects stays;
-- native: `new-bundle/kit/box native new-bundle --bind 192.0.2.10`, then
+- container: `new-bundle/kit/box up --offline new-bundle --bind <bind-address> --recreate`. This stops
+  running lanes; the home volume with logins, settings and projects stays;
+- native: `new-bundle/kit/box native new-bundle --bind <bind-address>`, then
   `systemctl --user daemon-reload && systemctl --user restart bosun-box`. Old versions stay in
   `~/.local/share/bosun-box/` until you delete them.
 
