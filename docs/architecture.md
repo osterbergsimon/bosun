@@ -773,7 +773,8 @@ commands are `bosun ratchet` (see The CLI).
   reviewer, pr, round, lane_started, budget_min, deadline, updated, last_outcome, blocked_item?: {item, lane, fix}},
   tick?: {last, sent: {start|nudge|deadline|blocked|unknown|unreachable: null or {count, next_at, about}},
   starts: [<ISO 8601 start time>],
-  owner?: {sync, coord, wrap: {count, announced}, pending: [{kind, text}], drained: null or {text}}}}`.
+  owner?: {sync, coord, wrap: {count, announced}, stall, pending: [{kind, text}], drained: null or {text}}}}`.
+  `stall` is the last cycle progress time already announced as stalled, or empty; it resets when that time changes.
   `reports` holds only the coordinator-only state kind and, for a parked item, its bosun issue id: never
   agent-written text. A file from before it reads as an empty list.
   Times are ISO 8601 with offset. A file that is not JSON, has another `v` or another shape is unreadable: it starts
@@ -941,7 +942,9 @@ commands are `bosun ratchet` (see The CLI).
     tick cannot start or reach (`blocked`, `unknown`, a failed start, the orchestrator unreachable), once
     the tick has failed; a coordinator it stopped starting because it keeps dying (three starts in the
     rolling six-hour window); a period that is draining or at its cap with an idle cycle the coordinator has not
-    wrapped up for two ticks running; and the period wrapped up (`drained` ran). The coordinator also
+    wrapped up for two ticks running; a period still on with no `ratchet.cycle` step or close for 12 hours
+    (one notice per stall, wording `no progress since <time>; N nudges sent`, where N counts the tick's nudge
+    and deadline actions); and the period wrapped up (`drained` ran). The coordinator also
     records two states the tick cannot see, with `bosun ratchet cycle` itself: both scout passes came up
     empty (`--phase idle --scouts-empty`) and an item parked with a question for the owner (`--close parked
     ... --ask <issue>`). Each record holds only that kind and, for a parked item, its bosun issue id (one
