@@ -7,7 +7,6 @@ worktree's git dir. A script without that line cannot be waited for."""
 from __future__ import annotations
 
 import sys
-import time
 from pathlib import Path
 from typing import Callable
 

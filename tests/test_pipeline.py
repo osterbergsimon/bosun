@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from bosun.builtin.ledger import Ledger  # noqa: E402
 from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
-from bosun.model import Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Verdict, Workspace  # noqa: E402
+from bosun.model import Issue, LaneHandle, LaneRequest, LaunchSpec, Verdict, Workspace  # noqa: E402
 from bosun.config import REMOTE_CONFIG_PATH  # noqa: E402
 from bosun.ports import CAPABILITIES, PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT  # noqa: E402
 from bosun.pipeline import Ports, close_lane, file_persona_loader, open_lane, record_merged  # noqa: E402
