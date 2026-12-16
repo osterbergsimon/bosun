@@ -186,9 +186,37 @@ class TickMachineTest(unittest.TestCase):
 
     def test_a_malformed_owner_record_reads_as_empty(self):
         st = {**fresh(), "tick": {"owner": {"sync": 3, "coord": [], "wrap": {"count": "x"},
-                                            "pending": [{"kind": "x"}, "bad"], "drained": {"text": 1}}}}
+                                            "pending": [{"kind": "x"}, "bad"], "drained": {"text": 1},
+                                            "stall": 3}}}
         self.assertEqual(ratchet.owner_of(st), {
-            "sync": "", "coord": "", "wrap": {"count": 0, "announced": False}, "pending": [], "drained": None})
+            "sync": "", "coord": "", "wrap": {"count": 0, "announced": False}, "pending": [], "drained": None,
+            "stall": ""})
+
+    def test_no_progress_notice_after_twelve_hours_once_per_stall_and_again_after_progress(self):
+        st = ratchet.step(fresh(), T0, "scout", lane="orc-scout", budget_min=30)
+        before = ratchet.tick_owner_observe(st, T0 + timedelta(hours=11, minutes=59), "working", False, None)
+        self.assertEqual(ratchet.owner_of(before)["pending"], [])
+        one = ratchet.tick_owner_observe(before, T0 + timedelta(hours=12), "working", False, None)
+        (notice,) = ratchet.owner_of(one)["pending"]
+        self.assertEqual(notice["kind"], "no-progress")
+        self.assertIn(f"no progress since {ratchet.stamp(T0)}; 0 nudges sent", notice["text"])
+        self.assertIn("phase on (cycle scout)", notice["text"])
+        two = ratchet.tick_owner_observe(one, T0 + timedelta(hours=12, minutes=15), "working", False, None)
+        self.assertEqual(ratchet.owner_of(two)["pending"], [notice])  # the same stall: no second notice
+        moved = ratchet.step(two, T0 + timedelta(hours=12, minutes=15), "build", item="x", lane="orc-b1")
+        later = ratchet.tick_owner_observe(moved, T0 + timedelta(hours=24, minutes=15), "working", False, None)
+        self.assertEqual([n["kind"] for n in ratchet.owner_of(later)["pending"]], ["no-progress", "no-progress"])
+
+    def test_no_progress_notice_counts_nudges_and_only_applies_while_on(self):
+        st = fresh()
+        _, st = after(st, T0, "idle", ["x"])
+        _, st = after(st, T0 + timedelta(hours=12), "idle", ["x"])
+        one = ratchet.tick_owner_observe(st, T0 + timedelta(hours=12), "idle", True, None)
+        (notice,) = ratchet.owner_of(one)["pending"]
+        self.assertIn("; 2 nudges sent", notice["text"])
+        draining = ratchet.drain(st, T0)
+        off = ratchet.tick_owner_observe(draining, T0 + timedelta(hours=13), "working", False, None)
+        self.assertEqual(ratchet.owner_of(off)["pending"], [])
 
 
 class TickCliTest(CliCase):
@@ -350,6 +378,37 @@ class TickCliTest(CliCase):
         self.assertIn("the cycle is at scout (no item yet) but its lane orc-scout is not open", text)
         self.assertIn("the cycle's scout lane orc-scout is past its deadline", text)
         self.assertEqual([e["action"] for e in self.ticks()], ["nudge", "deadline"])  # one message, both recorded
+
+    def test_a_working_coordinator_past_its_deadline_with_no_progress_gets_one_notice(self):
+        self.ok("ratchet", "on")
+        self.ok("coordinator", "start", "orchard")
+        self.set_coord(AgentStatus.WORKING)
+        self.ok("ratchet", "cycle", "--phase", "scout", "--lane", "orc-scout", "--budget-min", "30")
+        self.later(12 * 60)
+        out, _ = self.tick()
+        self.assertIn("orchard: coordinator working; nothing to do", out)
+        (comment,) = self.comments()
+        self.assertIn(f"no progress since {ratchet.stamp(T0)}; 0 nudges sent", comment)
+        self.assertIn("phase on (cycle scout)", comment)
+        self.assertIn("PR #50", comment)
+        self.later(15)
+        self.tick()
+        self.assertEqual(len(self.comments()), 1)  # the same stall: no second notice
+
+    def test_no_progress_notice_reports_nudges_sent_and_another_stall_after_a_cycle_step(self):
+        self.ok("ratchet", "on")
+        self.ok("coordinator", "start", "orchard")
+        self.set_coord(AgentStatus.IDLE)
+        self.tick()  # idle cycle pending: one nudge
+        self.later(12 * 60)
+        self.tick()  # a second nudge, and the no-progress notice
+        (comment,) = self.comments()
+        self.assertIn(f"no progress since {ratchet.stamp(T0)}; 2 nudges sent", comment)
+        self.ok("ratchet", "cycle", "--phase", "scout", "--lane", "orc-scout", "--budget-min", "30")
+        self.later(12 * 60)
+        self.tick()
+        self.assertEqual(len(self.comments()), 2)  # a new stall after the cycle step
+        self.assertIn("no progress since", self.comments()[-1])
 
     def test_the_end_passed_drains_and_the_coordinator_is_told_to_wrap_up(self):
         self.ok("ratchet", "on", "--until", "23:00")
