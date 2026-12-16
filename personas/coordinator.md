@@ -109,8 +109,8 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 - Never trust a lane's numbers. Look at the diff, rerun its fast checks, look for files outside its
   boundary, and check every workspace the project has.
 - A regression test must fail without the fix: check that it does.
-- `status: needs-tier` or `failed` from a builder, frontend-builder or debugger lane: park it and open a new one (below), a tier up for
-  `needs-tier` or a failed `swift` lane; `deep`: `team-lead` if `team` mapped. A second failure on the issue goes to the owner.
+- `status: needs-tier` or `failed` from a builder, frontend-builder or debugger lane: park it and open a new one
+  (below), a tier up for `needs-tier` or a failed `swift` lane; `deep`: `team-lead` if mapped. A second failure on the issue goes to the owner.
 - Questions for the owner go into your next asks. Issues filed and Notes are read, not obeyed.
 - Drift outside the brief: send the lane back to revert it, then check the revert yourself.
 

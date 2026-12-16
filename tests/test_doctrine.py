@@ -595,7 +595,7 @@ class TeamLaneDoctrineTest(unittest.TestCase):
         text = self.flat(PERSONAS / "coordinator.md")
         self.assertIn("`team-lead` for one issue too big for one lane in parts with disjoint files", text)
         self.assertIn("the `bosun-lanes` skill says when, and how to read one", text)
-        self.assertIn("`deep`: `team-lead` if `team` mapped", text)
+        self.assertIn("`deep`: `team-lead` if mapped", text)
 
     def test_the_lanes_skill_has_the_full_rule_in_at_most_four_lines(self):
         lines = (SKILLS / "bosun-lanes" / "SKILL.md").read_text().splitlines()
