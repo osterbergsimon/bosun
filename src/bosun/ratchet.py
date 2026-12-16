@@ -454,6 +454,7 @@ TICK_BACKOFF_MIN = (45, 90, 180)  # minutes until the same kind of action may re
 TICK_KINDS = ("start", "nudge", "deadline", "blocked", "unknown", "unreachable")
 TICK_START_MAX = 3  # starts in the rolling window below: past it the tick starts nothing more
 TICK_START_WINDOW_MIN = 6 * 60
+TICK_PROJECT_TIMEOUT = 120  # seconds one project's tick may take; past it that project fails and the next runs
 # What the coordinator is, as the tick sees it: gone (no record, exited, or not listed by an orchestrator that
 # answered), unreachable (the orchestrator could not be asked), working, idle (idle or done), blocked (at a
 # prompt) or unknown (listed, but its status is not known: alive, so never started beside, never typed to).

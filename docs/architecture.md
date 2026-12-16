@@ -701,7 +701,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun ratchet drained [--summary-file F] [--project P]` | the wrap-up: closes the period once draining (or on at a cap) and the cycle is idle, leaving the summary PR ready to land. Opens the draft summary PR if it is missing (a `pr create` that fails or gives no url looks the branch's open PR up first, in `on` too) and records it; takes the integration branch into the away branch exactly as `sync` does (checked, compare-and-swap push; a conflict or red check records `blocked`, pushes nothing and leaves the period draining, never dropping either side); writes the body through the generated regions (`gh api --method PATCH` first, `gh pr edit` fallback: the summary, then the merged items); marks it ready (`gh pr ready`); records and posts one wrap-up owner notice comment on the PR; removes `ratchet.json`. A failed edit or ready leaves the period draining with its PR known; run it again. A failed notice post leaves the period draining with its PR ready and the notice recorded for the tick to retry. Prints the sync line when it merged, then `<project>: drained; <n> item(s); PR #<n> (<away branch> into <integration>) ready for the owner at <head sha>; <CI as read>; <mergeability>`, for the coordinator to give the owner |
 | `bosun ratchet push-scan --project P` | run by a ratchet lane's pre-push hook, not by hand: reads git's pre-push input on stdin, in the lane's worktree, and exits 1, nothing pushed, when what the push would publish holds a hit (see "The ratchet", Push scan); prints the scan's refusal lines and how to fix them. Deletions push nothing and pass |
 | `bosun ratchet land --pr <n> --head <sha> [--project P]` | lands the summary PR, and is run only on the owner's typed yes for that PR (a standing yes never covers it). Refused from a lane, while the period is on or draining or `ratchet.json` is unreadable, unless the PR is from an `away/*` branch of this repository into the integration branch and is the PR of the project's last `ratchet.drained` for that branch, and the lane merge gate's rules hold: open, not a draft, at `<sha>`, every check success/skipped/neutral, mergeable and not behind; and, unlike `lane merge`, it has at least one check (CI gates the summary PR: none yet is refused, `PR #<n> has no checks yet`). Then `gh pr merge --merge` (a merge commit, not a squash: each item is already its own reviewed `--no-ff` merge on the away branch) pinned with `--match-head-commit`, no `--admin`, the branch kept. If gh fails its error is printed and nothing else changes. Then the main checkout is fast-forwarded when clean and on the base, as `lane merge` does. Prints `landed PR #<n> <sha7> (<away branch>) into <integration> with a merge commit` |
-| `bosun ratchet tick [--project P] [--digest-hour HH:MM]` | the watchdog a systemd user timer runs every 15 minutes (see "The ratchet", Tick): for each project whose ratchet is on or draining, restarts a gone coordinator, nudges an idle one with work pending or past the cycle's deadline under backoff, and comments on the summary PR once per new owner-notice state (retrying a failed post, or the wrap-up notice `drained` left pending). On the first tick at or after `--digest-hour` local time (default `08:00`) it also posts one fixed-wording daily digest comment per project per day (at most once a day, recorded before posting). Refused from a lane. Prints one line per project; exit 1 when it could not act for any |
+| `bosun ratchet tick [--project P] [--digest-hour HH:MM]` | the watchdog a systemd user timer runs every 15 minutes (see "The ratchet", Tick): for each project whose ratchet is on or draining, restarts a gone coordinator, nudges an idle one with work pending or past the cycle's deadline under backoff, and comments on the summary PR once per new owner-notice state (retrying a failed post, or the wrap-up notice `drained` left pending). On the first tick at or after `--digest-hour` local time (default `08:00`) it also posts one fixed-wording daily digest comment per project per day (at most once a day, recorded before posting). Each project's tick has its own time limit (120 s, `TICK_PROJECT_TIMEOUT` in `src/bosun/ratchet.py`): past it that project fails with a warning and a timeout `ratchet.tick` event, and the projects after it are still ticked. Refused from a lane. Prints one line per project; exit 1 when it could not act for any |
 | `bosun ratchet status [--project P] [--json]` | one line per project (the one here, else every registered one): `off`, `unreadable: …` (exit 1) or the state; `--json` is a list of `{project, phase, …ratchet.json}` |
 
 - **Project:** `--project`, else the registered project whose main checkout holds the current directory
@@ -959,7 +959,15 @@ commands are `bosun ratchet` (see The CLI).
   covers it. No agent closes it. Dropping a single item before landing is not built.
 - **Tick** (`bosun ratchet tick [--project P]`, the watchdog; `src/bosun/ratchet.py` decides, the CLI acts).
   A systemd user timer runs it every 15 minutes over every registered project, so a crash, a reboot or a
-  lost wake costs at most one tick plus backoff. Off: nothing. Unreadable: nothing, exit 1. Otherwise,
+  lost wake costs at most one tick plus backoff. Off: nothing. Unreadable: nothing, exit 1. Each project's
+  tick runs under its own time limit (`TICK_PROJECT_TIMEOUT`, 120 s, through `SIGALRM`): a hung
+  orchestrator, `gh` call or other wait stops only that project, with the fixed warning
+  `<project>: the tick timed out after 120s`, a `ratchet.tick` event (`action` `timeout`, `ok` false,
+  `reason` that fixed line) and exit 1, and the projects after it are still ticked. The alarm is held
+  while a coordinator is starting, until its terminal is recorded, so a pending timeout fires after the
+  record and the next tick cannot start a second coordinator; a start that never returns is left to the
+  service's backstop. A stopped call ends its direct child only, not grandchildren it started. The ratchet
+  lock is released and any state already written stands. Otherwise,
   under the ratchet lock, it applies the lazy end rule (writing the drain and its `ratchet.off`), decides
   and writes the `tick` field before it acts, so a crash never repeats an action; then it acts, with one
   `ratchet.tick` event per action. The coordinator is what the orchestrator says (invariant 8):
@@ -987,7 +995,8 @@ commands are `bosun ratchet` (see The CLI).
   again from 45 only when that changes or goes (a start's when the coordinator is seen alive), never
   because the coordinator worked in between. Exit 1 when it could not act: unreadable, unreachable,
   blocked or unknown with work pending, gone and waiting out its start backoff, the crash-loop breaker
-  holding a start, a start or send that failed, or a notice or digest comment it could not post.
+  holding a start, a start or send that failed, a project's tick timing out, or a notice or digest comment
+  it could not post.
   - **Daily digest on the summary PR.** On the first tick at or after `--digest-hour` local time (default
     `08:00`) each local day, the tick queues and posts one fixed-wording comment on the period's draft summary
     PR. Its text is `bosun ratchet digest: last 24h: N merged, N parked, N syncs, N nudges sent, N starts
@@ -1032,7 +1041,11 @@ commands are `bosun ratchet` (see The CLI).
   `mkdir -p ~/.config/systemd/user && cp contrib/systemd/bosun-ratchet-tick.* ~/.config/systemd/user/ &&
   systemctl --user daemon-reload && systemctl --user enable --now bosun-ratchet-tick.timer`. The service
   runs `~/.local/bin/bosun` (where `bosun install` links it) with a login-like `PATH`; change either with
-  `systemctl --user edit bosun-ratchet-tick.service`.
+  `systemctl --user edit bosun-ratchet-tick.service`. It sets `TimeoutStartSec=1h`, a finite backstop
+  above the per-project limits: a hang the per-project alarm cannot end (such as a coordinator start that
+  never returns) would otherwise keep the oneshot service activating and the timer from starting a new
+  run. When it trips, systemd kills the whole service cgroup, which also reaps any orphaned grandchildren
+  of an interrupted call, and the next timer run starts afresh.
 - **Not yet:** the skills bosun-7qc.3.
 
 ## Events
