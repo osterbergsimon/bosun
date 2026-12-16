@@ -6,15 +6,17 @@ import json
 import os
 import shlex
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Mapping, Sequence
 
 from ..errors import PortError
-from ..model import LaneHandle, LaneRequest, LaunchSpec, Workspace
+from ..model import NET_COMMAND_DENIES, LaneHandle, LaneRequest, LaunchSpec, Policy, Workspace
 from ..pipeline import LANE_DIR, inbox_dir
 
 
 HOOK_SCRIPT = Path(__file__).with_name("claude_inbox_hook.py")  # placed in the lane folder by spec.files
+DOMAIN_HOOK = Path(__file__).with_name("domain_deny_hook.py")  # placed like the inbox hook, for web_deny
 WAIT_TIMEOUT = 3600  # seconds Claude Code lets the Stop waiter run; the script stops itself before
 
 
@@ -37,6 +39,44 @@ def inbox_settings(script: Path, inbox: Path) -> dict:
 def merge_hooks(a: dict, b: dict) -> dict:
     """Two `--settings` "hooks" tables as one: each event's matcher groups, a's first."""
     return {event: [*a.get(event, []), *b.get(event, [])] for event in dict.fromkeys([*a, *b])}
+
+
+def policy_permissions(policy: Policy, tokens: Mapping[str, str]) -> dict:
+    """A lane policy as Claude Code `permissions` (docs/research/claude-permissions.md); {} for the empty
+    policy, which is what a lane carries while the machine has policy off. `tokens` maps `{workspace}`,
+    `{lane}` and `{tmp}` to absolute paths. Never `ask` and never a mode: the owner's mode decides the rest,
+    and a lane denies instead of stopping at a prompt."""
+    if policy == Policy():
+        return {}
+
+    def path(glob: str) -> str:  # a rule path: `//abs`, `~/x` and relative as written
+        for token, value in tokens.items():
+            glob = glob.replace(token, value)
+        return "/" + glob if glob.startswith("/") else glob
+
+    write = [w if any(c in w for c in "*?[") else w.rstrip("/") + "/**" for w in map(path, policy.write)]
+    web = policy.web
+    domains = [d.lower().removeprefix("*.") for d in policy.web_deny if "/" not in d]  # URLs: the hook's
+    bash_deny = [*policy.bash_deny, *(() if policy.net_commands else NET_COMMAND_DENIES)]
+    allow = [*(f"Edit({w})" for w in write), *(f"Bash({c})" for c in policy.bash_allow),
+             *(f"WebFetch(domain:{d})" for d in (web if isinstance(web, tuple) else ()))]
+    deny = [*(f"{tool}({path(g)})" for g in policy.read_deny for tool in ("Read", "Edit")),
+            *(["WebFetch", "WebSearch"] if web == "none" else []),
+            *(f"WebFetch(domain:{d})" for domain in domains for d in (domain, f"*.{domain}")),
+            *(f"Bash({c})" for c in bash_deny)]
+    roots = (w.split("*")[0].rstrip("/").removeprefix("/") for w in write)  # write roots outside the workspace
+    outside = [r for r in roots if r.startswith("/") and not Path(r).is_relative_to(tokens["{workspace}"])]
+    out = {"allow": allow, "deny": deny, "denyInsteadOfPrompting": True,
+           "blockWritesOutsideWorkingDirectories": bool(write), "additionalDirectories": outside}
+    return {k: list(dict.fromkeys(v)) if isinstance(v, list) else v for k, v in out.items() if v}
+
+
+def domain_hooks(script: Path, deny: Sequence[str]) -> dict:
+    """The `--settings` hooks that run the domain deny hook (at `script`) on every Bash and WebFetch call,
+    with the lane's `web_deny` list on its argv."""
+    command = shlex.join(["python3", str(script), *deny])
+    return {"PreToolUse": [{"matcher": "Bash|WebFetch",
+                            "hooks": [{"type": "command", "command": command, "timeout": 30}]}]}
 
 
 def claude_config_path() -> Path:
@@ -143,10 +183,15 @@ class ClaudeHarness:
             files[str(rel)] = HOOK_SCRIPT.read_text()
             settings = {**settings, **inbox_settings(Path(workspace.path) / rel,
                                                      inbox_dir(workspace.path, request.lane_id))}
-        more_files, hooks = self.lane_hooks(request, workspace)
-        if hooks:
-            files.update(more_files)
-            settings = {**settings, "hooks": merge_hooks(settings.get("hooks", {}), hooks)}
+        for more_files, hooks in (self.lane_hooks(request, workspace), self.policy_hooks(request, workspace)):
+            if hooks:
+                files.update(more_files)
+                settings = {**settings, "hooks": merge_hooks(settings.get("hooks", {}), hooks)}
+        tokens = {"{workspace}": str(workspace.path), "{lane}": str(Path(workspace.path) / LANE_DIR / request.lane_id),
+                  "{tmp}": tempfile.gettempdir() if workspace.machine is None else "/tmp"}
+        permissions = policy_permissions(request.policy, tokens)
+        if permissions:
+            settings = {**settings, "permissions": permissions}
         if settings:
             argv += ["--settings", json.dumps(settings, separators=(",", ":"))]
         if persona.strip():
@@ -162,6 +207,23 @@ class ClaudeHarness:
     def lane_hooks(self, request: LaneRequest, workspace: Workspace) -> tuple[dict[str, str], dict]:
         """For subclasses: `spec.files` and `--settings` hooks the lane adds besides the inbox's."""
         return {}, {}
+
+    def policy_hooks(self, request: LaneRequest, workspace: Workspace) -> tuple[dict[str, str], dict]:
+        """The domain deny hook, when the lane's policy names `web_deny`: placed in the lane folder like
+        the inbox hook, or run from bosun's own copy here where no files are placed (the main checkout,
+        the coordinator). A lane that cannot run it is refused rather than started without it."""
+        deny = request.policy.web_deny
+        if not deny:
+            return {}, {}
+        if workspace.machine is None and shutil.which("python3") is None:
+            raise PortError(f"{self.name}: the domain deny hook needs python3 on this machine")
+        if workspace.mode != "none" and request.role != "coordinator":
+            rel = LANE_DIR / request.lane_id / DOMAIN_HOOK.name
+            return {str(rel): DOMAIN_HOOK.read_text()}, domain_hooks(Path(workspace.path) / rel, deny)
+        if workspace.machine is None:
+            return {}, domain_hooks(DOMAIN_HOOK, deny)
+        raise PortError(f"{self.name}: a lane on {workspace.machine} with web_deny needs a worktree for its "
+                        f"domain deny hook")
 
     def resume(self, handle: LaneHandle) -> LaunchSpec | None:
         # Not supported yet: `claude --resume` needs the Claude session id, which bosun does not

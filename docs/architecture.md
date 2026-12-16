@@ -209,7 +209,24 @@ reason that hands the step to the lead. It reads every part of a shell command (
 `$(...)`, backticks, `sh -c`, `eval`, wrappers such as `env` or `xargs`) and denies one it cannot split;
 what a script file does is not seen. The lead's calls (no `agent_id`) pass untouched. It is optional and off: its `default_tiers()` are `claude`'s plus `team = "none"`, so a
 project gets a team only by mapping a tier (normally `team`) to `claude-team:...`. `claude` never turns
-teams on, so its helper agents stay subagents. `opencode` runs the full TUI, `opencode --standalone`: interactive, with
+teams on, so its helper agents stay subagents.
+
+Both claude harnesses turn a lane's policy (see "Lane policy") into `permissions` in the same `--settings`
+JSON (docs/research/claude-permissions.md); with policy off the request carries the empty `Policy()` and
+the launch is unchanged. `write` becomes allow `Edit(<glob>)` plus `blockWritesOutsideWorkingDirectories`
+(file tools only), with `additionalDirectories` for write roots outside the workspace (`{tmp}`; `/tmp` on
+another machine); `read_deny` becomes deny `Read` and `Edit` (`//abs`, `~/x`; a Read deny also stops `cat`
+and the like in commands Claude Code parses); `bash_allow`/`bash_deny` become `Bash(<glob>)`, with
+`net_commands = false` adding its denies; `web = "none"` denies `WebFetch` and `WebSearch`, a domain list
+allows `WebFetch(domain:x)`; each `web_deny` domain denies `WebFetch(domain:x)` and `WebFetch(domain:*.x)`.
+`denyInsteadOfPrompting` is always on. bosun sets no `ask` and no mode: the owner's mode decides the rest,
+and a team lane is never put in dontAsk (its teammates would hang). A non-empty `web_deny` also adds the
+domain deny hook, `domain_deny_hook.py` (stdlib, `PreToolUse`, matcher `Bash|WebFetch`, the list on its
+argv), which denies a command or URL naming a listed domain or a subdomain and also takes URL entries.
+It is placed in the lane folder like the inbox hook; where no files are placed (the main checkout, the
+coordinator) it runs from bosun's own copy, and a remote lane without a worktree is refused, as is a
+lane here without `python3`. A write scope inside the workspace (a reviewer's `{lane}`) is not
+expressible as rules; bosun-ero.58.4 enforces it with a hook. `opencode` runs the full TUI, `opencode --standalone`: interactive, with
 a server of its own so the agent's commands run in the lane's terminal. bosun passes no `--auto`, but
 opencode's own permission config applies, and **its default runs shell commands without asking**: a lane or
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
@@ -450,7 +467,7 @@ machine = "box1"                      # this machine's name, as the machines it 
 accept_lanes_from = ["hub"]           # remote homes whose coordinators may place lanes here; default [] (none)
 send_timeout = 30                     # seconds an inbox lane has to take a `lane send` before it is typed (0-3600)
 max_lanes = 40                        # machine-wide lane cap across every registered project; unset: off
-policy = false                        # lanes turn policy on only when true; default false until a harness reads it
+policy = false                        # lanes carry their role's policy only when true (claude harnesses read it)
 
 [roles.frontend-builder]              # what a lane role's brief tells it to use; default: nothing
 skills = ["frontend-design", "modern-web-guidance", "ui-ux-pro-max"]
@@ -537,9 +554,10 @@ tools is dropped from the role kit. Skills are folder names in a skill folder (b
 **Lane policy.** A frozen `Policy` in `src/bosun/model.py` rides on `LaneRequest.policy`; `lane open` and
 `coordinator start` build it from the built-in role defaults in `src/bosun/policy_defaults.toml`, layered
 with the machine's and then the project's `[roles.<role>.policy]`. Policy is off until the machine config
-sets `policy = true` (the `Config.policy` field, default false; the first lane whose harness reads policy
-wires it). No harness reads it yet: when one does, the policy reaches it only on the request (argv or env
-at launch), never through a file the agent can write. The fields are:
+sets `policy = true` (the `Config.policy` field, default false); while it is off, `lane open` and
+`coordinator start` put the empty `Policy()` on the request. The `claude` and `claude-team` harnesses read
+it (see "Ports", the claude harnesses); `opencode` does not yet. The policy reaches a harness only on the request, and the
+harness passes it on argv or env at launch, never through a file the agent can write. The fields are:
 
 | Field | Meaning |
 |---|---|
