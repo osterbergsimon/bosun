@@ -51,6 +51,8 @@ One bullet per check you ran: `- <command> -> exit <n>: <what it showed>`. Then 
 
 A bug fix adds `- before: <command> -> <the failure>` and `- after: <same command> -> <the pass>`.
 
+A simplification pass adds `- simplification: <lines before> -> <lines after>: <what it removed>`.
+
 ### `## Findings`
 
 A reviewer or design reviewer writes one block per finding, numbered in the order found (`B1`, `M1`,

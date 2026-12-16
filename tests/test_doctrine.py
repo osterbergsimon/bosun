@@ -572,6 +572,38 @@ class FrontendBuilderTest(unittest.TestCase):
             self.assertNotIn(name, text)
 
 
+class SimplificationDoctrineTest(unittest.TestCase):
+    """bosun-o9z.12: builder and roles extending it simplify their diff before a PR; reviewers check size."""
+
+    @staticmethod
+    def flat(path):
+        return " ".join(path.read_text().split())
+
+    def test_builder_does_one_simplification_pass_before_pushing(self):
+        text = self.flat(PERSONAS / "builder.md")
+        self.assertIn("Before you push for a PR, do one simplification pass over your diff", text)
+        for words in ("reuse what exists", "cut what the change does not need", "keep behaviour",
+                      "rerun the checks", "say in your report what it removed (lines before and after)"):
+            self.assertIn(words, text)
+        extending = {p.stem for p in PERSONAS.glob("*.md")
+                     if frontmatter(p.read_text()).get("extends") == "builder"}
+        self.assertEqual(extending, {"frontend-builder", "team-lead"})
+
+    def test_reviewer_asks_what_could_be_smaller_or_reuse_code(self):
+        text = self.flat(PERSONAS / "reviewer.md")
+        self.assertIn("Ask what in the diff could be smaller or reuse existing code, as a finding at the right "
+                      "level", text)
+
+    def test_the_rule_names_no_tool(self):
+        for name in ("builder.md", "reviewer.md"):
+            text = self.flat(PERSONAS / name).lower()
+            self.assertNotRegex(text, r"\btools?\b", name)
+
+    def test_report_template_has_a_line_for_the_pass(self):
+        text = (TEMPLATES / "report.md").read_text()
+        self.assertIn("- simplification: <lines before> -> <lines after>: <what it removed>", text)
+
+
 class TeamLeadTest(unittest.TestCase):
     """bosun-qcf.6: the team lead extends builder, splits one lane's issue across teammates and carries
     the teammate rules in every first message."""
