@@ -10,5 +10,6 @@ Type=oneshot
 # Change it with `systemctl --user edit bosun-ratchet-tick.service` when yours differs.
 Environment=PATH=%h/.local/bin:%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/bosun ratchet tick
-# No total limit: each project's tick has its own time limit in bosun, so one hung project cannot cut off the rest.
-TimeoutStartSec=infinity
+# A finite backstop above the per-project limits: if a hang the per-project alarm cannot end keeps the
+# oneshot activating, systemd kills the whole cgroup (also reaping orphaned grandchildren) after 1h.
+TimeoutStartSec=1h

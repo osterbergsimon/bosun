@@ -3843,7 +3843,13 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
         print(f"{name}: {why}; starting it")
         args = argparse.Namespace(project=name, tier=(coord or {}).get("tier"), model=None, json=False)
         try:
-            cmd_coordinator_start(args)
+            # Do not let the time limit cut a start between creating its terminal and recording it: the
+            # alarm is held until the start returns (a pending timeout fires right after the record).
+            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            try:
+                cmd_coordinator_start(args)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
             coord = store.get_coordinator(name)
             text = (f"bosun ratchet tick started you: {why}."
                     + (f" Pending: {'; '.join(what)}." if what else "") + f" {TICK_MESSAGE_END}")

@@ -922,8 +922,11 @@ commands are `bosun ratchet` (see The CLI).
   tick runs under its own time limit (`TICK_PROJECT_TIMEOUT`, 120 s, through `SIGALRM`): a hung
   orchestrator, `gh` call or other wait stops only that project, with the fixed warning
   `<project>: the tick timed out after 120s`, a `ratchet.tick` event (`action` `timeout`, `ok` false,
-  `reason` that fixed line) and exit 1, and the projects after it are still ticked. The ratchet lock is
-  released and any state already written stands. Otherwise,
+  `reason` that fixed line) and exit 1, and the projects after it are still ticked. The alarm is held
+  while a coordinator is starting, until its terminal is recorded, so a pending timeout fires after the
+  record and the next tick cannot start a second coordinator; a start that never returns is left to the
+  service's backstop. A stopped call ends its direct child only, not grandchildren it started. The ratchet
+  lock is released and any state already written stands. Otherwise,
   under the ratchet lock, it applies the lazy end rule (writing the drain and its `ratchet.off`), decides
   and writes the `tick` field before it acts, so a crash never repeats an action; then it acts, with one
   `ratchet.tick` event per action. The coordinator is what the orchestrator says (invariant 8):
@@ -997,8 +1000,11 @@ commands are `bosun ratchet` (see The CLI).
   `mkdir -p ~/.config/systemd/user && cp contrib/systemd/bosun-ratchet-tick.* ~/.config/systemd/user/ &&
   systemctl --user daemon-reload && systemctl --user enable --now bosun-ratchet-tick.timer`. The service
   runs `~/.local/bin/bosun` (where `bosun install` links it) with a login-like `PATH`; change either with
-  `systemctl --user edit bosun-ratchet-tick.service`. It sets `TimeoutStartSec=infinity`: each project's
-  tick has its own limit, so no total service timeout cuts off the projects after a hung one.
+  `systemctl --user edit bosun-ratchet-tick.service`. It sets `TimeoutStartSec=1h`, a finite backstop
+  above the per-project limits: a hang the per-project alarm cannot end (such as a coordinator start that
+  never returns) would otherwise keep the oneshot service activating and the timer from starting a new
+  run. When it trips, systemd kills the whole service cgroup, which also reaps any orphaned grandchildren
+  of an interrupted call, and the next timer run starts afresh.
 - **Not yet:** the skills bosun-7qc.3.
 
 ## Events

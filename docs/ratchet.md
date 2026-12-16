@@ -75,8 +75,11 @@ to change; what is left out stays. Raising `--max-items` after a period reached 
 The tick is the watchdog: every 15 minutes it restarts a project's coordinator when it is gone, nudges
 one that is idle with work pending or past its cycle deadline, and posts owner notices on the summary
 PR. Each project's tick has its own 120-second time limit: a hung orchestrator or `gh` call fails only
-that project (exit 1 and a `ratchet.tick` `timeout` event) and the other projects are still ticked; the
-service itself has no total time limit. Past three coordinator starts in a rolling six-hour window it
+that project (exit 1 and a `ratchet.tick` `timeout` event) and the other projects are still ticked. A
+coordinator start is allowed to finish recording before a pending timeout fires, and the service keeps a
+finite 1h `TimeoutStartSec` backstop: if a hang the per-project limit cannot end stops the whole tick,
+systemd kills its cgroup (reaping orphaned grandchildren too) and the next timer run tries again. Past
+three coordinator starts in a rolling six-hour window it
 stops starting the coordinator and
 posts one `coordinator keeps dying` notice instead; a start that holds for a full window resets the
 count. With no ratchet cycle step or close for 12 hours while the period is on, it posts one

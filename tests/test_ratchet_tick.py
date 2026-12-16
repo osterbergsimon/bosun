@@ -969,13 +969,38 @@ class TickCliTest(CliCase):
         self.assertIn("alpha: coordinator working; nothing to do", out)
         self.assertIn("orchard: coordinator working; nothing to do", out)
 
+    def test_a_timeout_inside_coordinator_spawn_still_records_it_and_the_next_tick_starts_no_second(self):
+        self.ok("ratchet", "on")
+        real_spawn = bosun_clifake.ORCH.spawn
+        hung = []
+
+        def spawn_then_hang(spec):
+            handle = real_spawn(spec)  # the terminal exists before spawn returns
+            if not hung:
+                hung.append(1)
+                time.sleep(0.4)
+            return handle
+
+        with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.2), \
+                mock.patch.object(bosun_clifake.ORCH, "spawn", spawn_then_hang):
+            rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
+        self.assertEqual(rc, 1, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertIn("orchard: the tick timed out after 0.2s", err)
+        self.assertEqual(self.store.get_coordinator("orchard")["lane_id"], "orchard-coord")
+        self.assertEqual([s.handle.address for s in bosun_clifake.ORCH.list()], ["h1"])
+        self.later(46)
+        rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
+        self.assertEqual(rc, 0, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertEqual([s.handle.address for s in bosun_clifake.ORCH.list()], ["h1"])
+        self.assertIn("orchard: coordinator working; nothing to do", out)
+
     def test_the_unit_files_run_the_tick_every_15_minutes(self):
         unit = TESTS.parent / "contrib" / "systemd"
         service = (unit / "bosun-ratchet-tick.service").read_text()
         timer = (unit / "bosun-ratchet-tick.timer").read_text()
         self.assertRegex(service, r"(?m)^ExecStart=.*bosun ratchet tick$")
         self.assertRegex(service, r"(?m)^Type=oneshot$")
-        self.assertRegex(service, r"(?m)^TimeoutStartSec=infinity$")
+        self.assertRegex(service, r"(?m)^TimeoutStartSec=1h$")
         self.assertRegex(timer, r"(?m)^OnUnitActiveSec=15min$")
         self.assertRegex(timer, r"(?m)^Persistent=true$|^OnBootSec=")
 
