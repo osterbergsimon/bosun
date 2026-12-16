@@ -13,7 +13,7 @@
 export const LIVE = ["working", "blocked", "done", "idle"];
 export const RANK = { blocked: 4, done: 3, working: 2, idle: 1, exited: 0, unknown: 0 };
 
-const REVIEWERS = ["reviewer", "design-reviewer"];
+export const REVIEWERS = ["reviewer", "design-reviewer"];
 const REVIEWED = ["builder", "debugger"];
 
 const str = (v) => (typeof v === "string" && v ? v : null);
@@ -57,9 +57,9 @@ export function reportMark(report) {
   if (report.verdict !== "block") return null;
   // The worst severity only: a row is narrow, and the tooltip has the summary. The words are about
   // the change under review, not the reviewer, who is not stuck.
-  for (const [kind, noun] of [["blocker", "blocker"], ["major", "major"]]) {
+  for (const kind of ["blocker", "major"]) {
     const n = Number(new RegExp(`${kind} (\\d+)`).exec(report.counts ?? "")?.[1]);
-    if (n > 0) return `${n} ${noun}${n === 1 ? "" : "s"}`;
+    if (n > 0) return `${n} ${kind}${n === 1 ? "" : "s"}`;
   }
   return "blocks merge";
 }
@@ -304,7 +304,7 @@ export function buildTree(status, terms = [], agentList = [], times = null) {
     P.ratchet = p.ratchet && typeof p.ratchet === "object" ? p.ratchet : null;
     P.capacity = p.capacity && typeof p.capacity === "object" ? p.capacity : null;
     if (p.coordinator && p.coordinator.lane_id) {
-      P.coordinator = { ...laneFromFile(p.name, { ...p.coordinator, role: "coordinator" }) };
+      P.coordinator = laneFromFile(p.name, { ...p.coordinator, role: "coordinator" });
     }
     for (const l of p.lanes ?? []) if (l && l.lane_id != null) P.all.push(laneFromFile(p.name, l));
     // Closed lanes whose PR is still open. Their agent is gone: no address (nothing to focus, and a
@@ -466,7 +466,7 @@ export function treeOrder(tree) {
     n.children.forEach(walk);
   };
   for (const p of tree.projects) {
-    if (p.coordinator) out.push(...(p.coordinator.address ? [p.coordinator.address] : []));
+    if (p.coordinator?.address) out.push(p.coordinator.address);
     p.lanes.forEach(walk);
   }
   for (const a of tree.others) out.push(a.address);
