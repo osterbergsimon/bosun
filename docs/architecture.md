@@ -660,7 +660,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 | `bosun ratchet drained [--summary-file F] [--project P]` | the wrap-up: closes the period once draining (or on at a cap) and the cycle is idle, leaving the summary PR ready to land. Opens the draft summary PR if it is missing (a `pr create` that fails or gives no url looks the branch's open PR up first, in `on` too) and records it; takes the integration branch into the away branch exactly as `sync` does (checked, compare-and-swap push; a conflict or red check records `blocked`, pushes nothing and leaves the period draining, never dropping either side); writes the body through the generated regions (`gh api --method PATCH` first, `gh pr edit` fallback: the summary, then the merged items); marks it ready (`gh pr ready`); records and posts one wrap-up owner notice comment on the PR; removes `ratchet.json`. A failed edit or ready leaves the period draining with its PR known; run it again. A failed notice post leaves the period draining with its PR ready and the notice recorded for the tick to retry. Prints the sync line when it merged, then `<project>: drained; <n> item(s); PR #<n> (<away branch> into <integration>) ready for the owner at <head sha>; <CI as read>; <mergeability>`, for the coordinator to give the owner |
 | `bosun ratchet push-scan --project P` | run by a ratchet lane's pre-push hook, not by hand: reads git's pre-push input on stdin, in the lane's worktree, and exits 1, nothing pushed, when what the push would publish holds a hit (see "The ratchet", Push scan); prints the scan's refusal lines and how to fix them. Deletions push nothing and pass |
 | `bosun ratchet land --pr <n> --head <sha> [--project P]` | lands the summary PR, and is run only on the owner's typed yes for that PR (a standing yes never covers it). Refused from a lane, while the period is on or draining or `ratchet.json` is unreadable, unless the PR is from an `away/*` branch of this repository into the integration branch and is the PR of the project's last `ratchet.drained` for that branch, and the lane merge gate's rules hold: open, not a draft, at `<sha>`, every check success/skipped/neutral, mergeable and not behind; and, unlike `lane merge`, it has at least one check (CI gates the summary PR: none yet is refused, `PR #<n> has no checks yet`). Then `gh pr merge --merge` (a merge commit, not a squash: each item is already its own reviewed `--no-ff` merge on the away branch) pinned with `--match-head-commit`, no `--admin`, the branch kept. If gh fails its error is printed and nothing else changes. Then the main checkout is fast-forwarded when clean and on the base, as `lane merge` does. Prints `landed PR #<n> <sha7> (<away branch>) into <integration> with a merge commit` |
-| `bosun ratchet tick [--project P]` | the watchdog a systemd user timer runs every 15 minutes (see "The ratchet", Tick): for each project whose ratchet is on or draining, restarts a gone coordinator, nudges an idle one with work pending or past the cycle's deadline under backoff, and comments on the summary PR once per new owner-notice state (retrying a failed post, or the wrap-up notice `drained` left pending). Refused from a lane. One line per project; exit 1 when it could not act for any |
+| `bosun ratchet tick [--project P] [--digest-hour HH:MM]` | the watchdog a systemd user timer runs every 15 minutes (see "The ratchet", Tick): for each project whose ratchet is on or draining, restarts a gone coordinator, nudges an idle one with work pending or past the cycle's deadline under backoff, and comments on the summary PR once per new owner-notice state (retrying a failed post, or the wrap-up notice `drained` left pending). On the first tick at or after `--digest-hour` local time (default `08:00`) it also posts one fixed-wording daily digest comment per project per day (at most once a day, recorded before posting). Refused from a lane. Prints one line per project; exit 1 when it could not act for any |
 | `bosun ratchet status [--project P] [--json]` | one line per project (the one here, else every registered one): `off`, `unreadable: …` (exit 1) or the state; `--json` is a list of `{project, phase, …ratchet.json}` |
 
 - **Project:** `--project`, else the registered project whose main checkout holds the current directory
@@ -772,13 +772,19 @@ commands are `bosun ratchet` (see The CLI).
   `{v: 1, phase: "on"|"draining", period: {started, end (null: until off), ended}, caps: {max_items},
   owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha},
   merges: [{pr, item, sha, issue?, at}],
+  parks: [{item, pr, at}],
   syncs: [{from, sha, at}], blocked: null or {outcome: conflict|red, reason, from, at},
   reports: [{kind: "scouts-empty"} or {kind: "parked-ask", issue}], cycle: {phase, item, lane,
   reviewer, pr, round, lane_started, budget_min, deadline, updated, last_outcome, blocked_item?: {item, lane, fix}},
   tick?: {last, sent: {start|nudge|deadline|blocked|unknown|unreachable: null or {count, next_at, about}},
-  starts: [<ISO 8601 start time>],
-  owner?: {sync, coord, wrap: {count, announced}, stall, pending: [{kind, text}], drained: null or {text}}}}`.
+  starts: [<ISO 8601 start time>], actions: [{kind, at}]},
+  owner?: {sync, coord, wrap: {count, announced}, stall, pending: [{kind, text}], drained: null or {text},
+  digest}}`.
   `stall` is the last cycle progress time already announced as stalled, or empty; it resets when that time changes.
+  `parks` holds one entry per parked close with its bosun item, PR (or null) and time, never findings or other
+  agent-written text; a file from before it reads as an empty list. `tick.actions` keeps the tick actions
+  recorded in the last 24 hours (pruned as the tick writes), for the daily digest. `digest` is the local day
+  (`YYYY-MM-DD`) a daily digest was last recorded for, or empty.
   `reports` holds only the coordinator-only state kind and, for a parked item, its bosun issue id: never
   agent-written text. A file from before it reads as an empty list.
   Times are ISO 8601 with offset. A file that is not JSON, has another `v` or another shape is unreadable: it starts
@@ -940,7 +946,19 @@ commands are `bosun ratchet` (see The CLI).
   again from 45 only when that changes or goes (a start's when the coordinator is seen alive), never
   because the coordinator worked in between. Exit 1 when it could not act: unreadable, unreachable,
   blocked or unknown with work pending, gone and waiting out its start backoff, the crash-loop breaker
-  holding a start, a start or send that failed, or an owner-notice comment it could not post.
+  holding a start, a start or send that failed, or a notice or digest comment it could not post.
+  - **Daily digest on the summary PR.** On the first tick at or after `--digest-hour` local time (default
+    `08:00`) each local day, the tick queues and posts one fixed-wording comment on the period's draft summary
+    PR. Its text is `bosun ratchet digest: last 24h: N merged, N parked, N syncs, N nudges sent, N starts
+    sent; phase <phase> (cycle <phase>); next deadline <time>; items <n>/<max>; PR #<n>; at <time>.` All
+    values come from bosun's own fields: merges, parks and syncs whose recorded `at` lies in the last 24 hours;
+    tick actions (`nudge` and `deadline` counted as nudges, `start` as starts) in `tick.actions` in the last 24
+    hours; the cycle phase; the earliest of the running cycle's deadline and the period's end (`none` when
+    neither is set); the item counts, PR and time. No item text, findings or other agent-written text is
+    used. The local day is recorded in `tick.owner.digest` under the ratchet lock before the comment is
+    queued on the same pending path as the notices, so a second tick that day queues nothing and the next
+    day's first tick after the hour does; a failed post stays pending and is retried later that day without
+    queuing a second digest.
   - **Owner notice on the summary PR.** The tick comments on the period's draft summary PR once for each
     new state it sees that stops the ratchet or needs the owner: a sync block recorded; a coordinator the
     tick cannot start or reach (`blocked`, `unknown`, a failed start, the orchestrator unreachable), once

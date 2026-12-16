@@ -77,7 +77,9 @@ one that is idle with work pending or past its cycle deadline, and posts owner n
 PR. Past three coordinator starts in a rolling six-hour window it stops starting the coordinator and
 posts one `coordinator keeps dying` notice instead; a start that holds for a full window resets the
 count. With no ratchet cycle step or close for 12 hours while the period is on, it posts one
-`no progress since <time>; N nudges sent` notice per stall. Install its systemd user units once per
+`no progress since <time>; N nudges sent` notice per stall. On the first tick at or after your morning
+hour (default 08:00 local, `--digest-hour HH:MM` on `bosun ratchet tick`) it posts one fixed-wording daily
+digest comment per project per day on the summary PR. Install its systemd user units once per
 machine, from your bosun checkout:
 
 ```sh
@@ -101,12 +103,13 @@ elsewhere or your `PATH` differs, override them:
 systemctl --user edit bosun-ratchet-tick.service
 ```
 
-In the override, clear and replace `ExecStart`, and set the `PATH`:
+In the override, clear and replace `ExecStart`, and set the `PATH`; add `--digest-hour HH:MM` there to
+move the daily digest hour from its 08:00 local default:
 
 ```ini
 [Service]
 ExecStart=
-ExecStart=<path to bosun> ratchet tick
+ExecStart=<path to bosun> ratchet tick --digest-hour 07:30
 Environment=PATH=<login-like PATH with your programs>
 ```
 
@@ -155,6 +158,14 @@ The last two come from the coordinator, not the tick: it records them with `bosu
 is posted at once. Every notice is fixed wording filled from bosun's own fields (state, phase, item
 counts, PR, issue id, time), never from agent-written text; read the issue for the question itself.
 The same state recorded again posts nothing more.
+
+**Daily digest comment.** On the first tick at or after your morning hour (default 08:00 local;
+`--digest-hour HH:MM` on `bosun ratchet tick`), the tick posts one `bosun ratchet digest:` comment per
+project per day on the summary PR. It covers the last 24 hours from bosun's own fields: items merged and
+parked, syncs, nudges and starts sent, the cycle phase, and the next deadline. It is fixed wording only,
+never agent-written text, and at most one is recorded per day before posting; a failed post stays pending
+and is retried later that day without a second digest. A missing digest means the tick or `gh` is not
+working.
 
 A failed comment stays pending and is retried on a later tick.
 
