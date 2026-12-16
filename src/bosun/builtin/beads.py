@@ -144,7 +144,6 @@ class BeadsTracker:
     def close(self, issue_id: str, reason: str) -> None:
         try:
             self._call("close", issue_id, "--reason", reason)
-            return
         except PortError as exc:
             try:
                 closed = self.get(issue_id).status == "closed"

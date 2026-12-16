@@ -25,6 +25,8 @@ from .git_worktree import _safe, branch_name
 CLONES = ".local/share/bosun/clones"
 QUICK = 60.0  # seconds for a command that only reads or changes refs
 LONG = 600.0  # seconds for a clone or a fetch; past it the open is refused with what to run by hand
+
+
 def _said(res: CommandResult) -> str:
     return " ".join((res.stderr or res.stdout).split())[:300] or f"exit {res.returncode}"
 
