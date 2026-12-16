@@ -204,6 +204,23 @@ class UpTest(BoxCase):
         self.assertIn("BOX_GROUP=orchard", build_args)
         self.assertIn("BOX_PROJECTS=/home/orchard/work", build_args)
 
+    def test_paths_with_dot_or_empty_components_are_refused_before_the_engine(self):
+        escapes = (
+            {"BOX_HOME": "/home/box/.."},
+            {"BOX_HOME": "/home/box/."},
+            {"BOX_HOME": "/home/box//srv"},
+            {"BOX_HOME": "/home/box/../srv"},
+            {"BOX_PROJECTS": "/home/box/../srv"},
+            {"BOX_PROJECTS": "/home/box/projects/../../srv"},
+            {"BOX_PROJECTS": "/home/box/./projects"},
+            {"BOX_PROJECTS": "/home/box//projects"},
+        )
+        for env in escapes:
+            with self.subTest(env=env):
+                done = self.box("project", "demo", state="running", **env)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertEqual(self.calls("exec"), [])
+
     def test_a_bad_identity_is_refused_before_the_engine(self):
         bad_envs = (
             {"BOX_USER": "a b"}, {"BOX_GROUP": "a:b"}, {"BOX_HOME": "home/orchard"},
