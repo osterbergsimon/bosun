@@ -583,6 +583,50 @@ class TeamLeadTest(unittest.TestCase):
             self.assertNotIn(name, text)
 
 
+class TeamLaneDoctrineTest(unittest.TestCase):
+    """bosun-qcf.7: the coordinator and lanes skill say when to open a team lane, when never to, and how
+    to read one; team lanes stay out of the ratchet."""
+
+    @staticmethod
+    def flat(path):
+        return " ".join(path.read_text().split())
+
+    def test_the_coordinator_and_the_lanes_skill_say_when_to_open_a_team_lane(self):
+        for name, path in (("coordinator", PERSONAS / "coordinator.md"),
+                           ("bosun-lanes", SKILLS / "bosun-lanes" / "SKILL.md")):
+            with self.subTest(doctrine=name):
+                text = self.flat(path)
+                self.assertIn("team-lead", text)
+                self.assertIn("one issue with 2+ independent parts in disjoint files", text)
+                self.assertIn("too big for one context", text)
+                self.assertIn("core + adapter + docs", text)
+                self.assertIn("a refactor split by module", text)
+                self.assertIn("after a `deep` builder's `needs-tier` on such an issue", text)
+                self.assertIn("where the project maps the `team` tier (`none` by default)", text)
+
+    def test_it_says_when_never_to_open_one_and_how_to_read_one(self):
+        for name, path in (("coordinator", PERSONAS / "coordinator.md"),
+                           ("bosun-lanes", SKILLS / "bosun-lanes" / "SKILL.md")):
+            with self.subTest(doctrine=name):
+                text = self.flat(path)
+                self.assertIn("Never for small fixes, reviewers, scouts, ratchet lanes or parts sharing files", text)
+                self.assertRegex(text, r"counts (once against the lane cap|as one lane against the cap)")
+                self.assertIn("costs several sessions of usage", text)
+                self.assertIn("its lead may show idle while teammates work", text)
+                self.assertIn("judge it by its report, not its idle state", text)
+
+    def test_team_lanes_are_never_ratchet_lanes(self):
+        self.assertIn("Team lanes are never ratchet lanes",
+                      self.flat(SKILLS / "bosun-ratchet" / "SKILL.md"))
+
+    def test_it_names_no_harness_program_or_flag(self):
+        for path in (PERSONAS / "coordinator.md", SKILLS / "bosun-lanes" / "SKILL.md",
+                     SKILLS / "bosun-ratchet" / "SKILL.md"):
+            text = path.read_text().lower()
+            for name in ("claude-team", "claude-agent-teams", "claude ", "opencode", "--model", "herdr", "orca"):
+                self.assertNotIn(name, text, path.relative_to(ROOT).as_posix())
+
+
 class LiveLayoutIsolationTest(unittest.TestCase):
     """bosun-hka.39: a reviewer never writes into the owner's live app through the checkout."""
 
