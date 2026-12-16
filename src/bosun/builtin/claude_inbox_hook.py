@@ -12,9 +12,12 @@ Each reads the hook's JSON input. Input that carries `agent_id` is another agent
 subagent's tool call, inside the lane agent's turn, or an agent-team teammate's, which runs outside it (the
 lane agent is the team lead; hook input marks a teammate only by `agent_id`, so the two look alike). Such a
 hook hands nothing over (its additionalContext would reach that agent, not the lane's), never arms or
-replaces the waiter, and never starts a turn: it keeps `.busy` fresh only while the lane agent's own turn
-already holds it, so a subagent keeps its caller's turn busy as before, and a teammate working while the
-lead is idle leaves the waiter free to wake the lead.
+replaces the waiter, and never starts a turn: it rewrites `.busy` only while the file is there, never
+creating it. So a subagent keeps its caller's turn busy as before (also after a gap that left `.busy`
+stale), and a teammate working while the lead is idle (after Stop removed `.busy`) leaves the waiter free
+to wake the lead. The trade-off: a lead turn that ends without Stop (Esc, an API error) leaves `.busy`
+behind, and teammates still at work keep it fresh, so messages are typed after bosun's send timeout until
+they stop. Hook input cannot tell a teammate from a subagent, and a subagent must keep its caller busy.
 
 The lead's Stop ends its turn even while teammates still run (its input lists them in `background_tasks`):
 the lead is idle and its prompt empty, so the waiter arms as after any turn and a message wakes the lead.
@@ -29,7 +32,7 @@ claimed but not handed over (the output could not be written) is renamed back in
 is not a bosun message (unreadable, not UTF-8, no bosun header) is skipped and left where it is.
 
 `<inbox>/.busy` says the lane agent's turn runs: its hooks but Stop rewrite it with their event (another
-agent's only while it is fresh, never creating it), Stop removes it. The
+agent's only while it is there, never creating it), Stop removes it. The
 waiter claims nothing while it is fresh, so a message that arrives mid-turn goes in at the next step, not
 after the turn. A turn that ends without Stop (the owner pressed Esc, an API error) leaves it behind, so it
 goes stale: BUSY_STALE seconds after its last write, or TOOL_STALE after a PreToolUse (a tool may run long).
@@ -162,10 +165,8 @@ def busy(inbox: Path, now: float | None = None) -> bool:
 
 
 def keep_busy(inbox: Path, event: str) -> None:
-    """Another agent's hook: rewrite `.busy` only while the lane agent's turn holds it fresh, never create
-    it. Opened without O_CREAT, so a Stop that removes it in between wins."""
-    if not busy(inbox):
-        return
+    """Another agent's hook: rewrite `.busy` only while it is there, never create it. Opened without
+    O_CREAT, so a Stop that removes it in between wins."""
     try:
         fd = os.open(inbox / BUSY, os.O_WRONLY | os.O_TRUNC)
     except OSError:

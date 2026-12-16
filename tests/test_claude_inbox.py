@@ -436,9 +436,6 @@ class WaitTest(HookCase):
         self.assertEqual(len(self.delivered()), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 # Hook input as an agent-team lead and its in-process teammates give it (docs/research/agent-teams.md,
 # Claude Code 2.1.349): `agent_id` is the only teammate marker on tool events, and `agent_type` is the
@@ -472,14 +469,17 @@ class TeamTest(HookCase):
         self.assertEqual((self.left(), self.delivered()), ([name], []))
         self.assertFalse((self.inbox / hook.BUSY).exists())  # the lead stays idle
 
-    def test_a_teammate_never_revives_a_stale_turn(self):
-        """The lead's turn ended without Stop (Esc): teammates at work must not keep it busy."""
+    def test_after_esc_teammates_keep_the_leads_turn_busy(self):
+        """The trade-off, pinned: the lead's turn ended without Stop (Esc) and left `.busy`; teammates at work
+        keep it busy (they look like subagents), so the message waits, to be typed by bosun."""
         hook.set_busy(self.inbox, "PostToolUse")
         old = time.time() - hook.BUSY_STALE - 1
         os.utime(self.inbox / hook.BUSY, (old, old))
+        name = self.write("codeword EIDER")
         self.mark(TEAMMATE_PRE)
         self.assertIsNone(self.drain(stdin=TEAMMATE_POST))
-        self.assertFalse(hook.busy(self.inbox))
+        self.assertTrue(hook.busy(self.inbox))
+        self.assertEqual(self.left(), [name])
 
     def test_a_subagent_keeps_its_callers_turn_busy(self):
         """An ordinary lane as before: a subagent's calls run inside the lane agent's turn and keep it busy."""
@@ -494,6 +494,23 @@ class TeamTest(HookCase):
         self.assertIsNone(self.drain(stdin=teammate("PostToolUse", agent_id="a1", agent_type="Explore")))
         self.assertEqual(flag.read_text(), "PostToolUse")
         self.assertTrue(hook.busy(self.inbox))
+
+    def test_a_subagent_revives_its_callers_stale_turn(self):
+        """M1: a subagent that thinks past BUSY_STALE between tool calls still keeps the turn busy, so the last
+        Stop's waiter, alive through this turn, does not claim and wake mid-turn."""
+        w = self.waiter()
+        self.assertTrue(self.until(self.armed))
+        self.mark()  # the lane agent's Agent call
+        self.assertIsNone(self.drain(stdin=teammate("PostToolUse", agent_id="a1", agent_type="Explore")))
+        old = time.time() - hook.BUSY_STALE - 1  # a long think before its next call
+        os.utime(self.inbox / hook.BUSY, (old, old))
+        self.mark(teammate("PreToolUse", agent_id="a1", agent_type="Explore", tool_name="Bash"))
+        self.assertTrue(hook.busy(self.inbox))
+        name = self.write("codeword SCOTER")
+        time.sleep(4 * hook.POLL)
+        self.assertIsNone(w.poll())  # no wake mid-turn
+        self.assertEqual(self.left(), [name])
+        self.assertIn("SCOTER", self.drain())  # the lane agent's next step
 
     def test_a_teammate_stop_neither_arms_nor_replaces_nor_wakes(self):
         lead = self.waiter(stdin=LEAD_STOP)
@@ -533,3 +550,7 @@ class TeamTest(HookCase):
         self.assertIn("SHAG", self.drain("UserPromptSubmit", stdin=AGENT_MESSAGE))
         self.assertEqual(self.delivered(), [name])
         self.assertEqual((self.inbox / hook.BUSY).read_text(), "UserPromptSubmit")
+
+
+if __name__ == "__main__":
+    unittest.main()
