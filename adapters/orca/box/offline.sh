@@ -245,8 +245,19 @@ name_certificates() {
 
 # --- without a container ------------------------------------------------------------------------------
 
-share=$HOME/.local/share/bosun-box
-bin=$HOME/.local/bin
+# Follow the user's HOME and XDG base directories; relative XDG values are ignored, as the XDG spec says.
+home=${HOME%/}
+[ -n "$home" ] || home=/
+case ${XDG_DATA_HOME:-} in
+    /*) data_home=${XDG_DATA_HOME%/}; [ -n "$data_home" ] || data_home=/ ;;
+    *) data_home=$home/.local/share ;;
+esac
+case ${XDG_CONFIG_HOME:-} in
+    /*) config=${XDG_CONFIG_HOME%/}; [ -n "$config" ] || config=/ ;;
+    *) config=$home/.config ;;
+esac
+share=$data_home/bosun-box
+bin=$home/.local/bin
 
 ours() { case $(readlink -f "$1" 2>/dev/null) in "$(readlink -f "$share")"/*) return 0 ;; *) return 1 ;; esac; }
 
@@ -282,7 +293,10 @@ link() {
 
 # native <dir>; `bind`, `pairing`, `port` and `name` as for `up`, bind may be empty (no unit is written).
 native() {
-    local dir=$1 orca node commit version want have found python unit
+    local dir=$1 orca node commit version want have found python unit login_path
+    if [ "$(id -u)" = 0 ]; then
+        die "run box native as the box's own user, not root: it installs into that user's home and writes a systemd user unit; use box up for a container"
+    fi
     verify "$dir"
     dir=$(cd "$dir" && pwd)
     command -v git >/dev/null || die "install git first (from your internal mirror)"
@@ -345,7 +359,6 @@ native() {
 
     rm -rf "$share/kit"
     cp -r "$dir/kit" "$share/kit"
-    local config=${XDG_CONFIG_HOME:-$HOME/.config}
     if [ ! -e "$config/bosun/config.toml" ]; then
         mkdir -p "$config/bosun"
         cp "$share/kit/config.toml" "$config/bosun/config.toml"
@@ -353,6 +366,11 @@ native() {
         echo "kept your own $config/bosun/config.toml (the box needs orchestrator = \"orca\" and its gates)"
     fi
     PATH="$bin:$PATH" "$bin/bosun" install >/dev/null || echo "bosun install reported a problem; run it to see"
+    login_path=$(bash -lc 'printf "%s" "$PATH"' 2>/dev/null || true)
+    case ":$login_path:" in
+        *":$bin:"*) ;;
+        *) echo "box: $bin is not on the login shell's PATH: add it to your shell profile so new shells find bosun, claude and gh" >&2 ;;
+    esac
 
     if [ -n "$bind" ]; then
         unit=$config/systemd/user/$name.service
@@ -362,11 +380,11 @@ native() {
 Description=bosun box (Orca server)
 
 [Service]
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=$bin:/usr/local/bin:/usr/bin:/bin
 Environment=DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 # For an internal CA, and your model endpoint's settings:
-EnvironmentFile=-%h/.config/bosun-box.env
-ExecStart=%h/.local/share/bosun-box/kit/serve.sh --bind $bind --port $port --pairing-address $pairing --refuse-public
+EnvironmentFile=-$config/bosun-box.env
+ExecStart=$share/kit/serve.sh --bind $bind --port $port --pairing-address $pairing --refuse-public
 # Leave lanes running when the server restarts.
 KillMode=process
 Restart=on-failure

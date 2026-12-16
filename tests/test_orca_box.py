@@ -1054,6 +1054,60 @@ class NativeTest(BundleCase):
         self.assertNotEqual(self.native().returncode, 0)
         self.assertFalse(self.local.exists())
 
+    def test_home_and_xdg_paths_match_the_installed_files_and_unit(self):
+        custom_home = self.tmp / "custom-home"
+        data = self.tmp / "data-home"
+        config = self.tmp / "config-home"
+        custom_home.mkdir()
+        done = self.native("--bind", "192.0.2.10", HOME=str(custom_home),
+                           XDG_DATA_HOME=str(data), XDG_CONFIG_HOME=str(config))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        local = custom_home / ".local" / "bin"
+        share = data / "bosun-box"
+        for program in ("orca-server", "bosun", "bd", "gh", "claude", "node", "npm"):
+            self.assertTrue((local / program).exists(), program)
+        self.assertTrue((share / "kit" / "serve.sh").exists())
+        self.assertIn('orchestrator = "orca"', (config / "bosun" / "config.toml").read_text())
+        unit = (config / "systemd" / "user" / "bosun-box.service").read_text()
+        self.assertIn(f"ExecStart={share}/kit/serve.sh --bind 192.0.2.10 --port 6768 "
+                      "--pairing-address 192.0.2.10 --refuse-public", unit)
+        self.assertIn(f"Environment=PATH={local}:/usr/local/bin:/usr/bin:/bin", unit)
+        self.assertIn(f"EnvironmentFile=-{config}/bosun-box.env", unit)
+        self.assertNotIn("%h/", unit)
+        self.assertFalse((self.home / ".local").exists())
+        self.assertFalse((self.home / ".config").exists())
+
+    def test_relative_xdg_values_are_ignored(self):
+        done = self.native("--bind", "192.0.2.10", XDG_DATA_HOME="relative/data",
+                           XDG_CONFIG_HOME="relative/config")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        share = self.home / ".local" / "share" / "bosun-box"
+        self.assertTrue((share / "kit" / "serve.sh").exists())
+        unit = (self.home / ".config" / "systemd" / "user" / "bosun-box.service").read_text()
+        self.assertIn(f"ExecStart={share}/kit/serve.sh", unit)
+        self.assertIn(f"EnvironmentFile=-{self.home}/.config/bosun-box.env", unit)
+
+    def test_root_is_refused_with_a_clear_message(self):
+        real_id = shutil.which("id")
+        self.fake("id", f'#!/bin/sh\nif [ "$1" = -u ]; then echo 0; exit 0; fi\nexec {real_id} "$@"\n')
+        done = self.native("--bind", "192.0.2.10")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("root", done.stderr)
+        self.assertFalse(self.local.exists())
+        self.assertFalse((self.home / ".config").exists())
+
+    def test_the_login_shell_path_is_checked_for_the_bin_dir(self):
+        (self.home / ".bash_profile").write_text("export PATH=/usr/bin:/bin\n")
+        done = self.native()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(str(self.local), done.stderr)
+        self.assertIn("not on the login shell's PATH", done.stderr)
+        (self.home / ".bash_profile").write_text(
+            f'export PATH="{self.home}/.local/bin:/usr/bin:/bin"\n')
+        done = self.native()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("not on the login shell's PATH", done.stderr + done.stdout)
+
 
 class GuideTest(unittest.TestCase):
     def setUp(self):
@@ -1101,6 +1155,21 @@ class GuideTest(unittest.TestCase):
         self.assertNotIn("192.0.2.10", requirement)
         for name in ("BOX_PORT", "BOX_BIND", "BOX_PAIRING_ADDRESS"):
             self.assertIn(name, self.guide)
+
+    def test_the_manual_native_section_uses_placeholders_and_the_bundled_layout(self):
+        manual = self.guide[self.guide.index("## Without a container"):self.guide.index("## Air-gapped")]
+        for fixed in ("useradd box", "ssh box@", "~/bosun", "~/orca-server", "%h/"):
+            self.assertNotIn(fixed, manual)
+        for text in ("<user>", "<host>", "<data-dir>/kit/serve.sh", "<data-dir>/bosun",
+                     "<bin-dir>", "<config-dir>/systemd/user/bosun-box.service",
+                     "EnvironmentFile=-<config-dir>/bosun-box.env",
+                     "Environment=PATH=<bin-dir>:/usr/local/bin:/usr/bin:/bin"):
+            self.assertIn(text, manual)
+        air = self.guide[self.guide.index("### Without a container, air-gapped"):]
+        for word in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "refuses root", "login shell's PATH"):
+            self.assertIn(word, air)
+        self.assertNotIn("~/.local/share/bosun-box", air)
+        self.assertNotIn("~/.config/bosun-box.env", air)
 
 
 class ImageTest(unittest.TestCase):
