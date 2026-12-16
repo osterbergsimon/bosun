@@ -31,7 +31,7 @@ RUN mkdir /tmp/orca /opt/orca-server && cd /tmp/orca \
  && sha256sum -c --ignore-missing orca-server-sha256sums.txt \
  && tar -xzf orca-server-linux-x64.tar.gz -C /opt/orca-server --strip-components=1 \
  && cd / && rm -rf /tmp/orca \
- && ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-ide
+ && ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-server
 
 RUN git init -q /opt/bosun \
  && git -C /opt/bosun fetch -q --depth 1 "$BOSUN_REPO" "$BOSUN_REF" \

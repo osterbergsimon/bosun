@@ -8,7 +8,8 @@ Your own bosun config and state are not touched.
 It was also run headless on 2026-12-14 with Orca 1.4.308, both ways: from the server tarball and from a
 desktop install with `ORCA_SERVE_RUNTIME=orcad` (results in
 [README.md](README.md#what-works-and-what-does-not)). Headless, there is no sidebar to look at, and step 8
-is stopping and starting `orca-ide serve`.
+is stopping and starting `serve` (shown below as `orca-ide`; on a box with the server tarball linked as
+`orca-server`, use that command or its own name in your PATH).
 
 Run it in bash or zsh, all in one Orca terminal (so your own terminal's handle is checked too), with Orca
 running and agent hooks on (`orca-ide agent hooks --help`).
