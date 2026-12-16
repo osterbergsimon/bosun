@@ -149,9 +149,9 @@ export default class BosunSidebar extends View {
     try {
       this.status = parseStatus(r.stdout);
       this.hint = null;
-    } catch (e) {
+    } catch {
       this.status = null;
-      this.hint = `bosun status gave unreadable JSON: showing live terminals only.`;
+      this.hint = "bosun status gave unreadable JSON: showing live terminals only.";
     }
   }
 
@@ -188,11 +188,7 @@ export default class BosunSidebar extends View {
   render() {
     const t = theme();
     if (this.laneDoc) {
-      return renderLane(t, this.laneDoc, {
-        close: () => closeOverlay(props().overlay),
-        // Only on the owner's click, only https, and as an argument (no shell): never a flag.
-        openUrl: (url) => openPr(url),
-      });
+      return renderLane(t, this.laneDoc, { close: () => closeOverlay(props().overlay), openUrl: openPr });
     }
     if (this.issue) return renderIssue(t, this.issue, { close: () => closeOverlay(props().overlay) });
     let tree;
