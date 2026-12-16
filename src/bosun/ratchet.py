@@ -603,6 +603,8 @@ OWNER_COORD_KINDS = {
 OWNER_RECOVERY = "coordinator running again"
 OWNER_WRAP = {"draining": "wrap-up stalled: draining", "cap": "wrap-up stalled: at its cap"}
 OWNER_DRAINED = "period wrapped up"
+OWNER_NO_PROGRESS = "no progress"
+TICK_NO_PROGRESS_MIN = 12 * 60  # no ratchet.cycle step or close for this long: one owner notice per stall
 
 # Fixed wording for each state kind. Nothing lane- or agent-written is ever put in a notice: only the
 # bosun fields phase, state kind, PR and item counts and times are filled in.
@@ -634,8 +636,9 @@ OWNER_REPORT_LABELS = {
 
 
 def owner_of(state: Mapping[str, Any]) -> dict[str, Any]:
-    """The `tick.owner` record as {sync, coord, wrap: {count, announced}, pending: [{kind, text}], drained}.
-    Read leniently: a missing or malformed part is no record."""
+    """The `tick.owner` record as {sync, coord, wrap: {count, announced}, pending: [{kind, text}], drained,
+    stall}. `stall` is the last progress time already announced as stalled, or "". Read leniently: a missing
+    or malformed part is no record."""
     raw = state.get("tick")
     raw = raw if isinstance(raw, Mapping) else {}
     owner = raw.get("owner")
@@ -666,6 +669,7 @@ def owner_of(state: Mapping[str, Any]) -> dict[str, Any]:
         "wrap": {"count": count, "announced": raw_wrap.get("announced") is True},
         "pending": pending,
         "drained": drained,
+        "stall": owner["stall"] if isinstance(owner.get("stall"), str) else "",
     }
 
 
@@ -694,7 +698,12 @@ def owner_notice_text(state: Mapping[str, Any], at: datetime, kind: str, issue: 
         # Times come from bosun's own period fields.
         fields = (f"state kind {kind}; phase {state['phase']}; {items}; {pr_text}; "
                   f"started {period.get('started', '-')}; ended {period.get('ended') or '-'}; at {stamp(at)}")
-    sentence = OWNER_WORDING.get(kind, OWNER_WORDING["sync blocked"])
+    if kind == OWNER_NO_PROGRESS:
+        sent = tick_of(state)["sent"]
+        nudges = sum((sent.get(k) or {}).get("count", 0) for k in ("nudge", "deadline"))
+        sentence = f"{OWNER_NO_PROGRESS} since {c.get('updated') or '-'}; {nudges} nudges sent"
+    else:
+        sentence = OWNER_WORDING.get(kind, OWNER_WORDING["sync blocked"])
     return f"bosun ratchet notice: {sentence} ({fields})."
 
 
@@ -755,6 +764,24 @@ def tick_stalled(state: Mapping[str, Any]) -> str | None:
     return None
 
 
+def tick_no_progress(state: Mapping[str, Any], at: datetime) -> str | None:
+    """The cycle's last recorded step or close time when the period is on and nothing has progressed for
+    TICK_NO_PROGRESS_MIN minutes, else None. `cycle.updated` is written by every cycle step and close (and by
+    start); a missing or malformed value is no record."""
+    if state["phase"] != "on":
+        return None
+    updated = state["cycle"].get("updated")
+    if not isinstance(updated, str):
+        return None
+    try:
+        last = parse_time(updated)
+    except ValueError:
+        return None
+    if last.tzinfo is None or at - last < timedelta(minutes=TICK_NO_PROGRESS_MIN):
+        return None
+    return updated
+
+
 def _owner_coord_failed(state: Mapping[str, Any], owner: dict[str, Any], at: datetime, kind: str) -> None:
     if owner["coord"] == kind:
         return
@@ -803,6 +830,12 @@ def tick_owner_observe(state: Mapping[str, Any], at: datetime, coord: str, work:
             owner["pending"].append({"kind": "wrap-up", "text": owner_notice_text(state, at, OWNER_WRAP[stalled])})
     else:
         owner["wrap"] = {"count": 0, "announced": False}
+    last = tick_no_progress(state, at)
+    if owner["stall"] and owner["stall"] != last:
+        owner["stall"] = ""
+    if last and not owner["stall"] and owner["drained"] is None:
+        owner["stall"] = last
+        owner["pending"].append({"kind": "no-progress", "text": owner_notice_text(state, at, OWNER_NO_PROGRESS)})
     return tick_owner_set(state, owner)
 
 

@@ -5,6 +5,10 @@ ARG ORCA_VERSION=1.4.308
 ARG BD_VERSION=1.4.0
 ARG BOSUN_REPO=https://github.com/osterbergsimon/bosun.git
 ARG BOSUN_REF=main
+ARG BOX_USER=box
+ARG BOX_GROUP=box
+ARG BOX_HOME=/home/box
+ARG BOX_PROJECTS=/home/box/projects
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git python3 tmux procps less openssh-client \
@@ -37,15 +41,26 @@ RUN git init -q /opt/bosun \
 COPY serve.sh redact.sh /opt/box/
 RUN chmod 0755 /opt/box/serve.sh && ln -s /opt/box/serve.sh /usr/local/bin/box-serve
 
-RUN useradd -m -s /bin/bash box
-USER box
-WORKDIR /home/box
-ENV SHELL=/bin/bash LANG=C.UTF-8 PATH=/home/box/.local/bin:/usr/local/bin:/usr/bin:/bin
-RUN mkdir -p .config/bosun .local/bin projects \
+RUN set -eu; \
+    if ! getent group "$BOX_GROUP" >/dev/null; then groupadd "$BOX_GROUP"; fi; \
+    if id -u "$BOX_USER" >/dev/null 2>&1; then \
+        home=$(getent passwd "$BOX_USER" | cut -d: -f6); \
+        group=$(id -gn "$BOX_USER"); \
+        [ "$home" = "$BOX_HOME" ] || { echo "box: user $BOX_USER already exists with home $home; set BOX_HOME=$home" >&2; exit 1; }; \
+        [ "$group" = "$BOX_GROUP" ] || { echo "box: user $BOX_USER already exists with group $group; set BOX_GROUP=$group" >&2; exit 1; }; \
+    else \
+        useradd -m -d "$BOX_HOME" -s /bin/bash -g "$BOX_GROUP" "$BOX_USER"; \
+    fi; \
+    mkdir -p "$BOX_HOME" "$BOX_PROJECTS"; \
+    chown "$BOX_USER:$BOX_GROUP" "$BOX_HOME" "$BOX_PROJECTS"
+USER ${BOX_USER}
+WORKDIR ${BOX_HOME}
+ENV SHELL=/bin/bash LANG=C.UTF-8 PATH=${BOX_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin
+RUN mkdir -p .config/bosun .local/bin \
  && curl -fsSL https://claude.ai/install.sh -o /tmp/claude-install.sh \
  && bash /tmp/claude-install.sh && rm /tmp/claude-install.sh
 # Orca's terminals run a login shell, which rebuilds PATH.
 RUN echo 'export PATH="$HOME/.local/bin:$PATH"' | tee -a .profile >> .bashrc
-COPY --chown=box:box config.toml .config/bosun/config.toml
+COPY --chown=${BOX_USER}:${BOX_GROUP} config.toml .config/bosun/config.toml
 
 CMD ["box-serve", "--bind", "127.0.0.1", "--no-pairing"]
