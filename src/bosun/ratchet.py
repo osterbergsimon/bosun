@@ -434,6 +434,8 @@ def describe(state: Mapping[str, Any]) -> str:
 
 TICK_BACKOFF_MIN = (45, 90, 180)  # minutes until the same kind of action may repeat: 1st, 2nd, 3rd and later
 TICK_KINDS = ("start", "nudge", "deadline", "blocked", "unknown", "unreachable")
+TICK_START_MAX = 3  # starts in the rolling window below: past it the tick starts nothing more
+TICK_START_WINDOW_MIN = 6 * 60
 # What the coordinator is, as the tick sees it: gone (no record, exited, or not listed by an orchestrator that
 # answered), unreachable (the orchestrator could not be asked), working, idle (idle or done), blocked (at a
 # prompt) or unknown (listed, but its status is not known: alive, so never started beside, never typed to).
@@ -493,6 +495,34 @@ def tick_pending(state: Mapping[str, Any], open_lane_ids: Iterable[str], hold: s
     return out
 
 
+def tick_starts(state: Mapping[str, Any], at: datetime) -> list[datetime]:
+    """The tick's coordinator starts still inside the rolling window ending at `at`, oldest first. Read
+    leniently: a missing or malformed entry is no record. A start older than the window has dropped out,
+    so a coordinator that held for a full window resets the count."""
+    raw = state.get("tick")
+    raw = raw.get("starts") if isinstance(raw, Mapping) else None
+    out: list[datetime] = []
+    if not isinstance(raw, list):
+        return out
+    cutoff = at - timedelta(minutes=TICK_START_WINDOW_MIN)
+    for value in raw:
+        try:
+            t = parse_time(value)
+            if t.tzinfo is None:
+                continue
+        except (TypeError, ValueError):
+            continue
+        if cutoff < t <= at:
+            out.append(t)
+    return sorted(out)
+
+
+def tick_crash_loop(state: Mapping[str, Any], at: datetime) -> bool:
+    """Whether the tick has already started the coordinator TICK_START_MAX times in the rolling window:
+    past that it starts nothing more and tells the owner once."""
+    return len(tick_starts(state, at)) >= TICK_START_MAX
+
+
 def tick_about(state: Mapping[str, Any], at: datetime, coord: str, pending: Iterable[str]) -> dict[str, str]:
     """What each kind of action would be about now, for the kinds whose cause is there; a kind not in it has
     no cause. A kind's backoff restarts only when what it is about changes or goes, never because the
@@ -505,8 +535,10 @@ def tick_about(state: Mapping[str, Any], at: datetime, coord: str, pending: Iter
         about["nudge"] = hashlib.sha1("\n".join(pending).encode()).hexdigest()[:12]
     if late:
         about["deadline"] = str(state["cycle"].get("deadline"))
-    if coord in ("gone", "unreachable"):
-        about["start" if coord == "gone" else "unreachable"] = coord
+    if coord == "unreachable":
+        about["unreachable"] = coord
+    elif coord == "gone" and not tick_crash_loop(state, at):
+        about["start"] = coord
     if coord in ("blocked", "unknown") and (pending or late):
         about[coord] = coord
     return about
@@ -538,17 +570,21 @@ def tick_due(state: Mapping[str, Any], at: datetime, coord: str,
 def tick_record(state: Mapping[str, Any], at: datetime, due: Iterable[str], clear: Iterable[str],
                 about: Mapping[str, str]) -> dict[str, Any]:
     """The state with the tick written: each cleared kind forgotten, each due kind counted with what it is
-    about and its next time set (written before the action, so a crash never repeats it). The owner-notice
-    record under `tick.owner` is kept."""
+    about and its next time set (written before the action, so a crash never repeats it), and each start
+    kept in the rolling crash-loop window. The owner-notice record under `tick.owner` is kept."""
     tick = tick_of(state)
     sent = dict(tick["sent"])
     for kind in clear:
         sent[kind] = None
+    due = list(due)
     for kind in due:
         count = (sent[kind] or {}).get("count", 0) + 1
         wait = TICK_BACKOFF_MIN[min(count, len(TICK_BACKOFF_MIN)) - 1]
         sent[kind] = {"count": count, "next_at": stamp(at + timedelta(minutes=wait)), "about": about.get(kind, "")}
-    new_tick: dict[str, Any] = {"last": stamp(at), "sent": sent}
+    starts = [stamp(t) for t in tick_starts(state, at)]
+    if "start" in due:
+        starts.append(stamp(at))
+    new_tick: dict[str, Any] = {"last": stamp(at), "sent": sent, "starts": starts}
     raw = state.get("tick")
     if isinstance(raw, Mapping) and isinstance(raw.get("owner"), Mapping):
         new_tick["owner"] = dict(raw["owner"])
@@ -562,6 +598,7 @@ OWNER_COORD_KINDS = {
     "blocked": "coordinator blocked",
     "unknown": "coordinator unknown",
     "start-failed": "coordinator start failed",
+    "dying": "coordinator keeps dying",
 }
 OWNER_RECOVERY = "coordinator running again"
 OWNER_WRAP = {"draining": "wrap-up stalled: draining", "cap": "wrap-up stalled: at its cap"}
@@ -579,6 +616,7 @@ OWNER_WORDING = {
     "coordinator blocked": "the coordinator is blocked at a prompt; the tick could not start or reach it",
     "coordinator unknown": "the coordinator is listed with an unknown status; the tick could not start or reach it",
     "coordinator start failed": "the coordinator could not be started or messaged; the tick could not start or reach it",
+    "coordinator keeps dying": "the coordinator keeps dying after the tick starts it; the tick stopped starting it",
     "orchestrator unreachable": "the orchestrator could not be asked; the tick could not start or reach the coordinator",
     "coordinator running again": "the coordinator is running again",
     "wrap-up stalled: draining": "the period is draining with an idle cycle and the coordinator has not wrapped "
@@ -733,9 +771,10 @@ def _owner_coord_recovered(state: Mapping[str, Any], owner: dict[str, Any], at: 
 
 
 def tick_owner_observe(state: Mapping[str, Any], at: datetime, coord: str, work: bool,
-                       stalled: str | None) -> dict[str, Any]:
+                       stalled: str | None, dying: bool = False) -> dict[str, Any]:
     """Record what the tick sees of the owner-visible states, queueing one notice per new state under
-    `tick.owner.pending` before anything is posted. `coord`, `work` and `stalled` are as the tick saw them."""
+    `tick.owner.pending` before anything is posted. `coord`, `work` and `stalled` are as the tick saw them;
+    `dying` is the crash-loop breaker having stopped the next start."""
     owner = owner_of(state)
     blocked = state.get("blocked")
     if isinstance(blocked, Mapping) and blocked:
@@ -749,7 +788,9 @@ def tick_owner_observe(state: Mapping[str, Any], at: datetime, coord: str, work:
             owner["pending"].append({"kind": "sync", "text": owner_notice_text(state, at, label)})
     else:
         owner["sync"] = ""
-    if coord == "unreachable":
+    if dying:
+        _owner_coord_failed(state, owner, at, "dying")
+    elif coord == "unreachable":
         _owner_coord_failed(state, owner, at, "unreachable")
     elif coord in ("blocked", "unknown") and work:
         _owner_coord_failed(state, owner, at, coord)

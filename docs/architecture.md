@@ -60,7 +60,7 @@ makes that kind of workspace. Every one of them is still a child lane of the coo
 
 | Mode | Roles | Workspace | On close (merged or abandoned) |
 |---|---|---|---|
-| `branch` | builder, frontend-builder, debugger | a new worktree on a new branch from `origin/<base>` | removed with its branch; without `--force`, refused while dirty or with commits not on `origin/<base>`. A branch already deleted (e.g. by the PR merge) counts as gone, but a non-force remove still refuses unless the worktree's work is elsewhere: clean with every commit on a remote (the remotes are fetched with `--prune` first, so a stale remote-tracking ref never counts, and an unreachable remote refuses), or, if the ref went from under it, an index equal to `origin/<base>` |
+| `branch` | builder, frontend-builder, team-lead, debugger | a new worktree on a new branch from `origin/<base>` | removed with its branch; without `--force`, refused while dirty or with commits not on `origin/<base>`. A branch already deleted (e.g. by the PR merge) counts as gone, but a non-force remove still refuses unless the worktree's work is elsewhere: clean with every commit on a remote (the remotes are fetched with `--prune` first, so a stale remote-tracking ref never counts, and an unreachable remote refuses), or, if the ref went from under it, an index equal to `origin/<base>` |
 | `commit` | reviewer, design-reviewer | a detached worktree at `--commit <sha>` (fetched from origin), no branch | removed, untracked files (such as build output) included, unless it is on a branch, has tracked changes, holds commits not on any remote (checked as for `branch`; a checkout still at its commit needs no remote), is not under the worktree root, or is the main checkout: then it stays and the close says why. `--force` does not override these. |
 | `none` | scout | the main checkout itself (`created` false); the lane stays read-only | nothing is removed |
 
@@ -355,7 +355,7 @@ there through `run_command` (origin is the only state the two machines share):
   at once never touch each other's half-made clone; if another open put one in place first, it is used). A fetch that runs past the orchestrator's limit (Herdr: 600 s)
   refuses the lane, saying to clone it there once by hand; later lanes reuse that clone.
 - **Worktree.** `~/.local/share/bosun/worktrees/<project>/<lane>` on a new branch from `origin/<base>`,
-  named as on the home. Only `branch` lanes (builder, frontend-builder, debugger); a review or scout lane is refused there.
+  named as on the home. Only `branch` lanes (builder, frontend-builder, team-lead, debugger); a review or scout lane is refused there.
 - **Brief and files.** The brief, the report template beside it and `.bosun/lanes/.gitignore` are written
   with `write_file` (if that fails, the worktree just made is removed again before the open fails), as are
   `spec.files` (same path rules as on the home).
@@ -439,7 +439,7 @@ tools = ["playwright"]
 sandbox-srt = { module = "bosun_srt", path = "~/code/bosun/extensions/sandbox-srt" }
 
 [gate.lane-cap]
-max = 3                               # builder, frontend-builder, debugger and scout lanes
+max = 3                               # builder, frontend-builder, team-lead, debugger and scout lanes
 reviewers = 2                         # reviewer and design-reviewer lanes, counted apart from max
 required = true
 ```
@@ -589,7 +589,11 @@ took a little longer.
   short body. The
   roles are `coordinator`, `builder`, `frontend-builder` (a builder for a change to what a user sees:
   before/after shots, fixture data, contrast and keyboard by hand, its gallery entries, `DESIGN.md`),
+  `team-lead` (a builder that splits one lane's issue across up to three teammates in its worktree),
   `reviewer`, `design-reviewer`, `debugger` and `scout`.
+  `team` is an opt-in tier for team lanes, off the swift→standard→deep→top escalation ladder and
+  `none` in every default: a project turns it on by mapping `team` to a harness and model in its own
+  `tiers` table (`team = "<harness>:<model>"`). `team-lead` defaults to it.
   `Orchestrator.install_persona` turns each (role, tier) into whatever the orchestrator uses, with the
   command set from the tier table. A persona template is named by its content, shared only by identical
   launches (same command and persona), and unused ones are pruned. Where an adapter keeps them and how it
@@ -599,7 +603,7 @@ took a little longer.
   through `bosun lane merge`); `workspace` is `branch`, `commit` or `none` (see "Workspace by role"; every
   lane role has it, the coordinator, which is not a lane, does not); `reviews` names what the role
   reviews, or `none`; `extends` (optional) names a role whose body leads this one's, so shared rules are
-  written once (`frontend-builder` extends `builder`; one level, no chains).
+  written once (`frontend-builder` and `team-lead` extend `builder`; one level, no chains).
 - `skills/`: agent skills, installed by `bosun install` into `~/.agents/skills` and each harness's
   `skill_dirs()` (the `claude` harness: `~/.claude/skills`).
   - User-invocable: `/coordinator <project>` (start or resume the project's coordinator), `/lanes`
@@ -640,7 +644,7 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
 |---|---|
 | `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there, and each `skills/<name>` into the `skill_dirs()` of the harnesses in use (those the registered projects' tiers name; with no project, the default tiers') and `~/.agents/skills` (idempotent; a project that starts using another harness needs `bosun install` again). It checks every target first and changes nothing when one is refused: a file or folder that is not a symlink, a link that bosun did not make (a skill link not pointing at `<a bosun checkout>/skills/<name>`, or a `bin/bosun` link not pointing at `<a bosun checkout>/bin/bosun`, a dangling one from a moved checkout included), or a skills folder that cannot be made |
 | `bosun doctor` | prints the configuration, each project's `orchestrator: <name>   workspace: <name>` (`(the project's own)` when it differs from the machine's, then an error for a name not registered and the workspace warning as for the machine's), the harnesses in use (as for `install`) and which of git, bd, gh, the programs every orchestrator in use (the machine's and the projects' own) `require()` and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); the skill folders (as for `install`), the bosun skills not installed in one of them, and per role (`[roles]`, then each project whose roles differ, as `[<project>] <role>`) its skills and tools, the skills found in no skill folder by folder name, and the skills a harness in use cannot see: each harness is checked against its own `skill_dirs()` (one without any: `~/.agents/skills`). A project's table also counts the same folders below its repo (e.g. `<repo>/.claude/skills`). Tools are listed, not checked. Missing skills never fail it: a harness may load skills from places bosun cannot see (a plugin). Per project, `lessons: <setting>` or `lessons: off`, and an error when no Lessons store has that name. It also shows the shared store (`shared lessons: <setting>` or `off`) and errors when it names no registered store. Exit 1 if something needed is missing, a project is untrusted or its lessons setting is wrong |
-| `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--check CMD]... [--force]` | writes `.bosun/project.toml` (tiers the `--tiers` do not set come from the default harness's `default_tiers()`; for `claude`: `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`); each `--check` is a command line written to `checks` in the order given (none: no `checks` line), and one the config loader would refuse is refused before the file is written; adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
+| `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--check CMD]... [--force]` | writes `.bosun/project.toml` (tiers the `--tiers` do not set come from the default harness's `default_tiers()`; for `claude`: `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`, and `team=none` unless the project sets it); each `--check` is a command line written to `checks` in the order given (none: no `checks` line), and one the config loader would refuse is refused before the file is written; adds `.bosun/lanes/` to `.gitignore`, registers the repo. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |
 | `bosun coordinator start <project> [--tier T] [--model HARNESS:MODEL]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. `--model` runs it on that harness and model instead of the tier's mapping (the tier is still recorded); a harness not registered, or a model the harness rejects, is refused before it starts. Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend |
 | `bosun coordinator send <project> <text> [--wait S \| --timeout S]` | a message to the project's coordinator, by its delivery (see "Messages to a lane") |
@@ -778,6 +782,7 @@ commands are `bosun ratchet` (see The CLI).
   reports: [{kind: "scouts-empty"} or {kind: "parked-ask", issue}], cycle: {phase, item, lane,
   reviewer, pr, round, lane_started, budget_min, deadline, updated, last_outcome, blocked_item?: {item, lane, fix}},
   tick?: {last, sent: {start|nudge|deadline|blocked|unknown|unreachable: null or {count, next_at, about}},
+  starts: [<ISO 8601 start time>],
   owner?: {sync, coord, wrap: {count, announced}, pending: [{kind, text}], drained: null or {text}}}}`.
   `reports` holds only the coordinator-only state kind and, for a parked item, its bosun issue id: never
   agent-written text. A file from before it reads as an empty list.
@@ -920,7 +925,11 @@ commands are `bosun ratchet` (see The CLI).
     start <project>` at its recorded tier, then the message `bosun ratchet tick started you: <why>.
     Pending: <…>. Read bosun ratchet status and follow bosun-ratchet.` Never beside a live one: a start
     holds the project's coordinator lock (`.coordinator.json.lock`) across its live check, spawn and record,
-    so a tick and the owner's start at once make one coordinator.
+    so a tick and the owner's start at once make one coordinator. The crash-loop breaker counts starts in
+    a rolling six-hour window (each recorded in `tick.starts` before the start acts): past three starts in
+    that window it starts nothing more, queues one `coordinator keeps dying` owner notice, and exits 1. A
+    start that holds for a full window leaves the window and resets the count; a coordinator seen alive
+    clears only the start backoff, not this count.
   - **unreachable** (the orchestrator cannot be listed): nothing started, nothing sent, exit 1.
   - **working:** left alone. **blocked** (at a prompt), or **unknown** (listed, status not known: alive)
     with work pending: never started again, never typed to; exit 1.
@@ -935,12 +944,13 @@ commands are `bosun ratchet` (see The CLI).
   repeats. Each record keeps what it is `about` (the pending lines' hash, the deadline); the backoff starts
   again from 45 only when that changes or goes (a start's when the coordinator is seen alive), never
   because the coordinator worked in between. Exit 1 when it could not act: unreadable, unreachable,
-  blocked or unknown with work pending, gone and waiting out its start backoff, a start or send that
-  failed, or an owner-notice comment it could not post.
+  blocked or unknown with work pending, gone and waiting out its start backoff, the crash-loop breaker
+  holding a start, a start or send that failed, or an owner-notice comment it could not post.
   - **Owner notice on the summary PR.** The tick comments on the period's draft summary PR once for each
     new state it sees that stops the ratchet or needs the owner: a sync block recorded; a coordinator the
     tick cannot start or reach (`blocked`, `unknown`, a failed start, the orchestrator unreachable), once
-    the tick has failed; a period that is draining or at its cap with an idle cycle the coordinator has not
+    the tick has failed; a coordinator it stopped starting because it keeps dying (three starts in the
+    rolling six-hour window); a period that is draining or at its cap with an idle cycle the coordinator has not
     wrapped up for two ticks running; and the period wrapped up (`drained` ran). The coordinator also
     records two states the tick cannot see, with `bosun ratchet cycle` itself: both scout passes came up
     empty (`--phase idle --scouts-empty`) and an item parked with a question for the owner (`--close parked

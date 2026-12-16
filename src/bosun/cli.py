@@ -2584,7 +2584,7 @@ def capacity_of(store: StateStore, project: str, gate: Any) -> dict[str, Any]:
             "reviewers": {"used": counts(project, True), "cap": caps[1]}}
 
 
-PARKED_ROLES = ("builder", "frontend-builder", "debugger", "scout")  # a reviewer's branch is the builder's: its PR shows there
+PARKED_ROLES = ("builder", "frontend-builder", "team-lead", "debugger", "scout")  # a reviewer's branch is the builder's: its PR shows there
 
 
 def branch_exists(repo: Path, branch: str | None) -> bool:
@@ -3807,14 +3807,15 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators)
     def change(st: dict[str, Any], at: Any) -> Any:
         todo = pending + ratchet.tick_pending(st, open_ids, hold)
         late = ratchet.past_deadline(st, at)
+        dying = state == "gone" and ratchet.tick_crash_loop(st, at)
         due, clear, about = ratchet.tick_due(st, at, state, todo)
         new = ratchet.tick_record(st, at, due, clear, about)
         what_now = todo + ([late] if late else [])
-        new = ratchet.tick_owner_observe(new, at, state, bool(what_now), ratchet.tick_stalled(st))
-        return new, (due, todo, late, new["tick"]["sent"]), []
+        new = ratchet.tick_owner_observe(new, at, state, bool(what_now), ratchet.tick_stalled(st), dying=dying)
+        return new, (due, todo, late, new["tick"]["sent"], dying), []
 
     try:
-        due, todo, late, sent = settled(store, hooks, name, change)
+        due, todo, late, sent, dying = settled(store, hooks, name, change)
     except CliError:
         try:
             if store.get_ratchet(name):
@@ -3869,6 +3870,9 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators)
     elif "blocked" in due or "unknown" in due:
         warn(f"{name}: {why}, with work pending: {'; '.join(what)}")
         record(state, False)
+    elif dying:
+        warn(f"{name}: {why}; coordinator keeps dying ({ratchet.TICK_START_MAX} starts in "
+             f"{ratchet.TICK_START_WINDOW_MIN // 60}h); not started again until the window passes")
     elif state == "gone":
         nxt = (sent.get("start") or {}).get("next_at")
         warn(f"{name}: {why}; not started again before {nxt} (backoff after a start that did not hold)")

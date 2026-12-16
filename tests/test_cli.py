@@ -166,8 +166,8 @@ def check_status_contract(t, data):
             t.assertTrue(lane["report_path"] is None or Path(lane["report_path"]).is_absolute())
             if lane["report"] is not None:
                 t.assertEqual(set(lane["report"]), {"status", "verdict", "counts", "summary"})
-            t.assertIn(lane["role"], ("builder", "frontend-builder", "reviewer", "design-reviewer", "debugger", "scout"))
-            t.assertIn(lane["tier"], ("swift", "standard", "deep", "top"))
+            t.assertIn(lane["role"], ("builder", "frontend-builder", "team-lead", "reviewer", "design-reviewer", "debugger", "scout"))
+            t.assertIn(lane["tier"], ("swift", "standard", "deep", "top", "team"))
             t.assertIn(lane["phase"], ("requested", "started", "reported", "merged", "closed", "failed"))
             t.assertIn(lane["status"], STATUSES)
             if lane["pr"] is not None:
@@ -505,7 +505,7 @@ class ProjectTest(CliCase):
         self.ok("project", "init", "--key", "ORC")
         self.assertEqual((self.repo / ".bosun" / "project.toml").read_text(encoding="utf-8"),
                          'key = "ORC"\ntiers = { swift = "none", standard = "claude:sonnet", '
-                         'deep = "claude:opus", top = "claude:opus" }\n')
+                         'deep = "claude:opus", top = "claude:opus", team = "none" }\n')
 
     def test_init_outside_a_repo_is_one_line(self):
         rc, _, err = self.run_cli("project", "init", str(self.tmp), "--key", "ORC", cwd=self.tmp)
@@ -891,6 +891,15 @@ class LaneFlowTest(CliCase):
             self.assertEqual(self.parked(), [], state)
         self.set_gh("OPEN")
         self.assertEqual(len(self.parked()), 1)
+
+    def test_status_parks_a_kept_team_lead_lane_while_its_pr_is_open(self):
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "team-lead", "--tier", "standard")
+        self.ok("lane", "close", "abc-1", "--outcome", "kept")
+        (lane,) = self.parked()
+        self.assertEqual((lane["lane_id"], lane["role"], lane["phase"], lane["status"]),
+                         ("abc-1", "team-lead", "closed", "exited"))
+        self.assertEqual(lane["pr"], {"number": 41, "state": "open", "checks": "pending", "url": PR_URL})
 
     def test_status_does_not_park_an_abandoned_lane(self):
         self.init_project()
@@ -1531,6 +1540,27 @@ class HarnessPerTierTest(CliCase):
         self.assertEqual(rc, 1)
         self.assertIn("no agent runs on it", err)
         self.assertEqual(bosun_clifake.ORCH.list(), [])
+
+    def test_a_team_lead_lane_on_a_none_team_tier_fails_before_anything_is_created(self):
+        self.ok("project", "init", "--key", "ORC")
+        self.assertIn('team = "none"', (self.repo / ".bosun" / "project.toml").read_text())
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "bosun", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "team-lead")
+        self.assertEqual(rc, 1)
+        self.assertIn('tier \'team\' is "none"', err)
+        self.assertEqual(bosun_clifake.ORCH.list(), [])
+        self.assertFalse((self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1").exists())
+        self.assertNotIn(("claim", "orchard-abc.1", "abc-1"), bosun_clifake.FakeTracker.log)
+        self.assertEqual([e.kind for e, _ in cli.StateStore().read_events()], [])
+
+    def test_a_team_tier_runs_the_team_lead_on_its_harness(self):
+        self.init_tiers("team=fakeagent:big")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "team-lead")
+        self.assertEqual(self.argv_of(0), ("fakeagent", "big"))
+        rec = cli.StateStore().read_lane("orchard", "abc-1")
+        self.assertEqual((rec.request.role, rec.request.tier), ("team-lead", "team"))
 
     def test_a_none_tier_leaves_no_event_and_skips_the_gates(self):
         path = self.tmp / "config" / "bosun" / "config.toml"
