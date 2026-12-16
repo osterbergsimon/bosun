@@ -937,7 +937,7 @@ class NextEventTest(Guarded):
     def test_the_seen_file(self):
         self.working(1)
         folder = self.store.root / "orca"
-        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["seen-term_c.json", "seen-term_c.json.lock"])
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), [".seen-term_c.json.lock", "seen-term_c.json"])
         (folder / "seen-term_c.json").write_text("{half")
         self.shows({1: "done"})
         self.assertIsNone(self.next())  # unreadable: as if first seen

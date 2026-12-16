@@ -13,17 +13,15 @@ the earliest."""
 
 from __future__ import annotations
 
-import fcntl
 import json
-import os
 import re
 import sys
 import time
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable
 
 from bosun.errors import PortError
+from bosun.fsutil import atomic_write, locked
 from bosun.model import LaneRequest
 from bosun.state import LaneRecord, StateStore
 
@@ -96,7 +94,7 @@ class Sidebar:
             return
         try:
             file = self._root() / request.project / f"{request.lane_id}.json"
-            with self._locked(file):
+            with locked(file):
                 file.unlink(missing_ok=True)  # an earlier lane of this id
                 shown = self._show(path)
                 state = {"path": str(path), "at": time.time(), "base": {k: shown.get(k) for k in FIELDS}, "written": {},
@@ -115,7 +113,7 @@ class Sidebar:
             return
         for file in files:
             try:
-                with self._locked(file):
+                with locked(file):
                     self._one(file)
             except Exception as e:  # noqa: BLE001
                 _warn(file.stem, e)
@@ -199,13 +197,4 @@ class Sidebar:
         state["tried"] = {k: v for k, v in state["tried"].items() if k not in changes}
 
     def _save(self, file: Path, state: dict) -> None:
-        tmp = file.with_name(f".{file.name}.tmp")  # the file's lock is held
-        tmp.write_text(json.dumps(state, sort_keys=True) + "\n")
-        os.replace(tmp, file)
-
-    @contextmanager
-    def _locked(self, file: Path) -> Iterator[None]:
-        file.parent.mkdir(parents=True, exist_ok=True)
-        with open(file.with_name(f".{file.name}.lock"), "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)  # released on close
-            yield
+        atomic_write(file, json.dumps(state, sort_keys=True) + "\n")  # the file's lock is held

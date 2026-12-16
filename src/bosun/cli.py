@@ -31,6 +31,7 @@ from .builtin.remote_worktree import MachineWorkspaces, RemoteWorktreeProvider
 from .config import (Config, ConfigError, RoleKit, _checks, build_registry, check_model, check_tiers,
                      load_config, tier_harness)
 from .errors import ApiMismatch, PortError
+from .fsutil import atomic_write
 from .lessons import private_data, shared_data
 from .model import (ROLES, TIERS, WORKSPACE_MODES, AgentStatus, Event, LaneHandle, LaneRequest, Lesson,
                     Queue, Workspace)
@@ -87,14 +88,10 @@ def read_projects() -> dict[str, Path]:
 
 
 def write_projects(projects: Mapping[str, Path]) -> None:
-    path = projects_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     lines = ["# bosun projects on this machine: name = main checkout. Written by `bosun project init`.",
              "[projects]"]
     lines += [f"{json.dumps(n)} = {json.dumps(str(p))}" for n, p in sorted(projects.items())]
-    tmp = path.with_suffix(".toml.tmp")
-    tmp.write_text("\n".join(lines) + "\n")
-    os.replace(tmp, path)
+    atomic_write(projects_path(), "\n".join(lines) + "\n")
 
 
 def _git(args: Sequence[str], cwd: Path) -> str | None:
@@ -1357,10 +1354,7 @@ def remember_title(store: StateStore, project: str, issue: str, title: str) -> N
     titles = issue_titles(store, project)
     titles[issue] = title
     path = store.root / project / "issues.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(titles, indent=2, sort_keys=True) + "\n")
-    os.replace(tmp, path)
+    atomic_write(path, json.dumps(titles, indent=2, sort_keys=True) + "\n")
 
 
 def cmd_lane_open(args: argparse.Namespace) -> int:
@@ -2499,10 +2493,7 @@ class PrLookup:
         if not self.dirty:
             return
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(self.cache))
-            os.replace(tmp, self.path)
+            atomic_write(self.path, json.dumps(self.cache))
         except OSError:
             pass
 

@@ -4,15 +4,14 @@ change is an event."""
 
 from __future__ import annotations
 
-import fcntl
 import json
-import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 from urllib.parse import quote
 
+from bosun.fsutil import atomic_write, locked
 from bosun.model import AgentStatus, Event
 from bosun.state import StateStore
 
@@ -68,20 +67,10 @@ class Seen:
         if self.path is None:
             yield self.lanes
             return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path.with_name(self.path.name + ".lock"), "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)  # released on close
+        with locked(self.path):
             self._load()
             yield self.lanes
-            tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
-            try:
-                with open(tmp, "w") as f:
-                    f.write(json.dumps(self.lanes, sort_keys=True) + "\n")
-                    f.flush()
-                    os.fsync(f.fileno())  # never an empty file after a crash
-                os.replace(tmp, self.path)
-            finally:
-                tmp.unlink(missing_ok=True)
+            atomic_write(self.path, json.dumps(self.lanes, sort_keys=True) + "\n")
 
     def _load(self) -> None:
         try:

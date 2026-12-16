@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from bosun import state  # noqa: E402
+from bosun import fsutil, state  # noqa: E402
 from bosun.model import Event, LaneHandle, LaneRequest, Workspace  # noqa: E402
 from bosun.state import LaneRecord, StateStore, record_from_dict, record_to_dict  # noqa: E402
 
@@ -149,10 +149,10 @@ class LaneTest(Base):
     def test_a_mount_without_flock_updates_unlocked(self):  # bosun-mpu review m3
         import errno
         self.store.write_lane(record())
-        with mock.patch.object(state.fcntl, "flock", side_effect=OSError(errno.ENOLCK, "no locks")):
+        with mock.patch.object(fsutil.fcntl, "flock", side_effect=OSError(errno.ENOLCK, "no locks")):
             self.store.update_phase("demo", "DEMO-1", "reported", at=5.0)
         self.assertEqual(self.store.read_lane("demo", "DEMO-1").phase, "reported")
-        with mock.patch.object(state.fcntl, "flock", side_effect=OSError(errno.EIO, "io")):
+        with mock.patch.object(fsutil.fcntl, "flock", side_effect=OSError(errno.EIO, "io")):
             with self.assertRaises(OSError):
                 self.store.update_phase("demo", "DEMO-1", "started")
 
