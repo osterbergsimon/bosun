@@ -584,36 +584,42 @@ class TeamLeadTest(unittest.TestCase):
 
 
 class TeamLaneDoctrineTest(unittest.TestCase):
-    """bosun-qcf.7: the coordinator and lanes skill say when to open a team lane, when never to, and how
-    to read one; team lanes stay out of the ratchet."""
+    """bosun-qcf.7: the lanes skill says when to open a team lane, when never to, and how to read one; the
+    coordinator points to it and keeps the needs-tier clause; team lanes stay out of the ratchet."""
 
     @staticmethod
     def flat(path):
         return " ".join(path.read_text().split())
 
-    def test_the_coordinator_and_the_lanes_skill_say_when_to_open_a_team_lane(self):
-        for name, path in (("coordinator", PERSONAS / "coordinator.md"),
-                           ("bosun-lanes", SKILLS / "bosun-lanes" / "SKILL.md")):
-            with self.subTest(doctrine=name):
-                text = self.flat(path)
-                self.assertIn("team-lead", text)
-                self.assertIn("one issue with 2+ independent parts in disjoint files", text)
-                self.assertIn("too big for one context", text)
-                self.assertIn("core + adapter + docs", text)
-                self.assertIn("a refactor split by module", text)
-                self.assertIn("after a `deep` builder's `needs-tier` on such an issue", text)
-                self.assertIn("where the project maps the `team` tier (`none` by default)", text)
+    def test_the_coordinator_points_to_the_lanes_skill_and_keeps_the_needs_tier_clause(self):
+        text = self.flat(PERSONAS / "coordinator.md")
+        self.assertIn("`team-lead` for one issue too big for one lane in parts with disjoint files", text)
+        self.assertIn("the `bosun-lanes` skill says when, and how to read one", text)
+        self.assertIn("`deep`: `team-lead` if `team` mapped", text)
 
-    def test_it_says_when_never_to_open_one_and_how_to_read_one(self):
-        for name, path in (("coordinator", PERSONAS / "coordinator.md"),
-                           ("bosun-lanes", SKILLS / "bosun-lanes" / "SKILL.md")):
-            with self.subTest(doctrine=name):
-                text = self.flat(path)
-                self.assertIn("Never for small fixes, reviewers, scouts, ratchet lanes or parts sharing files", text)
-                self.assertRegex(text, r"counts (once against the lane cap|as one lane against the cap)")
-                self.assertIn("costs several sessions of usage", text)
-                self.assertIn("its lead may show idle while teammates work", text)
-                self.assertIn("judge it by its report, not its idle state", text)
+    def test_the_lanes_skill_has_the_full_rule_in_at_most_four_lines(self):
+        lines = (SKILLS / "bosun-lanes" / "SKILL.md").read_text().splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("A `team-lead` lane"))
+        end = start
+        while lines[end].strip():
+            end += 1
+        self.assertLessEqual(end - start, 4)
+        text = " ".join(" ".join(lines[start:end]).split())
+        self.assertIn("one issue with 2+ independent parts in disjoint files", text)
+        self.assertIn("too big for one context", text)
+        self.assertIn("core + adapter + docs", text)
+        self.assertIn("a refactor split by module", text)
+        self.assertIn("after a `deep` builder's `needs-tier` on such an issue", text)
+        self.assertIn("where the project maps the `team` tier (`none` by default)", text)
+        self.assertIn("Never for small fixes, reviewers, scouts, ratchet lanes or parts sharing files", text)
+        self.assertIn("One lane against the cap", text)
+        self.assertIn("several sessions of usage", text)
+        self.assertIn("judge it by its report, not an idle lead", text)
+
+    def test_the_rule_is_written_once(self):
+        coordinator = self.flat(PERSONAS / "coordinator.md")
+        for phrase in ("Never for small fixes", "several sessions of usage", "judge it by its report"):
+            self.assertNotIn(phrase, coordinator)
 
     def test_team_lanes_are_never_ratchet_lanes(self):
         self.assertIn("Team lanes are never ratchet lanes",
