@@ -32,6 +32,9 @@ usage: box [--engine podman|docker] [--name NAME] <command>
   rm [--volume]           remove the container; --volume also deletes the home volume
 
 --engine (or $BOX_ENGINE) defaults to podman when present, else docker. --name (or $BOX_NAME): bosun-box.
+--bind (or $BOX_BIND) is the host address the port is published on (IPv4, or IPv6 without brackets);
+--port (or $BOX_PORT) defaults to 6768; --pairing-address (or $BOX_PAIRING_ADDRESS) defaults to --bind
+and is required with 0.0.0.0 or ::.
 Container identity: $BOX_USER, $BOX_GROUP, $BOX_HOME and $BOX_PROJECTS (defaults box, the user,
 /home/box and $BOX_HOME/projects).
 USAGE
@@ -39,6 +42,64 @@ USAGE
 
 die() { echo "box: $*" >&2; exit 1; }
 bad() { echo "box: $*" >&2; echo "box: see \`box --help\`" >&2; exit 2; }
+
+is_ipv4() {
+    local addr=$1 octet
+    local IFS=.
+    local parts
+    case $addr in *[!0-9.]*) return 1 ;; esac
+    [[ $addr =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || return 1
+    read -r -a parts <<< "$addr"
+    [ ${#parts[@]} -eq 4 ] || return 1
+    for octet in "${parts[@]}"; do
+        [ "$octet" -le 255 ] || return 1
+    done
+}
+
+is_ipv6() {
+    local addr=$1 left right side part parts groups=0 compressed=0
+    [[ $addr == *:* ]] || return 1
+    case $addr in *[!0-9A-Fa-f:.]*) return 1 ;; esac
+    if [[ $addr == *::*::* ]]; then return 1; fi
+    if [[ $addr == *.* && $addr == *.*:* ]]; then return 1; fi
+    if [[ $addr == *::* ]]; then
+        compressed=1
+        left=${addr%%::*}
+        right=${addr#*::}
+        if [[ $left == *::* || $right == *::* ]]; then return 1; fi
+    else
+        left=$addr
+        right=""
+    fi
+    for side in "$left" "$right"; do
+        [ -n "$side" ] || continue
+        case $side in :*|*:|*::*) return 1 ;; esac
+        local IFS=:
+        read -r -a parts <<< "$side"
+        for part in "${parts[@]}"; do
+            if [[ $part == *.* ]]; then
+                is_ipv4 "$part" || return 1
+                groups=$((groups + 2))
+            else
+                [[ $part =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+                groups=$((groups + 1))
+            fi
+        done
+    done
+    if [ "$compressed" = 1 ]; then
+        [ "$groups" -le 7 ]
+    else
+        [ "$groups" -eq 8 ]
+    fi
+}
+
+is_hostname() {
+    local name=${1%.}
+    [ -n "$name" ] && [ ${#name} -le 253 ] || return 1
+    case $name in *[!A-Za-z0-9.-]*) return 1 ;; esac
+    if [[ $name =~ ^[0-9.]+$ ]]; then return 1; fi
+    [[ $name =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$ ]]
+}
 
 here=$(dirname "$(readlink -f "$0")")
 . "$here/redact.sh"
@@ -50,7 +111,8 @@ box_user=${BOX_USER:-box}
 box_group=${BOX_GROUP:-$box_user}
 box_home=${BOX_HOME:-/home/box}
 projects=${BOX_PROJECTS:-}
-bind="" pairing="" port=6768 memory=4g cpus=2 orca_version=1.4.308 bosun_ref=main bosun_repo=""
+bind=${BOX_BIND:-} pairing=${BOX_PAIRING_ADDRESS:-} port=${BOX_PORT:-6768}
+memory=4g cpus=2 orca_version=1.4.308 bosun_ref=main bosun_repo=""
 no_cache="" recreate="" git_name="" git_email="" volume_too="" key="" cmd=""
 offline="" bd_version=1.4.0 gh_version=2.107.0 claude_version=latest no_image="" gh_host="" skip_claude=""
 from="" list_urls=""
@@ -166,6 +228,17 @@ case $projects in
     "$box_home"|"$box_home"/*) ;;
     *) bad "BOX_PROJECTS must be inside BOX_HOME ($box_home) so projects stay on the home volume" ;;
 esac
+case $port in
+    ''|*[!0-9]*) bad "--port/BOX_PORT must be a port number from 1 to 65535" ;;
+esac
+[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || bad "--port/BOX_PORT must be a port number from 1 to 65535"
+port=$((10#$port))
+if [ -n "$bind" ] && ! is_ipv4 "$bind" && ! is_ipv6 "$bind"; then
+    bad "--bind/BOX_BIND must be an IPv4 or IPv6 address (IPv6 without brackets)"
+fi
+if [ -n "$pairing" ] && ! is_ipv4 "$pairing" && ! is_ipv6 "$pairing" && ! is_hostname "$pairing"; then
+    bad "--pairing-address/BOX_PAIRING_ADDRESS must be an IPv4 or IPv6 address, or a host name"
+fi
 if [ -n "$offline" ]; then
     for option in "${used[@]}"; do
         case $option in --orca-version|--bosun-ref|--bosun-repo) bad "--offline takes its versions from the bundle, not $option" ;; esac
@@ -174,9 +247,11 @@ fi
 
 case $cmd in
     up|quadlet|native)
-        [ -n "$bind" ] || [ "$cmd" = native ] || bad "$cmd needs --bind ADDR: the host address the box's port is published on"
+        [ -n "$bind" ] || [ "$cmd" = native ] || bad "$cmd needs --bind ADDR (or BOX_BIND): the host address the box's port is published on"
         if [ -z "$pairing" ]; then
-            [ "$bind" != 0.0.0.0 ] || bad "--bind 0.0.0.0 needs --pairing-address: the address your desktop dials"
+            case $bind in
+                0.0.0.0|::) bad "--bind $bind needs --pairing-address (or BOX_PAIRING_ADDRESS): the address your desktop dials" ;;
+            esac
             pairing=$bind
         fi ;;
     project)
@@ -276,6 +351,9 @@ build() {
     "$engine" build -t "$image" "${build_args[@]}" "$here"
 }
 
+publish_bind=$bind
+if [ -n "$bind" ] && is_ipv6 "$bind"; then publish_bind="[$bind]"; fi
+
 # What runs in the container. It listens on every interface there; -p limits who reaches it.
 serve=(box-serve --bind 0.0.0.0 --port "$port" --pairing-address "$pairing" --refuse-public)
 
@@ -328,10 +406,10 @@ NEXT
     [ "$now" = missing ] || "$engine" rm -f "$name" >/dev/null
     # :Z labels the volume for SELinux; it does nothing where SELinux is off.
     "$engine" run -d --name "$name" --hostname "$name" --init --restart unless-stopped \
-        --memory "$memory" --cpus "$cpus" -v "$volume:$box_home:Z" -p "$bind:$port:$port" \
+        --memory "$memory" --cpus "$cpus" -v "$volume:$box_home:Z" -p "$publish_bind:$port:$port" \
         -e "BOX_PAIRING_ADDRESS=$pairing" "$image" "${serve[@]}" >/dev/null
     cat <<NEXT
-The box $name is running; its port $port is published on $bind.
+The box $name is running; its port $port is published on $publish_bind.
 
 Next:
   $box logins          sign gh and claude in
@@ -339,7 +417,7 @@ Next:
   $box project <url>   add a project
   $box status          check it all
 
-If your desktop cannot reach $bind:$port and this host runs firewalld, open the port yourself:
+If your desktop cannot reach $publish_bind:$port and this host runs firewalld, open the port yourself:
   sudo firewall-cmd --permanent --add-port=$port/tcp && sudo firewall-cmd --reload
 NEXT
     if [ "$engine" = podman ]; then
@@ -356,7 +434,7 @@ Description=bosun box $name
 ContainerName=$name
 Image=$image
 Volume=$volume:$box_home:Z
-PublishPort=$bind:$port:$port
+PublishPort=$publish_bind:$port:$port
 Environment=BOX_PAIRING_ADDRESS=$pairing
 PodmanArgs=--hostname=$name --memory=$memory --cpus=$cpus --init
 Exec=${serve[*]}
