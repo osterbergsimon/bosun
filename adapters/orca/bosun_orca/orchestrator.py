@@ -20,6 +20,7 @@ from typing import Callable, Iterable
 from urllib.parse import quote
 
 from bosun.errors import PortError
+from bosun.fsutil import atomic_write
 from bosun.model import AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
 from bosun.ports import PROMPT_FLAG
 from bosun.state import StateStore
@@ -378,10 +379,7 @@ class OrcaOrchestrator:
             pane = {key: row.get(key) for key in ("ptyId", "tabId", "leafId")}
             if not all(isinstance(v, str) and v for v in pane.values()) or pane["tabId"].startswith("pty:"):
                 return
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f".{path.name}.tmp")
-            tmp.write_text(json.dumps(pane) + "\n")
-            os.replace(tmp, path)
+            atomic_write(path, json.dumps(pane) + "\n")
         except (PortError, OSError):
             pass  # `stop` then keeps a stale handle as an error
 

@@ -227,6 +227,10 @@ unit. The placeholders in this section hold:
 | `<data-dir>` | `${XDG_DATA_HOME:-$HOME/.local/share}/bosun-box` |
 | `<config-dir>` | `${XDG_CONFIG_HOME:-$HOME/.config}` |
 
+Those values are shell expressions; systemd does not expand `$HOME` or `${VAR:-default}`, so the unit in
+step 5 needs the resolved absolute paths: for `<user>` = `demo` with the default XDG settings they are
+`/home/demo/.local/bin`, `/home/demo/.local/share/bosun-box` and `/home/demo/.config`.
+
 1. Make the user and do the rest as that user:
    ```sh
    sudo useradd -m <user>
@@ -261,9 +265,9 @@ unit. The placeholders in this section hold:
    this and warns when the directory is missing.
 5. Save this as `<config-dir>/systemd/user/bosun-box.service`, replacing `<bind-address>`, `<port>`,
    `<pairing-address>` and the path placeholders with your values (`BOX_BIND`, `BOX_PORT` and
-   `BOX_PAIRING_ADDRESS`; see [Port, bind and pairing address](#port-bind-and-pairing-address)).
-   `serve.sh` keeps pairing links out of the journal. `KillMode=process` is meant to leave lanes running
-   when the server restarts.
+   `BOX_PAIRING_ADDRESS`; see [Port, bind and pairing address](#port-bind-and-pairing-address)). Use the
+   resolved absolute paths from the table above, not the shell expressions. `serve.sh` keeps pairing links
+   out of the journal. `KillMode=process` is meant to leave lanes running when the server restarts.
    ```ini
    [Unit]
    Description=bosun box (Orca server)
