@@ -41,16 +41,17 @@ class TickMachineTest(unittest.TestCase):
         st = fresh()
         waits = []
         at = T0
-        for _ in range(4):
+        for _ in range(3):
             due, st = after(st, at, "gone")
             self.assertEqual(due, ["start"])
             next_at = ratchet.parse_time(st["tick"]["sent"]["start"]["next_at"])
             waits.append(int((next_at - at).total_seconds() // 60))
             self.assertEqual(after(st, next_at - timedelta(minutes=1), "gone")[0], [])  # not before
             at = next_at
-        self.assertEqual(waits, [45, 90, 180, 180])
-        self.assertEqual(st["tick"]["sent"]["start"]["count"], 4)
+        self.assertEqual(waits, [45, 90, 180])
+        self.assertEqual(st["tick"]["sent"]["start"]["count"], 3)
         self.assertEqual(st["tick"]["last"], ratchet.stamp(at - timedelta(minutes=180)))
+        self.assertEqual(after(st, at, "gone")[0], [])  # the fourth start: the crash-loop breaker holds it
 
     def test_working_between_nudges_keeps_the_backoff_for_the_same_pending_work(self):
         st, nudges = fresh(), []
@@ -59,6 +60,24 @@ class TickMachineTest(unittest.TestCase):
             due, st = after(st, at, "idle" if i % 2 == 0 else "working", ["the cycle is idle: start the next one"])
             nudges += [int((at - T0).total_seconds() // 60)] if due else []
         self.assertEqual(nudges, [0, 60, 150, 330])  # due at 45, 135, 315: the next idle tick after each
+
+    def test_the_crash_loop_breaker_stops_starts_and_resets_after_a_full_window(self):
+        st, at = fresh(), T0
+        for _ in range(3):
+            due, st = after(st, at, "gone")
+            self.assertEqual(due, ["start"])
+            at += timedelta(minutes=15)
+            due, st = after(st, at, "working")
+            self.assertEqual(due, [])
+            at += timedelta(minutes=15)
+        self.assertEqual(len(st["tick"]["starts"]), 3)
+        due, st = after(st, at, "gone")
+        self.assertEqual(due, [])  # the fourth start is refused: the coordinator keeps dying
+        due, st = after(st, T0 + timedelta(hours=5, minutes=59), "gone")
+        self.assertEqual(due, [])  # still three starts inside the window
+        due, st = after(st, T0 + timedelta(hours=6), "gone")
+        self.assertEqual(due, ["start"])  # the first start left the window: a full window resets the count
+        self.assertEqual(len(st["tick"]["starts"]), 3)
 
     def test_new_pending_work_restarts_the_backoff_and_none_forgets_it(self):
         _, st = after(fresh(), T0, "idle", ["x"])
@@ -260,6 +279,33 @@ class TickCliTest(CliCase):
         out, _ = self.tick()
         self.assertIn("coordinator orchard-coord at h99 is not listed; starting it", out)
         self.assertEqual(self.store.get_coordinator("orchard")["address"], "h2")
+
+    def test_a_crash_looping_coordinator_is_started_three_times_then_not_again_with_one_notice(self):
+        self.ok("ratchet", "on")
+        for i in range(3):
+            out, _ = self.tick()
+            self.assertIn("starting it", out)
+            self.assertEqual(len(bosun_clifake.ORCH.list()), i + 1)
+            self.set_coord(AgentStatus.WORKING)
+            self.later(15)
+            out, _ = self.tick()  # alive: the start backoff resets, the rolling start count does not
+            self.assertIn("nothing to do", out)
+            self.set_coord(AgentStatus.EXITED)
+            self.later(15)
+        out, err = self.tick(rc=1)  # fourth gone tick: nothing started, one notice, exit 1
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 3)
+        self.assertNotIn("starting it", out)
+        self.assertIn("coordinator keeps dying (3 starts in 6h)", err)
+        (comment,) = self.comments()
+        self.assertIn("bosun ratchet notice: the coordinator keeps dying", comment)
+        self.assertIn("coordinator keeps dying", comment)
+        self.assertIn("PR #50", comment)
+        self.assertEqual(len(self.store.get_ratchet("orchard")["tick"]["starts"]), 3)
+        self.later(15)
+        _, err = self.tick(rc=1)  # same state: still nothing started, no second notice
+        self.assertIn("coordinator keeps dying", err)
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 3)
+        self.assertEqual(len(self.comments()), 1)
 
     def test_an_orchestrator_that_cannot_be_asked_starts_and_sends_nothing(self):
         self.ok("ratchet", "on")
