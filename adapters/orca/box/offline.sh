@@ -259,7 +259,7 @@ esac
 share=$data_home/bosun-box
 bin=$home/.local/bin
 
-# Escape a resolved path for a systemd unit: %% for a literal %, C escapes for whitespace and quotes.
+# Escape a resolved path for ExecStart= and Environment=: %% for a literal %, C escapes for whitespace.
 unit_path() {
     local path=$1 char out=""
     path=${path//%/%%}
@@ -267,7 +267,7 @@ unit_path() {
         char=${path:0:1}
         path=${path:1}
         case $char in
-            [[:space:]]|'\'|'"'|"'") printf -v char '\\x%02x' "'$char" ;;
+            [[:space:]]) printf -v char '\\x%02x' "'$char" ;;
         esac
         out+=$char
     done
@@ -312,6 +312,9 @@ native() {
     if [ "$(id -u)" = 0 ]; then
         die "run box native as the box's own user, not root: it installs into that user's home and writes a systemd user unit; use box up for a container"
     fi
+    case $share in
+        *\\*|*\"*|*\'*) die "refusing a data path with a quote or backslash (systemd ExecStart cannot take it): $share" ;;
+    esac
     verify "$dir"
     dir=$(cd "$dir" && pwd)
     command -v git >/dev/null || die "install git first (from your internal mirror)"
@@ -398,7 +401,7 @@ Description=bosun box (Orca server)
 Environment=PATH=$(unit_path "$bin"):/usr/local/bin:/usr/bin:/bin
 Environment=DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 # For an internal CA, and your model endpoint's settings:
-EnvironmentFile=-$(unit_path "$config")/bosun-box.env
+EnvironmentFile=-${config//%/%%}/bosun-box.env
 ExecStart=$(unit_path "$share")/kit/serve.sh --bind $bind --port $port --pairing-address $pairing --refuse-public
 # Leave lanes running when the server restarts.
 KillMode=process

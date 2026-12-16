@@ -1090,7 +1090,7 @@ class NativeTest(BundleCase):
     def test_paths_with_spaces_and_percent_are_escaped_in_the_unit(self):
         home = self.tmp / "home dir"
         data = self.tmp / "data%dir"
-        config = self.tmp / "config dir"
+        config = self.tmp / "config %dir"
         home.mkdir()
         done = self.native("--bind", "192.0.2.10", HOME=str(home),
                            XDG_DATA_HOME=str(data), XDG_CONFIG_HOME=str(config))
@@ -1105,7 +1105,20 @@ class NativeTest(BundleCase):
         self.assertIn(f"ExecStart={escaped(share / 'kit' / 'serve.sh')} --bind 192.0.2.10 "
                       "--port 6768 --pairing-address 192.0.2.10 --refuse-public", unit)
         self.assertIn(f"Environment=PATH={escaped(local)}:/usr/local/bin:/usr/bin:/bin", unit)
-        self.assertIn(f"EnvironmentFile=-{escaped(config / 'bosun-box.env')}", unit)
+        self.assertIn(f"EnvironmentFile=-{str(config).replace('%', '%%')}/bosun-box.env", unit)
+
+    def test_resolved_paths_with_quotes_or_backslashes_are_refused(self):
+        for variable in ("HOME", "XDG_DATA_HOME"):
+            for bad in ('quote"dir', "apos'dir", r"back\slash"):
+                with self.subTest(variable=variable, bad=bad):
+                    path = self.tmp / variable.lower() / bad
+                    path.mkdir(parents=True)
+                    done = self.native("--bind", "192.0.2.10", **{variable: str(path)})
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertIn("quote or backslash", done.stderr)
+                    self.assertFalse((path / ".local").exists())
+                    self.assertFalse((self.home / ".local").exists())
+                    self.assertEqual(list(self.tmp.rglob("bosun-box.service")), [])
 
     def test_root_is_refused_with_a_clear_message(self):
         real_id = shutil.which("id")
