@@ -9,6 +9,10 @@ user-invocable: false
 A lane is one issue and one worker agent, reached only through `bosun`: a builder or debugger on a new
 branch in a worktree, a reviewer in a detached checkout, a scout in the main checkout. When to run one, and
 what to ask the owner, is your coordinator persona. A ratchet item's lanes also follow `bosun-ratchet`.
+A `team-lead` lane runs a team in one lane: one issue with 2+ independent parts in disjoint files, too big for one
+context (core + adapter + docs; a refactor split by module), or after a `deep` builder's `needs-tier` on such an issue,
+where the project maps the `team` tier (`none` by default). Never for small fixes, reviewers, scouts, ratchet lanes or
+parts sharing files. One lane against the cap; several sessions of usage; judge it by its report, not an idle lead.
 
 ## Open
 
