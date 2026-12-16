@@ -198,18 +198,28 @@ class UpTest(BoxCase):
 
     def test_the_group_defaults_to_the_user_and_projects_can_be_given(self):
         self.ok("up", "--bind", "192.0.2.10", BOX_USER="orchard", BOX_HOME="/home/orchard",
-                BOX_PROJECTS="/srv/orchard-projects")
+                BOX_PROJECTS="/home/orchard/work")
         (build,), = self.calls("build"),
         build_args = after(build, "--build-arg")
         self.assertIn("BOX_GROUP=orchard", build_args)
-        self.assertIn("BOX_PROJECTS=/srv/orchard-projects", build_args)
+        self.assertIn("BOX_PROJECTS=/home/orchard/work", build_args)
 
     def test_a_bad_identity_is_refused_before_the_engine(self):
-        for env in ({"BOX_USER": "a b"}, {"BOX_GROUP": "a:b"}, {"BOX_HOME": "home/orchard"},
-                    {"BOX_HOME": "/home/orchard:x"}, {"BOX_PROJECTS": "relative"}):
-            with self.subTest(env):
-                done = self.box("up", "--bind", "192.0.2.10", **env)
-                self.assertEqual(done.returncode, 2)
+        bad_envs = (
+            {"BOX_USER": "a b"}, {"BOX_GROUP": "a:b"}, {"BOX_HOME": "home/orchard"},
+            {"BOX_HOME": "/home/orchard:x"}, {"BOX_HOME": "/home/orchard\nEnvironment=EVIL=1"},
+            {"BOX_HOME": "/home/orchard space"}, {"BOX_HOME": "/home/orchard%"},
+            {"BOX_HOME": "/home/orchard\\x"}, {"BOX_HOME": "/home/orchard'x"},
+            {"BOX_HOME": "/home/orchard$x"}, {"BOX_HOME": "/home/orchard`x"},
+            {"BOX_HOME": "/home/orchard;x"}, {"BOX_HOME": "/"},
+            {"BOX_PROJECTS": "relative"}, {"BOX_PROJECTS": "/srv/orchard-projects"},
+            {"BOX_PROJECTS": "/home/box\nEnvironment=EVIL=1"},
+            {"BOX_PROJECTS": "/home/box/a b"})
+        for command in (("up", "--bind", "192.0.2.10"), ("quadlet", "--bind", "192.0.2.10")):
+            for env in bad_envs:
+                with self.subTest(command=command[0], env=env):
+                    done = self.box(*command, **env)
+                    self.assertEqual(done.returncode, 2)
         self.assertEqual(self.calls(), [])
 
 
@@ -418,15 +428,15 @@ class ProjectTest(BoxCase):
         self.assertEqual(call, ["exec", "-it", "-w", "/home/orchard/projects/demo", "bosun-box", "claude"])
         self.log.unlink()
         self.ok("project", "https://git.example.invalid/acme/orchard.git", state="running",
-                BOX_HOME="/home/orchard", BOX_PROJECTS="/srv/orchard-projects")
+                BOX_HOME="/home/orchard", BOX_PROJECTS="/home/orchard/work")
         self.assertEqual(self.inside(), [
-            "clone", "https://git.example.invalid/acme/orchard.git", "/srv/orchard-projects/orchard", "ORC"])
+            "clone", "https://git.example.invalid/acme/orchard.git", "/home/orchard/work/orchard", "ORC"])
         self.log.unlink()
         self.ok("trust", "orchard", state="running", BOX_HOME="/home/orchard",
-                BOX_PROJECTS="/srv/orchard-projects")
+                BOX_PROJECTS="/home/orchard/work")
         (call,) = self.calls("exec")
         self.assertEqual(call, [
-            "exec", "-it", "-w", "/srv/orchard-projects/orchard", "bosun-box", "claude"])
+            "exec", "-it", "-w", "/home/orchard/work/orchard", "bosun-box", "claude"])
 
 
 class ServeTest(BoxCase):

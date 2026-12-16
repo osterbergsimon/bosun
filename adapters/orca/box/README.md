@@ -66,13 +66,17 @@ command to use another identity; the defaults keep today's box as it is:
 | `BOX_USER` | `box` | the user the image builds and runs as |
 | `BOX_GROUP` | `BOX_USER` | the user's group |
 | `BOX_HOME` | `/home/box` | the home folder and where the home volume is mounted |
-| `BOX_PROJECTS` | `$BOX_HOME/projects` | the folder `project` and `trust` use for project paths |
+| `BOX_PROJECTS` | `$BOX_HOME/projects` | the folder `project` and `trust` use; it must be inside `BOX_HOME` so projects stay on the home volume |
 
 For example, `BOX_USER=orchard BOX_GROUP=orchard BOX_HOME=/home/orchard ./box up --bind 192.0.2.10`.
 `box` passes all four as build args to `Dockerfile` and `Dockerfile.offline`, so rebuild with
-`--recreate` after changing them, and use the same values on later commands. If a base image already has
-the user or group, the build reuses them when its home and primary group match; if not, it stops and
-names the variable to set.
+`--recreate` after changing them, and use the same values on later commands. A `BOX_PROJECTS` outside
+`BOX_HOME` is refused: only the home volume persists across `up --recreate`. Under systemd (Quadlet),
+`up` only rebuilds the image and leaves the installed unit alone: write the unit again with
+`./box quadlet` under the same `BOX_*` values, then `systemctl --user daemon-reload && systemctl --user
+restart bosun-box` (or the matching system `systemctl` and unit path). If a base image already has the
+user or group, the build reuses them when its home and primary group match; if not, it stops and names
+the variable to set.
 
 ## The firewall
 
@@ -163,7 +167,7 @@ shows any of these. If a link got out: `./box shell orca-ide pair devices`, then
 | `Permission denied` on a folder you mounted yourself, SELinux enforcing | add `:Z` (this container only) or `:z` (shared) to the mount. The kit's own volume has `:Z` |
 | Rootless podman: `controller cpu is not available` | your user may not set CPU caps. As root, put `[Service]` and `Delegate=cpu cpuset io memory pids` in `/etc/systemd/system/user@.service.d/delegate.conf`, run `systemctl daemon-reload` and log in again |
 | The box is gone after a reboot (podman) | see [Keep it running](#keep-it-running) |
-| The log ends with `serve` exiting with code 3 | Orca thinks another server holds this profile. With the box stopped: `podman run --rm --init --hostname bosun-box -v bosun-box-home:/home/box:Z localhost/bosun-box:local box-serve --bind 127.0.0.1 --no-pairing --reclaim-stale-lock`, follow what it says, then Ctrl-C. `docker run` takes the same words. With `--name orchard` it is `orchard` for `bosun-box` in all three places. `box-serve` keeps pairing links out of the output; do not start the server any other way |
+| The log ends with `serve` exiting with code 3 | Orca thinks another server holds this profile. With the box stopped: `podman run --rm --init --hostname bosun-box -v bosun-box-home:${BOX_HOME:-/home/box}:Z localhost/bosun-box:local box-serve --bind 127.0.0.1 --no-pairing --reclaim-stale-lock`, follow what it says, then Ctrl-C. `docker run` takes the same words. With `--name orchard` it is `orchard` for `bosun-box` in all three places; with another `BOX_HOME`, `${BOX_HOME:-/home/box}` takes its value. `box-serve` keeps pairing links out of the output; do not start the server any other way |
 | `claude` or `gh` is missing in an Orca terminal | terminals run a login shell; check `./box shell bash -lc "type -a claude gh"` |
 | A lane is slow or killed | the box is capped at 4 GB and 2 CPUs: `./box up --bind ... --memory 8g --cpus 4 --recreate` (stops running lanes). Under systemd `up` does not apply these: write the unit again, `./box quadlet --bind ... --memory 8g --cpus 4 > ~/.config/containers/systemd/bosun-box.container`, then `systemctl --user daemon-reload && systemctl --user restart bosun-box` |
 | bosun on a box runs without its gates or ledger | a `~/.config/bosun/config.toml` that names no `gates` or `hooks` turns them off. A config you keep yourself (`native` leaves yours) needs `gates = ["clean-checkout", "lane-cap"]` and `hooks = ["ledger"]` |
