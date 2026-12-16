@@ -76,7 +76,9 @@ The tick is the watchdog: every 15 minutes it restarts a project's coordinator w
 one that is idle with work pending or past its cycle deadline, and posts owner notices on the summary
 PR. Past three coordinator starts in a rolling six-hour window it stops starting the coordinator and
 posts one `coordinator keeps dying` notice instead; a start that holds for a full window resets the
-count. Install its systemd user units once per machine, from your bosun checkout:
+count. With no ratchet cycle step or close for 12 hours while the period is on, it posts one
+`no progress since <time>; N nudges sent` notice per stall. Install its systemd user units once per
+machine, from your bosun checkout:
 
 ```sh
 mkdir -p ~/.config/systemd/user
@@ -143,6 +145,7 @@ needs you. Each starts `bosun ratchet notice:`:
 | `orchestrator unreachable` | the orchestrator could not be asked; nothing was started or sent |
 | `coordinator running again` | a coordinator failure cleared |
 | `wrap-up stalled: draining` or `wrap-up stalled: at its cap` | the period is draining or at its cap with an idle cycle, and the coordinator has not wrapped it up for two ticks |
+| `no progress since <time>; N nudges sent` | the period is on and no cycle step or close has happened for 12 hours; one notice per stall, covering a working coordinator past its deadline and one nudged but stuck |
 | `period wrapped up` | `drained` ran and the summary PR is ready for you |
 | `both scout passes empty` | the coordinator found no item in either scout pass; nothing is being built |
 | `item parked with a question for the owner` | an item was parked because it needs your answer; the notice names its issue id |
