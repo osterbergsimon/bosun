@@ -3,10 +3,12 @@ the teammates' model and the teammate guard hook (bosun-qcf.5), in the one `--se
 never runs."""
 
 import json
+import os
 import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
@@ -27,6 +29,14 @@ from test_pipeline import Log, LoggedOrchestrator, Tracker, Workspaces  # noqa: 
 TIERS = {"standard": "claude:sonnet", "deep": "claude:opus", "team": "claude-team:opus+sonnet"}
 WS = Workspace(Path("/w/abc-1"), "b", "main")
 GUARD_REL = ".bosun/lanes/abc-1/claude_team_guard.py"
+
+
+def setUpModule():  # never the owner's own Claude Code settings (an enabled plugin changes the prompt)
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    patcher = unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": home.name})
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 def req(tier="team", role="team-lead", lane="abc-1", model=None):

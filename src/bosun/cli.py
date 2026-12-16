@@ -654,6 +654,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(line)
         harnesses, problems = harnesses_in_use(cfg, reg)
         print(f"harnesses in use: {', '.join(harnesses) or 'none'}")
+        for name, h in harnesses.items():
+            if callable(get := getattr(h, "simplifier", None)):
+                print(f"code-simplifier: {get()} ({name})")
         for problem in problems:
             print(f"harness error: {problem}")
             ok = False
