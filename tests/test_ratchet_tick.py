@@ -954,14 +954,14 @@ class TickCliTest(CliCase):
                 time.sleep(60)
             return real_list()
 
-        with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.2), \
+        with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.1), \
                 mock.patch.object(bosun_clifake.ORCH, "list", hang_first):
             out, err = self.tick(rc=1)
-        self.assertIn("alpha: the tick timed out after 0.2s", err)
+        self.assertIn("alpha: the tick timed out after 0.1s", err)
         self.assertIn("orchard: coordinator working; nothing to do", out, f"out={out!r} err={err!r}")
         (event,) = self.ticks()
         self.assertEqual((event["project"], event["action"], event["ok"]), ("alpha", "timeout", False))
-        self.assertEqual(event["reason"], "the tick timed out after 0.2s")
+        self.assertEqual(event["reason"], "the tick timed out after 0.1s")
         self.assertEqual(self.store.get_ratchet("orchard")["tick"]["last"], ratchet.stamp(T0))
         rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")  # handler restored, lock free
         self.assertEqual(rc, 0, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
@@ -980,11 +980,11 @@ class TickCliTest(CliCase):
                 time.sleep(0.4)
             return handle
 
-        with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.2), \
+        with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.1), \
                 mock.patch.object(bosun_clifake.ORCH, "spawn", spawn_then_hang):
             rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
         self.assertEqual(rc, 1, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
-        self.assertIn("orchard: the tick timed out after 0.2s", err)
+        self.assertIn("orchard: the tick timed out after 0.1s", err)
         self.assertEqual(self.store.get_coordinator("orchard")["lane_id"], "orchard-coord")
         self.assertEqual([s.handle.address for s in bosun_clifake.ORCH.list()], ["h1"])
         self.later(46)

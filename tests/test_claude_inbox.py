@@ -29,6 +29,7 @@ from test_pipeline import Log, LoggedOrchestrator, Tracker, Workspaces  # noqa: 
 
 TIERS = {"standard": "claude:sonnet", "deep": "claude:opus", "top": "opencode:x"}
 HEADER = message_header("coordinator orchard-coord", "lane abc-1")
+TEST_POLL = 0.1  # the waiter's test poll, shorter than the script's default 0.5
 
 
 def req(role="builder", tier="standard", lane="abc-1"):
@@ -151,8 +152,9 @@ class HookCase(unittest.TestCase):
                              input=stdin, capture_output=True, text=True, timeout=30)
         self.assertEqual((res.returncode, res.stdout), (0, ""), res.stderr)
 
-    def waiter(self, *limit, stdin=None):
-        p = subprocess.Popen([sys.executable, str(HOOK_SCRIPT), "wait", str(self.inbox), *limit],
+    def waiter(self, *limit, stdin=None, poll=TEST_POLL):
+        extra = [str(x) for x in limit] or [str(hook.WAIT_LIMIT)]  # the script's default
+        p = subprocess.Popen([sys.executable, str(HOOK_SCRIPT), "wait", str(self.inbox), *extra, str(poll)],
                              stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(p)
@@ -322,7 +324,7 @@ class WaitTest(HookCase):
         self.assertIsNone(second.poll())
         third, fourth = self.waiter(), self.waiter()  # Stops close together: still one waits
         self.assertEqual(second.wait(timeout=10), 0)
-        time.sleep(4 * hook.POLL)
+        time.sleep(10 * TEST_POLL)
         self.assertEqual(sorted(p.poll() is None for p in (third, fourth)), [False, True])
         name = self.write("codeword WREN")
         woke = [p for p in (third, fourth) if p.poll() is None][0]
@@ -333,11 +335,11 @@ class WaitTest(HookCase):
     def test_a_later_stop_re_arms_a_full_wait(self):
         """M1: waiter A is armed; a later turn ends while A still waits; A's own time runs out; a message
         that arrives after that still wakes the session."""
-        a = self.waiter("1.5")
+        a = self.waiter("0.4")
         self.assertTrue(self.until(self.armed))
         b = self.waiter()  # the later Stop
         self.assertEqual(a.wait(timeout=10), 0)
-        time.sleep(2.5)  # past A's limit
+        time.sleep(0.7)  # past A's limit
         self.assertIsNone(b.poll())
         name = self.write("codeword AUK")
         self.assertEqual(b.wait(timeout=10), 2)
@@ -349,7 +351,7 @@ class WaitTest(HookCase):
         self.assertTrue(self.until(self.armed))
         self.assertIsNone(self.drain("UserPromptSubmit"))  # the owner starts a turn
         name = self.write("codeword KITE")
-        time.sleep(4 * hook.POLL)
+        time.sleep(4 * TEST_POLL)
         self.assertIsNone(w.poll())
         self.assertEqual(self.left(), [name])  # not claimed while busy
         self.assertIn("KITE", self.drain("PostToolUse"))  # the next tool step takes it
@@ -362,10 +364,10 @@ class WaitTest(HookCase):
             w = self.waiter()
             self.assertTrue(self.until(self.armed))
             self.write(f"codeword R{i}")
-            time.sleep(hook.POLL * (i % 4) / 3)  # sometimes the waiter's turn first, sometimes the drain's
+            time.sleep(TEST_POLL * (i % 4) / 3)  # sometimes the waiter's turn first, sometimes the drain's
             text = self.drain() or ""
             if text:  # the drain won and a turn runs: the waiter stays armed, claiming nothing
-                time.sleep(hook.POLL)
+                time.sleep(TEST_POLL)
                 w.kill()
             err = w.communicate(timeout=10)[1]
             self.assertEqual((text + err).count(f"codeword R{i}\n"), 1, (text, err))
@@ -408,12 +410,12 @@ class WaitTest(HookCase):
             def flush(self):
                 pass
 
-        self.assertEqual(hook.wait(self.inbox, err=Gone(), limit=1.0, poll=0.1), 0)
+        self.assertEqual(hook.wait(self.inbox, err=Gone(), limit=0.2, poll=0.05), 0)
         self.assertEqual((self.left(), self.delivered()), ([name], []))
 
     def test_a_malformed_file_does_not_wake(self):
         bad = self.write("", raw=b"garbage")
-        self.assertEqual(hook.wait(self.inbox, limit=1.0, poll=0.1), 0)
+        self.assertEqual(hook.wait(self.inbox, limit=0.2, poll=0.05), 0)
         self.assertEqual(self.left(), [bad])
 
     def test_the_waiter_leaves_when_the_inbox_goes(self):
@@ -507,7 +509,7 @@ class TeamTest(HookCase):
         self.mark(teammate("PreToolUse", agent_id="a1", agent_type="Explore", tool_name="Bash"))
         self.assertTrue(hook.busy(self.inbox))
         name = self.write("codeword SCOTER")
-        time.sleep(4 * hook.POLL)
+        time.sleep(4 * TEST_POLL)
         self.assertIsNone(w.poll())  # no wake mid-turn
         self.assertEqual(self.left(), [name])
         self.assertIn("SCOTER", self.drain())  # the lane agent's next step

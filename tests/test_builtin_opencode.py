@@ -241,14 +241,19 @@ class LauncherTest(unittest.TestCase):
         fake.chmod(0o755)
         self.hold, self.calls, self.export = self.tmp / "hold", self.tmp / "calls", self.tmp / "export"
 
-    def start(self, content=None):
+    def start(self, content=None, first_look=None, grace=None):
         env = {**os.environ, "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
                "CALLS": str(self.calls), "HOLD": str(self.hold), "EXPORT": str(self.export),
                "STUBBORN": str(self.tmp / "stubborn")}
         env.pop("OPENCODE_CONFIG_CONTENT", None)
         if content is not None:
             env["OPENCODE_CONFIG_CONTENT"] = content
-        argv = [sys.executable, str(LAUNCHER), "--model", "demo/big", "--", "opencode", "--standalone",
+        options = []
+        if first_look is not None:
+            options += ["--first-look", str(first_look)]
+        if grace is not None:
+            options += ["--grace", str(grace)]
+        argv = [sys.executable, str(LAUNCHER), "--model", "demo/big", *options, "--", "opencode", "--standalone",
                 "--session", "ses_x", "--prompt", "- be good"]
         proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
@@ -289,7 +294,7 @@ class LauncherTest(unittest.TestCase):
     def test_a_session_on_another_model_is_stopped(self):
         self.hold.write_text("")
         self.export.write_text(export("demo/big", "user/recent"))
-        proc = self.start('{"apiKey": "not-a-real-key"}')
+        proc = self.start('{"apiKey": "not-a-real-key"}', first_look=0.1)
         out, _ = proc.communicate(timeout=30)
         self.assertEqual(proc.returncode, 3)
         self.assertIn("opencode ran user/recent, not the lane's model demo/big", out)
@@ -301,9 +306,9 @@ class LauncherTest(unittest.TestCase):
     def test_a_session_on_the_lanes_model_goes_on(self):
         self.hold.write_text("")
         self.export.write_text(export("demo/big", "demo/big"))
-        proc = self.start()
+        proc = self.start(first_look=0.1)
         self.call()
-        time.sleep(launcher.FIRST_LOOK + 1)
+        time.sleep(0.5)  # past the first look
         self.assertIsNone(proc.poll())
         self.hold.unlink()
         self.assertEqual(proc.wait(20), 7)
@@ -311,10 +316,10 @@ class LauncherTest(unittest.TestCase):
     def test_a_second_signal_does_not_leave_a_slow_opencode_running(self):
         self.hold.write_text("")
         (self.tmp / "stubborn").write_text("")
-        proc = self.start()
+        proc = self.start(grace=1.0)
         child = self.call()["pid"]
         proc.send_signal(signal.SIGHUP)
-        time.sleep(0.5)
+        time.sleep(0.3)
         proc.send_signal(signal.SIGTERM)
         self.assertEqual(proc.wait(20), 128 + signal.SIGHUP)
         with self.assertRaises(ProcessLookupError):
