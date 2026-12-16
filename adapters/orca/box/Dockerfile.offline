@@ -12,6 +12,11 @@ RUN cd /bundle \
  && install -m 0755 claude /out/usr/local/bin/claude
 
 FROM localhost/bosun-box-base:local
+ARG BOX_USER=box
+ARG BOX_GROUP=box
+ARG BOX_HOME=/home/box
+ARG BOX_PROJECTS=/home/box/projects
+
 COPY --from=unpack /out/ /
 # Your own CA certificates (DIR/ca/*.crt), for an internal Git server or model endpoint.
 COPY ca/ /usr/local/share/ca-certificates/box/
@@ -22,16 +27,28 @@ RUN update-ca-certificates \
  && ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-ide \
  && ln -s /opt/bosun/bin/bosun /usr/local/bin/bosun \
  && for program in node npm npx; do ln -s "/opt/node/bin/$program" "/usr/local/bin/$program"; done \
- && bd --version && useradd -m -s /bin/bash box
+ && bd --version
 
-USER box
-WORKDIR /home/box
+RUN set -eu; \
+    if ! getent group "$BOX_GROUP" >/dev/null; then groupadd "$BOX_GROUP"; fi; \
+    if id -u "$BOX_USER" >/dev/null 2>&1; then \
+        home=$(getent passwd "$BOX_USER" | cut -d: -f6); \
+        group=$(id -gn "$BOX_USER"); \
+        [ "$home" = "$BOX_HOME" ] || { echo "box: user $BOX_USER already exists with home $home; set BOX_HOME=$home" >&2; exit 1; }; \
+        [ "$group" = "$BOX_GROUP" ] || { echo "box: user $BOX_USER already exists with group $group; set BOX_GROUP=$group" >&2; exit 1; }; \
+    else \
+        useradd -m -d "$BOX_HOME" -s /bin/bash -g "$BOX_GROUP" "$BOX_USER"; \
+    fi; \
+    mkdir -p "$BOX_HOME" "$BOX_PROJECTS"; \
+    chown "$BOX_USER:$BOX_GROUP" "$BOX_HOME" "$BOX_PROJECTS"
+USER ${BOX_USER}
+WORKDIR ${BOX_HOME}
 # No updates or other calls home: a newer Claude Code comes in a newer bundle.
-ENV SHELL=/bin/bash LANG=C.UTF-8 PATH=/home/box/.local/bin:/usr/local/bin:/usr/bin:/bin \
+ENV SHELL=/bin/bash LANG=C.UTF-8 PATH=${BOX_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin \
     DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
-RUN mkdir -p .config/bosun .local/bin projects
+RUN mkdir -p .config/bosun .local/bin
 RUN echo 'export PATH="$HOME/.local/bin:$PATH"' | tee -a .profile >> .bashrc
-COPY --chown=box:box kit/config.toml .config/bosun/config.toml
+COPY --chown=${BOX_USER}:${BOX_GROUP} kit/config.toml .config/bosun/config.toml
 
 CMD ["box-serve", "--bind", "127.0.0.1", "--no-pairing"]

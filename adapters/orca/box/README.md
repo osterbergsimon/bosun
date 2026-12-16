@@ -55,6 +55,25 @@ Notes on `project`:
 - Your checks run in the box. The image has git, Python and tmux, not your project's other tools; install
   them in your home folder there, or add them to the `Dockerfile` and run `up --recreate`.
 
+## Another user, group or home
+
+The container and `up --offline` run as user `box`, group `box`, in `/home/box`, clone projects under
+`/home/box/projects`, and mount the home volume there. Set these environment variables before every `box`
+command to use another identity; the defaults keep today's box as it is:
+
+| Variable | Default | What it sets |
+|---|---|---|
+| `BOX_USER` | `box` | the user the image builds and runs as |
+| `BOX_GROUP` | `BOX_USER` | the user's group |
+| `BOX_HOME` | `/home/box` | the home folder and where the home volume is mounted |
+| `BOX_PROJECTS` | `$BOX_HOME/projects` | the folder `project` and `trust` use for project paths |
+
+For example, `BOX_USER=orchard BOX_GROUP=orchard BOX_HOME=/home/orchard ./box up --bind 192.0.2.10`.
+`box` passes all four as build args to `Dockerfile` and `Dockerfile.offline`, so rebuild with
+`--recreate` after changing them, and use the same values on later commands. If a base image already has
+the user or group, the build reuses them when its home and primary group match; if not, it stops and
+names the variable to set.
+
 ## The firewall
 
 The script never changes the host's firewall. If your desktop cannot reach the box and the host runs
@@ -165,7 +184,8 @@ files and needs one script. Go native when the lanes must use tools or hardware 
 put in an image, or when no container engine is allowed. **This route has not been run on these systems.**
 Without internet, use [`box native`](#without-a-container-air-gapped), which does most of this.
 
-1. Make a user for the box, and do the rest as that user (`sudo useradd -m box`).
+1. Make a user for the box, and do the rest as that user (for example `sudo useradd -m demo`; nothing
+   here needs the name `box`).
 2. Install git, `gh` ([its dnf repository](https://github.com/cli/cli/blob/trunk/docs/install_linux.md)),
    `bd` ([beads releases](https://github.com/gastownhall/beads/releases), check `checksums.txt`), Claude Code
    and Python 3.11 or newer. On Rocky and CentOS 9 `python3` is 3.9, which bosun refuses:
@@ -208,7 +228,7 @@ Without internet, use [`box native`](#without-a-container-air-gapped), which doe
    systemctl --user daemon-reload && systemctl --user enable --now bosun-box
    sudo loginctl enable-linger "$USER"
    ```
-   Reach the user's systemd through a real login (`ssh box@host`), not `su`.
+   Reach the user's systemd through a real login (`ssh <user>@host`), not `su`.
 7. Open the firewall port ([above](#the-firewall)). Then sign in (`gh auth login`, `gh auth setup-git`,
    `claude`), set your git identity, run `orca-ide pair --address 192.0.2.10`, and add a project as in
    "A first lane" in bosun's `adapters/orca/README.md` (`~/bosun/adapters/orca/README.md` from step 3).

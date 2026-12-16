@@ -32,6 +32,8 @@ usage: box [--engine podman|docker] [--name NAME] <command>
   rm [--volume]           remove the container; --volume also deletes the home volume
 
 --engine (or $BOX_ENGINE) defaults to podman when present, else docker. --name (or $BOX_NAME): bosun-box.
+Container identity: $BOX_USER, $BOX_GROUP, $BOX_HOME and $BOX_PROJECTS (defaults box, the user,
+/home/box and $BOX_HOME/projects).
 USAGE
 }
 
@@ -44,6 +46,10 @@ here=$(dirname "$(readlink -f "$0")")
 
 engine=${BOX_ENGINE:-}
 name=${BOX_NAME:-bosun-box}
+box_user=${BOX_USER:-box}
+box_group=${BOX_GROUP:-$box_user}
+box_home=${BOX_HOME:-/home/box}
+projects=${BOX_PROJECTS:-$box_home/projects}
 bind="" pairing="" port=6768 memory=4g cpus=2 orca_version=1.4.308 bosun_ref=main bosun_repo=""
 no_cache="" recreate="" git_name="" git_email="" volume_too="" key="" cmd=""
 offline="" bd_version=1.4.0 gh_version=2.107.0 claude_version=latest no_image="" gh_host="" skip_claude=""
@@ -123,6 +129,23 @@ fi
 if [ -n "$from" ]; then
     [ -z "$bosun_repo" ] || bad "--from takes bosun from its bosun.bundle, not --bosun-repo"
 fi
+
+case $box_user in
+    ''|*[!A-Za-z0-9_-]*|[0-9-]*) bad "BOX_USER must be a user name (a letter or '_' first, then letters, digits, '-' or '_')" ;;
+esac
+case $box_group in
+    ''|*[!A-Za-z0-9_-]*|[0-9-]*) bad "BOX_GROUP must be a group name (a letter or '_' first, then letters, digits, '-' or '_')" ;;
+esac
+case $box_home in
+    /*) ;;
+    *) bad "BOX_HOME must be an absolute path" ;;
+esac
+case $box_home in *:*) bad "BOX_HOME must not contain ':'" ;; esac
+case $projects in
+    /*) ;;
+    *) bad "BOX_PROJECTS must be an absolute path" ;;
+esac
+case $projects in *:*) bad "BOX_PROJECTS must not contain ':'" ;; esac
 if [ -n "$offline" ]; then
     for option in "${used[@]}"; do
         case $option in --orca-version|--bosun-ref|--bosun-repo) bad "--offline takes its versions from the bundle, not $option" ;; esac
@@ -139,9 +162,9 @@ case $cmd in
     project)
         src=${args[0]}
         case $src in
-            *://*|*@*:*) kind=clone; project=$(basename "${src##*:}" .git); dir=/home/box/projects/$project ;;
+            *://*|*@*:*) kind=clone; project=$(basename "${src##*:}" .git); dir=$projects/$project ;;
             /*) kind=init; project=$(basename "$src"); dir=$src ;;
-            *) kind=init; project=$(basename "$src"); dir=/home/box/projects/$src ;;
+            *) kind=init; project=$(basename "$src"); dir=$projects/$src ;;
         esac
         [[ $project =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || bad "cannot make a project name from $src"
         if [ -z "$key" ]; then
@@ -214,16 +237,20 @@ inside() { "$engine" exec "$name" "$@"; }
 interactive() { "$engine" exec -it "$name" "$@"; }
 
 build() {
+    local identity_args=(--build-arg "BOX_USER=$box_user" --build-arg "BOX_GROUP=$box_group"
+        --build-arg "BOX_HOME=$box_home" --build-arg "BOX_PROJECTS=$projects")
     if [ -n "$offline" ]; then
         # podman would otherwise look for a newer base image.
         local pull=()
         [ "$engine" != podman ] || pull=(--pull=never)
         [ -z "$no_cache" ] || pull+=(--no-cache)
         "$engine" load -i "$offline/base.tar"
-        "$engine" build --network none ${pull[@]+"${pull[@]}"} -t "$image" -f "$offline/kit/Dockerfile.offline" "$offline"
+        "$engine" build --network none ${pull[@]+"${pull[@]}"} "${identity_args[@]}" \
+            -t "$image" -f "$offline/kit/Dockerfile.offline" "$offline"
         return
     fi
-    local build_args=(--build-arg "ORCA_VERSION=$orca_version" --build-arg "BOSUN_REF=$bosun_ref")
+    local build_args=(--build-arg "ORCA_VERSION=$orca_version" --build-arg "BOSUN_REF=$bosun_ref"
+        "${identity_args[@]}")
     [ -z "$bosun_repo" ] || build_args+=(--build-arg "BOSUN_REPO=$bosun_repo")
     [ -z "$no_cache" ] || build_args+=(--no-cache)
     "$engine" build -t "$image" "${build_args[@]}" "$here"
@@ -281,7 +308,7 @@ NEXT
     [ "$now" = missing ] || "$engine" rm -f "$name" >/dev/null
     # :Z labels the volume for SELinux; it does nothing where SELinux is off.
     "$engine" run -d --name "$name" --hostname "$name" --init --restart unless-stopped \
-        --memory "$memory" --cpus "$cpus" -v "$volume:/home/box:Z" -p "$bind:$port:$port" \
+        --memory "$memory" --cpus "$cpus" -v "$volume:$box_home:Z" -p "$bind:$port:$port" \
         -e "BOX_PAIRING_ADDRESS=$pairing" "$image" "${serve[@]}" >/dev/null
     cat <<NEXT
 The box $name is running; its port $port is published on $bind.
@@ -308,7 +335,7 @@ Description=bosun box $name
 [Container]
 ContainerName=$name
 Image=$image
-Volume=$volume:/home/box:Z
+Volume=$volume:$box_home:Z
 PublishPort=$bind:$port:$port
 Environment=BOX_PAIRING_ADDRESS=$pairing
 PodmanArgs=--hostname=$name --memory=$memory --cpus=$cpus --init
@@ -397,7 +424,7 @@ NEXT
 trust)
     need_running
     path=${args[0]}
-    case $path in /*) ;; *) path=/home/box/projects/$path ;; esac
+    case $path in /*) ;; *) path=$projects/$path ;; esac
     echo "Accept the folder-trust prompt, then leave with /exit." >&2
     "$engine" exec -it -w "$path" "$name" claude
     ;;

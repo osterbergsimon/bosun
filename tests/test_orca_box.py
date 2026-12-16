@@ -135,8 +135,12 @@ class UpTest(BoxCase):
     def test_up_builds_then_runs_with_volume_caps_port_and_restart(self):
         done = self.ok("up", "--bind", "192.0.2.10", "--bosun-ref", "v9", "--memory", "6g", "--cpus", "3")
         (build,), (run,) = self.calls("build"), self.calls("run")
-        self.assertIn("BOSUN_REF=v9", after(build, "--build-arg"))
-        self.assertIn("ORCA_VERSION=1.4.308", after(build, "--build-arg"))
+        build_args = after(build, "--build-arg")
+        self.assertIn("BOSUN_REF=v9", build_args)
+        self.assertIn("ORCA_VERSION=1.4.308", build_args)
+        for arg in ("BOX_USER=box", "BOX_GROUP=box", "BOX_HOME=/home/box",
+                    "BOX_PROJECTS=/home/box/projects"):
+            self.assertIn(arg, build_args)
         self.assertEqual(build[-1], str(BOX))
         self.assertEqual(after(run, "--name"), ["bosun-box"])
         self.assertEqual(after(run, "--hostname"), ["bosun-box"])
@@ -181,6 +185,32 @@ class UpTest(BoxCase):
         (run,) = self.calls("run")
         self.assertEqual(after(run, "-v"), ["orchard-home:/home/box:Z"])
         self.assertEqual(after(run, "--hostname"), ["orchard"])
+
+    def test_a_custom_identity_reaches_the_build_and_the_volume_mount(self):
+        self.ok("up", "--bind", "192.0.2.10", BOX_USER="orchard", BOX_GROUP="team",
+                BOX_HOME="/home/orchard")
+        (build,), (run,) = self.calls("build"), self.calls("run")
+        build_args = after(build, "--build-arg")
+        for arg in ("BOX_USER=orchard", "BOX_GROUP=team", "BOX_HOME=/home/orchard",
+                    "BOX_PROJECTS=/home/orchard/projects"):
+            self.assertIn(arg, build_args)
+        self.assertEqual(after(run, "-v"), ["bosun-box-home:/home/orchard:Z"])
+
+    def test_the_group_defaults_to_the_user_and_projects_can_be_given(self):
+        self.ok("up", "--bind", "192.0.2.10", BOX_USER="orchard", BOX_HOME="/home/orchard",
+                BOX_PROJECTS="/srv/orchard-projects")
+        (build,), = self.calls("build"),
+        build_args = after(build, "--build-arg")
+        self.assertIn("BOX_GROUP=orchard", build_args)
+        self.assertIn("BOX_PROJECTS=/srv/orchard-projects", build_args)
+
+    def test_a_bad_identity_is_refused_before_the_engine(self):
+        for env in ({"BOX_USER": "a b"}, {"BOX_GROUP": "a:b"}, {"BOX_HOME": "home/orchard"},
+                    {"BOX_HOME": "/home/orchard:x"}, {"BOX_PROJECTS": "relative"}):
+            with self.subTest(env):
+                done = self.box("up", "--bind", "192.0.2.10", **env)
+                self.assertEqual(done.returncode, 2)
+        self.assertEqual(self.calls(), [])
 
 
 class LifeTest(BoxCase):
@@ -227,6 +257,10 @@ class QuadletTest(BoxCase):
             self.assertIn(line, done.stdout.splitlines())
         self.assertIn("enable-linger", done.stderr)
         self.assertNotIn("enable-linger", done.stdout)
+
+    def test_a_custom_home_is_mounted_in_the_unit(self):
+        done = self.ok("quadlet", "--bind", "192.0.2.10", BOX_USER="orchard", BOX_HOME="/home/orchard")
+        self.assertIn("Volume=bosun-box-home:/home/orchard:Z", done.stdout.splitlines())
 
     def test_under_systemd_down_and_rm_send_you_to_systemctl(self):
         self.unit()
@@ -373,6 +407,26 @@ class ProjectTest(BoxCase):
         self.ok("trust", "orchard", state="running")
         (call,) = self.calls("exec")
         self.assertEqual(call, ["exec", "-it", "-w", "/home/box/projects/orchard", "bosun-box", "claude"])
+
+    def test_project_and_trust_follow_a_custom_home_or_project_root(self):
+        done = self.ok("project", "demo", state="running", BOX_HOME="/home/orchard")
+        self.assertEqual(self.inside(), ["init", "demo", "/home/orchard/projects/demo", "DEM"])
+        self.assertIn("trust /home/orchard/projects/demo", done.stdout)
+        self.log.unlink()
+        self.ok("trust", "demo", state="running", BOX_HOME="/home/orchard")
+        (call,) = self.calls("exec")
+        self.assertEqual(call, ["exec", "-it", "-w", "/home/orchard/projects/demo", "bosun-box", "claude"])
+        self.log.unlink()
+        self.ok("project", "https://git.example.invalid/acme/orchard.git", state="running",
+                BOX_HOME="/home/orchard", BOX_PROJECTS="/srv/orchard-projects")
+        self.assertEqual(self.inside(), [
+            "clone", "https://git.example.invalid/acme/orchard.git", "/srv/orchard-projects/orchard", "ORC"])
+        self.log.unlink()
+        self.ok("trust", "orchard", state="running", BOX_HOME="/home/orchard",
+                BOX_PROJECTS="/srv/orchard-projects")
+        (call,) = self.calls("exec")
+        self.assertEqual(call, [
+            "exec", "-it", "-w", "/srv/orchard-projects/orchard", "bosun-box", "claude"])
 
 
 class ServeTest(BoxCase):
@@ -660,9 +714,9 @@ class FromTest(BundleCase):
 
 
 class OfflineUpTest(BundleCase):
-    def up(self, *args):
+    def up(self, *args, **env):
         self.log.unlink(missing_ok=True)
-        return self.box("up", "--offline", str(self.dir), "--bind", "192.0.2.10", *args)
+        return self.box("up", "--offline", str(self.dir), "--bind", "192.0.2.10", *args, **env)
 
     def test_it_loads_the_base_and_builds_from_the_folder_without_a_network(self):
         self.made()
@@ -673,8 +727,19 @@ class OfflineUpTest(BundleCase):
         self.assertEqual(after(build, "--network"), ["none"])
         self.assertEqual(after(build, "-f"), [f"{self.dir}/kit/Dockerfile.offline"])
         self.assertEqual(build[-1], str(self.dir))
-        self.assertNotIn("--build-arg", build)
+        self.assertEqual(after(build, "--build-arg"), [
+            "BOX_USER=box", "BOX_GROUP=box", "BOX_HOME=/home/box", "BOX_PROJECTS=/home/box/projects"])
         self.assertEqual(after(run, "-p"), ["192.0.2.10:6768:6768"])
+
+    def test_a_custom_identity_reaches_the_offline_build_and_mount(self):
+        self.made()
+        done = self.up(BOX_USER="orchard", BOX_GROUP="team", BOX_HOME="/home/orchard")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (build,), (run,) = self.calls("build"), self.calls("run")
+        self.assertEqual(after(build, "--build-arg"), [
+            "BOX_USER=orchard", "BOX_GROUP=team", "BOX_HOME=/home/orchard",
+            "BOX_PROJECTS=/home/orchard/projects"])
+        self.assertEqual(after(run, "-v"), ["bosun-box-home:/home/orchard:Z"])
 
     def test_a_changed_missing_or_unlisted_file_stops_before_the_engine(self):
         self.made()
@@ -847,7 +912,20 @@ class ImageTest(unittest.TestCase):
         self.assertIn("sha256sum -c --ignore-missing orca-server-sha256sums.txt", text)
         self.assertIn("sha256sum -c --ignore-missing checksums.txt", text)
         self.assertIn("ARG ORCA_VERSION=1.4.308", text)
-        self.assertIn("\nUSER box\n", text)
+        self.assertIn("\nUSER ${BOX_USER}\n", text)
+        for arg in ("ARG BOX_USER=box", "ARG BOX_GROUP=box", "ARG BOX_HOME=/home/box",
+                    "ARG BOX_PROJECTS=/home/box/projects", "WORKDIR ${BOX_HOME}",
+                    "PATH=${BOX_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin",
+                    "COPY --chown=${BOX_USER}:${BOX_GROUP}"):
+            self.assertIn(arg, text)
+
+    def test_the_offline_image_takes_the_same_identity_build_args(self):
+        offline = (BOX / "Dockerfile.offline").read_text()
+        for arg in ("ARG BOX_USER=box", "ARG BOX_GROUP=box", "ARG BOX_HOME=/home/box",
+                    "ARG BOX_PROJECTS=/home/box/projects", "USER ${BOX_USER}", "WORKDIR ${BOX_HOME}",
+                    "PATH=${BOX_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin",
+                    "COPY --chown=${BOX_USER}:${BOX_GROUP}"):
+            self.assertIn(arg, offline)
 
     def test_the_offline_image_fetches_nothing_and_has_the_online_packages(self):
         offline = (BOX / "Dockerfile.offline").read_text()
@@ -857,6 +935,122 @@ class ImageTest(unittest.TestCase):
         packages = "ca-certificates curl git python3 tmux procps less openssh-client"
         self.assertIn(packages, online)
         self.assertIn(packages, base)
+
+
+FAKE_IDENTITY_TOOL = """#!/bin/sh
+name=${0##*/}
+case "$name" in
+  getent)
+    case "$1" in
+      group) [ "${FAKE_HAS_GROUP:-}" = 1 ] && [ "$2" = "$FAKE_GROUP_STORED" ] ;;
+      passwd)
+        [ "${FAKE_HAS_USER:-}" = 1 ] && [ "$2" = "$FAKE_USER_STORED" ] || exit 2
+        printf '%s:x:1000:1000::%s:/bin/bash\\n' "$2" "$FAKE_HOME_STORED" ;;
+      *) exit 2 ;;
+    esac ;;
+  id)
+    [ "${FAKE_HAS_USER:-}" = 1 ] && [ "$2" = "$FAKE_USER_STORED" ] || exit 2
+    case "$1" in
+      -u) ;;
+      -gn) printf '%s\\n' "$FAKE_PRIMARY_GROUP" ;;
+      *) exit 2 ;;
+    esac ;;
+  cut)
+    exec REAL_CUT "$@" ;;
+  *)
+    printf '%s %s\\n' "$name" "$*" >> "$FAKE_LOG" ;;
+esac
+"""
+
+
+def identity_run(text):
+    """The Dockerfile RUN shell script that creates or checks the box user and group."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("RUN set -eu; \\"):
+            parts, j = [], i
+            while True:
+                parts.append(lines[j].removesuffix("\\"))
+                if not lines[j].endswith("\\"):
+                    break
+                j += 1
+            script = "\n".join(parts)
+            return script.removeprefix("RUN ")
+    raise AssertionError("no user setup RUN in Dockerfile")
+
+
+class IdentityBuildTest(unittest.TestCase):
+    """Run the Dockerfiles' user setup against a fake base image account database."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        cut = shutil.which("cut")
+        tool = FAKE_IDENTITY_TOOL.replace("REAL_CUT", cut)
+        for name in ("getent", "id", "groupadd", "useradd", "mkdir", "chown", "cut"):
+            path = self.bin / name
+            path.write_text(tool)
+            path.chmod(0o755)
+        self.log = self.tmp / "log"
+
+    def run_script(self, text, **env):
+        base = {"PATH": str(self.bin), "FAKE_LOG": str(self.log), "FAKE_HAS_GROUP": "0",
+                "FAKE_HAS_USER": "0", "FAKE_GROUP_STORED": "", "FAKE_USER_STORED": "",
+                "FAKE_HOME_STORED": "", "FAKE_PRIMARY_GROUP": "", "BOX_USER": "orchard",
+                "BOX_GROUP": "team", "BOX_HOME": "/home/orchard",
+                "BOX_PROJECTS": "/home/orchard/projects"}
+        base.update(env)
+        self.log.unlink(missing_ok=True)
+        done = subprocess.run([shutil.which("bash"), "-c", identity_run(text)], env=base,
+                              capture_output=True, text=True, timeout=30)
+        calls = self.log.read_text().splitlines() if self.log.exists() else []
+        return done, calls
+
+    def test_new_user_and_group_are_created_with_the_build_args(self):
+        for name in ("Dockerfile", "Dockerfile.offline"):
+            with self.subTest(name):
+                done, calls = self.run_script((BOX / name).read_text())
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn("groupadd team", calls)
+                self.assertIn("useradd -m -d /home/orchard -s /bin/bash -g team orchard", calls)
+                self.assertIn("mkdir -p /home/orchard /home/orchard/projects", calls)
+                self.assertIn("chown orchard:team /home/orchard /home/orchard/projects", calls)
+
+    def test_an_existing_group_is_reused(self):
+        for name in ("Dockerfile", "Dockerfile.offline"):
+            with self.subTest(name):
+                done, calls = self.run_script((BOX / name).read_text(), FAKE_HAS_GROUP="1",
+                                              FAKE_GROUP_STORED="team")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertFalse(any(c.startswith("groupadd ") for c in calls))
+                self.assertTrue(any(c.startswith("useradd ") for c in calls))
+
+    def test_an_existing_user_with_matching_home_and_group_is_reused(self):
+        for name in ("Dockerfile", "Dockerfile.offline"):
+            with self.subTest(name):
+                done, calls = self.run_script(
+                    (BOX / name).read_text(), FAKE_HAS_GROUP="1", FAKE_GROUP_STORED="team",
+                    FAKE_HAS_USER="1", FAKE_USER_STORED="orchard", FAKE_HOME_STORED="/home/orchard",
+                    FAKE_PRIMARY_GROUP="team")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertFalse(any(c.startswith(("groupadd ", "useradd ")) for c in calls))
+                self.assertIn("chown orchard:team /home/orchard /home/orchard/projects", calls)
+
+    def test_an_existing_user_with_a_different_home_or_group_is_refused_clearly(self):
+        for name in ("Dockerfile", "Dockerfile.offline"):
+            for env, variable in (({"FAKE_HOME_STORED": "/old/home"}, "BOX_HOME=/old/home"),
+                                  ({"FAKE_HOME_STORED": "/home/orchard",
+                                    "FAKE_PRIMARY_GROUP": "other"}, "BOX_GROUP=other")):
+                with self.subTest(dockerfile=name, variable=variable):
+                    base = {"FAKE_HAS_GROUP": "1", "FAKE_GROUP_STORED": "team",
+                            "FAKE_HAS_USER": "1", "FAKE_USER_STORED": "orchard"}
+                    done, calls = self.run_script((BOX / name).read_text(), **base, **env)
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertIn(variable, done.stderr)
+                    self.assertFalse(any(c.startswith("useradd ") for c in calls))
 
 
 if __name__ == "__main__":
