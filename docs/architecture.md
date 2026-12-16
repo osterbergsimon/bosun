@@ -118,7 +118,7 @@ These are frozen dataclasses in `src/bosun/model.py`. Ports take and return them
 | Type | Fields (abridged) |
 |---|---|
 | `Issue` | `id`, `title`, `body`, `labels`, `status` |
-| `LaneRequest` | `project`, `issue`, `role`, `tier`, `parent` (the coordinator's lane handle), `brief` (path), `lane_id`, `workspace` (`branch`, `commit` or `none`), `commit` (the sha under review; set exactly when `workspace` is `commit`), `machine` (the machine to open the lane on, as the orchestrator names it; None means this computer), `model` (the `harness:model` the owner named for this lane, which wins over the tier's; None means the tier's mapping) |
+| `LaneRequest` | `project`, `issue`, `role`, `tier`, `parent` (the coordinator's lane handle), `brief` (path), `lane_id`, `workspace` (`branch`, `commit` or `none`), `commit` (the sha under review; set exactly when `workspace` is `commit`), `machine` (the machine to open the lane on, as the orchestrator names it; None means this computer), `model` (the `harness:model` the owner named for this lane, which wins over the tier's; None means the tier's mapping), `policy` (the frozen `Policy` of the lane's role, see "Lane policy") |
 | `Workspace` | `path`, `branch` (`""` unless mode `branch`), `base`, `machine` (None means this computer), `created` (by this run?), `mode` (as the request's `workspace`), `commit` (mode `commit`: the full sha checked out) |
 | `LaunchSpec` | `argv`, `env`, `cwd`, `files` (path relative to the workspace -> content; the pipeline writes them just before spawn and refuses absolute paths and `..`), `labels`, `name`, `machine`, `template` (set by the pipeline when the orchestrator has `persona_templates`), `task`, `parent` (copied from the request, so every orchestrator gets the starter the same way) |
 | `LaneHandle` | `lane_id`, `address` (orchestrator-specific, opaque to the core), `machine` |
@@ -441,6 +441,7 @@ machine = "box1"                      # this machine's name, as the machines it 
 accept_lanes_from = ["hub"]           # remote homes whose coordinators may place lanes here; default [] (none)
 send_timeout = 30                     # seconds an inbox lane has to take a `lane send` before it is typed (0-3600)
 max_lanes = 40                        # machine-wide lane cap across every registered project; unset: off
+policy = false                        # lanes turn policy on only when true; default false until a harness reads it
 
 [roles.frontend-builder]              # what a lane role's brief tells it to use; default: nothing
 skills = ["frontend-design", "modern-web-guidance", "ui-ux-pro-max"]
@@ -515,13 +516,70 @@ later command on them uses the record's, never the current setting. `lane wait` 
 orchestrator and environment pair in use.
 
 **Roles.** `[roles.<role>]` names the `skills` and `tools` a lane role is told to use; only config names
-them, never a persona, skill or template (the one rule). Any lane role may have one (`coordinator` may not:
-it gets no brief). A project's `[roles.<role>]` sets the machine's per key: a list of plain names replaces
-the machine's, a list whose every entry is `+name` or `-name` edits it (mixing is an error, as is `-name`
-for a name not there). The machine file takes plain names only. Replacing is the common case (a project's UI stack differs from the machine's
-default); edits keep the machine's list and change one entry. A role left with neither is dropped.
-Skills are folder names in a skill folder (below); tools are free words (an MCP server, a program) the
-core passes on unread.
+them, never a persona, skill or template (the one rule). Any lane role may have one; the `coordinator` gets
+no brief, so it takes no skills or tools (only a `policy` table, see "Lane policy"). A project's
+`[roles.<role>]` sets the machine's per key: a list of plain names replaces the machine's, a list whose
+every entry is `+name` or `-name` edits it (mixing is an error, as is `-name` for a name not there). The
+machine file takes plain names only. Replacing is the common case (a project's UI stack differs from the
+machine's default); edits keep the machine's list and change one entry. A role left with neither skills nor
+tools is dropped from the role kit. Skills are folder names in a skill folder (below); tools are free words
+(an MCP server, a program) the core passes on unread.
+
+**Lane policy.** A frozen `Policy` in `src/bosun/model.py` rides on `LaneRequest.policy`; `lane open` and
+`coordinator start` build it from the built-in role defaults in `src/bosun/policy_defaults.toml`, layered
+with the machine's and then the project's `[roles.<role>.policy]`. Policy is off until the machine config
+sets `policy = true` (the `Config.policy` field, default false; the first lane whose harness reads policy
+wires it). No harness reads it yet: when one does, the policy reaches it only on the request (argv or env
+at launch), never through a file the agent can write. The fields are:
+
+| Field | Meaning |
+|---|---|
+| `write` | Path globs the agent's file tools may change. Tokens: `{workspace}` (the lane's workspace), `{lane}` (`.bosun/lanes/<id>`) and `{tmp}`. |
+| `read_deny` | Path globs never read. |
+| `web` | `"*"`, a list of allowed domains, or `"none"`; it covers web fetch and web search. |
+| `web_deny` | Domains or URLs never fetched/searched, for example `example.com` or `*.example.org`. |
+| `bash_allow`, `bash_deny` | Command globs in the subset both harnesses share. `*` goes anywhere, and a trailing ` *` also matches the bare command (`git status *`). |
+| `net_commands` | On or off. Off adds `curl *`, `wget *`, `nc *`, `ssh *` and `scp *` to `bash_deny`. |
+
+Path rules stay fields so a harness can turn each (`write`, `read_deny`) into its own file-tool rules and
+bash patterns, as it does for `web`/`web_deny` and network commands naming those domains. Unlisted actions
+keep whatever the harness and the owner's mode decide. bosun never sets `ask`, because an unattended lane
+would hang on it. Denies are a union across layers and always beat allows; a rule in both `bash_allow` and
+`bash_deny` stays denied. A plain list in `write`, `bash_allow`, or a domain `web` list replaces the lower
+layer's list; a list whose entries are all `+x` or `-x` edits it (mixing is an error, as is `-x` for an
+entry not there). A plain list in `read_deny`, `web_deny` or `bash_deny` unions with the lower layers;
+`+x` adds and `-x` removes, so a built-in deny can be removed only by a machine or project `-x`.
+`web = "*"` or `"none"` replaces the lower value; a domain list edits by `+x`/`-x` only when the lower value
+is a domain list. `net_commands` is a plain boolean and overrides the lower value. Unlike skills and tools,
+a machine file's policy table may also use `+x`/`-x` edits against the built-in defaults. The coordinator
+has a `[roles.coordinator.policy]` slot too; its row accepts no `skills` or `tools`. Only the owner widens a
+role's policy, through config.
+
+The built-in defaults are honest-agent guards, not a sandbox (patterns miss interpreters, absolute paths and
+shell wrappers). Every role gets `web = "*"`, an empty `web_deny`, `read_deny` for `~/.ssh/**`, `~/.gnupg/**`,
+`~/.aws/**`, `~/.config/gh/**` and the harnesses' login files (`~/.claude/.credentials.json`, `~/.claude.json`,
+`~/.local/share/opencode/auth.json`), and `bash_deny` for `git push --force *`, `git push -f *`,
+`git push * main`, `sudo *`, `rm -rf /*` and `rm -rf ~*`. Every role except the coordinator also denies
+`gh pr merge *`; the coordinator's defaults let it merge a PR. Builders (builder, frontend-builder, debugger
+and team-lead, whose teammates run under its rules) get `write = [{workspace}, {tmp}]` and leave
+`net_commands` on. Readonly roles turn `net_commands` off and get `write = [{lane}]`:
+
+| Role | Extra `bash_deny` |
+|---|---|
+| `reviewer` | `git commit *`, `git push *`, `gh pr create *`, `gh pr comment *`, `gh pr review *`, `bd create *`, `gh pr view *--comments*` |
+| `design-reviewer` | `git commit *`, `git push *`, `gh pr create *`, `gh pr comment *`, `gh pr review *`, `bd create *`, `gh pr view *--comments*` |
+| `scout` | the same as `design-reviewer` without `gh pr view *--comments*`, plus `bd update *` |
+| `coordinator` | `git commit *`, `git push *`; it keeps `bosun *`, `bd *`, `gh pr merge` and `gh pr view`/`diff`/`checks` |
+
+Reviewers deny `gh pr view *--comments*` (viewing a PR with its comments) but not `gh api`. The design
+reviewer keeps its browser tools and local network: these rules do not bind browser tools or a local server
+it starts. A widening line is a project or machine policy edit, for example:
+```toml
+[roles.reviewer.policy]
+bash_deny = ["-gh pr view *--comments*"]  # remove a built-in deny
+# web_deny = ["example.com", "*.example.org"]  # also deny domains/URLs, or edit with +x/-x
+# bash_allow = ["+npm publish *"]        # add an allow to the role's list
+```
 
 With no machine file at all, bosun uses the first installed orchestrator adapter that declares `requires()`
 with all its programs on PATH and does not set `never_default` (Herdr declares `hc`, the Orca adapter

@@ -459,6 +459,29 @@ class RoleKitTest(CliCase):
         self.assertNotIn("builder:", out)
 
 
+class PolicyRequestTest(CliCase):
+    """bosun-ero.58.2: lane open and coordinator start build the role policy onto the request."""
+
+    def test_lane_open_and_coordinator_start_carry_the_layered_role_policy(self):
+        from bosun.builtin.claude import ClaudeHarness
+        self.init_project()
+        seen = []
+        orig = ClaudeHarness.launch
+
+        def launch(harness, request, persona, task, workspace):
+            seen.append(request)
+            return orig(harness, request, persona, task, workspace)
+
+        with mock.patch.object(ClaudeHarness, "launch", launch):
+            self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+            self.ok("coordinator", "start", "orchard")
+        cfg = cli.load(self.repo)
+        self.assertEqual([r.role for r in seen], ["builder", "coordinator"])
+        self.assertEqual(seen[0].policy, cfg.policies["builder"])
+        self.assertEqual(seen[1].policy, cfg.policies["coordinator"])
+        self.assertNotEqual(seen[0].policy, seen[1].policy)
+
+
 class ProjectTest(CliCase):
     def test_init_writes_registers_and_ignores(self):
         out = self.ok("project", "init", "--key", "ORC", "--tiers", "swift=claude:haiku")
