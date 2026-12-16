@@ -1,0 +1,212 @@
+"""The teammate guard (bosun-qcf.5): a PreToolUse hook that denies a teammate's git writes, branches, stashes,
+worktrees, pushes and PRs, and passes the lead's calls untouched. Inputs follow the hook input recorded in
+docs/research/agent-teams.md: a teammate's carries `agent_id` and `agent_type` (its name), the lead's neither."""
+
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS.parent / "src"))
+
+from bosun.builtin import claude_team_guard as guard  # noqa: E402
+from bosun.builtin.claude_team import GUARD_SCRIPT  # noqa: E402
+
+
+def lead(tool="Bash", **tool_input):
+    """The lead's PreToolUse input: no agent_id, no agent_type."""
+    return {"session_id": "<session-id>", "transcript_path": "<projects>/<session-id>.jsonl", "cwd": "<repo>",
+            "permission_mode": "auto", "hook_event_name": "PreToolUse", "tool_name": tool,
+            "tool_input": tool_input, "tool_use_id": "<tool-use-id>"}
+
+
+def teammate(tool="Bash", **tool_input):
+    """A teammate's: the lead's session fields plus agent_id (`a<name>-<hex>`) and agent_type (its name)."""
+    return {**lead(tool, **tool_input), "agent_id": "aalpha-0123456789abcdef", "agent_type": "alpha"}
+
+
+def run(data) -> str:
+    """Run the script as Claude Code does: the JSON on stdin, the decision (if any) on stdout."""
+    out = subprocess.run([sys.executable, str(GUARD_SCRIPT)], input=json.dumps(data) if not isinstance(data, str)
+                         else data, capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out
+    return out.stdout
+
+
+DENIED = [
+    "git commit -m 'part one'",
+    "git push",
+    "git push origin HEAD",
+    "git checkout -b mine",
+    "git checkout main",
+    "git switch other",
+    "git switch -c other",
+    "git branch mine",
+    "git branch -D main",
+    "git stash",
+    "git stash push -m wip",
+    "git stash pop",
+    "git rebase origin/main",
+    "git reset --hard HEAD~1",
+    "git reset",
+    "git worktree add ../x -b x",
+    "git merge origin/main",
+    "git pull",
+    "git cherry-pick abc",
+    "git add src/a.py",
+    "git tag v1",
+    "git fetch origin main:main",
+    "git ci -m x",  # an alias, or anything unknown: denied when unsure
+    "gh pr create --fill",
+    "gh pr merge 12",
+    "gh api repos/o/r/pulls -f title=x -f head=b",
+    "gh api -X POST repos/o/r/git/refs",
+    # chained, nested and wrapped
+    "cd sub && git commit -am x",
+    "make test; git push",
+    "pytest || git stash",
+    "git log | head -1 && git push",
+    "(cd sub; git switch -c x)",
+    "{ git add .; }",
+    "echo \"$(git commit -m x)\"",
+    "echo `git push`",
+    "x=$(git rev-parse HEAD) git push",
+    "bash -c 'git push'",
+    "sh -lc \"git status && git commit -m x\"",
+    "eval 'git rebase main'",
+    "env GIT_EDITOR=true git commit",
+    "/usr/bin/git push",
+    "git -C ../other commit -m x",
+    "git -c user.name=x commit -m x",
+    "timeout 60 git push",
+    "nohup git push &",
+    "xargs -n1 git add < files",
+    "find . -name '*.py' -exec git add {} \\;",
+    "timeout 60 bash -c \"git commit -m x\"",
+    "env sh -c 'git push'",
+    "nohup bash -c 'git push' &",
+    "xargs -I{} sh -c 'git add {}'",
+    "find . -name x -exec sh -c 'git add \"$1\"' _ {} \\;",
+    "env -S 'git push'",
+    "nice python3 -c \"import subprocess; subprocess.run(['git','push'])\"",
+    "cat <(git push)",
+    "git branch --edit-description",
+    "true\ngit push",
+    "echo a#b; git push",
+    "python3 -c 'import subprocess; subprocess.run([\"git\", \"push\"])'",
+    "echo x > .git/HEAD",
+    "rm -rf .git/index.lock",
+    "echo \"unclosed",  # cannot be split: denied when unsure
+]
+
+ALLOWED = [
+    "git status",
+    "git status --short && git diff",
+    "git log --oneline -5 | cat",
+    "git diff HEAD~1 -- src/a.py",
+    "git show HEAD:src/a.py",
+    "git branch",
+    "git branch --show-current",
+    "git branch -a --contains HEAD",
+    "git branch --list 'qcf-*'",
+    "git stash list",
+    "git reflog",
+    "git var GIT_EDITOR",
+    "git worktree list",
+    "git remote -v",
+    "git config --get user.name",
+    "git rev-parse HEAD",
+    "git fetch origin",
+    "git checkout -- src/a.py",
+    "git restore src/a.py",
+    "gh pr view 12 --json state",
+    "gh pr checks 12",
+    "gh api repos/o/r/pulls/12",
+    "python3 -m unittest discover -s tests",
+    "grep -rn 'git push' docs",
+    "echo 'git commit is the lead job'",
+    "pwd && pwd > alpha.txt && cat alpha.txt",  # the research note's teammate command
+    "ls .git",
+    "cat .git/HEAD",
+]
+
+
+class TeammateGuardTest(unittest.TestCase):
+    def test_teammate_git_writes_are_denied(self):
+        for command in DENIED:
+            with self.subTest(command=command):
+                self.assertIsNotNone(guard.decision(teammate(command=command)))
+
+    def test_teammate_reads_and_edits_pass(self):
+        for command in ALLOWED:
+            with self.subTest(command=command):
+                self.assertIsNone(guard.decision(teammate(command=command)))
+
+    def test_the_lead_is_never_touched(self):
+        for command in DENIED:
+            with self.subTest(command=command):
+                self.assertIsNone(guard.decision(lead(command=command)))
+        self.assertIsNone(guard.decision(lead("Agent", prompt="x", isolation="worktree")))
+        self.assertIsNone(guard.decision(lead("EnterWorktree")))
+        self.assertIsNone(guard.decision({**teammate(command="git push"), "agent_id": ""}))
+
+    def test_agent_isolation_and_worktree_tools(self):
+        self.assertIsNotNone(guard.decision(teammate("Agent", prompt="x", isolation="worktree")))
+        self.assertIsNotNone(guard.decision(teammate("Task", prompt="x", isolation="worktree")))
+        self.assertIsNone(guard.decision(teammate("Agent", prompt="look around", subagent_type="Explore")))
+        self.assertIsNotNone(guard.decision(teammate("EnterWorktree", name="x")))
+
+    def test_file_tools_into_git_folder(self):
+        self.assertIsNotNone(guard.decision(teammate("Write", file_path="/r/.git/HEAD", content="x")))
+        self.assertIsNotNone(guard.decision(teammate("Edit", file_path=".git/config", old_string="a",
+                                                     new_string="b")))
+        self.assertIsNone(guard.decision(teammate("Write", file_path="/r/alpha.txt", content="x")))
+        self.assertIsNone(guard.decision(teammate("Read", file_path="/r/.git/HEAD")))
+        self.assertIsNone(guard.decision(teammate("Write", file_path="/r/.github/workflows/ci.yml", content="")))
+
+    def test_other_tools_with_a_command_are_read_too(self):
+        self.assertIsNotNone(guard.decision(teammate("Monitor", command="sleep 5; git push")))
+
+
+class GuardScriptTest(unittest.TestCase):
+    def test_teammate_push_gets_a_deny_decision_that_points_at_the_lead(self):
+        out = json.loads(run(teammate(command="git push origin HEAD")))["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PreToolUse")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("git push", out["permissionDecisionReason"])
+        self.assertIn("lead", out["permissionDecisionReason"])
+
+    def test_teammate_commit_denied_and_lead_passes(self):
+        self.assertIn('"deny"', run(teammate(command="git commit -m x")))
+        self.assertEqual(run(lead(command="git commit -m x")), "")
+        self.assertEqual(run(lead(command="git push")), "")
+
+    def test_teammate_read_passes_silently(self):
+        self.assertEqual(run(teammate(command="git status")), "")
+
+    def test_bad_input_passes(self):
+        self.assertEqual(run("not json"), "")
+        self.assertEqual(run(""), "")
+        self.assertEqual(run([1, 2]), "")
+
+    def test_a_guard_error_on_teammate_input_denies(self):
+        old = guard.decision
+        guard.decision = lambda data: 1 / 0
+        try:
+            import io
+            stdin, stdout = sys.stdin, sys.stdout
+            sys.stdin, sys.stdout = io.StringIO(json.dumps(teammate(command="ls"))), io.StringIO()
+            try:
+                guard.main()
+                text = sys.stdout.getvalue()
+            finally:
+                sys.stdin, sys.stdout = stdin, stdout
+        finally:
+            guard.decision = old
+        self.assertIn('"deny"', text)
+
+
+if __name__ == "__main__":
+    unittest.main()

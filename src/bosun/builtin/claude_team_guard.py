@@ -1,0 +1,203 @@
+"""bosun's teammate guard for a Claude Code agent team: a PreToolUse hook script, standard library only.
+
+The claude-team harness places this file in the lane folder and runs it on every PreToolUse. Teammates share
+the lane's worktree, so only the lead writes git state. Input with `agent_id` is a teammate's (as in
+claude_inbox_hook.subagent_call; this script runs alone, so it cannot import it): for it the hook denies git
+writes, branches, stashes, worktrees, pushes, PRs, an isolated Agent and writes into `.git`, and reads every
+part of a shell command to find them. git may run only subcommands known to read; a command that cannot be
+split is denied. The lead's input passes untouched. A pass prints nothing; a deny prints the JSON decision.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import sys
+
+REASON = ("bosun: teammates make no git writes ({what}): no commits, branches, stashes, worktrees, pushes or "
+          "PRs. Hand this step to the lead: tell the lead what you changed and what it should do.")
+
+SEPARATORS = set(";&|()")
+PREFIXES = {"!", "{", "}", "if", "then", "else", "elif", "do", "while", "until", "time", "exec", "command"}
+# a command run by one of these: check its arguments from the first word that runs something we read
+WRAPPERS = {"env", "sudo", "doas", "nice", "nohup", "timeout", "xargs", "stdbuf", "find", "watch", "flock"}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+INTERPRETERS = {"python", "python3", "node", "perl", "ruby"}
+CODE = re.compile(r"\b(git|gh)\b.*\b(commit|push|checkout|switch|stash|rebase|reset|worktree|merge|pull|add|"
+                  r"cherry-pick|branch|tag|pr)\b", re.S)
+WRITERS = {"rm", "mv", "cp", "ln", "tee", "touch", "truncate", "chmod", "dd", "sed"}
+
+GIT_READS = {"status", "log", "diff", "show", "blame", "grep", "ls-files", "ls-tree", "ls-remote", "rev-parse",
+             "rev-list", "describe", "shortlog", "cat-file", "merge-base", "name-rev", "for-each-ref", "show-ref",
+             "check-ignore", "version", "help", "diff-tree", "range-diff", "format-patch", "cherry", "var",
+             "annotate", "check-attr", "check-ref-format", "show-branch", "count-objects", "archive", "fsck",
+             "verify-commit", "verify-tag", "whatchanged", "diff-files", "diff-index", "get-tar-commit-id"}
+GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+GIT_SUBS = {"stash": {"list", "show"}, "worktree": {"list"}, "remote": {"", "-v", "show", "get-url"},
+            "reflog": {"", "show", "exists"}}
+LISTING = {"-l", "--list", "-a", "--all", "-r", "--remotes", "--contains", "--merged", "--no-merged",
+           "--points-at", "--show-current"}
+REF_WRITES = {"branch": {"-d", "-D", "--delete", "-m", "-M", "-c", "-C", "-f", "--force", "-u",
+                         "--set-upstream-to", "--unset-upstream", "-t", "--track", "--edit-description"},
+              "tag": {"-d", "--delete", "-a", "-s", "-u", "-f", "--force", "-m", "-F"}}
+GH_READS = {"", "view", "list", "diff", "checks", "status", "download"}
+
+
+class Unsure(Exception):
+    """The command cannot be read with confidence."""
+
+
+def decision(data: object) -> str | None:
+    """None to let the tool call pass, or why it is denied."""
+    if not isinstance(data, dict) or not data.get("agent_id"):
+        return None  # the lead's own call: never touched
+    tool, args = data.get("tool_name") or "", data.get("tool_input")
+    args = args if isinstance(args, dict) else {}
+    if tool in ("EnterWorktree", "ExitWorktree"):
+        return f"the {tool} tool"
+    if tool in ("Agent", "Task") and args.get("isolation"):
+        return f"an agent with isolation {args['isolation']!r}"
+    if tool not in ("Read", "Glob", "Grep") and any(
+            isinstance(args.get(k), str) and in_git_dir(args[k]) for k in ("file_path", "notebook_path", "path")):
+        return f"{tool} into a .git folder"
+    if isinstance(args.get("command"), str):
+        try:
+            return shell(args["command"])
+        except (Unsure, ValueError, RecursionError) as e:
+            return f"a command that cannot be checked ({e or 'unclear quoting'})"
+    return None
+
+
+def in_git_dir(path: str) -> bool:
+    return ".git" in re.split(r"[/\\]", path)
+
+
+def shell(text: str, depth: int = 0) -> str | None:
+    """Why a shell command line is denied, or None: each simple command and each $(...) in it is checked."""
+    if depth > 8:
+        raise Unsure("nested too deep")
+    if text.count("`") % 2:
+        raise Unsure("an unclosed backtick")
+    lexer = shlex.shlex(re.sub(r"`([^`]*)`", r"$(\1)", text).replace("\n", " ; "), posix=False,
+                        punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""  # `a#b; git push` runs git push
+    words: list[str] = []
+    redirect = False
+    for token in [*lexer, ";"]:
+        if set(token) <= SEPARATORS | set("<>"):
+            if set(token) & SEPARATORS:
+                why = simple(words, depth)
+                if why:
+                    return why
+                words = []
+            redirect = bool(set(token) & set("<>")) and "(" not in token  # <(...) runs a command
+            continue
+        if not token.startswith("'"):
+            for inner in re.findall(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)?", token):
+                why = shell(inner, depth + 1)
+                if why:
+                    return why
+        word = _unquote(token)
+        if redirect and in_git_dir(word):
+            return "a shell write into a .git folder"
+        if not redirect:
+            words.append(word)
+        redirect = False
+    return None
+
+
+def _unquote(token: str) -> str:
+    if token == "\\":
+        return ""  # the escape of `\;` (find -exec), split off by the lexer
+    try:
+        return " ".join(shlex.split(token))
+    except ValueError:
+        raise Unsure("unclear quoting")
+
+
+def simple(words: list[str], depth: int) -> str | None:
+    """Why one simple command (its words, unquoted) is denied, or None."""
+    while words and (words[0] in PREFIXES or re.match(r"[A-Za-z_]\w*=", words[0])):
+        words = words[1:]
+    if not words:
+        return None
+    prog, args = os.path.basename(words[0].lstrip("\\")), words[1:]
+    if prog in WRAPPERS:
+        if prog == "env" and any(a == "-S" or a.startswith("--split-string") for a in args):
+            raise Unsure(f"{prog} -S")
+        at = next((i for i, a in enumerate(args) if _runs(os.path.basename(a))), None)
+        return None if at is None else simple(args[at:], depth)
+    if prog == "git":
+        return git(args)
+    if prog == "gh":
+        return gh(args)
+    if prog == "eval":
+        return shell(" ".join(args), depth + 1)
+    if prog in SHELLS:
+        at = next((i for i, a in enumerate(args) if re.fullmatch(r"-[a-z]*c[a-z]*", a)), None)
+        if at is not None and at + 1 >= len(args):
+            raise Unsure(f"{prog} -c without a script")
+        return None if at is None else shell(args[at + 1], depth + 1)
+    if prog.rstrip("0123456789.") in INTERPRETERS and any(CODE.search(a) for a in args):
+        return f"{prog} code that runs git or gh"
+    if prog in WRITERS and any(in_git_dir(a) for a in args):
+        return f"{prog} in a .git folder"
+    return None
+
+
+def _runs(prog: str) -> bool:
+    """A program whose arguments this guard reads."""
+    return (prog in ("git", "gh", "eval") or prog in SHELLS or prog in WRITERS
+            or prog.rstrip("0123456789.") in INTERPRETERS)
+
+
+def git(args: list[str]) -> str | None:
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in GIT_VALUED else 1
+    if i >= len(args):
+        return None
+    sub, rest = args[i], args[i + 1:]
+    flags = set(rest)
+    ok = (sub in GIT_READS or (rest[0] if rest else "") in GIT_SUBS.get(sub, ())
+          or (sub in REF_WRITES and not flags & REF_WRITES[sub]
+              and (bool(flags & LISTING) or all(a.startswith("-") for a in rest)))
+          or (sub == "config" and bool(flags & {"--get", "--get-all", "--list", "-l"}))
+          or (sub == "restore" and not flags & {"-S", "--staged"})
+          or (sub == "fetch" and not any(":" in a for a in rest))  # a:b writes branch b
+          or (sub == "checkout" and "--" in flags and not flags & {"-b", "-B", "--orphan"}))
+    return None if ok else f"git {sub}"
+
+
+def gh(args: list[str]) -> str | None:
+    words = [a for a in args if not a.startswith("-")] + ["", ""]
+    if words[0] == "api":
+        line = " ".join(args)
+        method = re.search(r"(?:-X|--method)[ =]?(\w+)", line)
+        fields = re.search(r"(^| )(-f|-F|--field|--raw-field|--input)\b", line)
+        if (method.group(1).upper() if method else "POST" if fields else "GET") != "GET":
+            return "gh api with a write method"
+    elif words[0] and words[1] not in GH_READS:
+        return f"gh {words[0]} {words[1]}"
+    return None
+
+
+def main() -> int:
+    try:
+        data = json.loads(sys.stdin.read())
+    except (OSError, ValueError):
+        return 0  # no hook input: nothing marks it a teammate's
+    try:
+        why = decision(data)
+    except Exception as e:  # a bug here must not let a teammate's git write through
+        why = f"a guard error ({e})" if isinstance(data, dict) and data.get("agent_id") else None
+    if why:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": REASON.format(what=why)}}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
