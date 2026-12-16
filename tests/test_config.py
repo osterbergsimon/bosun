@@ -99,6 +99,11 @@ class LoadTest(ConfigCase):
         for bad in ("0", "-1", '"4"', "true", "1.5"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "max_lanes must be a positive integer"):
                 self.load(machine=f"max_lanes = {bad}\n" + MACHINE)
+        with self.assertRaisesRegex(ConfigError, "max_lanes, projects cannot be set as gate options"):
+            self.load(project='[gate.lane-cap]\nmax_lanes = 999\nprojects = []\n')
+        with self.assertRaisesRegex(ConfigError, "max_lanes, projects cannot be set as gate options"):
+            self.load(machine=MACHINE.replace("[gate.lane-cap]\nmax = 3",
+                                               "[gate.lane-cap]\nmax = 3\nmax_lanes = 999\nprojects = []"))
 
     def test_environment_defaults_to_unset_and_a_project_overrides_it(self):
         self.assertEqual(self.load().environment, "")

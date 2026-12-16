@@ -163,6 +163,18 @@ def _max_lanes(data: Mapping[str, Any], path: Path) -> int | None:
     return v
 
 
+def _check_gate_option_names(tables: Mapping[str, Mapping[str, Any]], path: Path) -> None:
+    """`max_lanes` is a top-level machine setting and `projects` is not configurable: neither is a
+    [gate.lane-cap] option."""
+    for name, opts in tables.items():
+        if name != "lane-cap":
+            continue
+        bad = sorted(set(opts) & {"max_lanes", "projects"})
+        if bad:
+            raise ConfigError(f"{path}: gate.{name}: {', '.join(bad)} cannot be set as gate options; "
+                              "max_lanes is a top-level machine setting")
+
+
 def _gate_tables(data: Mapping[str, Any], path: Path) -> dict[str, dict[str, Any]]:
     gate = data.get("gate", {})
     if not isinstance(gate, dict) or not all(isinstance(v, dict) for v in gate.values()):
@@ -285,6 +297,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
     _check_keys(mdata, MACHINE_KEYS, mpath)
 
     gate_tables = _gate_tables(mdata, mpath)
+    _check_gate_option_names(gate_tables, mpath)
     required = set()
     for name, opts in gate_tables.items():
         flag = opts.pop("required", False)
@@ -340,7 +353,9 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         if "lessons" in pdata:
             lessons = _str(pdata, "lessons", ppath)
         checks, checks_timeout = _checks(pdata, ppath), _checks_timeout(pdata, ppath)
-        for name, opts in _gate_tables(pdata, ppath).items():
+        project_gates = _gate_tables(pdata, ppath)
+        _check_gate_option_names(project_gates, ppath)
+        for name, opts in project_gates.items():
             if "required" in opts:
                 raise ConfigError(f"{ppath}: gate.{name}.required can only be set in the machine config")
             gate_tables.setdefault(name, {}).update(opts)

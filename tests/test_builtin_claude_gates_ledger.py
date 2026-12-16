@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from bosun.builtin import register_builtins  # noqa: E402
 from bosun.builtin.claude import ClaudeHarness, claude_config_path, folder_trusted  # noqa: E402
-from bosun.builtin.gates import CleanCheckout, LaneCap  # noqa: E402
+from bosun.builtin.gates import CleanCheckout, LaneCap, MachineLaneCap  # noqa: E402
 from bosun.builtin.ledger import Ledger  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import Decision, Event, LaneRequest, Workspace  # noqa: E402
@@ -176,19 +176,26 @@ class GateTest(unittest.TestCase):
             store.write_lane(LaneRecord(at("alpha", "Done"), phase="merged"))
             store.write_lane(LaneRecord(at("gamma", "G"), phase="started"))  # unregistered
             registered = lambda: ("alpha", "beta")  # noqa: E731
-            self.assertEqual(LaneCap(store, max=3, reviewers=3).check(
-                at("beta", "new")).decision, Decision.ALLOW)
-            self.assertEqual(LaneCap(store, max=3, reviewers=3, max_lanes=3,
-                                     projects=registered).check(at("beta", "new")).decision,
+            self.assertEqual(MachineLaneCap(store, 3, registered).check(at("beta", "new")).decision,
                              Decision.ALLOW)
-            v = LaneCap(store, max=3, reviewers=3, max_lanes=2,
-                        projects=registered).check(at("beta", "new"))
+            v = MachineLaneCap(store, 2, registered).check(at("beta", "new"))
             self.assertEqual((v.decision, v.retry_after), (Decision.DEFER, 300))
             self.assertEqual(v.reason, "2 lanes active across 2 projects (machine cap 2)")
-            # Reviewers count toward the machine cap too (the per-project reviewer cap has room).
-            v = LaneCap(store, max=3, reviewers=3, max_lanes=2,
-                        projects=registered).check(at("beta", "new", "reviewer"))
-            self.assertEqual(v.decision, Decision.DEFER)
+            # Review lanes pass the machine cap (the per-project reviewer cap still applies).
+            for role in ("reviewer", "design-reviewer"):
+                self.assertEqual(MachineLaneCap(store, 2, registered).check(
+                    at("beta", "new", role)).decision, Decision.ALLOW)
+
+    def test_machine_cap_never_blocks_review_when_builders_await_review(self):
+        def at(project, lane, role="builder"):
+            return LaneRequest(project, f"{project}-1", role, "standard", lane)
+        with tempfile.TemporaryDirectory() as d:
+            store = StateStore(d)
+            for i in range(2):
+                store.write_lane(LaneRecord(at("alpha", f"B{i}"), phase="reported"))
+            gate = MachineLaneCap(store, 2, ("alpha",))
+            self.assertEqual(gate.check(at("alpha", "B2")).decision, Decision.DEFER)
+            self.assertEqual(gate.check(at("alpha", "R", "reviewer")).decision, Decision.ALLOW)
 
     def test_review_and_coordinator_lanes_do_not_count_toward_max(self):
         with tempfile.TemporaryDirectory() as d:
