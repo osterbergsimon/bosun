@@ -6,6 +6,7 @@ import io
 import json
 import os
 import pty
+import re
 import shutil
 import subprocess
 import sys
@@ -138,6 +139,10 @@ class UpTest(BoxCase):
         build_args = after(build, "--build-arg")
         self.assertIn("BOSUN_REF=v9", build_args)
         self.assertIn("ORCA_VERSION=1.4.308", build_args)
+        self.assertIn("BD_VERSION=1.4.0", build_args)
+        self.assertIn("GH_VERSION=2.107.0", build_args)
+        self.assertIn("CLAUDE_VERSION=latest", build_args)
+        self.assertIn("BOSUN_REPO=https://github.com/osterbergsimon/bosun.git", build_args)
         for arg in ("BOX_USER=box", "BOX_GROUP=box", "BOX_HOME=/home/box",
                     "BOX_PROJECTS=/home/box/projects"):
             self.assertIn(arg, build_args)
@@ -156,6 +161,17 @@ class UpTest(BoxCase):
             "--refuse-public"])
         self.assertIn("logins", done.stdout)
         self.assertIn("firewall-cmd", done.stdout)
+
+    def test_version_flags_and_repo_reach_the_online_build(self):
+        self.ok("up", "--bind", "192.0.2.10", "--orca-version", "1.4.400", "--bd-version", "1.5.0",
+                "--gh-version", "2.108.0", "--claude-version", "2.1.346", "--bosun-ref", "v9",
+                "--bosun-repo", "https://git.example.invalid/bosun.git")
+        (build,), = self.calls("build"),
+        build_args = after(build, "--build-arg")
+        for arg in ("ORCA_VERSION=1.4.400", "BD_VERSION=1.5.0", "GH_VERSION=2.108.0",
+                    "CLAUDE_VERSION=2.1.346", "BOSUN_REF=v9",
+                    "BOSUN_REPO=https://git.example.invalid/bosun.git"):
+            self.assertIn(arg, build_args)
 
     def test_a_custom_port_bind_and_pairing_address_reach_run_and_the_message(self):
         done = self.ok("up", "--bind", "192.0.2.20", "--port", "7000",
@@ -430,6 +446,15 @@ class QuadletTest(BoxCase):
         self.assertIn("systemctl --user start bosun-box", done.stderr)
 
 
+    def test_version_flags_are_refused_not_ignored(self):
+        for flag in ("--orca-version", "--bd-version", "--gh-version", "--claude-version", "--bosun-ref",
+                     "--bosun-repo"):
+            with self.subTest(flag):
+                done = self.box("quadlet", "--bind", "192.0.2.10", flag, "9.9.9")
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(f"quadlet does not take {flag}", done.stderr)
+
+
 class LoginsTest(BoxCase):
     def test_an_internal_github_and_no_claude_sign_in(self):
         self.ok("logins", "--git-name", "Ada", "--git-email", "ada@example.invalid",
@@ -591,6 +616,40 @@ class ServeTest(BoxCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("args: serve --bind 0.0.0.0", done.stdout + done.stderr)
 
+    def native_claude(self):
+        version = self.home / ".local" / "share" / "claude" / "versions" / "1.0.0"
+        link = self.home / ".local" / "bin" / "claude"
+        for folder in (version.parent, link.parent):
+            folder.mkdir(parents=True, exist_ok=True)
+        version.write_text("")
+        link.symlink_to(version)
+        return link
+
+    def test_in_an_image_an_old_native_claude_on_the_volume_no_longer_shadows_the_images(self):
+        link = self.native_claude()
+        self.fake("claude", "#!/bin/sh\n")
+        self.env["BOX_IMAGE_CLAUDE"] = str(self.bin / "claude")
+        self.assertEqual(self.serve("orca-server").returncode, 0)
+        self.assertFalse(link.is_symlink())
+
+    def test_a_claude_that_is_the_users_own_is_left_alone(self):
+        link = self.native_claude()
+        self.fake("claude", "#!/bin/sh\n")
+        image_claude = str(self.bin / "claude")
+        # Without a container nothing names an image's claude; an image without one removes nothing.
+        for env in ({}, {"BOX_IMAGE_CLAUDE": str(self.tmp / "absent")}):
+            with self.subTest(env=env):
+                self.env.pop("BOX_IMAGE_CLAUDE", None)
+                self.env.update(env)
+                (self.bin / "orca-server").unlink(missing_ok=True)
+                self.assertEqual(self.serve("orca-server").returncode, 0)
+                self.assertTrue(link.is_symlink())
+        link.unlink()
+        link.symlink_to(image_claude)  # not the native installer's
+        self.env["BOX_IMAGE_CLAUDE"] = image_claude
+        self.assertEqual(self.serve("orca-server").returncode, 0)
+        self.assertTrue(link.is_symlink())
+
 
 CURL = f"""#!{sys.executable}
 import os, shutil, sys
@@ -684,6 +743,8 @@ class BundleTest(BundleCase):
         check = subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=self.dir, capture_output=True)
         self.assertEqual(check.returncode, 0, check.stdout)
         self.assertIn("  kit/box\n", (self.dir / "SHA256SUMS").read_text())
+        self.assertIn("  kit/versions.env\n", (self.dir / "SHA256SUMS").read_text())
+        self.assertTrue((self.dir / "kit" / "versions.env").exists())
         self.assertTrue(os.access(self.dir / "kit" / "box", os.X_OK))
         self.assertIn(sha((self.dir / "SHA256SUMS").read_bytes()), done.stdout)
         with tarfile.open(self.dir / "bosun.tar.gz") as tar:
@@ -853,6 +914,23 @@ class FromTest(BundleCase):
         out = self.ok("bundle", "--list-urls", "--bosun-ref", "v9").stdout
         self.assertIn("--from <that folder> --bosun-ref v9", out)
 
+    def test_list_urls_shows_custom_versions_and_the_bosun_repo_in_its_clone_hint(self):
+        out = self.ok("bundle", "--list-urls", "--orca-version", "1.4.309", "--bd-version", "1.5.0",
+                      "--gh-version", "2.108.0", "--claude-version", "9.9.9", "--bosun-ref", "v9",
+                      "--bosun-repo", "https://git.example.invalid/bosun.git").stdout
+        self.assertIn("--from <that folder> --orca-version 1.4.309 --bd-version 1.5.0 "
+                      "--gh-version 2.108.0 --claude-version 9.9.9 --bosun-ref v9", out)
+        self.assertIn("git clone https://git.example.invalid/bosun.git", out)
+        self.assertIn("beads_1.5.0_linux_amd64.tar.gz", out)
+        self.assertIn("gh_2.108.0_linux_amd64.tar.gz", out)
+        self.assertIn("/9.9.9/linux-x64/claude", out)
+        self.assertNotIn("24.22.3", out)
+
+    def test_the_clone_hint_names_the_folder_whatever_the_repository_is_called(self):
+        repo = "https://git.example.invalid/orchard.git"
+        out = self.ok("bundle", "--list-urls", "--bosun-repo", repo).stdout
+        self.assertIn(f"git clone {repo} bosun && git -C bosun bundle create", out)
+
     def test_list_urls_does_not_guess_the_node_of_another_orca(self):
         out = self.ok("bundle", "--list-urls", "--orca-version", "1.4.309").stdout
         self.assertIn("node-v<NODE>-linux-x64.tar.gz", out)
@@ -945,8 +1023,13 @@ class OfflineUpTest(BundleCase):
         self.assertIn("ca/extra.crt", done.stdout)
 
     def test_offline_takes_no_versions(self):
-        done = self.box("up", "--offline", str(self.tmp), "--bind", "192.0.2.10", "--bosun-ref", "v1")
-        self.assertEqual(done.returncode, 2)
+        for flag, value in (("--orca-version", "1.4.400"), ("--bd-version", "1.5.0"),
+                            ("--gh-version", "2.108.0"), ("--claude-version", "9.9.9"),
+                            ("--bosun-ref", "v1"), ("--bosun-repo", "https://git.example.invalid/bosun.git")):
+            with self.subTest(flag):
+                done = self.box("up", "--offline", str(self.tmp), "--bind", "192.0.2.10", flag, value)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn(flag, done.stderr)
 
 
 class NativeTest(BundleCase):
@@ -1142,6 +1225,74 @@ class NativeTest(BundleCase):
         self.assertNotIn("not on the login shell's PATH", done.stderr + done.stdout)
 
 
+class DefaultsTest(BundleCase):
+    """Changing one default in versions.env reaches --list-urls, the online build and the manifest."""
+
+    def changed_kit(self):
+        kit = self.tmp / "kit"
+        shutil.copytree(BOX, kit)
+        changes = {"ORCA_VERSION": "1.4.400", "NODE_VERSION": "24.23.0", "BD_VERSION": "1.5.0",
+                   "GH_VERSION": "2.108.0", "CLAUDE_VERSION": "9.9.9",
+                   "BOSUN_REPO": "https://git.example.invalid/bosun.git"}
+        lines = []
+        for line in (kit / "versions.env").read_text().splitlines():
+            if not line or line.startswith("#"):
+                continue
+            key, value = line.split("=", 1)
+            lines.append(f"{key}={changes.get(key, value)}")
+        (kit / "versions.env").write_text("\n".join(lines) + "\n")
+        orca, node = changes["ORCA_VERSION"], changes["NODE_VERSION"]
+        top = f"orca-server-{orca}-linux-x64"
+        tarball(self.fx / "orca-server-linux-x64.tar.gz", {
+            f"{top}/VERSION": f"orca {orca}\nnode {node}\n".encode(),
+            f"{top}/bin/orca-ide": b"#!/bin/sh\necho orca\n",
+            f"{top}/runtimes/node-{sha(NODE)}/bin/node": NODE})
+        sums(self.fx, "orca-server-sha256sums.txt", "orca-server-linux-x64.tar.gz")
+        tarball(self.fx / f"node-v{node}-linux-x64.tar.gz",
+                {f"node-v{node}-linux-x64/bin/node": NODE,
+                 f"node-v{node}-linux-x64/bin/npm": b"npm"})
+        sums(self.fx, "SHASUMS256.txt", f"node-v{node}-linux-x64.tar.gz")
+        tarball(self.fx / "beads_1.5.0_linux_amd64.tar.gz", {"bd": b"#!/bin/sh\necho bd\n"})
+        sums(self.fx, "checksums.txt", "beads_1.5.0_linux_amd64.tar.gz")
+        tarball(self.fx / "gh_2.108.0_linux_amd64.tar.gz",
+                {"gh_2.108.0_linux_amd64/bin/gh": b"#!/bin/sh\necho gh\n"})
+        sums(self.fx, "gh_2.108.0_checksums.txt", "gh_2.108.0_linux_amd64.tar.gz")
+        return kit
+
+    def run_kit(self, script, *args, **env):
+        return subprocess.run([str(self.tools / "bash"), str(script), *args], text=True,
+                              capture_output=True, env={**self.env, **env},
+                              stdin=subprocess.DEVNULL, timeout=30)
+
+    def test_one_default_file_feeds_list_urls_build_args_and_manifest(self):
+        kit = self.changed_kit()
+        script = kit / "box"
+        done = self.run_kit(script, "bundle", "--list-urls")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("v1.4.400/orca-server-linux-x64.tar.gz", done.stdout)
+        self.assertIn("node-v24.23.0-linux-x64.tar.gz", done.stdout)
+        self.assertIn("beads_1.5.0_linux_amd64.tar.gz", done.stdout)
+        self.assertIn("gh_2.108.0_linux_amd64.tar.gz", done.stdout)
+        self.assertIn("/9.9.9/linux-x64/claude", done.stdout)
+        self.assertIn("git clone https://git.example.invalid/bosun.git", done.stdout)
+        self.assertNotIn("--from <that folder> --bd-version", done.stdout)
+
+        done = self.run_kit(script, "up", "--bind", "192.0.2.10")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (build,), = self.calls("build"),
+        build_args = after(build, "--build-arg")
+        for arg in ("ORCA_VERSION=1.4.400", "BD_VERSION=1.5.0", "GH_VERSION=2.108.0",
+                    "CLAUDE_VERSION=9.9.9", "BOSUN_REPO=https://git.example.invalid/bosun.git"):
+            self.assertIn(arg, build_args)
+
+        out = self.tmp / "changed-bundle"
+        done = self.run_kit(script, "bundle", str(out), "--bosun-repo", str(self.repo), "--no-image")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        manifest = (out / "manifest.txt").read_text().splitlines()
+        for line in ("orca 1.4.400", "node 24.23.0", "bd 1.5.0", "gh 2.108.0", "claude 9.9.9"):
+            self.assertIn(line, manifest)
+
+
 class GuideTest(unittest.TestCase):
     def setUp(self):
         self.guide = (BOX / "README.md").read_text()
@@ -1208,6 +1359,21 @@ class GuideTest(unittest.TestCase):
             self.assertIn(path, manual)
 
 
+class DefaultsPinTest(unittest.TestCase):
+    def test_versions_env_is_the_only_place_with_default_pins(self):
+        defaults = dict(line.split("=", 1) for line in (BOX / "versions.env").read_text().splitlines()
+                        if line and not line.startswith("#"))
+        self.assertEqual(defaults, {
+            "ORCA_VERSION": "1.4.308", "NODE_VERSION": "24.22.3", "BD_VERSION": "1.4.0",
+            "GH_VERSION": "2.107.0", "CLAUDE_VERSION": "latest", "BOSUN_REF": "main",
+            "BOSUN_REPO": "https://github.com/osterbergsimon/bosun.git"})
+        for name in ("box", "offline.sh", "Dockerfile", "Dockerfile.offline", "README.md"):
+            text = (BOX / name).read_text()
+            for pin in (value for value in defaults.values() if re.fullmatch(r"[0-9.]+", value)):
+                self.assertNotIn(pin, text, f"{name} repeats {pin}")
+            self.assertNotIn("claude_version=latest", text, name)
+
+
 class ImageTest(unittest.TestCase):
     def test_the_machine_config_chooses_orca_and_keeps_the_gates_and_hooks(self):
         cfg = load_config(machine_path=BOX / "config.toml")
@@ -1219,7 +1385,19 @@ class ImageTest(unittest.TestCase):
         text = (BOX / "Dockerfile").read_text()
         self.assertIn("sha256sum -c --ignore-missing orca-server-sha256sums.txt", text)
         self.assertIn("sha256sum -c --ignore-missing checksums.txt", text)
-        self.assertIn("ARG ORCA_VERSION=1.4.308", text)
+        self.assertIn('sha256sum -c --ignore-missing "gh_${GH_VERSION}_checksums.txt"', text)
+        self.assertIn("https://downloads.claude.ai/claude-code-releases/$claude", text)
+        self.assertIn("DISABLE_AUTOUPDATER=1", text)
+        # It would turn off Remote Control, among other things; an online box needs only the line above.
+        self.assertNotIn("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", text)
+        self.assertIn("BOX_IMAGE_CLAUDE=/usr/local/bin/claude", text)
+        self.assertNotIn("cli.github.com/packages", text)
+        self.assertNotIn("claude.ai/install.sh", text)
+        for arg in ("ARG ORCA_VERSION\n", "ARG BD_VERSION\n", "ARG GH_VERSION\n",
+                    "ARG CLAUDE_VERSION\n", "ARG BOSUN_REPO\n", "ARG BOSUN_REF\n"):
+            self.assertIn(arg, text)
+        self.assertNotIn("ARG ORCA_VERSION=", text)
+        self.assertNotIn("ARG BD_VERSION=", text)
         self.assertIn("ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-server", text)
         self.assertNotIn("/usr/local/bin/orca-ide", text)
         self.assertIn("\nUSER ${BOX_USER}\n", text)
@@ -1233,11 +1411,18 @@ class ImageTest(unittest.TestCase):
         offline = (BOX / "Dockerfile.offline").read_text()
         self.assertIn("ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-server", offline)
         self.assertNotIn("/usr/local/bin/orca-ide", offline)
+        self.assertIn("BOX_IMAGE_CLAUDE=/usr/local/bin/claude", offline)
         for arg in ("ARG BOX_USER=box", "ARG BOX_GROUP=box", "ARG BOX_HOME=/home/box",
                     "ARG BOX_PROJECTS=/home/box/projects", "USER ${BOX_USER}", "WORKDIR ${BOX_HOME}",
                     "PATH=${BOX_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin",
                     "COPY --chown=${BOX_USER}:${BOX_GROUP}"):
             self.assertIn(arg, offline)
+
+    def test_gh_stays_at_the_path_a_kept_volumes_git_config_names(self):
+        # `gh auth setup-git` wrote `/usr/bin/gh` (older online image) or `/usr/local/bin/gh`
+        # (older bundle image) into ~/.gitconfig, and either volume may move to either image.
+        for name in ("Dockerfile", "Dockerfile.offline"):
+            self.assertIn("ln -s /usr/local/bin/gh /usr/bin/gh", (BOX / name).read_text(), name)
 
     def test_the_offline_image_fetches_nothing_and_has_the_online_packages(self):
         offline = (BOX / "Dockerfile.offline").read_text()

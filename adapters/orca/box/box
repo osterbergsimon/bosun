@@ -8,7 +8,8 @@ usage() {
 usage: box [--engine podman|docker] [--name NAME] <command>
 
   up --bind ADDR [--pairing-address HOST] [--port 6768] [--memory 4g] [--cpus 2]
-     [--orca-version V] [--bosun-ref REF] [--bosun-repo URL] [--no-cache] [--recreate]
+     [--orca-version V] [--bd-version V] [--gh-version V] [--claude-version V]
+     [--bosun-ref REF] [--bosun-repo URL] [--no-cache] [--recreate]
                           build the image and run the box
   up --offline DIR --bind ADDR ...
                           the same from a bundle folder, without a network
@@ -19,7 +20,7 @@ usage: box [--engine podman|docker] [--name NAME] <command>
   bundle --list-urls      the name and address of each file --from needs
   native DIR [--bind ADDR] [--pairing-address HOST] [--port 6768]
                           install from a bundle without a container; --bind writes a systemd user unit
-  quadlet --bind ADDR ... print a systemd (Quadlet) unit for the box; podman only, takes `up`'s options
+  quadlet --bind ADDR ... print a systemd (Quadlet) unit for the box; podman only, takes `up`'s options but the version ones
   logins [--git-name N] [--git-email E] [--gh-host HOST] [--skip-claude]
                           set git's identity and sign gh and claude in
   pair                    print a pairing link for your desktop Orca (a password: terminal only)
@@ -104,6 +105,7 @@ is_hostname() {
 here=$(dirname "$(readlink -f "$0")")
 . "$here/redact.sh"
 . "$here/offline.sh"
+. "$here/versions.env"
 
 engine=${BOX_ENGINE:-}
 name=${BOX_NAME:-bosun-box}
@@ -112,9 +114,10 @@ box_group=${BOX_GROUP:-$box_user}
 box_home=${BOX_HOME:-/home/box}
 projects=${BOX_PROJECTS:-}
 bind=${BOX_BIND:-} pairing=${BOX_PAIRING_ADDRESS:-} port=${BOX_PORT:-6768}
-memory=4g cpus=2 orca_version=1.4.308 bosun_ref=main bosun_repo=""
+memory=4g cpus=2 orca_version=$ORCA_VERSION bd_version=$BD_VERSION gh_version=$GH_VERSION \
+    claude_version=$CLAUDE_VERSION bosun_ref=$BOSUN_REF bosun_repo=$BOSUN_REPO
 no_cache="" recreate="" git_name="" git_email="" volume_too="" key="" cmd=""
-offline="" bd_version=1.4.0 gh_version=2.107.0 claude_version=latest no_image="" gh_host="" skip_claude=""
+offline="" no_image="" gh_host="" skip_claude=""
 from="" list_urls=""
 checks=() args=() used=()
 
@@ -165,12 +168,14 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-up_options="--bind --pairing-address --port --memory --cpus --orca-version --bosun-ref --bosun-repo --no-cache --recreate"
+version_options="--orca-version --bd-version --gh-version --claude-version --bosun-ref --bosun-repo"
+run_options="--bind --pairing-address --port --memory --cpus --no-cache --recreate"
+up_options="$run_options $version_options"
 takes=0
 case $cmd in
     up) options="$up_options --offline" ;;
-    quadlet) options=$up_options ;;
-    bundle) options="--orca-version --bosun-ref --bosun-repo --bd-version --gh-version --claude-version --no-image"
+    quadlet) options=$run_options ;;  # its unit only names the image `up` built
+    bundle) options="$version_options --no-image"
         options="$options --from --list-urls"; takes=1; [ -z "$list_urls" ] || takes=0 ;;
     native) options="--bind --pairing-address --port"; takes=1 ;;
     logins) options="--git-name --git-email --gh-host --skip-claude" ;;
@@ -189,7 +194,7 @@ if [ "$cmd" != shell ]; then
 fi
 
 if [ -n "$from" ]; then
-    [ -z "$bosun_repo" ] || bad "--from takes bosun from its bosun.bundle, not --bosun-repo"
+    case " ${used[*]-} " in *" --bosun-repo "*) bad "--from takes bosun from its bosun.bundle, not --bosun-repo" ;; esac
 fi
 
 case $box_user in
@@ -240,8 +245,8 @@ if [ -n "$pairing" ] && ! is_ipv4 "$pairing" && ! is_ipv6 "$pairing" && ! is_hos
     bad "--pairing-address/BOX_PAIRING_ADDRESS must be an IPv4 or IPv6 address, or a host name"
 fi
 if [ -n "$offline" ]; then
-    for option in "${used[@]}"; do
-        case $option in --orca-version|--bosun-ref|--bosun-repo) bad "--offline takes its versions from the bundle, not $option" ;; esac
+    for option in ${used[@]+"${used[@]}"}; do
+        case " $version_options " in *" $option "*) bad "--offline takes its versions from the bundle, not $option" ;; esac
     done
 fi
 
@@ -344,9 +349,10 @@ build() {
             -t "$image" -f "$offline/kit/Dockerfile.offline" "$offline"
         return
     fi
-    local build_args=(--build-arg "ORCA_VERSION=$orca_version" --build-arg "BOSUN_REF=$bosun_ref"
+    local build_args=(--build-arg "ORCA_VERSION=$orca_version" --build-arg "BD_VERSION=$bd_version"
+        --build-arg "GH_VERSION=$gh_version" --build-arg "CLAUDE_VERSION=$claude_version"
+        --build-arg "BOSUN_REF=$bosun_ref" --build-arg "BOSUN_REPO=$bosun_repo"
         "${identity_args[@]}")
-    [ -z "$bosun_repo" ] || build_args+=(--build-arg "BOSUN_REPO=$bosun_repo")
     [ -z "$no_cache" ] || build_args+=(--no-cache)
     "$engine" build -t "$image" "${build_args[@]}" "$here"
 }
