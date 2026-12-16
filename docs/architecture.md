@@ -188,7 +188,19 @@ stderr); the newest Stop's waiter takes over from an older one (`inbox/.waiter`,
 one waits, with a full wait from the latest turn's end. It claims nothing while a turn runs (`inbox/.busy`,
 written by `PreToolUse`, `PostToolUse` and `UserPromptSubmit`, removed by Stop, stale after 90 s, or 900 s
 after a `PreToolUse`, for a turn that ended without Stop). A message whose hand-over cannot be written goes
-back into the inbox; a file that is not a bosun message stays there, so bosun takes it back and types it. `opencode` runs the full TUI, `opencode --standalone`: interactive, with
+back into the inbox; a file that is not a bosun message stays there, so bosun takes it back and types it.
+
+`claude-team` (a subclass of `claude`) runs a Claude Code agent team: the lane's agent is the team lead and
+its teammates work in the lane's worktree. It launches exactly as `claude` does (inbox included), plus three
+keys in the one `--settings` JSON, which it passes even where there is no inbox:
+`env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = "1"` (`--settings` outranks a user-level `"0"`; the env var
+alone does not), `teammateMode = "in-process"` (the documented settings key, not the CLI flag; split panes
+would start a terminal server of their own that `lane close` does not stop) and, for a model
+`<lead>+<teammates>` (`claude-team:opus+sonnet`), `env.CLAUDE_CODE_SUBAGENT_MODEL = <teammates>`;
+`--model` is the lead's. A model of just `<lead>` leaves the teammates' model to Claude Code. Any other
+model is refused. It is optional and off: its `default_tiers()` are `claude`'s plus `team = "none"`, so a
+project gets a team only by mapping a tier (normally `team`) to `claude-team:...`. `claude` never turns
+teams on, so its helper agents stay subagents. `opencode` runs the full TUI, `opencode --standalone`: interactive, with
 a server of its own so the agent's commands run in the lane's terminal. bosun passes no `--auto`, but
 opencode's own permission config applies, and **its default runs shell commands without asking**: a lane or
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
