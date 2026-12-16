@@ -1,4 +1,5 @@
-"""Orca adapter: the Orchestrator and Workspace ports over `orca-ide` (Orca IDE's CLI)."""
+"""Orca adapter: the Orchestrator and Workspace ports over Orca's CLI (`orca-server` on a box,
+`orca-ide` on a desktop)."""
 
 from __future__ import annotations
 

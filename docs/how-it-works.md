@@ -74,7 +74,7 @@ drive the box's lanes: it reads worktrees and reports from its own disk.
 
 This depends on the [orchestrator adapter](architecture.md#layers).
 
-**Orca** pairs. The box runs `orca-ide serve`, and your desktop Orca adds it with an access link. A paired
+**Orca** pairs. The box runs `orca-server serve`, and your desktop Orca adds it with an access link. A paired
 client can open terminals on the box, so treat the link as a password. The steps are in
 [the standalone box guide](../adapters/orca/README.md#guide-a-standalone-box). A desktop Orca has been
 paired to a headless box, and the coordinator there started and driven from it (2026-12-14).

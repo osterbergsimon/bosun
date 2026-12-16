@@ -1,6 +1,7 @@
 """The `orca-worktree` provider against real git and a fake Orca. No test here runs the real `orca-ide`."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -21,8 +22,8 @@ REAL_RUN = subprocess.run
 
 
 def guarded_run(argv, *args, **kwargs):
-    if Path(argv[0]).name == "orca-ide":
-        raise AssertionError("a test would run the real orca-ide")
+    if Path(argv[0]).name in ("orca-server", "orca-ide"):
+        raise AssertionError(f"a test would run the real {Path(argv[0]).name}")
     return REAL_RUN(argv, *args, **kwargs)
 
 
@@ -35,6 +36,7 @@ class FakeOrca:
 
     def __init__(self, repo: Path, home: Path):
         self.repo, self.home, self.calls, self.timeouts = repo, home, [], []
+        self.program = "orca-ide"
         self.terminals = []
         self.fail = {}  # (command, subcommand) -> (code, message)
         self.suffix = ""  # Orca adds one to a taken name
@@ -42,7 +44,7 @@ class FakeOrca:
         self.removed = True
 
     def __call__(self, argv, timeout):
-        assert argv[0] == "orca-ide" and argv[-3:] == ["--environment", "local", "--json"], argv
+        assert argv[0] == self.program and argv[-3:] == ["--environment", "local", "--json"], argv
         self.calls.append(argv[1:-3])
         self.timeouts.append(timeout)
         key = (argv[1], argv[2])
@@ -91,6 +93,9 @@ class Case(unittest.TestCase):
         patch = mock.patch.object(subprocess, "run", guarded_run)
         patch.start()
         self.addCleanup(patch.stop)
+        env = mock.patch.dict(os.environ, {"ORCA_PROGRAM": "orca-ide"})
+        env.start()
+        self.addCleanup(env.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
@@ -242,6 +247,17 @@ class CreateTest(Case):
             provider.create(request())
         self.assertEqual(seen[0][:3], ["orca-ide", "repo", "show"])
         self.assertEqual(seen[0][-3:], ["--environment", "box", "--json"])
+
+    def test_the_program_can_be_configured(self):
+        self.orca.program = "orca-server"
+        provider = OrcaWorktreeProvider(self.repo, runner=self.orca, program="orca-server")
+        self.assertTrue(provider.create(request()).created)
+
+    def test_a_program_named_orca_is_refused(self):
+        for name in ("orca", "/usr/bin/orca"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(PortError, "refusing.*screen reader"):
+                    OrcaWorktreeProvider(self.repo, runner=self.orca, program=name)
 
 
 class RemoveTest(Case):
