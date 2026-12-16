@@ -9,6 +9,7 @@ only in the project file: the machine file may leave it empty, never give it a v
 (one shared store beside each project's own) is machine-only: the project file never sets it. `checks` (the
 project's own local checks, each a command line run without a shell) and `checks_timeout` (seconds per
 check) are project-only too: a ratchet item merges into the away branch only when every check passes.
+`max_lanes` (the machine-wide lane cap across every registered project) is machine-only; unset means off.
 `orchestrator` and `workspace` may be set in either file; a project's value wins. A project that names its
 own orchestrator but no workspace gets the workspace that orchestrator declares, not the machine's.
 """
@@ -28,7 +29,7 @@ from .registry import Registry
 LIST_FIELDS = ("gates", "wrappers", "hooks")
 MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wrappers", "hooks", "lessons",
                 "shared_lessons", "extensions", "gate", "machine", "accept_lanes_from", "roles", "send_timeout",
-                "environment"}
+                "environment", "max_lanes"}
 # Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
 REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
 PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "checks_timeout", "environment"}
@@ -82,6 +83,7 @@ class Config:
     checks: tuple[tuple[str, ...], ...] = ()  # the project's local checks, each an argv (no shell)
     checks_timeout: float = CHECKS_TIMEOUT  # seconds per check
     send_timeout: float = SEND_TIMEOUT  # machine: seconds an inbox lane has to take a message before it is typed
+    max_lanes: int | None = None  # machine: cap on active lanes across every registered project; None = off
     # The environment the orchestrator drives (an opaque name, e.g. which server of the adapter's). Its
     # meaning lives in the adapter: the core passes it through, as it does `workspace`. "" means unset
     # (the adapter's default).
@@ -150,6 +152,27 @@ def _send_timeout(data: Mapping[str, Any], path: Path) -> float:
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 3600:
         raise ConfigError(f"{path}: send_timeout must be a number of seconds from 0 to 3600")
     return float(v)
+
+
+def _max_lanes(data: Mapping[str, Any], path: Path) -> int | None:
+    if "max_lanes" not in data:
+        return None
+    v = data["max_lanes"]
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise ConfigError(f"{path}: max_lanes must be a positive integer")
+    return v
+
+
+def _check_gate_option_names(tables: Mapping[str, Mapping[str, Any]], path: Path) -> None:
+    """`max_lanes` is a top-level machine setting and `projects` is not configurable: neither is a
+    [gate.lane-cap] option."""
+    for name, opts in tables.items():
+        if name != "lane-cap":
+            continue
+        bad = sorted(set(opts) & {"max_lanes", "projects"})
+        if bad:
+            raise ConfigError(f"{path}: gate.{name}: {', '.join(bad)} cannot be set as gate options; "
+                              "max_lanes is a top-level machine setting")
 
 
 def _gate_tables(data: Mapping[str, Any], path: Path) -> dict[str, dict[str, Any]]:
@@ -274,6 +297,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
     _check_keys(mdata, MACHINE_KEYS, mpath)
 
     gate_tables = _gate_tables(mdata, mpath)
+    _check_gate_option_names(gate_tables, mpath)
     required = set()
     for name, opts in gate_tables.items():
         flag = opts.pop("required", False)
@@ -329,7 +353,9 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         if "lessons" in pdata:
             lessons = _str(pdata, "lessons", ppath)
         checks, checks_timeout = _checks(pdata, ppath), _checks_timeout(pdata, ppath)
-        for name, opts in _gate_tables(pdata, ppath).items():
+        project_gates = _gate_tables(pdata, ppath)
+        _check_gate_option_names(project_gates, ppath)
+        for name, opts in project_gates.items():
             if "required" in opts:
                 raise ConfigError(f"{ppath}: gate.{name}.required can only be set in the machine config")
             gate_tables.setdefault(name, {}).update(opts)
@@ -348,7 +374,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         roles={r: RoleKit(tuple(spec.get("skills", ())), tuple(spec.get("tools", ())))
                for r, spec in roles.items() if spec.get("skills") or spec.get("tools")},
         checks=checks, checks_timeout=checks_timeout, send_timeout=_send_timeout(mdata, mpath),
-        environment=environment,
+        max_lanes=_max_lanes(mdata, mpath), environment=environment,
     )
 
 
