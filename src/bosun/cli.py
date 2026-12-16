@@ -2900,11 +2900,11 @@ def run_tool(argv: Sequence[str], cwd: Path, timeout: float = 120) -> tuple[int,
 
 
 def flush_owner_notices(name: str, repo: Path, store: StateStore) -> bool:
-    """Post the pending owner notices on the summary PR, oldest first. Each is posted and removed from
-    `tick.owner` in one hold of the ratchet lock, so two runners never both post it: the second waits and
-    finds it gone. A crash between the post and the write leaves it pending, so it errs toward posting it
-    once more, never toward losing it. False when one could not be posted; it stays pending for a later
-    tick."""
+    """Post the pending owner notices (and daily digest) on the summary PR, oldest first. Each is posted
+    and removed from `tick.owner` in one hold of the ratchet lock, so two runners never both post it: the
+    second waits and finds it gone. A crash between the post and the write leaves it pending, so it errs
+    toward posting it once more, never toward losing it. False when one could not be posted; it stays
+    pending for a later tick."""
 
     def post_head(raw: dict[str, Any]) -> Any:
         if not raw:
@@ -2916,9 +2916,10 @@ def flush_owner_notices(name: str, repo: Path, store: StateStore) -> bool:
         if not isinstance(pr, int) or isinstance(pr, bool):
             warn(f"{name}: no draft summary PR is recorded; the owner notice waits")
             return None, "failed"
+        what = "digest" if owner["pending"][0]["kind"] == "digest" else "owner notice"
         rc, why = run_tool(["gh", "pr", "comment", str(pr), "--body", owner["pending"][0]["text"]], repo)
         if rc:
-            warn(f"{name}: posting the owner notice on PR #{pr} failed ({why}); it will be retried on a later tick")
+            warn(f"{name}: posting the {what} on PR #{pr} failed ({why}); it will be retried on a later tick")
             return None, "failed"
         owner["pending"].pop(0)
         return ratchet.tick_owner_set(raw, owner), "posted"
@@ -3766,7 +3767,8 @@ def lanes_pending(repo: Path, store: StateStore, name: str, coord: Mapping[str, 
     return [r.request.lane_id for r in recs], out
 
 
-def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators) -> bool:
+def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
+                 digest_hour: tuple[int, int] = (8, 0)) -> bool:
     """One tick of one project's ratchet. False when it could not act (or the state is unreadable)."""
     try:
         raw = store.get_ratchet(name)
@@ -3814,6 +3816,7 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators)
         new = ratchet.tick_record(st, at, due, clear, about)
         what_now = todo + ([late] if late else [])
         new = ratchet.tick_owner_observe(new, at, state, bool(what_now), ratchet.tick_stalled(st), dying=dying)
+        new = ratchet.tick_digest(new, at, digest_hour)
         return new, (due, todo, late, new["tick"]["sent"], dying), []
 
     try:
@@ -3892,6 +3895,10 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators)
 
 
 def cmd_ratchet_tick(args: argparse.Namespace) -> int:
+    try:
+        digest_hour = ratchet.parse_digest_hour(args.digest_hour)
+    except ratchet.RatchetError as e:
+        raise CliError(str(e)) from None
     store = StateStore()
     if args.project:
         names = [resolve_project(args.project)[0]]
@@ -3906,7 +3913,7 @@ def cmd_ratchet_tick(args: argparse.Namespace) -> int:
             why = lane_caller(name, load(repo), store)
             if why:
                 raise CliError(f"refused: lanes never run the ratchet tick ({why})")
-            ok = tick_project(name, repo, store, orchs) and ok
+            ok = tick_project(name, repo, store, orchs, digest_hour) and ok
         except (CliError, ConfigError, ApiMismatch, PortError, OSError) as e:
             warn(f"{name}: {e.reason if isinstance(e, PortError) else e}")
             ok = False
@@ -4097,8 +4104,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_ratchet_status)
     p = rat.add_parser("tick", help="the watchdog (a systemd timer runs it): restart a gone coordinator, nudge an "
-                                    "idle one with work pending")
+                                    "idle one with work pending, post the daily digest")
     p.add_argument("--project", help="one project (default: every registered one)")
+    p.add_argument("--digest-hour", default=ratchet.DIGEST_HOUR, metavar="HH:MM",
+                   help="post the once-a-day digest on the first tick at or after this local time "
+                        f"(default: {ratchet.DIGEST_HOUR})")
     p.set_defaults(fn=cmd_ratchet_tick)
     return ap
 
