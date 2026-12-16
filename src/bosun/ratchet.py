@@ -26,6 +26,8 @@ BUDGET_MIN = 240  # a lane's default budget, minutes from its start to its deadl
 FINDINGS_MAX = 4000
 ISSUE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")  # a bosun issue id: one safe token
 OWNER_REPORT_KINDS = ("scouts-empty", "parked-ask")
+DIGEST_HOUR = "08:00"  # local time of day of the once-a-day digest on the summary PR
+DIGEST_WINDOW_H = 24  # hours the digest covers
 
 
 class RatchetError(Exception):
@@ -63,6 +65,17 @@ def parse_until(text: str, at: datetime) -> datetime:
     return end
 
 
+def parse_digest_hour(text: str) -> tuple[int, int]:
+    """`HH:MM` (local time of day) for the daily digest; refuses anything else."""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", text.strip())
+    if not m:
+        raise RatchetError(f"--digest-hour {text!r}: give HH:MM")
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if hour > 23 or minute > 59:
+        raise RatchetError(f"--digest-hour {text!r}: not a time of day")
+    return hour, minute
+
+
 def away_branch(at: datetime) -> str:
     return f"away/{at.date().isoformat()}"
 
@@ -83,6 +96,8 @@ def check(state: Any) -> dict[str, Any]:
         raise RatchetError("ratchet.json has no merges")
     if not isinstance(state.get("syncs", []), list):
         raise RatchetError("ratchet.json has syncs that are not a list")
+    if not isinstance(state.get("parks", []), list):
+        raise RatchetError("ratchet.json has parks that are not a list")
     if not isinstance(state.get("blocked") or {}, Mapping):
         raise RatchetError("ratchet.json has blocked that is not an object")
     raw_reports = state.get("reports")
@@ -135,7 +150,7 @@ def start(at: datetime, integration: str, start_sha: str, end: datetime | None, 
         "caps": {"max_items": max_items},
         "owner": {"focus": focus, "deny_paths": list(deny_paths)},
         "git": {"branch": away_branch(at), "integration": integration, "pr": None, "start_sha": start_sha},
-        "merges": [], "syncs": [], "blocked": None, "reports": [],
+        "merges": [], "parks": [], "syncs": [], "blocked": None, "reports": [],
         "cycle": idle_cycle(at),
     }
 
@@ -319,6 +334,7 @@ def close(state: Mapping[str, Any], at: datetime, outcome: str, sha: str | None 
     if started:
         data["lane_minutes"] = int((at - parse_time(started)).total_seconds() // 60)
     merges = list(state["merges"])
+    parks = list(state.get("parks", []))
     if outcome == "merged":
         if cycle["phase"] != "merge":
             raise RatchetError(f"the cycle is at {cycle['phase']}; only a merge closes as merged")
@@ -338,9 +354,11 @@ def close(state: Mapping[str, Any], at: datetime, outcome: str, sha: str | None 
         if len(text) > FINDINGS_MAX:
             raise RatchetError(f"--findings is {len(text)} characters; at most {FINDINGS_MAX}")
         data["findings"] = text
+        parks.append({"item": cycle.get("item"), "pr": cycle.get("pr"), "at": stamp(at)})
     else:
         raise RatchetError(f"unknown outcome {outcome!r}; merged or parked")
-    return {**state, "merges": merges, "cycle": idle_cycle(at, outcome, cycle.get("blocked_item"))}, data
+    return {**state, "merges": merges, "parks": parks,
+            "cycle": idle_cycle(at, outcome, cycle.get("blocked_item"))}, data
 
 
 def why_no_merge(state: Mapping[str, Any], lane: str) -> str | None:
@@ -567,6 +585,27 @@ def tick_due(state: Mapping[str, Any], at: datetime, coord: str,
     return due, clear, about
 
 
+def tick_actions(state: Mapping[str, Any], at: datetime) -> list[dict[str, str]]:
+    """The tick actions recorded in the last DIGEST_WINDOW_H hours ending at `at`, oldest first, each
+    {kind, at}. Read leniently: a missing or malformed entry is no record."""
+    raw = state.get("tick")
+    raw = raw.get("actions") if isinstance(raw, Mapping) else None
+    out: list[dict[str, str]] = []
+    if not isinstance(raw, list):
+        return out
+    cutoff = at - timedelta(hours=DIGEST_WINDOW_H)
+    for entry in raw:
+        if not isinstance(entry, Mapping) or entry.get("kind") not in TICK_KINDS:
+            continue
+        try:
+            t = parse_time(entry.get("at"))
+        except (TypeError, ValueError):
+            continue
+        if t.tzinfo is not None and cutoff < t <= at:
+            out.append({"kind": entry["kind"], "at": stamp(t)})
+    return sorted(out, key=lambda e: parse_time(e["at"]))
+
+
 def tick_record(state: Mapping[str, Any], at: datetime, due: Iterable[str], clear: Iterable[str],
                 about: Mapping[str, str]) -> dict[str, Any]:
     """The state with the tick written: each cleared kind forgotten, each due kind counted with what it is
@@ -584,7 +623,10 @@ def tick_record(state: Mapping[str, Any], at: datetime, due: Iterable[str], clea
     starts = [stamp(t) for t in tick_starts(state, at)]
     if "start" in due:
         starts.append(stamp(at))
-    new_tick: dict[str, Any] = {"last": stamp(at), "sent": sent, "starts": starts}
+    actions = tick_actions(state, at)
+    for kind in due:
+        actions.append({"kind": kind, "at": stamp(at)})
+    new_tick: dict[str, Any] = {"last": stamp(at), "sent": sent, "starts": starts, "actions": actions}
     raw = state.get("tick")
     if isinstance(raw, Mapping) and isinstance(raw.get("owner"), Mapping):
         new_tick["owner"] = dict(raw["owner"])
@@ -637,8 +679,9 @@ OWNER_REPORT_LABELS = {
 
 def owner_of(state: Mapping[str, Any]) -> dict[str, Any]:
     """The `tick.owner` record as {sync, coord, wrap: {count, announced}, pending: [{kind, text}], drained,
-    stall}. `stall` is the last progress time already announced as stalled, or "". Read leniently: a missing
-    or malformed part is no record."""
+    stall, digest}. `stall` is the last progress time already announced as stalled, or ""; `digest` is the
+    local day (YYYY-MM-DD) a daily digest was last recorded for, or "". Read leniently: a missing or malformed
+    part is no record."""
     raw = state.get("tick")
     raw = raw if isinstance(raw, Mapping) else {}
     owner = raw.get("owner")
@@ -670,6 +713,7 @@ def owner_of(state: Mapping[str, Any]) -> dict[str, Any]:
         "pending": pending,
         "drained": drained,
         "stall": owner["stall"] if isinstance(owner.get("stall"), str) else "",
+        "digest": owner["digest"] if isinstance(owner.get("digest"), str) else "",
     }
 
 
@@ -705,6 +749,81 @@ def owner_notice_text(state: Mapping[str, Any], at: datetime, kind: str, issue: 
     else:
         sentence = OWNER_WORDING.get(kind, OWNER_WORDING["sync blocked"])
     return f"bosun ratchet notice: {sentence} ({fields})."
+
+
+def _events_in_window(entries: Any, at: datetime) -> int:
+    cutoff = at - timedelta(hours=DIGEST_WINDOW_H)
+    count = 0
+    if not isinstance(entries, list):
+        return 0
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        try:
+            t = parse_time(entry.get("at"))
+        except (TypeError, ValueError):
+            continue
+        if t.tzinfo is not None and cutoff < t <= at:
+            count += 1
+    return count
+
+
+def next_deadline(state: Mapping[str, Any]) -> str:
+    """The earliest recorded deadline in the future field sense: the running cycle's deadline or the
+    period's end, whichever is first; `none` when neither is set."""
+    found: list[datetime] = []
+    c = state["cycle"]
+    if c["phase"] != "idle" and isinstance(c.get("deadline"), str):
+        try:
+            found.append(parse_time(c["deadline"]))
+        except ValueError:
+            pass
+    end = state["period"].get("end")
+    if isinstance(end, str):
+        try:
+            found.append(parse_time(end))
+        except ValueError:
+            pass
+    if not found:
+        return "none"
+    return stamp(min(found))
+
+
+def tick_digest_text(state: Mapping[str, Any], at: datetime) -> str:
+    """Fixed wording for the once-a-day digest, filled only from bosun's own fields: counts in the last
+    DIGEST_WINDOW_H hours, the phase, the next deadline, the PR, and the time. No item text or other
+    agent-written text is used."""
+    g, caps, c = state["git"], state["caps"], state["cycle"]
+    pr = g.get("pr")
+    pr_text = f"PR #{pr}" if isinstance(pr, int) and not isinstance(pr, bool) else "no PR"
+    most = caps.get("max_items")
+    most_text = str(most) if isinstance(most, int) and not isinstance(most, bool) else "-"
+    items = f"items {len(state.get('merges') or [])}/{most_text}"
+    merged = _events_in_window(state.get("merges"), at)
+    parked = _events_in_window(state.get("parks"), at)
+    syncs = _events_in_window(state.get("syncs"), at)
+    actions = tick_actions(state, at)
+    nudges = sum(1 for a in actions if a["kind"] in ("nudge", "deadline"))
+    starts = sum(1 for a in actions if a["kind"] == "start")
+    return (f"bosun ratchet digest: last {DIGEST_WINDOW_H}h: {merged} merged, {parked} parked, "
+            f"{syncs} syncs, {nudges} nudges sent, {starts} starts sent; "
+            f"phase {state['phase']} (cycle {c['phase']}); next deadline {next_deadline(state)}; "
+            f"{items}; {pr_text}; at {stamp(at)}.")
+
+
+def tick_digest(state: Mapping[str, Any], at: datetime, hour: tuple[int, int]) -> dict[str, Any]:
+    """Queue the daily digest once on the first tick at or after `hour` local time, recording the local day
+    under `tick.owner.digest` before it can be posted. Nothing before the hour or again that day."""
+    h, m = hour
+    if (at.hour, at.minute) < (h, m):
+        return state
+    owner = owner_of(state)
+    day = at.date().isoformat()
+    if owner["digest"] == day:
+        return state
+    owner["digest"] = day
+    owner["pending"].append({"kind": "digest", "text": tick_digest_text(state, at)})
+    return tick_owner_set(state, owner)
 
 
 def reports_of(state: Mapping[str, Any]) -> list[dict[str, str]]:
