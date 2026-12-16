@@ -62,9 +62,9 @@ def _git(cwd: Path, *args: str) -> str | None:
 
 
 def _hide(worktree: Path, pattern: str, path: str) -> bool:
-    """Make git ignore a placed file (`path`, by the line `pattern`), through the repo's own `info/exclude` (never committed, shared by
-    its worktrees): an untracked file would stop the close, or be committed. False when it would still show,
-    as under a `.gitignore` that re-includes it."""
+    """Make git ignore a placed file (`path`, by the line `pattern`), through the repo's own `info/exclude`
+    (never committed, shared by its worktrees): an untracked file would stop the close, or be committed. False
+    when it would still show, as under a `.gitignore` that re-includes it."""
     found = _git(worktree, "rev-parse", "--git-path", "info/exclude")
     if found is None:
         return False
