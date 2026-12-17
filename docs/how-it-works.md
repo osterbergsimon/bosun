@@ -138,7 +138,7 @@ depends on how the box reaches your machine:
 | your machine | `bosun`, `git` and the agent program (`claude`) on the login PATH; `git` and `gh` signed in, able to reach the project's origin with the URL the box uses |
 | your machine | Claude Code trusts the project's clone: `git clone <origin url> ~/.local/share/bosun/clones/<project>`, run `claude` there once and accept (bosun reuses that clone; every lane worktree inherits its trust) |
 | the box | `machine = "box1"` in its bosun config |
-| **Orca:** both | the box paired as a client of your desktop's Orca, through an `ssh -R` tunnel from your machine, and a folder workspace there: [the Orca guide](../adapters/orca/README.md#guide-a-lane-on-your-own-machine) |
+| **Orca:** both | the box (a native ssh host by default) paired by hand as a client of your desktop's Orca, through the `ssh -R` tunnel unit that `box desk-tunnel` prints for your machine, and a folder workspace there; `bosun doctor` on the box shows whether the desktop answers: [the Orca guide](../adapters/orca/README.md#guide-a-lane-on-your-own-machine) |
 | **Herdr:** your machine | an ssh login the box may use (a key in `authorized_keys`; a separate user is safer) |
 | **Herdr:** the box | `hc machine add <user>@desk.example.com --name desk`; `hc machine ls` shows `desk` connected ([multi-host](../adapters/herdr/docs/multi-host.md#a-lane-on-your-machine-from-a-box)) |
 
