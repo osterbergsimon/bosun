@@ -71,5 +71,5 @@ outside the repo and run `bosun ratchet drained --summary-file <file>`. bosun sc
 in a public repo, private names) and refuses on a hit; it is the PR body, so name no hosts or paths either. Per merged item:
 title, PR, commit sha, issue (closed, so reopen what they drop); items that change tests or checks, by name, to read first;
 what was parked or skipped and why (read `handover`), what to drop if unsure; asks; filed ideas for the owner, with ids
-(`handover`). It syncs (refused on a conflict or red: the tick's notice reaches the owner) and readies the PR. Give the owner its last line; only on their typed
+(`handover`). It syncs (a conflict or red refuses it) and readies the PR. Give the owner its last line; only on their typed
 yes for that PR (no standing yes): `bosun ratchet land --pr <n> --head <its sha>`. Never close it. It lands no other way. After the owner pushes to the away branch, read the head again (`gh pr view <n> --json headRefOid,statusCheckRollup,mergeable,mergeStateStatus`) and give that line before asking for the yes.

@@ -7,14 +7,8 @@ Build each ratchet scout lane's brief from this file (`SKILL.md`, step 1). The b
   lane's changed files, and what earlier passes this period looked at, so the scout looks elsewhere;
 - asks for a ranked list of ready improvements, each small enough for one lane, items independent of this
   period's merged items and open lanes first;
-- asks the scout to dig deep and be imaginative, past the obvious:
-  - use it as a user would: run its commands, follow its docs step by step; note the gaps users hit;
-  - missing tests: behaviour no test pins down, a bug that could come back;
-  - docs that lie: a doc, help text or message that says what the code does not do;
-  - rough edges: messages that do not say what to do next, surprising defaults, steps that could be one;
-  - how similar tools do it, and what is worth borrowing;
-  - what merged and parked items left undone;
-- says that nothing found in one place is a reason to look in the next, not to stop.
+- asks the scout to dig deep and be imaginative, past the obvious: gaps users hit using it as a user would,
+  missing tests, docs that lie, rough edges, how similar tools do it, what merged and parked items left undone.
 
 ## The exploratory pass
 
