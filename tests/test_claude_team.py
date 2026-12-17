@@ -16,8 +16,8 @@ sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS))
 
 from bosun.builtin import register_builtins  # noqa: E402
-from bosun.builtin.claude import HOOK_SCRIPT, ClaudeHarness, inbox_settings, merge_hooks  # noqa: E402
-from bosun.builtin.claude_team import GUARD_SCRIPT, ClaudeTeamHarness, guard_hooks  # noqa: E402
+from bosun.builtin.claude import HOOK_SCRIPT, ClaudeHarness, inbox_settings, merge_hooks, pretool_hooks  # noqa: E402
+from bosun.builtin.claude_team import GUARD_SCRIPT, ClaudeTeamHarness  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import LaneRequest, Workspace  # noqa: E402
 from bosun.pipeline import Ports, inbox_dir, open_lane  # noqa: E402
@@ -37,6 +37,10 @@ def setUpModule():  # never the owner's own Claude Code settings (an enabled plu
     patcher = unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": home.name})
     patcher.start()
     unittest.addModuleCleanup(patcher.stop)
+
+
+def guard_hooks(script):  # the teammate guard before every tool call
+    return pretool_hooks("*", script)
 
 
 def req(tier="team", role="team-lead", lane="abc-1", model=None):
