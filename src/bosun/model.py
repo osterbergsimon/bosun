@@ -7,12 +7,26 @@ from enum import Enum
 from pathlib import Path
 from typing import Mapping
 
+from .errors import PortError
+
 
 ROLES = ("coordinator", "builder", "frontend-builder", "team-lead", "reviewer", "design-reviewer", "debugger", "scout")
 TIERS = ("swift", "standard", "deep", "top", "team")
 # What a lane works in, set by its persona's `workspace:` frontmatter. branch: a new worktree on a new
 # branch; commit: a detached worktree at the commit under review; none: the main checkout, read-only.
 WORKSPACE_MODES = ("branch", "commit", "none")
+
+
+def split_model(value: object) -> tuple[str, str]:
+    """"harness:model" -> (harness, model); ("", "") for anything else."""
+    harness, _, model = value.partition(":") if isinstance(value, str) else ("", "", "")
+    return (harness, model) if harness and model else ("", "")
+
+
+def tiers_of(table: Mapping[str, str], name: str) -> dict[str, str]:
+    """Harness `name`'s part of a tier table: tier -> model."""
+    split = {tier: split_model(entry) for tier, entry in table.items()}
+    return {tier: model for tier, (harness, model) in split.items() if harness == name}
 
 
 @dataclass(frozen=True)
@@ -93,6 +107,26 @@ class LaneRequest:
             raise ValueError(f"unknown workspace {self.workspace!r}; one of {', '.join(WORKSPACE_MODES)}")
         if (self.workspace == "commit") != bool(self.commit):
             raise ValueError("a commit workspace needs the commit under review, and only it takes one")
+
+    def first_message(self, task: str) -> str:
+        """What a harness asks the session first: to read its brief, or else the task itself."""
+        return f"Read {self.brief} and do what it says." if self.brief else task
+
+
+def resolve_model(table: Mapping[str, str], name: str, request: LaneRequest) -> str:
+    """The model harness `name` runs `request` on: its own `model`, else its tier's. PortError when
+    that is not one of `name`'s."""
+    a_model = f"{'an' if name[0] in 'aeiou' else 'a'} {name} model"
+    if request.model is not None:
+        harness, model = split_model(request.model)
+        if harness != name:
+            raise PortError(f"{name}: {request.model!r} is not {a_model}")
+        return model
+    model = tiers_of(table, name).get(request.tier)
+    if model is None:
+        entry = table.get(request.tier, "none")
+        raise PortError(f"{name}: tier {request.tier!r} is mapped to {entry!r}, not {a_model}")
+    return model
 
 
 @dataclass(frozen=True)

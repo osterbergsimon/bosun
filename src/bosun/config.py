@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from .model import NET_COMMAND_DENIES, ROLES, TIERS, Policy
+from .model import NET_COMMAND_DENIES, ROLES, TIERS, Policy, split_model
 from .registry import Registry
 
 LIST_FIELDS = ("gates", "wrappers", "hooks")
@@ -394,10 +394,8 @@ def check_tiers(table: object, path: str | Path) -> dict[str, str]:
     for tier, value in table.items():
         if tier not in TIERS:
             raise ConfigError(f"{path}: unknown tier {tier!r}; one of {', '.join(TIERS)}")
-        if value != "none":
-            harness, sep, model = value.partition(":") if isinstance(value, str) else ("", "", "")
-            if not (sep and harness and model):
-                raise ConfigError(f'{path}: tier {tier} = {value!r} must be "harness:model" or "none"')
+        if value != "none" and not all(split_model(value)):
+            raise ConfigError(f'{path}: tier {tier} = {value!r} must be "harness:model" or "none"')
         out[tier] = value
     return out
 
@@ -411,8 +409,8 @@ def tier_harness(tiers: Mapping[str, str], tier: str) -> str | None:
 def check_model(value: object, path: str) -> tuple[str, str]:
     """The "harness:model" `bosun lane open --model` gives -> (harness, model); ConfigError names `path`
     otherwise."""
-    harness, sep, model = value.partition(":") if isinstance(value, str) else ("", "", "")
-    if not (sep and harness and model):
+    harness, model = split_model(value)
+    if not harness:
         raise ConfigError(f'{path}: {value!r} must be "harness:model"')
     return harness, model
 

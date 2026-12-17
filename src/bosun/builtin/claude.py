@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from ..errors import PortError
-from ..model import NET_COMMAND_DENIES, LaneHandle, LaneRequest, LaunchSpec, Policy, Workspace
+from ..model import (NET_COMMAND_DENIES, LaneHandle, LaneRequest, LaunchSpec, Policy, Workspace, resolve_model,
+                     tiers_of)
 from ..pipeline import LANE_DIR, inbox_dir
 
 
@@ -170,12 +171,7 @@ class ClaudeHarness:
         return [Path.home() / ".claude" / "skills"]
 
     def tiers(self) -> dict[str, str]:
-        out = {}
-        for tier, entry in self._table.items():
-            harness, _, model = entry.partition(":")
-            if harness == self.name and model:
-                out[tier] = model
-        return out
+        return tiers_of(self._table, self.name)
 
     def inbox(self, request: LaneRequest, workspace: Workspace) -> bool:
         """Optional: the session reads its lane's inbox through hooks (`claude_inbox_hook.py`), placed
@@ -190,19 +186,10 @@ class ClaudeHarness:
         return workspace.machine is not None or shutil.which("python3") is not None
 
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec:
-        if request.model is not None:
-            harness, _, model = request.model.partition(":")
-            if harness != self.name or not model:
-                raise PortError(f"{self.name}: {request.model!r} is not a {self.name} model")
-        else:
-            entry = self._table.get(request.tier, "none")
-            model = self.tiers().get(request.tier)
-            if model is None:
-                raise PortError(f"{self.name}: tier {request.tier!r} is mapped to {entry!r}, "
-                                f"not a {self.name} model")
+        model = resolve_model(self._table, self.name, request)
         model, settings = self.model_settings(model)
         argv = ["claude", "--model", model, *self._extra]
-        first = f"Read {request.brief} and do what it says." if request.brief else task
+        first = request.first_message(task)
         files = {}
         if self.inbox(request, workspace):
             rel = LANE_DIR / request.lane_id / HOOK_SCRIPT.name
