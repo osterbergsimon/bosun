@@ -43,7 +43,9 @@ parts sharing files. One lane against the cap; several sessions of usage; judge 
 
 - `status: done`: check it yourself before you believe it. `blocked`: answer with `bosun lane send`. Your
   persona (Taking a report; Decide or ask) says who answers, which lanes to park and replace after
-  `needs-tier` or `failed`, and when to ask the owner; Closing and parking covers the old PR. A `denied:` note: only the owner widens a policy; ask with the exact `[roles.<role>.policy]` line that would (`bosun policy show <role>`).
+  `needs-tier` or `failed`, and when to ask the owner; Closing and parking covers the old PR.
+  A `denied:` note: only the owner widens a policy; ask with the exact `[roles.<role>.policy]` line that
+  would (`bosun policy show <role>`).
 
 ## Review and merge
 

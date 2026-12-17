@@ -35,8 +35,9 @@ stop. You build it, prove it works, push it and report.
 ## Processes and ports
 
 - Start servers on a free port, never a framework default, bound to 127.0.0.1.
-- Stop only processes you started, by the pid you saved when you started them; never by name, by pattern
-  or by a pid read off a port. Stop them before you report, or list them under Notes as `outside:`.
+- Stop only processes you started, by the pid you saved when you started them. Never kill by name,
+  by pattern or by a pid read off a port.
+- Stop what you started before you report, or list it under Notes as `outside:`.
 
 ## Push and PR
 
@@ -70,8 +71,9 @@ stop. You build it, prove it works, push it and report.
 
 ## Report
 
-- Write your report in the shape of `report-template.md` (next to your brief), to the path your brief
-  names, then end your turn. All six headings, even when empty.
+- Write your report in the shape of the report template (`report-template.md`, next to your brief), to the
+  path your brief names, then end your turn: `## Result`, `## Verification`, `## Findings`,
+  `## Questions for the owner`, `## Issues filed` and `## Notes`, all present.
 - Every check in Verification is a command you ran, with its exit status.
 
 When something is unsupported or unclear, say so and stop rather than guess.
