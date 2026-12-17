@@ -531,6 +531,114 @@ class AwayMergeTest(CliCase):
             self.run_cli("lane", "merge", "abc-1", "--head", sha)
         self.assertEqual([m["sha"] for m in self.merges()], [self.away_tip()])
 
+    # -- what a merge leaves after its record, and a rerun's refusals (bosun-7qc.70)
+    def assert_closed(self, tip):
+        self.assertIn(f"pr close 41 --comment Squashed onto {BRANCH} as {tip}", (self.fakebin / "gh.log").read_text())
+        self.assertEqual(out_of("ls-remote", "--heads", "origin", self.branch, cwd=self.repo), "")
+        self.assertFalse(self.ws.exists())
+        self.assertEqual(self.status()["projects"][0]["lanes"], [])
+
+    def test_a_refresh_refused_after_the_record_still_closes_the_pr_and_the_lane(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        real = away.refresh_summary
+
+        def unreadable_meanwhile(*a, **kw):
+            (self.store.root / "orchard" / "ratchet.json").write_text("{")
+            return real(*a, **kw)
+
+        with mock.patch.object(away, "refresh_summary", unreadable_meanwhile):
+            rc, out, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        tip = self.away_tip()
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"as {tip[:7]} (items 1/3", out)
+        self.assertIn("could not refresh the summary PR", err)
+        self.assertIn("ratchet.json is unreadable", err)
+        self.assert_closed(tip)
+
+    def test_a_rerun_after_a_death_past_the_record_finishes_the_closing(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(away, "refresh_summary", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        tip = self.away_tip()
+        self.assertTrue(self.ws.exists())
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertIn(f"abc-1 PR #41 {sha[:7]} is already merged into {BRANCH} as {tip[:7]} (items 1/3)", out)
+        self.assertEqual((self.away_tip(), [m["sha"] for m in self.merges()]), (tip, [tip]))
+        self.assert_closed(tip)
+
+    def test_a_rerun_after_a_death_past_the_record_and_a_wrap_up_still_closes(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(away, "refresh_summary", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        tip = self.away_tip()
+        self.ok("ratchet", "off")
+        self.ok("ratchet", "drained")
+        self.assertFalse(self.store.get_ratchet("orchard"))  # ratchet.json is gone
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertIn(f"abc-1 PR #41 {sha[:7]} is already on {BRANCH} as {tip[:7]} (the ratchet is off); "
+                      "closed what was left open", out)
+        self.assert_closed(tip)
+
+    def test_a_rerun_after_a_death_inside_the_closing_does_not_warn_of_the_deleted_branch(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(away, "close_lane", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        rc, _, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("could not delete", err)
+        self.assert_closed(self.away_tip())
+
+    def test_a_rerun_of_a_pushed_item_whose_checks_fail_says_it_is_on_origin(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(StateStore, "put_ratchet", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        pushed = self.away_tip()
+        failed = away.CheckRun("`flaky` failed (exit 1)", ({"command": "flaky", "result": "fail", "log": "x"},))
+        with mock.patch.object(away, "run_checks", return_value=failed):
+            err = self.refused("abc-1", sha)
+        self.assertIn(f"`flaky` failed (exit 1); {pushed[:12]} is already on {BRANCH} but not recorded", err)
+        self.assertNotIn("nothing merged", err)
+        self.assert_untouched()
+
+    def test_a_rerun_of_a_pushed_item_whose_scan_hits_says_it_is_on_origin(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(StateStore, "put_ratchet", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        pushed = self.away_tip()
+        self.set_pr(sha, body=f"see {LAN_IP_BODY}")  # a hit the first run did not have
+        err = self.run_cli("lane", "merge", "abc-1", "--head", sha)[2]
+        self.assertIn(f"{pushed[:12]} is already on {BRANCH} but not recorded", err)
+        self.assertNotIn("nothing merged", err)
+        self.assert_untouched()
+
+    def test_a_rerun_finds_its_pushed_squash_below_a_later_commit(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(StateStore, "put_ratchet", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        pushed = self.away_tip()
+        git("fetch", "-q", "origin", cwd=self.repo)
+        git("checkout", "-q", "--detach", f"origin/{BRANCH}", cwd=self.repo)
+        git("commit", "-q", "--allow-empty", "-m", "by hand", cwd=self.repo)
+        git("push", "-q", "--no-verify", "origin", f"HEAD:refs/heads/{BRANCH}", cwd=self.repo)
+        git("checkout", "-q", "main", cwd=self.repo)
+        err = self.refused("abc-1", sha)
+        self.assertIn(f"its squash commit {pushed[:12]} is already on {BRANCH} but not recorded", err)
+        self.assert_untouched()
+
     # -- ordinary lanes
     def ordinary_lane(self, carry_away):
         self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
