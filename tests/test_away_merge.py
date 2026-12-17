@@ -38,6 +38,10 @@ KEY_BLOCK = "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nabc\n"
 GREEN_UNLESS_RED = "python3 -c \"import pathlib, sys; sys.exit(1 if pathlib.Path('red').exists() else 0)\""
 
 
+class Killed(BaseException):
+    """The process dies here: a reboot, a kill, the systemd backstop."""
+
+
 def out_of(*args, cwd):
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
@@ -456,6 +460,72 @@ class AwayMergeTest(CliCase):
         self.ok("ratchet", "cycle", "--phase", "review", "--lane", "abc-1-r1")
         self.store.update_ratchet("orchard", lambda st: ({**st, "cycle": {**st["cycle"], "lane": "abc-9"}}, None))
         self.assertIn("the cycle's build lane is abc-9, not abc-1", self.refused("abc-1", sha))
+
+    # -- a crash between the push and the state write (bosun-7qc.62)
+    def away_items(self):
+        git("fetch", "-q", "origin", cwd=self.repo)
+        return out_of("log", "--format=%H %s", f"origin/{BRANCH}", cwd=self.repo).count(" away: faster status")
+
+    def test_a_merge_killed_after_its_push_runs_again_and_counts_the_item_once(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        real = StateStore.put_ratchet
+
+        def killed_once(store, *a, **kw):
+            if not killed:
+                killed.append(True)
+                raise Killed
+            return real(store, *a, **kw)
+
+        killed = []
+        with mock.patch.object(StateStore, "put_ratchet", killed_once), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        pushed = self.away_tip()
+        self.assertEqual((self.away_items(), self.merges()), (1, []))  # origin has it, the state does not
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertIn(f"as {pushed[:7]} (items 1/3", out)
+        self.assertEqual(self.away_tip(), pushed)
+        self.assertEqual(self.away_items(), 1)
+        self.assertEqual([m["sha"] for m in self.merges()], [pushed])
+
+    def test_a_rerun_does_not_record_a_pushed_item_the_owner_dropped_meanwhile(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        start = self.away_tip()
+        self.set_pr(sha)
+        with mock.patch.object(StateStore, "put_ratchet", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        real = away.run_checks
+
+        def the_owner_drops_it_meanwhile(*a, **kw):
+            git("push", "-q", "--force", "origin", f"{start}:refs/heads/{BRANCH}", cwd=self.repo)
+            return real(*a, **kw)
+
+        with mock.patch.object(away, "run_checks", the_owner_drops_it_meanwhile):
+            rc, _, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 1, err)
+        self.assertIn(f"is no longer on {BRANCH}; run the merge again", err)
+        self.assertEqual((self.away_tip(), self.merges()), (start, []))
+
+    def test_a_head_that_changes_nothing_on_the_away_branch_is_refused(self):
+        self.project()
+        self.ratchet_lane("--max-items", "3")
+        git("revert", "--no-edit", "HEAD", cwd=self.ws)  # the head's tree is the away tip's again
+        git("push", "-q", "origin", f"HEAD:refs/heads/{self.branch}", cwd=self.ws)
+        sha = out_of("rev-parse", "HEAD", cwd=self.ws)
+        self.set_pr(sha)
+        self.assertIn("changes nothing on the away branch", self.refused("abc-1", sha))
+        self.assert_untouched()
+
+    def test_the_summary_refresh_runs_after_the_merge_is_recorded(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(ratchet_summary, "_ensure_summary_pr", side_effect=Killed), \
+                self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual([m["sha"] for m in self.merges()], [self.away_tip()])
 
     # -- ordinary lanes
     def ordinary_lane(self, carry_away):
