@@ -570,6 +570,32 @@ class AwayMergeTest(CliCase):
         self.assertEqual((self.away_tip(), [m["sha"] for m in self.merges()]), (tip, [tip]))
         self.assert_closed(tip)
 
+    def test_a_rerun_after_a_death_past_the_record_and_a_wrap_up_still_closes(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(away, "refresh_summary", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        tip = self.away_tip()
+        self.ok("ratchet", "off")
+        self.ok("ratchet", "drained")
+        self.assertFalse(self.store.get_ratchet("orchard"))  # ratchet.json is gone
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertIn(f"abc-1 PR #41 {sha[:7]} is already on {BRANCH} as {tip[:7]} (the ratchet is off); "
+                      "closed what was left open", out)
+        self.assert_closed(tip)
+
+    def test_a_rerun_after_a_death_inside_the_closing_does_not_warn_of_the_deleted_branch(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(away, "close_lane", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        rc, _, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("could not delete", err)
+        self.assert_closed(self.away_tip())
+
     def test_a_rerun_of_a_pushed_item_whose_checks_fail_says_it_is_on_origin(self):
         self.project()
         sha = self.ratchet_lane("--max-items", "3")

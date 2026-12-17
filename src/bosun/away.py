@@ -321,15 +321,20 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
             f"(checks passed; not counted: {ratchet.describe(new)})\n{ran.line()}")
 
 
-def recorded(repo: Path, merges: Sequence[Mapping[str, Any]], mark: str) -> Mapping[str, Any] | None:
-    """The recorded merge whose squash commit's message names `mark` (`(lane L, head H)`), or None."""
-    for m in reversed(merges):
-        try:
-            message = git(repo, "log", "-1", "--format=%B", m["sha"])
-        except AwayError:
-            continue
-        if f"Pull request #{m['pr']} {mark}" in message.splitlines():
-            return m
+def squashed(repo: Path, target: str, mark: str) -> tuple[int, str] | None:
+    """(PR number, sha) of the squash commit on origin's `target` whose message has the line
+    `Pull request #<n> <mark>` (`(lane L, head H)`), in its first-parent history; None if none."""
+    try:
+        out = git(repo, "log", "--first-parent", "-F", f"--grep={mark}", "--format=%x1e%H%n%B",
+                  away_tip(repo, target))
+    except AwayError:
+        return None
+    for commit in filter(None, out.split("\x1e")):  # `git` strips the first separator
+        sha, *lines = commit.strip().splitlines()
+        for line in lines:
+            number = line.removeprefix("Pull request #").removesuffix(f" {mark}")
+            if line.startswith("Pull request #") and line.endswith(f" {mark}") and number.isdigit():
+                return int(number), sha
     return None
 
 
@@ -361,26 +366,29 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
             return f"the item changes a denied path: {', '.join(hits[:5])}" + (" ..." if len(hits) > 5 else "")
         return None
 
-    def finish(number: int, merge: str, st: Mapping[str, Any], ran: Any = None, ci: str | None = None) -> int:
+    def finish(number: int, merge: str, st: Mapping[str, Any] | None, ran: Any = None, ci: str | None = None) -> int:
         """Close the item PR (a note naming the commit: GitHub does not see it as merged), delete its branch,
-        record the lane merged and close it. `ran` None: a rerun found the merge already recorded."""
+        record the lane merged and close it. `ran` None: a rerun found the merge already recorded (`st` None:
+        the period's record is gone, and the squash commit is on origin)."""
         notes = []
         comment = f"Squashed onto {target} as {merge} by bosun's away merge; closed, not merged."
         rc, why = run_tool(["gh", "pr", "close", str(number), "--comment", comment], repo)
         if rc:
             notes.append(f"could not close PR #{number} ({why}); close it by hand")
-        rc, why = run_tool(["git", "push", "-q", "origin", "--delete", branch], repo)
+        # A rerun after a death inside the closing may find the branch already gone (2: no such ref).
+        gone = ran is None and run_tool(["git", "ls-remote", "--exit-code", "--heads", "origin", branch], repo)[0] == 2
+        rc, why = (0, "") if gone else run_tool(["git", "push", "-q", "origin", "--delete", branch], repo)
         if rc:
             notes.append(f"could not delete {branch} on origin ({why})")
         ports = build_ports(project, repo, lane_config(cfg, rec), store)
         record_merged(project, lane, ports, store, pr=number, sha=args.head, merge=merge, target=target)
         result = close_lane(project, lane, "merged", ports, store,
                             reason=args.reason or f"PR #{number} merged into {target}")
-        most = st["caps"].get("max_items")
-        items = f"{len(st['merges'])}/{most if most is not None else '-'}"
+        most = st["caps"].get("max_items") if st else None
+        items = f"{len(st['merges'])}/{most if most is not None else '-'}" if st else None
         if args.json:
             print_json({"lane": lane, "project": project, "pr": number, "sha": args.head, "merge": merge,
-                        "target": target, "items": len(st["merges"]), "ci": ci,
+                        "target": target, "items": len(st["merges"]) if st else None, "ci": ci,
                         "checks": list(ran.results) if ran else [],
                         "workspace_removed": result.workspace_removed, "errors": list(result.errors),
                         "note": "; ".join(notes) or None})
@@ -388,8 +396,10 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
             print(f"merged {lane} PR #{number} {args.head[:7]} into {target} as {merge[:7]} "
                   f"(items {items}; checks passed; {ci})\n{ran.line()}" if ran else
                   f"{lane} PR #{number} {args.head[:7]} is already merged into {target} as {merge[:7]} "
-                  f"(items {items}); closed what was left open")
-            stop = ratchet.why_no_new_cycle(st)
+                  f"(items {items}); closed what was left open" if st else
+                  f"{lane} PR #{number} {args.head[:7]} is already on {target} as {merge[:7]} (the ratchet is off); "
+                  "closed what was left open")
+            stop = st and ratchet.why_no_new_cycle(st)
             if stop:
                 print(f"{project}: no new cycle ({stop}); wrap up with `bosun ratchet drained`")
         for note in notes:
@@ -401,10 +411,11 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
     st = shown(store, project)
     refusal = gate(st)
     if refusal:
-        # A run that died after its record (bosun-7qc.70): its merge is counted; finish the closing.
-        done = st and recorded(repo, st["merges"], f"(lane {lane}, head {args.head})")
-        if done:
-            return finish(done["pr"], done["sha"], st)
+        # A run that died after its record (bosun-7qc.70): its merge is counted, or the period's record is gone
+        # (wrapped up) while its squash commit is on origin; either way, finish the closing.
+        done = squashed(repo, target, f"(lane {lane}, head {args.head})")
+        if done and (st is None or done[1] in {m["sha"] for m in st["merges"]}):
+            return finish(*done, st)
         raise CliError(f"{lane}: {refusal}")
     item = st["cycle"]["item"]
     if not cfg.checks:

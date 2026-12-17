@@ -174,7 +174,8 @@ is refreshed only after the merge is recorded, and that refresh is best effort: 
 was switched off or its state became unreadable meanwhile) the merge warns and still closes the item PR
 and the lane. If the merge died after its record but before that closing, run it again: it finds the
 merge already recorded for this lane and head, and closes what was left open (`is already merged into
-<branch> ... closed what was left open`). A head that changes nothing on the away branch is refused.
+<branch> ... closed what was left open`), even after the period was wrapped up meanwhile (`is already on
+<branch> ... (the ratchet is off)`), and it does not warn about a lane branch it already deleted. A head that changes nothing on the away branch is refused.
 
 **A lane whose agent exited** without a report (a reboot, a crash; `bosun ratchet tick` names it as
 `lane <id> exited without a report`) is started once more by the coordinator with `bosun lane restart
