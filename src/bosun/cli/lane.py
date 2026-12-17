@@ -1,4 +1,4 @@
-"""`bosun lane open|send|list|close|merge`."""
+"""`bosun lane open|restart|send|list|close|merge`."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from ..errors import PortError
 from ..fsutil import atomic_write
 from ..model import AgentStatus, LaneRequest, TIERS, WORKSPACE_MODES
 from ..pipeline import (LANE_DIR, OUTCOMES, close_lane, inbox_claimed_at, inbox_dir, inbox_pending, inbox_unseen,
-                        model_label, open_lane, record_merged)
+                        model_label, open_lane, record_merged, restart_lane)
 from ..state import LaneRecord, StateStore, check_name
 from . import core, wait
 from .brief import BriefPlacer, PushScanPlacer, kit_line
@@ -220,6 +220,27 @@ def cmd_lane_send(args: argparse.Namespace) -> int:
             return dataclasses.replace(new, remote_report=reports.seen_report(earlier))
         store.update_lane(project, args.lane, sent)
     return EXIT_OK
+
+
+def cmd_lane_restart(args: argparse.Namespace) -> int:
+    project, repo, rec, _ = find_lane(args.lane, args.project)
+    if rec is None:
+        raise CliError(f"{args.lane} is a coordinator; use `bosun coordinator start {project}`")
+    store = StateStore()
+    cfg = lane_config(load(repo), rec)
+    ports = build_ports(project, repo, cfg, store, rec.request.tier, model=rec.request.model)
+    result = restart_lane(project, args.lane, ports, store, persona_loader(), home=cfg.machine,
+                          parent=caller_handle(project, store, ports.orchestrator))
+    for err in result.errors:
+        warn(err)
+    if args.json:
+        print_json(result)
+    elif result.ok:
+        ws = result.workspace
+        print(f"{args.lane} {result.handle.address} {ws.branch or ws.commit or '-'}")
+    else:
+        print(f"bosun: lane {args.lane} not restarted: {result.reason}", file=sys.stderr)
+    return EXIT_OK if result.ok else EXIT_ERROR
 
 
 def cmd_lane_close(args: argparse.Namespace) -> int:
@@ -489,6 +510,11 @@ def register(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_lane_open)
     wait.register(lane)
+    p = lane.add_parser("restart", help="start a fresh agent for a lane whose agent exited (a reboot, a crash)")
+    p.add_argument("lane")
+    p.add_argument("--project")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_lane_restart)
     p = lane.add_parser("send", help="send a message to a lane (or the coordinator, by its lane id)")
     p.add_argument("lane")
     p.add_argument("text")

@@ -16,7 +16,8 @@ from bosun.errors import PortError  # noqa: E402
 from bosun.model import Issue, LaneHandle, LaneRequest, LaunchSpec, Verdict, Workspace  # noqa: E402
 from bosun.config import REMOTE_CONFIG_PATH  # noqa: E402
 from bosun.ports import CAPABILITIES, PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT  # noqa: E402
-from bosun.pipeline import Ports, close_lane, file_persona_loader, open_lane, record_merged  # noqa: E402
+from bosun.pipeline import Ports, close_lane, file_persona_loader, open_lane, record_merged, restart_lane  # noqa: E402
+from bosun.model import AgentStatus  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -837,6 +838,81 @@ class PipelineTest(unittest.TestCase):
         text = file_persona_loader(REPO)("builder")
         self.assertTrue(text.startswith("# Builder"))
         self.assertNotIn("default_tier", text)
+
+class RestartTest(unittest.TestCase):
+    """`restart_lane`: a fresh agent for a lane whose agent exited, on its own workspace, branch and brief."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = StateStore(self.tmp.name)
+        self.log = Log()
+        self.harness = Harness()
+        self.orch = LoggedOrchestrator(self.log)
+        self.ports = Ports(tracker=Tracker(self.log), workspace=Workspaces(self.log), harness=self.harness,
+                           orchestrator=self.orch, hooks=(Hook(),))
+        request = LaneRequest("demo", "DEMO-1", "builder", "standard", "DEMO-1-b",
+                              brief=Path(".bosun/lanes/DEMO-1-b/brief.md"))
+        self.opened = open_lane(request, self.ports, self.state, lambda role: "persona")
+        self.assertTrue(self.opened.ok, self.opened.reason)
+        self.log.clear()
+
+    def restart(self):
+        return restart_lane("demo", "DEMO-1-b", self.ports, self.state, lambda role: "persona")
+
+    def test_an_exited_lane_gets_a_new_agent_on_the_same_workspace(self):
+        self.orch.set_status(self.opened.handle, AgentStatus.EXITED)
+        res = self.restart()
+        self.assertTrue(res.ok, res.reason)
+        self.assertNotEqual(res.handle.address, self.opened.handle.address)
+        self.assertNotIn("ws.create", self.log)  # the workspace is the one it had
+        self.assertNotIn("tracker.claim", self.log)  # and so is the claim
+        self.assertEqual(res.workspace, self.opened.workspace)
+        (rec,) = self.state.list_lanes("demo")
+        self.assertEqual((rec.handle, rec.phase, rec.workspace), (res.handle, "started", self.opened.workspace))
+        self.assertIn("restarted", rec.times)
+        task = self.harness.seen[1]
+        self.assertIn(".bosun/lanes/DEMO-1-b/brief.md", task)
+        self.assertIn("Continue from your branch b", task)
+        self.assertIn(".bosun/lanes/DEMO-1-b/report.md", task)
+        started = [e for e, _ in self.state.read_events() if e.kind == "lane.started"]
+        self.assertEqual(started[-1].data.get("restarted"), True)
+
+    def test_a_lane_the_orchestrator_no_longer_lists_counts_as_exited(self):
+        self.orch._handles.clear()  # a reboot: the orchestrator knows nothing of it
+        self.assertTrue(self.restart().ok)
+
+    def test_a_running_lane_is_refused(self):
+        for status in (AgentStatus.WORKING, AgentStatus.DONE, AgentStatus.IDLE, AgentStatus.BLOCKED, AgentStatus.UNKNOWN):
+            self.orch.set_status(self.opened.handle, status)
+            res = self.restart()
+            self.assertEqual(res.status, "denied", status)
+            self.assertIn("still running", res.reason)
+        self.assertNotIn("spawn", self.log)
+
+    def test_a_closed_lane_is_refused(self):
+        close_lane("demo", "DEMO-1-b", "kept", self.ports, self.state)
+        res = self.restart()
+        self.assertEqual(res.status, "denied")
+        self.assertIn("closed", res.reason)
+        self.assertNotIn("spawn", self.log)
+
+    def test_an_orchestrator_that_cannot_list_refuses(self):
+        self.orch.set_status(self.opened.handle, AgentStatus.EXITED)
+        with mock.patch.object(self.orch, "list", side_effect=PortError("down")):
+            res = self.restart()
+        self.assertEqual(res.status, "denied")
+        self.assertIn("down", res.reason)
+        self.assertNotIn("spawn", self.log)
+
+    def test_a_failed_spawn_leaves_the_record_as_it_was(self):
+        self.orch.set_status(self.opened.handle, AgentStatus.EXITED)
+        self.orch.fail = True
+        res = self.restart()
+        self.assertEqual(res.status, "failed")
+        (rec,) = self.state.list_lanes("demo")
+        self.assertEqual((rec.handle, rec.phase), (self.opened.handle, "started"))
+        self.assertNotIn("tracker.release", self.log)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ from .config import REMOTE_CONFIG_PATH, SEND_TIMEOUT, ConfigError, accepted_home
 from .errors import PortError
 from .fsutil import atomic_write
 from .model import (
-    Decision, Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Workspace,
+    AgentStatus, Decision, Event, Issue, LaneHandle, LaneRequest, LaunchSpec, Workspace,
 )
 from .ports import PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT, Gate, Harness, Hook, Orchestrator, Tracker, Wrapper, WorkspaceProvider
 from .state import LaneRecord, StateStore
@@ -623,6 +623,7 @@ class _Run:
 
     def __init__(self, ports: Ports, state: StateStore, project: str):
         self.ports, self.state, self.project, self.errors = ports, state, project, []
+        self.step = 1  # the pipeline step under way, for a result that stops there
 
     def note(self, what: str, exc: Exception) -> None:
         self.errors.append(f"{what}: {exc}")
@@ -640,6 +641,80 @@ class _Run:
                 self.note(f"hook {type(hook).__name__} on {kind}", exc)
 
 
+def _unwind(run: _Run, undo: list[tuple[str, Callable[[], None]]]) -> None:
+    for what, fn in reversed(undo):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 - keep unwinding past a failed undo
+            run.note(f"unwind {what}", exc)
+
+
+def _ran(request: LaneRequest, persona: str, ports: Ports) -> dict[str, str]:
+    """What `lane.started` records of what ran the lane (the ledger reads it)."""
+    ran = {"role": request.role, "tier": request.tier, "persona_sha": hashlib.sha1(persona.encode()).hexdigest()}
+    if ports.model:
+        ran["model"] = ports.model
+    return ran
+
+
+def _launch(run: _Run, request: LaneRequest, persona: str, task: str, ws: Workspace, model: str, home: str,
+            undo: list[tuple[str, Callable[[], None]]]) -> tuple[LaneHandle | None, str, str | None]:
+    """Steps 5-7: the agent's command for `ws`, its wrappers and its terminal. Gives (handle, delivery, None),
+    or (None, delivery, why) when the placement is refused before anything reaches the orchestrator. What it
+    makes is pushed on `undo`; PortError from a port, as for a harness of None."""
+    ports = run.ports
+    run.step = 5
+    if ports.harness is None:
+        raise PortError(f'tier {request.tier!r} is "none": no lane runs on it')
+    # With persona templates the persona lives in the template, so the harness gets none.
+    templated = PERSONA_TEMPLATES in ports.orchestrator.capabilities()
+    spec = ports.harness.launch(request, "" if templated else persona, task, ws)
+    if ws.machine is not None and spec.machine is None:  # a harness that leaves it out: where its workspace is
+        spec = replace(spec, machine=ws.machine)
+    delivery = delivery_of(ports.harness, request, ws)
+
+    run.step = 6
+    spec = _stamp(spec, request, model)
+    for wrapper in ports.wrappers:
+        undo.append((f"wrapper {type(wrapper).__name__}", lambda w=wrapper: w.teardown(request.lane_id)))
+        wrapper.prepare(request, ws)
+        spec = wrapper.wrap(spec, request, ws)
+    spec = _stamp(spec, request, model)
+
+    run.step = 7
+    # Before anything reaches the orchestrator: a placement it cannot do, or that the target machine
+    # did not opt in to, is refused (the caller undoes what steps 4-6 made).
+    if ws.machine is not None and spec.machine != ws.machine:
+        raise PortError(f"the lane must run where its workspace is ({ws.machine}), not on "
+                        f"{spec.machine or 'this machine'}")
+    problem = None if spec.machine == request.machine else placement_problem(spec, ports.orchestrator, home)
+    if problem:
+        return None, delivery, problem
+    if templated:  # after the wrappers, so the template's command is the final argv
+        name = ports.orchestrator.install_persona(request.role, request.tier, persona, spec.argv)
+        if not name:
+            raise PortError("orchestrator has persona_templates but install_persona returned no name")
+        spec = replace(spec, template=name)
+    if spec.files:
+        if ws.mode == "none":
+            raise PortError("spec.files cannot be placed in the main checkout (a lane without a worktree)")
+        if ws.machine is not None:
+            remote = _place_remote_files(ports.orchestrator, ws.machine, spec.files, ws.path)
+            undo.append(("files", lambda: ports.orchestrator.run_command(ws.machine, ["rm", "-f", *remote])))
+        else:
+            placed = _place_files(spec.files, ws.path)
+            undo.append(("files", lambda: [f.unlink(missing_ok=True) for f in placed]))
+    if delivery == "inbox":  # before the program starts, so its reader finds the folder
+        try:
+            make_inbox(ports.orchestrator, ws.path, request.lane_id, ws.machine)
+        except (OSError, PortError) as exc:
+            delivery = "terminal"  # a message is typed, as for a harness without an inbox
+            run.note("inbox", exc)
+    handle = ports.orchestrator.spawn(spec)
+    undo.append(("spawn", lambda: ports.orchestrator.stop(handle)))
+    return handle, delivery, None
+
+
 def open_lane(
     request: LaneRequest,
     ports: Ports,
@@ -651,25 +726,17 @@ def open_lane(
     machine must be accepted from (`placement_problem`)."""
     run = _Run(ports, state, request.project)
     undo: list[tuple[str, Callable[[], None]]] = []  # pushed in step order, run in reverse
-    step = 1
-
-    def unwind() -> None:
-        for what, fn in reversed(undo):
-            try:
-                fn()
-            except Exception as exc:  # noqa: BLE001 - keep unwinding past a failed undo
-                run.note(f"unwind {what}", exc)
 
     def failed(reason: str) -> OpenResult:
-        unwind()
-        return OpenResult("failed", request, reason=reason, step=step,
+        _unwind(run, undo)
+        return OpenResult("failed", request, reason=reason, step=run.step,
                           errors=tuple(run.errors))
 
     try:
         issue = ports.tracker.get(request.issue)  # 1
-        step = 2
+        run.step = 2
         run.emit("lane.requested", request.lane_id, issue=request.issue, role=request.role, tier=request.tier)
-        step = 3
+        run.step = 3
         for gate in ports.gates:
             verdict = gate.check(request)
             if verdict.decision is Decision.ALLOW:
@@ -681,7 +748,7 @@ def open_lane(
                               reason=verdict.reason, retry_after=verdict.retry_after, step=3,
                               errors=tuple(run.errors))
 
-        step = 4
+        run.step = 4
         if ports.harness is None:
             raise PortError(f'tier {request.tier!r} is "none": no lane runs on it')
         persona = persona_loader(request.role)
@@ -709,57 +776,13 @@ def open_lane(
                             f"{ws.machine or 'this machine'}; the lane was asked for on "
                             f"{request.machine or 'this machine'}")
 
-        step = 5
-        # With persona templates the persona lives in the template, so the harness gets none.
-        templated = PERSONA_TEMPLATES in ports.orchestrator.capabilities()
-        spec = ports.harness.launch(request, "" if templated else persona, _task(issue, request), ws)
-        if ws.machine is not None and spec.machine is None:  # a harness that leaves it out: where its workspace is
-            spec = replace(spec, machine=ws.machine)
-        delivery = delivery_of(ports.harness, request, ws)
-
-        step = 6
-        spec = _stamp(spec, request, model)
-        for wrapper in ports.wrappers:
-            undo.append((f"wrapper {type(wrapper).__name__}", lambda w=wrapper: w.teardown(request.lane_id)))
-            wrapper.prepare(request, ws)
-            spec = wrapper.wrap(spec, request, ws)
-        spec = _stamp(spec, request, model)
-
-        step = 7
-        # Before anything reaches the orchestrator: a placement it cannot do, or that the target machine
-        # did not opt in to, is refused, and what steps 4-6 made is undone.
-        if ws.machine is not None and spec.machine != ws.machine:
-            raise PortError(f"the lane must run where its workspace is ({ws.machine}), not on "
-                            f"{spec.machine or 'this machine'}")
-        problem = None if spec.machine == request.machine else placement_problem(spec, ports.orchestrator, home)
+        handle, delivery, problem = _launch(run, request, persona, _task(issue, request), ws, model, home, undo)
         if problem:
-            unwind()
+            _unwind(run, undo)
             run.emit("lane.denied", request.lane_id, reason=problem, step=7)
             return OpenResult("denied", request, reason=problem, step=7, errors=tuple(run.errors))
-        if templated:  # after the wrappers, so the template's command is the final argv
-            name = ports.orchestrator.install_persona(request.role, request.tier, persona, spec.argv)
-            if not name:
-                raise PortError("orchestrator has persona_templates but install_persona returned no name")
-            spec = replace(spec, template=name)
-        if spec.files:
-            if ws.mode == "none":
-                raise PortError("spec.files cannot be placed in the main checkout (a lane without a worktree)")
-            if ws.machine is not None:
-                remote = _place_remote_files(ports.orchestrator, ws.machine, spec.files, ws.path)
-                undo.append(("files", lambda: ports.orchestrator.run_command(ws.machine, ["rm", "-f", *remote])))
-            else:
-                placed = _place_files(spec.files, ws.path)
-                undo.append(("files", lambda: [f.unlink(missing_ok=True) for f in placed]))
-        if delivery == "inbox":  # before the program starts, so its reader finds the folder
-            try:
-                make_inbox(ports.orchestrator, ws.path, request.lane_id, ws.machine)
-            except (OSError, PortError) as exc:
-                delivery = "terminal"  # a message is typed, as for a harness without an inbox
-                run.note("inbox", exc)
-        handle = ports.orchestrator.spawn(spec)
-        undo.append(("spawn", lambda: ports.orchestrator.stop(handle)))
 
-        step = 8
+        run.step = 8
         # The record first: a close of another lane on this issue sees this lane as open from the moment
         # the claim exists, so it cannot release the claim out from under it.
         # A claim that fails is given up too when other lanes held the issue: they may have closed meanwhile,
@@ -789,13 +812,11 @@ def open_lane(
     except PortError as exc:
         return failed(exc.reason)
     except Exception:
-        unwind()
+        _unwind(run, undo)
         raise
 
-    ran = {"role": request.role, "tier": request.tier, "persona_sha": hashlib.sha1(persona.encode()).hexdigest()}
-    if ports.model:
-        ran["model"] = ports.model
-    run.emit("lane.started", request.lane_id, issue=request.issue, address=handle.address, **ran)
+    run.emit("lane.started", request.lane_id, issue=request.issue, address=handle.address,
+             **_ran(request, persona, ports))
     return OpenResult("started", request, handle=handle, workspace=ws, step=8, errors=tuple(run.errors))
 
 
@@ -872,3 +893,64 @@ def close_lane(
             attempt("tracker unclaim", lambda: _unclaim(ports, state, project, lane_id, request.issue))
     run.emit("lane.closed", lane_id, issue=request.issue, outcome=outcome, workspace_removed=removed)
     return CloseResult(lane_id, outcome, removed, tuple(run.errors))
+
+
+def restart_lane(
+    project: str,
+    lane_id: str,
+    ports: Ports,
+    state: StateStore,
+    persona_loader: PersonaLoader,
+    home: str = "",
+    parent: LaneHandle | None = None,
+) -> OpenResult:
+    """Start a fresh agent for a lane whose agent exited (a reboot, a crash): steps 5-7 again on the lane's
+    own workspace, branch and brief, its task asking it to continue from its branch and its last report. The
+    claim and the workspace are the ones it had. `parent`: the starter its reports go to now; None keeps
+    the recorded one. Refused ("denied") for a lane closed, failed or merged, and while the orchestrator
+    lists its agent as anything but exited or cannot be asked; a lane it no longer lists has exited. A
+    failed start undoes what it made and leaves the record as it was. FileNotFoundError for an unknown lane."""
+    record = state.read_lane(project, lane_id)
+    request = record.request if parent is None else replace(record.request, parent=parent)
+    ws, run = record.workspace, _Run(ports, state, project)
+
+    def refused(reason: str) -> OpenResult:
+        return OpenResult("denied", request, reason=reason, step=run.step, errors=tuple(run.errors))
+
+    if record.phase in ("closed", "failed", "merged") or ws is None:
+        return refused(f"lane {lane_id} is {record.phase}" + ("" if ws else ", with no workspace recorded"))
+    if record.handle is not None:
+        try:
+            listed = [s for s in ports.orchestrator.list() if s.handle.address == record.handle.address
+                      and s.labels.get("bosun.lane", lane_id) == lane_id]  # an address reused by another lane is not it
+        except PortError as exc:
+            return refused(f"cannot tell whether lane {lane_id} still runs: {exc.reason}")
+        if listed and listed[0].status is not AgentStatus.EXITED:
+            return refused(f"lane {lane_id} is still running ({listed[0].status.value} at {record.handle.address})")
+    undo: list[tuple[str, Callable[[], None]]] = []
+    try:
+        issue = ports.tracker.get(request.issue)
+        persona = persona_loader(request.role)
+        where = f"your branch {ws.branch}" if ws.branch else "your workspace"
+        task = (f"{request.first_message(_task(issue, request))}\n\nThis lane ran before and its agent exited. "
+                f"Continue from {where} and from your last report, {LANE_DIR / lane_id / 'report.md'}, if there "
+                f"is one.")
+        # Without a brief on the request a harness asks the task itself first, so the line above reaches it.
+        handle, delivery, problem = _launch(run, replace(request, brief=None), persona, task, ws,
+                                            model_label(ports.model, ports.default_harness), home, undo)
+        if problem:
+            raise PortError(problem)
+        now = time.time()  # also the last message: a report from before the restart answers nothing
+        state.update_lane(project, lane_id, lambda cur: replace(
+            cur, request=request, handle=handle, phase="started", delivery=delivery,
+            seen_marker=delivery == "inbox" and queues_inbox(ports.harness),
+            times={**cur.times, "started": now, "restarted": now, "sent": now}))
+    except PortError as exc:
+        _unwind(run, undo)
+        return OpenResult("failed", request, reason=exc.reason, step=run.step, errors=tuple(run.errors))
+    except Exception:
+        _unwind(run, undo)
+        raise
+    run.emit("lane.started", lane_id, issue=request.issue, address=handle.address, restarted=True,
+             **_ran(request, persona, ports))
+    return OpenResult("started", request, handle=handle, workspace=ws, step=8, errors=tuple(run.errors))
