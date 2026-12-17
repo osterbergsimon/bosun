@@ -80,14 +80,13 @@ class Trial:
         try:
             git(repo, "worktree", "add", "-q", "--detach", str(self.path), tip)
             try:
-                if squash:
-                    git(self.path, "merge", "-q", "--squash", sha)
-                    git(self.path, "commit", "-q", "--allow-empty", "-m", message)
-                else:
-                    git(self.path, "merge", "-q", "--no-ff", "--no-edit", "-m", message, sha)
+                git(self.path, "merge", "-q", *(("--squash",) if squash else ("--no-ff", "--no-edit", "-m", message)),
+                    sha)
             except AwayError:
                 raise Conflict(conflict or f"{sha[:12]} does not merge cleanly onto the away branch at {tip[:12]}; "
                                "merge the away branch into the lane and review again") from None
+            if squash:  # the lane's commits passed its hooks; the project's checks are the gate here
+                git(self.path, "commit", "-q", "--no-verify", "--allow-empty", "-m", message)
             self.merge = git(self.path, "rev-parse", "HEAD")
         except BaseException:
             self.close()
@@ -206,6 +205,13 @@ def away_commits(repo: Path, base: str, branch: str, sha: str) -> str | None:
             return (f"the head carries {len(shared)} commit(s) of {a}; ratchet work reaches {base} only "
                     "through the owner's summary PR")
     return None
+
+
+def carried_from(repo: Path, head: str, tip: str, other: str) -> int:
+    """How many commits of `other` that `tip` lacks the commit `head` carries (a squash would flatten them)."""
+    def lacking(c: str) -> set[str]:
+        return set(git(repo, "rev-list", c, "--not", tip).split())
+    return len(lacking(head) & lacking(other))
 
 
 def behind(repo: Path, st: Mapping[str, Any]) -> str | None:
@@ -345,6 +351,11 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
     try:
         fetch_commit(repo, branch, args.head)
         tip = away_tip(repo, target)
+        integration = st["git"]["integration"]
+        flattened = carried_from(repo, args.head, tip, away_tip(repo, integration))
+        if flattened:
+            raise CliError(f"{lane}: the head carries {flattened} commit(s) of {integration} that {target} lacks; "
+                           f"merge {target} into the lane, not {integration}, and review again")
         # The squash commit's message: the item, its PR, then every message of the commits it squashes.
         carried = scan.commit_messages(repo, args.head, tip)
         trial = Trial(repo, tip, args.head, "\n\n".join(

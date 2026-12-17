@@ -38,9 +38,8 @@ KEY_BLOCK = "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nabc\n"
 GREEN_UNLESS_RED = "python3 -c \"import pathlib, sys; sys.exit(1 if pathlib.Path('red').exists() else 0)\""
 
 
-def out_of(*args, cwd, check=True):
-    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=check)
-    return p.stdout.strip() if check else p.returncode
+def out_of(*args, cwd):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
 
 class AwayMergeTest(CliCase):
@@ -209,7 +208,8 @@ class AwayMergeTest(CliCase):
         body = out_of("log", "-1", "--format=%b", tip, cwd=self.repo)
         self.assertIn(f"Pull request #41 (lane abc-1, head {sha})", body)
         self.assertIn("faster status", body.split("\n", 1)[1])  # the item's own commit messages
-        self.assertNotEqual(out_of("merge-base", "--is-ancestor", sha, tip, cwd=self.repo, check=False), 0)
+        self.assertNotEqual(subprocess.run(["git", "merge-base", "--is-ancestor", sha, tip],
+                                           cwd=self.repo).returncode, 0)
         # GitHub does not see the item PR as merged: bosun closes it, naming the squash commit.
         self.assertIn(f"pr close 41 --comment Squashed onto {BRANCH} as {tip} by bosun's away merge",
                       (self.fakebin / "gh.log").read_text())
@@ -245,6 +245,30 @@ class AwayMergeTest(CliCase):
         body = ratchet_summary.summary_body("orchard", self.store.get_ratchet("orchard"))
         self.assertIn("drop one with `git revert <sha>`", body)  # the summary PR tells the owner so
         self.assertNotIn("-m 1", body)
+
+    def test_a_projects_failing_pre_commit_hook_does_not_stop_the_squash(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.set_pr(sha)
+        self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_a_head_carrying_integration_commits_the_away_branch_lacks_is_refused(self):
+        self.project()
+        self.ratchet_lane("--max-items", "3")
+        self.main_moves()
+        git("fetch", "-q", "origin", cwd=self.ws)
+        git("merge", "-q", "--no-edit", "origin/main", cwd=self.ws)
+        git("push", "-q", "--no-verify", "origin", f"HEAD:refs/heads/{self.branch}", cwd=self.ws)
+        sha = out_of("rev-parse", "HEAD", cwd=self.ws)
+        self.set_pr(sha)
+        err = self.refused("abc-1", sha)
+        self.assertIn(f"the head carries 1 commit(s) of main that {BRANCH} lacks; merge {BRANCH} into the lane, "
+                      "not main, and review again", err)
+        self.assert_untouched()
 
     def test_a_failed_pr_close_warns_and_the_merge_stands(self):
         self.project()

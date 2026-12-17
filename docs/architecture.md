@@ -990,7 +990,9 @@ commands are `bosun ratchet` (see The CLI).
   draining (the running item still lands) with this lane's away branch; `--max-items` is not reached (a
   period at its cap is wrapped up: nothing more merges); the cycle is at `review` or `merge` with this
   lane as its build lane and an item; the project names its checks; the PR is open, not a draft, still at
-  `<sha>` and into the away branch; `<sha>` merges cleanly onto the away branch's tip on origin; no path
+  `<sha>` and into the away branch; `<sha>` merges cleanly onto the away branch's tip on origin and carries
+  no commit of the integration branch that the away tip lacks (a squash would flatten it into the item, and a
+  sync would bring it again: a ratchet lane merges the away branch, never the integration branch); no path
   the item changes (both sides of a rename) matches a `deny_paths` glob (fnmatch: `*` crosses `/`; a glob
   also denies what is under a folder it matches, ignoring a leading `./` or `/` and a trailing `/`, and
   `**/` also matches no folder);
@@ -998,7 +1000,8 @@ commands are `bosun ratchet` (see The CLI).
   the checks itself, in a clean detached worktree of that very commit (the
   reviewed head squashed onto the away tip as one single-parent commit `away: <item>`, its body
   `Pull request #<n> (lane <lane>, head <sha>)` and then the message of each commit it squashes, oldest
-  first; a sync stays a real merge, so `lacks` counts by ancestry), each an
+  first, committed with `--no-verify`: the lane's commits passed the project's hooks, and the checks are the
+  gate here; a sync stays a real merge, so `lacks` counts by ancestry), each an
   argv without a shell, in order, each with the project's timeout (the check and what it started are
   killed past it); their output goes to `<state>/<project>/checks/<lane>.log`, which a refusal names.
   Then, under the ratchet lock, it reads the state again (another coordinator may have taken the last
