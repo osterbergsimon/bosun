@@ -1632,7 +1632,7 @@ def cmd_lane_merge(args: argparse.Namespace) -> int:
         raise CliError(f"lane {args.lane} is a {rec.request.role} lane with no branch; "
                        "merge the builder's lane")
     if rec.workspace.base.startswith("away/"):
-        return merge_away(args, project, repo, rec)
+        return away.merge_away(args, project, repo, rec)
     number, pr = pr_of_branch(repo, branch)
     refusal = merge_refusal(pr, args.head)
     if not refusal and str(pr.get("baseRefName") or "").startswith("away/"):
@@ -1699,109 +1699,6 @@ def scan_refusal(hits: Sequence[str], outcome: str = "nothing merged") -> str:
     """A scan's refusal: one line, then one line per hit (kind and where, never the value)."""
     return (f"what it would publish holds {len(hits)} secret or private-name hit(s), values not shown; "
             f"{outcome}\n{scan.refusal(hits)}")
-
-
-def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneRecord) -> int:
-    """A ratchet lane: merge its reviewed head into the away branch, gated on the project's own checks
-    run on that very merge, and record it under the project's ratchet lock. GitHub CI is shown only."""
-    store = StateStore()
-    cfg = load(repo)
-    lane, branch, target = args.lane, rec.workspace.branch, rec.workspace.base
-    paths: list[str] = []
-
-    def gate(st: Mapping[str, Any] | None) -> str | None:
-        if st is None:
-            return f"the ratchet is off for {project}; nothing merges into {target}"
-        if st["git"]["branch"] != target:
-            return f"the lane was cut from {target}, but the ratchet's away branch is {st['git']['branch']}"
-        why = ratchet.why_no_merge(st, lane)
-        if why:
-            return why
-        hits = ratchet.deny_hits(paths, st["owner"].get("deny_paths") or ())
-        if hits:
-            return f"the item changes a denied path: {', '.join(hits[:5])}" + (" ..." if len(hits) > 5 else "")
-        return None
-
-    st = shown(store, project)
-    refusal = gate(st)
-    if refusal:
-        raise CliError(f"{lane}: {refusal}")
-    item = st["cycle"]["item"]
-    if not cfg.checks:
-        raise CliError(f"{lane}: {project} names no local checks, and an away merge is gated on them: set "
-                       'checks = ["<command>", ...] in .bosun/project.toml')
-    number, pr = pr_of_branch(repo, branch)
-    refusal = away_refusal(pr, args.head, target)
-    if refusal:
-        raise CliError(f"{lane}: {refusal}")
-    bad = check_problems(pr.get("statusCheckRollup"))
-    ci = ("CI not run" if not pr.get("statusCheckRollup")
-          else "CI green" if not bad else f"CI not green: {', '.join(bad)}")
-    try:
-        away.fetch_commit(repo, branch, args.head)
-        tip = away.away_tip(repo, target)
-        trial = away.Trial(repo, tip, args.head,
-                           f"away: {item}\n\nPull request #{number} (lane {lane}, head {args.head})")
-    except away.AwayError as e:
-        raise CliError(f"{lane}: {e}") from None
-    try:
-        paths = trial.changed_paths()
-        refusal = gate(shown(store, project))
-        if refusal:
-            raise CliError(f"{lane}: {refusal}")
-        # What the item publishes: its added lines, the messages of the commits it carries, its title and its
-        # PR's body (docs: The ratchet, Away merge).
-        names = names_to_scan(project, repo)
-        try:
-            hits = (scan.text_hits("item title", item, names)
-                    + scan.text_hits("PR body", str(pr.get("body") or ""), names)
-                    + scan.diff_hits(scan.added_paths(repo, trial.tip, trial.merge),
-                                     scan.added_lines(repo, trial.tip, trial.merge), names)
-                    + scan.message_hits(scan.commit_messages(repo, args.head, trial.tip), names))
-        except away.AwayError as e:
-            raise CliError(f"{lane}: cannot scan the item ({e}); nothing merged") from None
-        if hits:
-            raise CliError(f"{lane}: {scan_refusal(hits)}")
-        log = store.root / project / "checks" / f"{lane}.log"
-        failed = away.run_checks(cfg.checks, trial.path, cfg.checks_timeout, log)
-        if failed:
-            raise CliError(f"{lane}: {failed}; nothing merged ({ci})")
-
-        def record(st: dict[str, Any], at: Any) -> Any:
-            why = gate(st)  # again, under the lock: another coordinator may have taken the last slot
-            if why:
-                raise CliError(f"{lane}: {why}; nothing merged")
-            new, data = ratchet.merged(st, at, lane, trial.merge, number, issue=rec.request.issue)
-            try:
-                away.push(repo, trial.merge, target, trial.tip)  # under the lock: the count and the branch move together
-            except away.AwayError as e:
-                raise CliError(f"{lane}: {e}") from None
-            new = ratchet_summary._ensure_summary_pr(project, repo, new)
-            return new, new, [("ratchet.cycle", {"project": project, **data})]
-
-        st = settled(store, project_hooks(project, repo, cfg, store), project, record)
-    finally:
-        trial.close()
-    rc, why = run_tool(["git", "push", "-q", "origin", "--delete", branch], repo)
-    note = None if rc == 0 else f"could not delete {branch} on origin ({why})"
-    ports = build_ports(project, repo, lane_config(cfg, rec), store)
-    record_merged(project, lane, ports, store, pr=number, sha=args.head, merge=trial.merge, target=target)
-    result = close_lane(project, lane, "merged", ports, store,
-                        reason=args.reason or f"PR #{number} merged into {target}")
-    most = st["caps"].get("max_items")
-    items = f"{len(st['merges'])}/{most if most is not None else '-'}"
-    if args.json:
-        print_json({"lane": lane, "project": project, "pr": number, "sha": args.head, "merge": trial.merge,
-                    "target": target, "items": len(st["merges"]), "ci": ci,
-                    "workspace_removed": result.workspace_removed, "errors": list(result.errors), "note": note})
-    else:
-        print(f"merged {lane} PR #{number} {args.head[:7]} into {target} as {trial.merge[:7]} "
-              f"(items {items}; checks passed; {ci})")
-    if note:
-        print(f"bosun: {note}", file=sys.stderr)
-    for err in result.errors:
-        print(f"bosun: {lane}: {err}", file=sys.stderr)
-    return EXIT_OK if result.ok else EXIT_ERROR
 
 
 def lane_json(rec: LaneRecord, titles: Mapping[str, str], live: Mapping[str, AgentStatus],
@@ -3111,7 +3008,7 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
             why = None
             if not running_return(store, name, st, args.phase, args.lane):
                 why = queue_hold(store, name, project_tracker(name, repo, store))
-            why = why or behind(repo, st)
+            why = why or away.behind(repo, st)
             if why:
                 raise CliError(f"{name}: no new cycle: {why}")
 
@@ -3148,101 +3045,14 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def behind(repo: Path, st: Mapping[str, Any]) -> str | None:
-    """Why the away branch is not up with the integration branch on origin, or None. Unreadable: why too."""
-    g = st["git"]
-    try:
-        lacking = away.lacks(repo, away.away_tip(repo, g["branch"]), away.away_tip(repo, g["integration"]))
-    except (away.AwayError, ValueError) as e:
-        return f"cannot tell whether {g['branch']} has {g['integration']} ({e})"
-    if lacking:
-        return (f"{g['branch']} lacks {lacking} commit(s) of {g['integration']}; "
-                "run `bosun ratchet sync` first")
-    return None
-
-
 def cmd_ratchet_sync(args: argparse.Namespace) -> int:
-    """Take the integration branch into the away branch, lane-free, between cycles (`sync_in`)."""
+    """Take the integration branch into the away branch, lane-free, between cycles (`away.sync_in`)."""
     name, repo, store, hooks = ratchet_project(args)
     st = shown(store, name)
     if st is None:
         raise CliError(f"the ratchet is off for {name}")
-    print(sync_in(name, repo, store, hooks, st))
+    print(away.sync_in(name, repo, store, hooks, st))
     return EXIT_OK
-
-
-def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: Mapping[str, Any],
-            wrap_up: bool = False) -> str:
-    """A trial merge of the integration branch onto the away branch in a clean worktree, the project's
-    checks run on it, then a compare-and-swap push, as the away merge does. A conflict or a red check pushes
-    nothing and records a block: no new cycle (or, `wrap_up`, no wrap-up) until a sync lands. Gives the line
-    to print."""
-    cfg = load(repo)
-    why = ratchet.why_no_sync(st, wrap_up)
-    if why:
-        raise CliError(f"{name}: {why}")
-    branch, integration = st["git"]["branch"], st["git"]["integration"]
-
-    def record(main: str, merge: str | None = None, tip: str | None = None) -> Any:
-        def change(st: dict[str, Any], at: Any) -> Any:
-            if st["git"]["branch"] != branch:
-                raise CliError(f"{name}: the away branch is now {st['git']['branch']}, not {branch}; nothing pushed")
-            new, data = ratchet.synced(st, at, main, merge, wrap_up)  # refuses if a cycle started meanwhile
-            if merge:
-                try:
-                    away.push(repo, merge, branch, tip)  # under the lock, as the away merge
-                except away.AwayError as e:
-                    raise CliError(f"{name}: {e}") from None
-            new = ratchet_summary._ensure_summary_pr(name, repo, new)
-            return new, new, [("ratchet.sync", {"project": name, **data})]
-        return settled(store, hooks, name, change)
-
-    def block(main: str, outcome: str, reason: str) -> str:
-        def change(st: dict[str, Any], at: Any) -> Any:
-            new, data = ratchet.sync_blocked(st, at, outcome, reason, main)
-            return new, new, [("ratchet.sync", {"project": name, **data})]
-        settled(store, hooks, name, change)
-        held = ("still draining, the summary PR not made ready" if wrap_up
-                else "no new cycle until a sync lands")
-        raise CliError(f"{name}: sync refused, nothing pushed: {reason}; {held}. "
-                       "Tell the owner; never resolve it by dropping either side")
-
-    try:
-        tip = away.away_tip(repo, branch)
-        main = away.away_tip(repo, integration)
-        lacking = away.lacks(repo, tip, main)
-    except (away.AwayError, ValueError) as e:
-        raise CliError(f"{name}: {e}") from None
-    if not lacking:
-        if st.get("blocked"):
-            record(main)
-        else:
-            def refresh(st: dict[str, Any], at: Any) -> Any:
-                new = ratchet_summary._ensure_summary_pr(name, repo, st)
-                return (new if new != st else None), new, []
-            settled(store, hooks, name, refresh)
-        return (f"{name}: {branch} already has {integration} at {main[:7]}; nothing to sync"
-                + (" (block cleared)" if st.get("blocked") else ""))
-    if not cfg.checks:
-        raise CliError(f"{name} names no local checks, and a sync is gated on them: set "
-                       'checks = ["<command>", ...] in .bosun/project.toml')
-    try:
-        trial = away.Trial(repo, tip, main, f"away: sync {integration}\n\n{integration} at {main}",
-                           conflict=f"{integration} at {main[:12]} does not merge cleanly onto {branch} at {tip[:12]}")
-    except away.Conflict as e:
-        return block(main, "conflict", str(e))
-    except away.AwayError as e:
-        raise CliError(f"{name}: {e}") from None
-    try:
-        log = store.root / name / "checks" / "sync.log"
-        failed = away.run_checks(cfg.checks, trial.path, cfg.checks_timeout, log)
-        if failed:
-            return block(main, "red", failed)
-        new = record(main, trial.merge, trial.tip)
-    finally:
-        trial.close()
-    return (f"{name}: synced {integration} {main[:7]} ({lacking} commit(s)) into {branch} as {trial.merge[:7]} "
-            f"(checks passed; not counted: {ratchet.describe(new)})")
 
 
 def cmd_ratchet_drained(args: argparse.Namespace) -> int:
@@ -3273,7 +3083,7 @@ def cmd_ratchet_drained(args: argparse.Namespace) -> int:
     st = shown(store, name)
     if st is None:
         raise CliError(f"the ratchet is off for {name}")
-    synced_line = sync_in(name, repo, store, hooks, st, wrap_up=True)
+    synced_line = away.sync_in(name, repo, store, hooks, st, wrap_up=True)
 
     def change(st: dict[str, Any], at: Any) -> Any:
         ratchet.may_drain(st)
