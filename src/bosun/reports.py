@@ -215,18 +215,22 @@ def resumed(store: StateStore, project: str, rec: LaneRecord, status: AgentStatu
 def take_report(store: StateStore, project: str, lane_id: str, mtime: float, digest: str = "") -> bool:
     """Mark the report written at `mtime` as taken, unless the lane record says it already was, that it
     answers an earlier message, or its `## Result` digest is the one already taken and no message came
-    since (a rewrite of other prose is the same report). The check and the write are one locked step: of
-    two waits, one gets True."""
+    since (a rewrite of other prose is the same report): that one is not taken, but `times["reported"]` moves
+    to its mtime, so later waits pass over it and `resumed` sees it as the report taken. The check and the
+    write are one locked step: of two waits, one gets True."""
+    same = False
+
     def take(cur: LaneRecord) -> LaneRecord | None:
+        nonlocal same
         if cur.phase == "closed" or mtime <= max(cur.times.get("reported", 0), answers_after(cur)):
             return None
-        if (digest and cur.report_digest == digest
-                and cur.times.get("reported", 0) >= answers_after(cur)):
-            return None  # the same report, not an answer to a new message
-        return dataclasses.replace(cur, phase="reported", times={**cur.times, "reported": mtime},
-                                   report_digest=digest)
+        times = {**cur.times, "reported": mtime}
+        same = bool(digest) and cur.report_digest == digest and cur.times.get("reported", 0) >= answers_after(cur)
+        if same:  # the same report, not an answer to a new message
+            return dataclasses.replace(cur, times=times)
+        return dataclasses.replace(cur, phase="reported", times=times, report_digest=digest)
     try:
-        return store.update_lane(project, lane_id, take)[1]
+        return store.update_lane(project, lane_id, take)[1] and not same
     except FileNotFoundError:
         return False
 

@@ -1231,6 +1231,28 @@ class LaneFlowTest(CliCase):
         rows = json.loads(self.ok("lane", "list", "--json"))
         self.assertEqual([r["phase"] for r in rows if r["lane_id"] == "abc-1"], ["reported"])
 
+    def test_a_suppressed_same_result_rewrite_still_puts_the_phase_back_to_reported(self):  # bosun-eig
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        report.write_text("## Result\nstatus: blocked\n")
+        os.utime(report, (time.time() - 10, time.time() - 10))
+        handle = bosun_clifake.ORCH.list()[0].handle
+        self.ok("lane", "wait", "--timeout", "0")
+        report.write_text("## Result\nstatus: blocked\n\n## Notes\nmore prose\n")  # same result, new prose
+        os.utime(report, (time.time() - 5, time.time() - 5))  # in the past, so the status checks below see it
+        self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[:2], (2, ""))  # not delivered again
+        record = cli.StateStore().read_lane("orchard", "abc-1")
+        self.assertEqual(record.times["reported"], report.stat().st_mtime)  # but seen: no later wait reads it
+        for st in (AgentStatus.BLOCKED, AgentStatus.WORKING):
+            bosun_clifake.ORCH.set_status(handle, st)
+            self.status()
+        bosun_clifake.ORCH.set_status(handle, AgentStatus.DONE)
+        lane = self.status()["projects"][0]["lanes"][0]
+        self.assertEqual((lane["phase"], lane["report"]["status"]), ("reported", "blocked"))
+        rows = json.loads(self.ok("lane", "list", "--json"))
+        self.assertEqual([r["phase"] for r in rows if r["lane_id"] == "abc-1"], ["reported"])
+
     def test_resumed_does_not_rewrite_an_idle_mark_another_status_wrote(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
