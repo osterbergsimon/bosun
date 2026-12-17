@@ -23,6 +23,7 @@ SEPARATORS = set(";&|()")
 PREFIXES = {"!", "{", "}", "if", "then", "else", "elif", "do", "while", "until", "time", "exec", "command"}
 # a command run by one of these: check its arguments from the first word that runs something we read
 WRAPPERS = {"env", "sudo", "doas", "nice", "nohup", "timeout", "xargs", "stdbuf", "find", "watch", "flock"}
+FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 INTERPRETERS = {"python", "python3", "node", "perl", "ruby"}
 CODE = re.compile(r"\b(git|gh)\b.*\b(commit|push|checkout|switch|stash|rebase|reset|worktree|merge|pull|add|"
@@ -123,15 +124,21 @@ def simple(words: list[str], depth: int) -> str | None:
         words = words[1:]
     if not words:
         return None
-    if words[0].startswith("$") or "$(" in words[0]:
+    if _named(words[0]):
         raise Unsure("a program named by a variable")
     prog, args = os.path.basename(words[0].lstrip("\\")), words[1:]
     if prog in WRAPPERS:
         if prog == "env" and any(a == "-S" or a.startswith("--split-string") for a in args):
             raise Unsure(f"{prog} -S")
-        at = next((i for i, a in enumerate(args) if _runs(os.path.basename(a))), len(args))
-        for a in args[:at]:  # a shell string such as watch's or flock -c's
-            if " " in a and (why := shell(a, depth + 1)):
+        if prog == "find":  # its command follows -exec; what comes before is data such as "$dir"
+            args = args[next((i + 1 for i, a in enumerate(args) if a in FIND_EXEC), len(args)):]
+        at = next((i for i, a in enumerate(args) if _runs(os.path.basename(a)) or _named(a)), len(args))
+        strings = args[:at] if prog == "watch" else []  # watch runs its words through sh -c
+        if prog == "flock":  # and flock its -c string
+            strings = [b for a, b in zip(args, args[1:]) if a in ("-c", "--command")]
+            strings += [a[len("--command="):] for a in args if a.startswith("--command=")]
+        for text in strings:
+            if why := shell(text, depth + 1):
                 return why
         return simple(args[at:], depth)
     if prog == "git":
@@ -167,9 +174,14 @@ def sh(prog: str, args: list[str], depth: int) -> str | None:
     return None  # a script file: what it does is not seen
 
 
+def _named(word: str) -> bool:
+    """A program word named by a variable or $(...): `$x`, `"$GIT"`, but not the path `$HOME/bin/tool`."""
+    return os.path.basename(word).startswith("$") or "$(" in word
+
+
 def _runs(prog: str) -> bool:
     """A program whose arguments this guard reads."""
-    return (prog in ("git", "gh", "eval") or prog in SHELLS or prog in WRITERS
+    return (prog in ("git", "gh", "eval") or prog in SHELLS or prog in WRITERS or prog in WRAPPERS
             or prog.rstrip("0123456789.") in INTERPRETERS)
 
 

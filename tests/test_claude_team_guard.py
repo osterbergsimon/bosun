@@ -115,6 +115,15 @@ DENIED = [
     "$(echo git) push",
     "x=git; $x push",
     "\"$x\" push",
+    # round-1 review of PR #216
+    "env $x push",  # M1: a variable program behind a wrapper
+    "sudo $(echo git) push",
+    "timeout 5 \"$GIT\" push",
+    "xargs $x push",
+    "watch -n1 'git\tpush'",  # m2: a tab splits words too
+    "flock /tmp/l -c 'git\tpush'",
+    "flock /tmp/l --command='git push'",
+    "find \"$d\" -name x -exec git add {} \\;",
 ]
 
 ALLOWED = [
@@ -154,6 +163,12 @@ ALLOWED = [
     "sh script.sh",
     "bash -o pipefail script.sh",
     "bash -c -- 'git status'",
+    "timeout 30 grep -rn 'git push' docs",  # m1: data words behind a wrapper are not commands
+    "find . -exec grep -l 'git push' {} +",
+    "nice echo 'git commit is the lead job'",
+    "$HOME/.local/bin/tool --help",  # m3: a path on a variable names its program
+    "\"$VENV/bin/python\" -m unittest",
+    "find \"$d\" -name '*.py'",
 ]
 
 
