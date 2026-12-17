@@ -150,16 +150,17 @@ def _status(terminal: dict, agent: dict | None, all_agents: bool) -> AgentStatus
 
 
 def run_orca(runner: Runner, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False,
-             environment: str = "local", program: str = "") -> dict:
+             environment: str | None = "local", program: str = "") -> dict:
     """The one way the adapter calls Orca: run `<program> ARGV... --environment <environment> --json` (see
     `program_name`) and give the `result` of its `{ok, result, error}` answer. Anything else is a PortError
     (OrcaError, with `error.code`, when Orca says why). `any_exit`: give the result of an `ok: true` answer
     whatever the exit status, for `terminal wait` and `send`, which exit 1 to say no and put why in the
     result. `environment` is the saved Orca environment (id or name) to drive; `local` is this machine's
-    own Orca."""
+    own Orca; None leaves `--environment` out (for `environment list`, which is not about one)."""
     program = program_name(program)
     what = f"`{program} {' '.join(argv[:2])}`"
-    res = runner([program, *argv, "--environment", environment or "local", "--json"], timeout)
+    scope = [] if environment is None else ["--environment", environment or "local"]
+    res = runner([program, *argv, *scope, "--json"], timeout)
     try:
         out = json.loads(res.stdout)
     except ValueError:
@@ -388,6 +389,32 @@ class OrcaOrchestrator:
         return None  # no persona_templates
 
     # -- another machine: a paired Orca environment, through its helper terminal (remote.py) ----------
+
+    def machines(self) -> list[str]:
+        """The saved Orca environments lanes can be placed on (`environment list`; not this instance's own)."""
+        out = run_orca(self._runner, ["environment", "list"], TIMEOUT, environment=None, program=self._program)
+        found = out.get("environments")
+        if not isinstance(found, list):
+            raise PortError("orca: no 'environments' list in Orca's answer")
+        names = [str(r["name"]) for r in found if isinstance(r, dict) and r.get("name")]
+        return [n for n in dict.fromkeys(names) if n not in (self._environment, "local")]
+
+    def machine_status(self, machine: str) -> tuple[str, str | None]:
+        """For `bosun doctor`: the Orca version running on `machine` (`status`), and a warning when it is not
+        this instance's own. PortError when it does not answer."""
+        theirs = self._version(machine)
+        shown = f"orca {theirs}" if theirs else "orca (version not given)"
+        try:
+            ours = self._version(self._environment)
+        except PortError:
+            ours = None
+        if theirs and ours and theirs != ours:
+            return shown, f"its Orca is {theirs} and this one is {ours}; update the older one"
+        return shown, None
+
+    def _version(self, environment: str) -> str | None:
+        version = self._run_on(environment, ["status"]).get("appVersion")
+        return str(version) if version else None
 
     def run_command(self, machine: str, argv: list[str], timeout: float = 60.0) -> CommandResult:
         return self._remote.run_command(machine, argv, timeout)

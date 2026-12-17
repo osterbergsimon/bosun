@@ -182,6 +182,11 @@ class HerdrOrchestrator:
         # from that parent's own terminal (docs/multi-host.md); any other remote parent is refused.
         return frozenset({PARENT_CHILD, LABELS, PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT, UI})
 
+    def machines(self) -> list[str]:
+        """The machines `hc` knows (from `hc ls --json`), as `--machine` names them."""
+        listing = self._json(["hc", "ls", "--json"], timeout=READ_TIMEOUT)
+        return [str(m["name"]) for m in listing.get("machines") or [] if isinstance(m, dict) and m.get("name")]
+
     def read_file(self, machine: str, path: str) -> str | None:
         """`hc file read --json --on <machine> <path>`: the text of a file on another machine, `path`
         absolute or from the home folder there (hc's start with --on). None when hc says not_found. Anything else
