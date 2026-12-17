@@ -420,7 +420,7 @@ there through `run_command` (origin is the only state the two machines share):
   with `write_file` (if that fails, the worktree just made is removed again before the open fails), as are
   `spec.files` (same path rules as on the home).
 - **Report.** The lane writes its report on the target, at the absolute path its brief names. `wait`
-  does not scan it there; when the orchestrator gives the lane's turn end (`lane.reported`), `wait` reads
+  also polls it there (below), for a harness that reports no turn end; when the orchestrator gives the lane's turn end (`lane.reported`), `wait` reads
   it once with `read_file(machine, <absolute path>)`, within the adapter's timeout, and gives the turn end
   with `report` = `<machine>:<path>`:
   - a text that differs from the last one taken (compared by sha256, not by mtime: the two machines'
@@ -444,6 +444,17 @@ there through `run_command` (origin is the only state the two machines share):
   - A read may run up to the adapter's read timeout (Herdr: 35 s). A `wait`'s first scan retries every
     pending lane due one; later scans start no retry once its deadline has passed. So `wait --timeout S`
     can return up to one read timeout per lane due a retry later than S (one per turn end it reads).
+  - **Polling.** A harness that reports no turn end never gets a `lane.reported` from the orchestrator, so
+    `wait` reads each open lane's report on the target itself, the first scan and then every 15 s (an
+    interval kept by the `wait`, not on the lane record) and gives `lane.reported` (`source` `report`) for a text
+    that differs from the last one taken, by the same rules as above. A poll that finds no file gives nothing.
+    A failed poll, or a lane whose orchestrator cannot be built, notes `times.failed` like any failed read, so
+    `times.failed` can be set with no `times.pending` (cleared by the next good read), and holds that lane back
+    for 30 s. A failed read also ends the reads on that machine for the scan, and lanes that failed lately are
+    read last, so a machine that hangs costs one read timeout per scan, not one per lane, and a lane that always
+    fails starves none. The first scan of a `wait` (even `--timeout 0`) does read, outside the deadline. It costs one `read_file` per
+    remote lane per 15 s while a `wait` runs. Digest only, no mtime: a report no `wait` took that predates the
+    last `lane send` is given as news, and a report written in two steps (draft, final) is given twice.
   Known gap: a report rewritten word for word after a `lane send` counts as the old one.
   `report_path` and `doc` stay null (the file is not on this machine); `report` in `status` is the one
   taken, until a `lane send`.
