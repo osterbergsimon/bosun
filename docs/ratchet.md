@@ -20,6 +20,9 @@ It never:
 - drops either side of a sync conflict or hides a red check;
 - puts its work ahead of yours: your queued work and open lanes go first, at most one ratchet builder
   runs at a time, and it takes a free lane slot.
+  Work that waits on you does not hold it: a queued item whose lane has reported, or that carries the
+  `waiting` label, holds nothing and is listed in the summary PR under "Held back for the owner". A queue it
+  cannot read warns instead of holding the period.
 
 Its title, PRs and branches are public before you land them: the secret and private-name scans run on
 every push a ratchet lane makes, at an away merge and on the wrap-up summary (see "Scans refuse items"
@@ -149,7 +152,8 @@ nudges a coordinator prints just `sent to <coordinator id>` (the coordinator's l
 **The draft summary PR** (`away: <date> (<project>)`) is the live record. Its body has a fixed intro,
 the coordinator's summary (filled at wrap-up), and a merged-items list (`items <n>/<max>`, one line per
 merge with PR, title, squash commit sha and issue, and `shares files with #<pr>` when an earlier item of
-the period changed a file it changes). Every away merge and sync refreshes the generated regions;
+the period changed a file it changes). At wrap-up the same region ends with "Held back for the owner": the
+queued items that waited on you. Every away merge and sync refreshes the generated regions;
 do not edit inside the `<!-- bosun:... -->` markers, because a hand-edited region is left alone and
 warns. It stays a draft until wrap-up makes it ready.
 
