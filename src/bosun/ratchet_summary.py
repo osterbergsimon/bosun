@@ -53,6 +53,9 @@ def _item_line(m: Mapping[str, Any]) -> str:
     sha = str(m.get("sha", ""))[:12]
     issue = m.get("issue")
     extra = f", issue {issue}" if isinstance(issue, str) and issue else ""
+    checks = ", ".join(f"`{' '.join(str(c.get('command', '')).split())}` {c.get('result')}"
+                       for c in m.get("checks") or ())
+    extra += f"; checks: {checks}" if checks else ""
     return f"- #{m.get('pr')} {title} (`{sha}`{extra})"
 
 

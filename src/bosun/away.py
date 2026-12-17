@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -98,10 +99,29 @@ class Trial:
         subprocess.run(["git", "worktree", "prune"], cwd=self.repo, capture_output=True, timeout=GIT_TIMEOUT)
 
 
-def run_checks(checks: Sequence[Sequence[str]], cwd: Path, timeout: float, log: Path) -> str | None:
+@dataclass(frozen=True)
+class CheckRun:
+    """What `run_checks` ran: `failed` is None when all passed, else why, as one line; `results` is one
+    {command, result, log} per check that ran (result: pass, fail, timeout or error)."""
+    failed: str | None
+    results: tuple[dict[str, str], ...]
+
+    def line(self) -> str:
+        """`checks: `a` pass, `b` pass; log <path>`: each check with its result, and where the log is."""
+        ran = ", ".join(f"`{r['command']}` {r['result']}" for r in self.results)
+        return f"checks: {ran}; log {self.results[0]['log']}"
+
+
+def run_checks(checks: Sequence[Sequence[str]], cwd: Path, timeout: float, log: Path) -> CheckRun:
     """Run each check in `cwd`, in order, without a shell; stop at the first that fails. Everything
-    they print goes to `log`. Gives None when all pass, else why, as one line."""
+    they print goes to `log`."""
     log.parent.mkdir(parents=True, exist_ok=True)
+    results: list[dict[str, str]] = []
+
+    def done(line: str, result: str, why: str | None = None) -> CheckRun | None:
+        results.append({"command": line, "result": result, "log": str(log)})
+        return CheckRun(f"check `{line}` {why}; log {log}", tuple(results)) if why else None
+
     with open(log, "w") as out:
         for argv in checks:
             line = shlex.join(argv)
@@ -113,18 +133,19 @@ def run_checks(checks: Sequence[Sequence[str]], cwd: Path, timeout: float, log: 
                                      stdin=subprocess.DEVNULL, start_new_session=True)
             except OSError as e:
                 out.write(f"{e}\n")
-                return f"check `{line}` could not start ({e.strerror or e}); log {log}"
+                return done(line, "error", f"could not start ({e.strerror or e})")
             try:
                 rc = p.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 _kill_group(p)
                 out.write(f"timed out after {timeout:g}s\n")
-                return f"check `{line}` timed out after {timeout:g}s; log {log}"
+                return done(line, "timeout", f"timed out after {timeout:g}s")
             out.write(f"exit {rc} after {time.monotonic() - started:.0f}s\n")
             out.flush()
             if rc != 0:
-                return f"check `{line}` failed (exit {rc}); log {log}"
-    return None
+                return done(line, "fail", f"failed (exit {rc})")
+            done(line, "pass")
+    return CheckRun(None, tuple(results))
 
 
 def _kill_group(p: subprocess.Popen) -> None:
@@ -204,11 +225,12 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
         raise CliError(f"{name}: {why}")
     branch, integration = st["git"]["branch"], st["git"]["integration"]
 
-    def record(main: str, merge: str | None = None, tip: str | None = None) -> Any:
+    def record(main: str, merge: str | None = None, tip: str | None = None,
+               checks: Sequence[Mapping[str, str]] = ()) -> Any:
         def change(st: dict[str, Any], at: Any) -> Any:
             if st["git"]["branch"] != branch:
                 raise CliError(f"{name}: the away branch is now {st['git']['branch']}, not {branch}; nothing pushed")
-            new, data = ratchet.synced(st, at, main, merge, wrap_up)  # refuses if a cycle started meanwhile
+            new, data = ratchet.synced(st, at, main, merge, wrap_up, checks)  # refuses if a cycle started meanwhile
             if merge:
                 try:
                     push(repo, merge, branch, tip)  # under the lock, as the away merge
@@ -256,14 +278,14 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
         raise CliError(f"{name}: {e}") from None
     try:
         log = store.root / name / "checks" / "sync.log"
-        failed = run_checks(cfg.checks, trial.path, cfg.checks_timeout, log)
-        if failed:
-            return block(main, "red", failed)
-        new = record(main, trial.merge, trial.tip)
+        ran = run_checks(cfg.checks, trial.path, cfg.checks_timeout, log)
+        if ran.failed:
+            return block(main, "red", ran.failed)
+        new = record(main, trial.merge, trial.tip, ran.results)
     finally:
         trial.close()
     return (f"{name}: synced {integration} {main[:7]} ({lacking} commit(s)) into {branch} as {trial.merge[:7]} "
-            f"(checks passed; not counted: {ratchet.describe(new)})")
+            f"(checks passed; not counted: {ratchet.describe(new)})\n{ran.line()}")
 
 
 def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneRecord) -> int:
@@ -334,15 +356,16 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         if hits:
             raise CliError(f"{lane}: {scan_refusal(hits)}")
         log = store.root / project / "checks" / f"{lane}.log"
-        failed = run_checks(cfg.checks, trial.path, cfg.checks_timeout, log)
-        if failed:
-            raise CliError(f"{lane}: {failed}; nothing merged ({ci})")
+        ran = run_checks(cfg.checks, trial.path, cfg.checks_timeout, log)
+        if ran.failed:
+            raise CliError(f"{lane}: {ran.failed}; nothing merged ({ci})")
 
         def record(st: dict[str, Any], at: Any) -> Any:
             why = gate(st)  # again, under the lock: another coordinator may have taken the last slot
             if why:
                 raise CliError(f"{lane}: {why}; nothing merged")
-            new, data = ratchet.merged(st, at, lane, trial.merge, number, issue=rec.request.issue)
+            new, data = ratchet.merged(st, at, lane, trial.merge, number, issue=rec.request.issue,
+                                    checks=ran.results)
             try:
                 push(repo, trial.merge, target, trial.tip)  # under the lock: the count and the branch move together
             except AwayError as e:
@@ -363,11 +386,11 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
     items = f"{len(st['merges'])}/{most if most is not None else '-'}"
     if args.json:
         print_json({"lane": lane, "project": project, "pr": number, "sha": args.head, "merge": trial.merge,
-                    "target": target, "items": len(st["merges"]), "ci": ci,
+                    "target": target, "items": len(st["merges"]), "ci": ci, "checks": list(ran.results),
                     "workspace_removed": result.workspace_removed, "errors": list(result.errors), "note": note})
     else:
         print(f"merged {lane} PR #{number} {args.head[:7]} into {target} as {trial.merge[:7]} "
-              f"(items {items}; checks passed; {ci})")
+              f"(items {items}; checks passed; {ci})\n{ran.line()}")
     if note:
         print(f"bosun: {note}", file=sys.stderr)
     for err in result.errors:
