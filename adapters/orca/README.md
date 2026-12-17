@@ -217,6 +217,7 @@ Commands here are shown as `orca-server` (a box); use `orca-ide` on a desktop in
 | `workspaces()` (optional) | `orca-worktree`: used when `workspace` is unset; `doctor` warns about any other |
 | `undelivered(handle)` (optional) | why spawn's first message did not arrive |
 | `caller_address()` (optional) | `$ORCA_TERMINAL_HANDLE`, so a coordinator in an Orca terminal is its lanes' parent |
+| `run_command`, `read_file`, `write_file` (optional) | a helper terminal on the paired machine: [below](#another-machine-the-helper-terminal) |
 
 Every call goes through one `_run(argv)`, which adds `--environment <environment> --json` (`local` unless
 [set](#the-environment-setting), whatever `ORCA_ENVIRONMENT` or `ORCA_PAIRING_CODE` say), reads Orca's `{ok, result, error.code}`
@@ -374,6 +375,38 @@ even if something in it still runs. The pane records (`pane-<handle>.json`) stay
 removes them.
 
 Any other failure is a `PortError`.
+
+## Another machine: the helper terminal
+
+`run_command(machine, argv, timeout)`, `read_file(machine, path)` and `write_file(machine, path, text)` act on
+a paired Orca server: `machine` is its saved environment (id or name), passed as `--environment`. They are
+the first step of box -> hub; `spawn` still refuses another machine and `capabilities()` is still empty, so
+the core does not yet use them. Tested against a fake of the Orca CLI only; not run live.
+
+Orca has no command that runs a program or reads a file there, so each machine gets one terminal titled
+`bosun-exec`, made on first use with `terminal create --worktree path:<folder> --command "exec /bin/sh"
+--keep-open` and kept open (a shell takes seconds to start). Its handle is kept in
+`<state dir>/orca/exec-<machine>.json`.
+
+- **The folder.** It runs in the folder workspace `~/.local/share/bosun` there, found in `repo list`. Add it
+  once: `mkdir -p ~/.local/share/bosun` there, then `orca-server repo add --path <its absolute path> --kind folder
+  --environment <machine>`. Without it each call fails and says so.
+- **A call** reads the cursor (`terminal read --limit 1`), types one line with `terminal send --enter`, then reads
+  with `--cursor` every 0.25 s, paging while the answer is `limited`, until the end marker. The line runs
+  the script (`cd "$HOME" && exec <argv>`) as `sh -c`, with stdin from `/dev/null`; the output, stderr
+  included, and the exit code come back gzip+base64 between two markers that carry a random nonce. The
+  typed line holds only base64 and fixed text, so argv and file content never meet a line editor, and its
+  echo never holds a marker: `printf '%s-%s'` joins them only in the output. The helper needs `sh`, `gzip`,
+  `gunzip` and `base64` there.
+- **One at a time.** A lock per machine (`<state dir>/orca/.exec-<machine>.json.lock`) makes calls take turns.
+- **A timeout** (run_command's, at most 600 s; 120 s for a whole file read or write) closes the helper with
+  `terminal close --tab`, which ends what it ran; the next call makes a new one. A recorded helper Orca no
+  longer has, or whose shell exited, is replaced the same way. A new helper is pinged every 5 s, for 60 s
+  at most, until its shell answers.
+- **Files.** `write_file` sends the content gzip+base64 to a temporary file in lines of 12000 characters, then
+  unpacks it beside the target and moves it into place, making the folders. `read_file` gives None when
+  there is no such file. Paths are absolute or from the home folder. Text must be UTF-8.
+- **run_command** gives stdout and stderr together, as stdout. A program not found gives 127.
 
 ## Workspaces: `orca-worktree`
 
