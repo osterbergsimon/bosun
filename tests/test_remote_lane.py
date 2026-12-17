@@ -33,7 +33,7 @@ from test_cli import GIT_ENV, CliCase, git  # noqa: E402  (first: it puts tests/
 import bosun_clifake  # noqa: E402
 from test_pipeline import Harness, Log, LoggedOrchestrator, Tracker  # noqa: E402
 from test_herdr_orchestrator import Fake as FakeHc  # noqa: E402  (puts adapters/herdr on sys.path)
-from bosun import cli  # noqa: E402
+from bosun import cli, reports  # noqa: E402
 from bosun_herdr import HerdrOrchestrator  # noqa: E402
 
 OPT_IN = 'accept_lanes_from = ["hub"]\n'
@@ -270,7 +270,7 @@ class RemoteLaneCli(CliCase):
         # Readable again: the next wait once the retry interval has passed takes it with no new turn end
         # (the lane sits idle; none comes).
         self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)  # within the interval
-        with mock.patch.object(cli, "REMOTE_RETRY_AFTER", 0.0):
+        with mock.patch.object(reports, "REMOTE_RETRY_AFTER", 0.0):
             rc, out, _ = self.run_cli("lane", "wait", "--timeout", "0")
         self.assertEqual(rc, 0, out)
         self.assertIn("lane.reported abc-1 orchard status=done report=box1:", out)
@@ -286,9 +286,9 @@ class RemoteLaneCli(CliCase):
             raise PortError("unavailable")
         with mock.patch.object(bosun_clifake.ORCH, "read_file", unreachable):
             self.assertIn("reason=report unreadable", self.turn_ends()[1])
-            with mock.patch.object(cli, "REMOTE_RETRY_AFTER", 0.0):
+            with mock.patch.object(reports, "REMOTE_RETRY_AFTER", 0.0):
                 self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)  # no repeated news
-        with mock.patch.object(cli, "REMOTE_RETRY_AFTER", 0.0):
+        with mock.patch.object(reports, "REMOTE_RETRY_AFTER", 0.0):
             self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
 
     def test_a_wait_killed_while_it_reads_there_leaves_the_report_for_the_next_wait(self):
@@ -344,11 +344,11 @@ class RemoteLaneCli(CliCase):
             with mock.patch.object(cli, "WAIT_SLICE", 0.1):
                 self.assertEqual(self.run_cli("lane", "wait", "--timeout", "1.5")[0], 2)  # spans more than one slice
             self.assertEqual(len(reads), 1)  # within the interval: not read again
-            with mock.patch.object(cli, "REMOTE_RETRY_AFTER", 0.0):
+            with mock.patch.object(reports, "REMOTE_RETRY_AFTER", 0.0):
                 self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)
             self.assertEqual(len(reads), 2)  # the interval passed: one more read, failed again
         self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)  # failed just now: waits again
-        with mock.patch.object(cli, "REMOTE_RETRY_AFTER", 0.0):
+        with mock.patch.object(reports, "REMOTE_RETRY_AFTER", 0.0):
             self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
 
     def test_through_herdr_the_turn_end_reads_the_report_with_hc_file_read_there(self):
