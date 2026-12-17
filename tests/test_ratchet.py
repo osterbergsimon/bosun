@@ -55,9 +55,11 @@ class MachineTest(unittest.TestCase):
         self.assertEqual((new["syncs"], new["merges"], data["outcome"]), ([{"from": "a" * 40, "sha": "b" * 40,
                                                                              "at": ratchet.stamp(T0)}], [], "merged"))
         blocked, _ = ratchet.sync_blocked(new, T0, "red", "check failed", "c" * 40)
-        self.assertIn("could not take in main (red: check failed)", ratchet.why_no_new_cycle(blocked))
-        with self.assertRaises(RatchetError):
-            ratchet.step(blocked, T0, "scout")
+        self.assertIsNone(ratchet.why_no_new_cycle(blocked))  # a block holds no cycle back
+        self.assertEqual(ratchet.step(blocked, T0, "scout")["cycle"]["phase"], "scout")
+        self.assertIn("sync red: cycles go on unsynced", ratchet.describe(blocked))
+        cleared, _ = ratchet.synced(blocked, T0, "d" * 40, None)  # a later clean sync clears it
+        self.assertIsNone(cleared["blocked"])
         with self.assertRaises(RatchetError):
             ratchet.check({**st, "syncs": {}})
 
@@ -65,7 +67,7 @@ class MachineTest(unittest.TestCase):
         st = fresh()
         self.assertEqual(ratchet.check({k: v for k, v in st.items() if k != "reports"})["v"], 1)  # old file reads empty
         one = ratchet.record_report(st, T0, "scouts-empty")
-        self.assertEqual(ratchet.reports_of(one), [{"kind": "scouts-empty"}])
+        self.assertEqual(ratchet.reports_of(one), [{"kind": "scouts-empty", "at": ratchet.stamp(T0)}])
         (notice,) = ratchet.owner_of(one)["pending"]
         self.assertEqual(notice["kind"], "scouts-empty")
         self.assertIn("both scout passes came up empty", notice["text"])
@@ -74,7 +76,7 @@ class MachineTest(unittest.TestCase):
         self.assertEqual(len(ratchet.owner_of(again)["pending"]), 1)
         asked = ratchet.record_report(one, T0 + timedelta(minutes=15), "parked-ask", "orchard-abc.1")
         self.assertEqual(ratchet.reports_of(asked),
-                         [{"kind": "scouts-empty"}, {"kind": "parked-ask", "issue": "orchard-abc.1"}])
+                         [{"kind": "scouts-empty", "at": ratchet.stamp(T0)}, {"kind": "parked-ask", "issue": "orchard-abc.1"}])
         self.assertEqual([n["kind"] for n in ratchet.owner_of(asked)["pending"]], ["scouts-empty", "parked-ask"])
         self.assertIn("an item was parked with a question for the owner", ratchet.owner_of(asked)["pending"][1]["text"])
         self.assertIn("issue orchard-abc.1", ratchet.owner_of(asked)["pending"][1]["text"])

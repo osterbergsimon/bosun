@@ -240,7 +240,8 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
             why = None
             if not running_return(store, name, st, args.phase, args.lane):
                 why = queue_hold(store, name, project_tracker(name, repo, store))
-            why = why or away.behind(repo, st)
+            # A recorded sync block means a sync was just tried and failed: build on the branch as it is.
+            why = why or (None if st.get("blocked") else away.behind(repo, st))
             if why:
                 raise CliError(f"{name}: no new cycle: {why}")
 

@@ -102,7 +102,7 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
         hold = None
 
     def change(st: dict[str, Any], at: Any) -> Any:
-        todo = pending + ratchet.tick_pending(st, open_ids, hold)
+        todo = pending + ratchet.tick_pending(st, open_ids, hold, at)
         late = ratchet.past_deadline(st, at)
         dying = state == "gone" and ratchet.tick_crash_loop(st, at)
         due, clear, about = ratchet.tick_due(st, at, state, todo)
