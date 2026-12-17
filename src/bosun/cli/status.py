@@ -167,23 +167,49 @@ def queue_json(queue: Queue) -> dict[str, list[dict[str, Any]]]:
             for part in ("ready", "in_progress", "waiting")}
 
 
-def queue_hold(store: StateStore, project: str, tracker: Any) -> str | None:
-    """Why the owner's queue holds back a new ratchet cycle, or None: an item is ready, or has an open
-    lane. Unreadable: why too. An epic or decision is not lane work and holds nothing."""
+WAITING_LABEL = "waiting"  # the owner's mark on a queued item that waits on them
+
+
+def queue_split(store: StateStore, project: str, tracker: Any) -> tuple[str | None, list[Any]]:
+    """(why the owner's queue holds back a new ratchet cycle or None, the items held back for the owner).
+    An item is ready or has an open lane: that holds. Unless its lane has reported or it carries the
+    `waiting` label: it waits on the owner, holds nothing and is listed for the summary. An epic or decision
+    is not lane work and holds nothing. An unreadable queue warns and holds nothing: a broken tracker must
+    not stall the whole period."""
     try:
         queue = queue_of(tracker)
     except PortError as e:
-        return f"cannot read the owner's queue ({e.reason})"
-    ready, rest = ([i for i in part if i.type not in NOT_WORKABLE]
-                   for part in (queue.ready, (*queue.in_progress, *queue.waiting)))
+        warn(f"{project}: cannot read the owner's queue ({e.reason}); it holds nothing")
+        return None, []
+    records = {r.request.issue: r for r in store.list_lanes(project) if r.phase not in ("closed", "failed")}
+    held: list[Any] = []
+
+    def live(issue: Any) -> bool:
+        if issue.type in NOT_WORKABLE:
+            return False
+        rec = records.get(issue.id)
+        if WAITING_LABEL in issue.labels or (rec and rec.phase == "reported"):
+            held.append(issue)
+            return False
+        return True
+
+    ready = [i for i in queue.ready if live(i)]
+    rest = [i for i in (*queue.in_progress, *queue.waiting) if live(i)]
     if ready:
-        return f"the owner's queue comes first: {ready[0].id} is ready"
-    lanes = {r.request.issue: r.request.lane_id for r in store.list_lanes(project)
-             if r.phase not in ("closed", "failed")}
+        return f"the owner's queue comes first: {ready[0].id} is ready", held
     for issue in rest:
-        if issue.id in lanes:
-            return f"the owner's queue comes first: {issue.id} has an open lane ({lanes[issue.id]})"
-    return None
+        if issue.id in records:
+            return f"the owner's queue comes first: {issue.id} has an open lane ({records[issue.id].request.lane_id})", held
+    return None, held
+
+
+def queue_hold(store: StateStore, project: str, tracker: Any) -> str | None:
+    return queue_split(store, project, tracker)[0]
+
+
+def queue_held_back(store: StateStore, project: str, tracker: Any) -> list[Any]:
+    """The queued items that wait on the owner (reported lane or `waiting` label), for the summary."""
+    return queue_split(store, project, tracker)[1]
 
 
 def running_return(store: StateStore, project: str, st: Mapping[str, Any], phase: str,

@@ -20,7 +20,7 @@ from . import core
 from .core import (CliError, EXIT_ERROR, EXIT_OK, chosen_projects, context, create, default_base, emit,
                    lane_caller, load, make_registry, project_hooks, project_trust_problem, resolve_project, shown, warn)
 from .lane import check_problems, merge_refusal, names_to_scan, pr_of_branch, scan_refusal
-from .status import queue_hold, running_return
+from .status import queue_held_back, queue_hold, running_return
 
 
 def cmd_ratchet_push_scan(args: argparse.Namespace) -> int:
@@ -365,7 +365,8 @@ def cmd_ratchet_drained(args: argparse.Namespace) -> int:
         pr = st["git"]["pr"]
         if shutil.which("gh") is None:
             raise CliError("gh is not installed; cannot ready the summary PR")
-        ratchet_summary._update_summary_body(name, repo, st, summary=summary, strict=True)
+        held = queue_held_back(store, name, project_tracker(name, repo, store))
+        ratchet_summary._update_summary_body(name, repo, st, summary=summary, strict=True, held=held)
         rc, why = core.run_tool(["gh", "pr", "ready", str(pr)], repo)
         if rc:
             raise CliError(f"{name}: marking PR #{pr} ready failed ({why}); still draining, run `drained` again")

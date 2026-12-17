@@ -716,6 +716,35 @@ class LaneFlowTest(CliCase):
         self.assertEqual(rc, 1)
         self.assertIn("already closed", err)
 
+    def test_restart_runs_an_exited_lane_again_on_its_worktree_and_branch(self):
+        self.init_project()
+        out = self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        lane_id, address, branch = out.split()
+        ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
+        rc, _, err = self.run_cli("lane", "restart", "abc-1")
+        self.assertEqual(rc, 1)
+        self.assertIn("still running", err)
+
+        bosun_clifake.ORCH.set_status(bosun_clifake.ORCH.list()[0].handle, AgentStatus.EXITED)
+        out = self.ok("lane", "restart", "abc-1")
+        self.assertEqual(out.split()[0], "abc-1")
+        self.assertEqual(out.split()[2], branch)
+        new = out.split()[1]
+        self.assertNotEqual(new, address)
+        spec = bosun_clifake.ORCH.spec(next(s.handle for s in bosun_clifake.ORCH.list() if s.handle.address == new))
+        self.assertEqual(spec.cwd, ws)
+        self.assertIn(".bosun/lanes/abc-1/brief.md", spec.task)
+        self.assertIn(f"Continue from your branch {branch}", spec.task)
+        self.assertEqual(subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=ws, capture_output=True,
+                                        text=True).stdout.strip(), branch)
+        (lane,) = self.status()["projects"][0]["lanes"]  # one open lane, at its new address
+        self.assertEqual((lane["lane_id"], lane["address"], lane["branch"]), ("abc-1", new, branch))
+
+        self.ok("lane", "close", "abc-1", "--outcome", "abandoned")
+        rc, _, err = self.run_cli("lane", "restart", "abc-1")
+        self.assertEqual(rc, 1)
+        self.assertIn("closed", err)
+
     def test_a_close_that_does_not_finish_is_reported_as_not_closed(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
