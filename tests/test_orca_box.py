@@ -516,6 +516,46 @@ class PairTest(BoxCase):
         self.assertEqual(self.calls("exec"), [])
 
 
+class TunnelTest(BoxCase):
+    def line(self, *args, **kw):
+        return self.ok("tunnel", *args, **kw).stdout
+
+    def test_it_prints_one_ssh_line_with_a_page_and_a_server_forward(self):
+        self.assertEqual(self.line("orchard.example.com", "18001"),
+                         "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18001:127.0.0.1:6768 "
+                         "-L 127.0.0.1:19001:orchard.example.com:6768 hub\n")
+
+    def test_the_next_steps_pair_the_box_for_its_local_port_and_name_the_page(self):
+        done = self.ok("tunnel", "192.0.2.10", "18002")
+        self.assertIn("orca-server pair --address 127.0.0.1:19002", done.stderr)
+        self.assertIn("http://localhost:18002/web-index.html", done.stderr)
+
+    def test_the_hub_and_both_orca_ports_can_be_given(self):
+        line = self.line("192.0.2.10", "18001", "--hub", "demo@hub.example.com", "--hub-port", "7001", "--port", "7000")
+        self.assertIn("-L 127.0.0.1:18001:127.0.0.1:7001 ", line)
+        self.assertIn("-L 127.0.0.1:19001:192.0.2.10:7000 demo@hub.example.com\n", line)
+        self.assertIn(":192.0.2.10:7000 ", self.line("192.0.2.10", "18001", BOX_PORT="7000"))
+
+    def test_an_ipv6_box_is_bracketed(self):
+        self.assertIn(":[2001:db8::10]:6768 ", self.line("2001:db8::10", "18001"))
+
+    def test_it_needs_no_engine(self):
+        (self.bin / "docker").unlink()
+        self.line("orchard.example.com", "18001")
+        self.assertEqual(self.calls(), [])
+
+    def test_bad_values_are_refused(self):
+        for args in (("orchard.example.com",), ("orchard;id", "18001"), ("orchard.example.com", "0"),
+                     ("orchard.example.com", "x"), ("orchard.example.com", "64536"),
+                     ("orchard.example.com", "18001", "--hub", "-oProxyCommand=id"),
+                     ("orchard.example.com", "18001", "--hub", "a b"),
+                     ("orchard.example.com", "18001", "--hub-port", "70000")):
+            with self.subTest(args):
+                done = self.box("tunnel", *args)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertEqual(done.stdout, "")
+
+
 class StatusTest(BoxCase):
     def test_status_shows_logins_and_no_secret(self):
         done = self.ok("status", state="running", FAKE_CLAUDE_AUTH="1")
