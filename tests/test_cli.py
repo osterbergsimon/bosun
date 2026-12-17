@@ -857,6 +857,45 @@ class LaneFlowTest(CliCase):
         self.assertEqual(len(delivered), 1, ((rc, out), inner))
         self.assertIn("status=done", delivered[0][1])
 
+    def test_a_report_rewritten_unchanged_is_delivered_once(self):  # bosun-hjb
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        text = "## Result\nstatus: done\nsummary: it works\n\n## Verification\nnone\n"
+        report.write_text(text)
+        self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
+        report.write_text(text)  # the agent writes the same report again, after the first wait has exited
+        later = report.stat().st_mtime + 5
+        os.utime(report, (later, later))
+        self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[:2], (2, ""))
+        bosun_clifake.ORCH.emit("lane.reported", "abc-1")  # and its turn's end: no second report either
+        self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[:2], (2, ""))
+
+    def test_two_waits_at_once_deliver_a_report_rewritten_between_them_once(self):  # bosun-hjb
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
+        text = "## Result\nstatus: done\nsummary: it works\n"
+        report.write_text(text)
+        real, inner = reports.take_report, []
+
+        def take_then_rewrite_and_let_a_second_wait_run(*args, **kwargs):
+            taken = real(*args, **kwargs)
+            if not inner:  # the first wait has taken the report; the agent writes it again, a second wait runs
+                inner.append(None)
+                report.write_text(text)
+                later = report.stat().st_mtime + 5
+                os.utime(report, (later, later))
+                inner[0] = self.run_cli("lane", "wait", "--timeout", "0")[:2]
+            return taken
+
+        with mock.patch.object(reports, "take_report", take_then_rewrite_and_let_a_second_wait_run):
+            first = self.run_cli("lane", "wait", "--timeout", "0")[:2]
+        after = self.run_cli("lane", "wait", "--timeout", "0")[:2]  # and one more, once both are done
+        delivered = [r for r in (first, inner[0], after) if r[0] == 0]
+        self.assertEqual(len(delivered), 1, (first, inner, after))
+        self.assertIn("status=done", delivered[0][1])
+
     def test_a_send_during_adopt_still_gives_the_turn_end(self):  # bosun-mpu review m1
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
