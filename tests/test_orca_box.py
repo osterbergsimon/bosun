@@ -668,6 +668,129 @@ class TunnelTest(BoxCase):
                 self.assertEqual(done.stdout, "")
 
 
+# A podman that answers `info` and `version` the way $FAKE_ROOTLESS and $FAKE_PODMAN say.
+PODMAN = ENGINE.replace('if argv[:2] == ["container", "inspect"]:', """if argv[:1] == ["info"]:
+    print(os.environ.get("FAKE_ROOTLESS", "true"))
+elif argv[:1] == ["version"]:
+    print(os.environ.get("FAKE_PODMAN", "5.2.1"))
+elif argv[:2] == ["container", "inspect"]:""", 1)
+
+
+class DeskPortTest(BoxCase):
+    engines = ()
+
+    def setUp(self):
+        super().setUp()
+        self.fake("podman", PODMAN)
+
+    def test_run_gets_pasta_forwarding_one_loopback_port(self):
+        self.ok("up", "--bind", "192.0.2.10", "--desk-port", "16768")
+        run = self.calls("run")[0]
+        self.assertEqual(after(run, "--network"), ["pasta:-T,16768"])
+        self.assertEqual(after(run, "-p"), ["192.0.2.10:6768:6768"])
+
+    def test_without_it_nothing_changes(self):
+        self.ok("up", "--bind", "192.0.2.10")
+        self.assertNotIn("--network", self.calls("run")[0])
+        self.assertNotIn("Network=", self.ok("quadlet", "--bind", "192.0.2.10").stdout)
+
+    def test_the_quadlet_unit_has_the_network_line(self):
+        done = self.ok("quadlet", "--bind", "192.0.2.10", "--desk-port", "16768")
+        self.assertIn("Network=pasta:-T,16768", done.stdout.splitlines())
+
+    def test_a_unit_in_place_is_told_to_be_written_again_with_it(self):
+        unit = self.home / ".config" / "containers" / "systemd"
+        unit.mkdir(parents=True)
+        (unit / "bosun-box.container").write_text("")
+        done = self.ok("up", "--bind", "192.0.2.10", "--desk-port", "16768")
+        self.assertIn("NOT applied: --bind --desk-port", done.stdout)
+        self.assertIn("quadlet --bind 192.0.2.10 --desk-port 16768 > ", done.stdout)
+
+    def test_docker_rootful_old_podman_and_clashes_are_refused(self):
+        self.fake("docker", ENGINE)
+        for args, env, why in (
+                (("--engine", "docker", "up"), {}, "docker"),
+                (("up",), {"FAKE_ROOTLESS": "false"}, "rootless"),
+                (("quadlet",), {"FAKE_ROOTLESS": "false"}, "rootless"),
+                (("up",), {"FAKE_PODMAN": "4.3.1"}, "4.4"),
+                (("up",), {"FAKE_PODMAN": ""}, "4.4")):
+            with self.subTest(args, **env):
+                done = self.box(*args, "--bind", "192.0.2.10", "--desk-port", "16768", **env)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn(why, done.stderr)
+                self.assertEqual(self.calls("run"), [])
+        for port in ("0", "x", "70000", "6768"):
+            with self.subTest(port=port):
+                done = self.box("up", "--bind", "192.0.2.10", "--desk-port", port)
+                self.assertEqual(done.returncode, 2, done.stderr)
+
+    def test_podman_5_and_4_4_pass(self):
+        for version in ("4.4.0", "4.9.4", "5.0.0", "5.2.1-dev"):
+            with self.subTest(version):
+                self.ok("quadlet", "--bind", "192.0.2.10", "--desk-port", "16768", FAKE_PODMAN=version)
+
+    def test_other_commands_do_not_take_it(self):
+        done = self.box("logins", "--desk-port", "16768")
+        self.assertEqual(done.returncode, 2, done.stderr)
+
+
+class DeskTunnelTest(BoxCase):
+    def unit(self, *args, **kw):
+        return self.ok("desk-tunnel", "demo@boxhost.example.invalid", "--desk-port", "16768", *args, **kw).stdout
+
+    def test_the_unit_forwards_the_boxs_loopback_to_the_desktops_orca(self):
+        text = self.unit()
+        exec_start = text.split("ExecStart=")[1].split("\nRestart")[0].replace("\\\n", "")
+        for word in ("ssh -N", "ControlPath=none", "ControlMaster=no", "ExitOnForwardFailure=yes", "BatchMode=yes",
+                     "ServerAliveInterval=30", "-R 127.0.0.1:16768:127.0.0.1:6768 demo@boxhost.example.invalid"):
+            self.assertIn(word, exec_start)
+        for line in ("Restart=always", "WantedBy=default.target"):
+            self.assertIn(line, text.splitlines())
+
+    def test_it_never_listens_beyond_loopback(self):
+        text = self.unit("--port", "7000")
+        self.assertNotIn("GatewayPorts", text)
+        self.assertIn("-R 127.0.0.1:16768:127.0.0.1:7000 ", text)
+        self.assertEqual(text.count("-R "), 1)
+
+    def test_an_ipv6_box_is_not_bracketed_for_ssh(self):
+        for target in ("2001:db8::1", "demo@2001:db8::1"):
+            with self.subTest(target):
+                text = self.ok("desk-tunnel", target, "--desk-port", "16768").stdout
+                self.assertIn(f"-R 127.0.0.1:16768:127.0.0.1:6768 {target}\n", text)
+                self.assertNotIn("[2001", text)
+        self.assertEqual(self.box("desk-tunnel", "a b@2001:db8::1", "--desk-port", "16768").returncode, 2)
+
+    def test_ssh_is_found_through_env_not_systemds_fixed_path(self):
+        self.assertIn("ExecStart=/usr/bin/env ssh -N ", self.unit())
+
+    def test_the_ports_are_on_two_machines_so_only_the_boxs_own_refuses_a_clash(self):
+        self.ok("desk-tunnel", "boxhost", "--desk-port", "7000", "--port", "7000")
+        self.ok("desk-tunnel", "boxhost", "--desk-port", "6768", "--port", "7000")
+
+    def test_it_says_the_box_hosts_sshd_decides_the_bind(self):
+        done = self.ok("desk-tunnel", "boxhost", "--desk-port", "16768")
+        self.assertIn("GatewayPorts no", done.stderr)
+        self.assertNotIn("GatewayPorts", done.stdout)
+
+    def test_the_unit_is_named_for_the_box(self):
+        self.assertIn("bosun-desk-orchard.service", self.ok(
+            "--name", "orchard", "desk-tunnel", "boxhost", "--desk-port", "16768").stdout)
+
+    def test_it_needs_no_engine(self):
+        self.unit()
+        self.assertEqual(self.calls(), [])
+
+    def test_bad_values_are_refused(self):
+        for args in (("boxhost",), ("boxhost", "--desk-port", "0"), ("-oProxyCommand=id", "--desk-port", "16768"),
+                     ("a b", "--desk-port", "16768"),
+                     ("boxhost", "--desk-port", "16768", "--hub", "x"), (" ", "--desk-port", "16768")):
+            with self.subTest(args):
+                done = self.box("desk-tunnel", *args)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertEqual(done.stdout, "")
+
+
 class StatusTest(BoxCase):
     def test_status_shows_logins_and_no_secret(self):
         done = self.ok("status", state="running", FAKE_CLAUDE_AUTH="1")

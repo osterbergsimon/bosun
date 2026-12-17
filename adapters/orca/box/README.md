@@ -151,6 +151,12 @@ the unit runs the image `up` built, so give those to `up`. **Stopping or restart
 its lanes.** For rootful podman, run `box` with `sudo`, save the unit under `/etc/containers/systemd/` and
 use `systemctl` without `--user` (no linger needed).
 
+**Reaching your desktop from the box.** `up` and `quadlet` take `--desk-port N` (rootless podman 4.4 or later;
+refused on docker and rootful podman). It adds pasta's `-T,N` (`--network pasta:-T,N`, Quadlet `Network=pasta:-T,N`):
+the box's `127.0.0.1:N` is the host's `127.0.0.1:N`, where your desktop's `ssh -R` lands, and nothing else of the
+host's loopback. `./box desk-tunnel BOX --desk-port N [--port 6768]` prints that desktop's systemd user unit
+(`BOX` is the box host's ssh destination, `--port` your desktop's Orca); it asks for `127.0.0.1` only and never sets `GatewayPorts`, but the box host's sshd decides: keep its `GatewayPorts` at `no` (the default) or `clientspecified`, since `yes` forces the wildcard address.
+
 ## The ratchet's tick timer
 
 The [ratchet](../../../docs/ratchet.md) needs `bosun ratchet tick` every 15 minutes: it restarts a
