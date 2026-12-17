@@ -585,7 +585,7 @@ class OrcaOrchestrator:
             said = res.stdout.strip()
             if res.returncode != 0 or not said:
                 raise PortError(f"`git rev-parse` there: {' '.join(said.split())[:200] or f'exit {res.returncode}'}")
-            common = PurePosixPath(said.splitlines()[-1].strip())
+            common = PurePosixPath(said.splitlines()[-1])
             self._run_on(machine, ["repo", "add", "--path", str(common.parent if common.name == ".git" else common)])
         except PortError as e:
             raise _NoClone(f"orca: cannot add the clone of {worktree} on {machine}: {e.reason}") from None
