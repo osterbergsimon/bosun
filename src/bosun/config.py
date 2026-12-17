@@ -15,7 +15,7 @@ own orchestrator but no workspace gets the workspace that orchestrator declares,
 A role's `[roles.<role>.policy]` layers over the built-in role defaults (src/bosun/policy_defaults.toml):
 allows and write globs replace when given plain, or edit the lower layer with +x/-x; denies are a union
 across layers and only an explicit -x removes one. The coordinator takes only a policy table. `policy`
-(machine-only, false by default) records whether lanes turn policy on; no harness reads it yet.
+(machine-only, false by default) records whether lanes turn policy on; a harness reads it at launch.
 """
 
 from __future__ import annotations
@@ -281,6 +281,12 @@ def _policy_layer(role: str, table: object, path: Path) -> dict[str, Any]:
         v = table[key]
         if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
             raise ConfigError(f"{path}: roles.{role}.policy.{key} must be a list of globs")
+        if key == "web_deny":  # a +x/-x edit names the entry after its mark
+            from .builtin.domain_deny_hook import entry as web_deny_entry  # late: builtin imports config
+            bad = [x for x in v if web_deny_entry(x[1:] if x[:1] in ("+", "-") else x) is None]
+            if bad:
+                raise ConfigError(f"{path}: roles.{role}.policy.web_deny: {bad[0]!r} is not a host name, "
+                                  "*.host or http(s) URL")
         out[key] = list(v)
     if "web" in table:
         v = table["web"]
