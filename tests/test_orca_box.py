@@ -43,7 +43,7 @@ elif any("devices" in arg for arg in argv):
     print("device d1  laptop  {LINK}")
     print("web http://192.0.2.10:6768/#pairing=SECRETCODE")
     for n in range(int(os.environ.get("FAKE_DEVICES", "0"))):  # in Orca's own shape
-        print(f"dev{{n}}  browser-{{n}} (Remote Orca)  Paired 2026-12-01T00:00:00.000Z  Last seen Never")
+        print(f"dev{{n}}  browser-{{n}} (Remote Orca)  Created 2026-12-01T00:00:00.000Z  Last seen Never")
 elif any("pair --address" in arg for arg in argv):
     if os.environ.get("FAKE_PAIR_FAIL"):
         print("Pairing is unavailable (no_endpoint). Start the server first.")

@@ -304,15 +304,13 @@ than three. `Last seen Never` is a link that was never opened.
 ./box shell orca-server pair revoke <id>
 ```
 
-**Who can reach the port.** The kit serves with `--refuse-public`: Orca accepts loopback, LAN (10/8,
-172.16/12, 192.168/16, link-local, fc00::/7) and Tailscale (100.64/10) addresses, and addresses on its own
-networks, and refuses the rest. In the container it judges the address the container sees, and port
-publishing can hide the real one: on rootful docker (2026-12-17) a client on the host's `127.0.0.1`
-arrived as `172.17.0.1`, a LAN address. Where the engine proxies every connection that way,
-`--refuse-public` refuses nothing. Whether a remote client keeps its address through docker's NAT or
-rootless podman's pasta was not checked. Count on `--bind` and the firewall to keep the
-box off the internet ([Port, bind and pairing address](#port-bind-and-pairing-address)); `--refuse-public`
-is a second guard, not the first.
+**Who can reach the port.** The kit serves with `--refuse-public`, which refuses all but loopback, LAN and
+Tailscale addresses, as the server sees them. In a container that is the address port publishing hands
+on: behind rootful docker's `-p` a client arrived as the bridge's gateway, `172.17.0.1` (checked
+2026-12-17), so `--refuse-public` refused nothing. Assume the same under podman, rootless and Quadlet,
+until checked; a `native` box sees the client's real address. Count on `--bind`: a LAN or VPN address,
+never `0.0.0.0` or `::` on a host with a public interface ([The firewall](#the-firewall) says why the
+firewall is not enough under a rootful engine). `--refuse-public` is a second guard, not the first.
 
 ### When the hub and a box run different Orca versions
 
