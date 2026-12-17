@@ -386,6 +386,12 @@ class RatchetCliTest(CliCase):
         self.assertEqual(ratchet_cli.heartbeat_age(self.store, self.clock + timedelta(minutes=5)),
                          timedelta(minutes=5))
 
+    def test_a_failing_heartbeat_write_does_not_fail_the_tick(self):
+        with mock.patch.object(ratchet_cli, "atomic_write", side_effect=OSError("read-only")):
+            rc, _, err = self.run_cli("ratchet", "tick")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("the tick heartbeat could not be written (read-only)", err)
+
     def test_on_twice_is_refused_and_continue_changes_the_caps(self):
         self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "1")
         self.assertIn("already on for orchard on away/2026-12-11; change its caps with `on --continue`",

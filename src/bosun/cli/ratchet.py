@@ -516,7 +516,7 @@ def register(sub: argparse._SubParsersAction) -> argparse._SubParsersAction:
     rat = sub.add_parser("ratchet", help="unattended improvement on an away/<date> branch").add_subparsers(
         dest="sub", required=True, metavar="SUBCOMMAND")
     p = rat.add_parser("on", help="start a period: cut away/<date> and open its draft summary PR (the owner)")
-    p.add_argument("--until", help="when no new cycle starts: HH:MM or ISO 8601 (default: until off)")
+    p.add_argument("--until", help="when no new cycle starts: HH:MM or ISO 8601 (required for a new period; --continue keeps the running end)")
     p.add_argument("--max-items", type=int, help="no new cycle after this many merges")
     p.add_argument("--focus", help="what to prefer (text for the scout)")
     p.add_argument("--deny-paths", help="comma-separated globs no item may touch")

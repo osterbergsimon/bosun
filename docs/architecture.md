@@ -791,6 +791,7 @@ took a little longer.
 | `~/.local/state/bosun/<project>/issues.json` | issue id → title, recorded at `lane open`, for `bosun status` |
 | `~/.local/state/bosun/pr-cache.json` | `gh pr list` results per repo and branch, reused for 60 s |
 | `~/.local/state/bosun/<project>/ratchet.json` | ratchet state (one file, not five) |
+| `~/.local/state/bosun/ratchet-tick.heartbeat` | the time of the last `bosun ratchet tick` on this machine (one ISO 8601 line), written by every tick even with every ratchet off; `ratchet on` warns when it is older than 30 min or missing |
 | `~/.local/state/bosun/events.jsonl` | every event, appended; the sidebar and hooks read it |
 | orchestrator labels | `bosun.project`, `bosun.role`, `bosun.lane`, `bosun.issue`, `bosun.tier`, `bosun.model`, `bosun.parent` (UI only; never the source of truth). `bosun.model` is the model the lane or coordinator runs, set by the core from the tier's mapping or the `--model` override: the model part alone (e.g. `deepseek-v4-pro`, without the harness or provider) when its harness is the project's default (the harness of its `standard` tier), else `harness:model` (e.g. `claude:opus`). Lanes from before the label have none; UIs show their tier instead |
 

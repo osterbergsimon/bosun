@@ -39,8 +39,9 @@ below for what each covers and what none does).
   <path>` (also `checks` in `--json`, the merge's entry in the ratchet state and cycle event, and the
   summary PR's item line).
 - **`bosun ratchet on` checks these for you.** It only checks and prints; it changes nothing. It refuses
-  (exit 1, no state written) without `--until` (a new period needs an end), when the project names no `checks` or Claude Code has not trusted the
-  checkout (`bosun doctor` shows the same `UNTRUSTED` line). It warns, and still starts, when no
+  (exit 1, no state written) without `--until` (a new period needs an end), when the project names no
+  `checks` or when Claude Code has not trusted the checkout (`bosun doctor` shows the same `UNTRUSTED`
+  line). It warns, and still starts, when no
   `bosun ratchet tick` ran on this machine in the last 30 minutes (each tick writes a heartbeat time,
   `ratchet-tick.heartbeat` in the state folder, even with every ratchet off) or when `gh auth status`
   fails. `on --continue` does not repeat the checks.
