@@ -19,29 +19,19 @@ go on unsynced. Run `bosun ratchet cycle --phase <phase>` before opening a step'
 Wait: `bosun lane wait --timeout <seconds left to the cycle's deadline>` (set when the scout or build lane starts, `--budget-min`, default 240; it covers its reviews and fix rounds); past it, ask (`bosun lane send`) and wait once more with `--timeout 600`; nothing settled: park.
 
 **Nobody waits for the owner while the ratchet is on.** This overrides each persona line that waits for, asks or tells the
-owner; asks go in the summary. A lane's `blocked` report or question: answer it from the brief, its Decided lines or Standing
-yes (`bosun lane send`), else park the item with `--ask <issue>`. A lane stuck at a harness prompt or login: close it `--outcome
-kept` and park. An exited lane: `bosun lane restart <lane>` once; exited again: park. A gate that defers or denies `lane open`:
-`--phase idle`, retry at the next tick; the third in a row parks the item. A sync block: cycles go on. Empty scouts: never wrap
-up, scout again. Other refusals: draining or at the cap, wrap up; else `--phase idle` and step again at the next tick; never
-work round.
+owner; asks go in the summary. A `blocked` report or a lane's question: answer it from the brief, its Decided lines or Standing
+yes (`bosun lane send`), else park with `--ask <issue>`. A lane at a harness prompt or login: close it `--outcome kept` and
+park. An exited lane: `bosun lane restart <lane>` once; exited again: park. A gate that defers or denies `lane open`: `--phase
+idle`, retry next tick; the third in a row parks the item. A sync block: cycles go on. Empty scouts: scout again, never wrap up.
+Other refusals: draining or at the cap, wrap up; else `--phase idle`, step again next tick; never work round.
 
 A message starting `bosun ratchet tick` is the watchdog: you were idle with work pending, past a deadline, or restarted. Run `bosun ratchet status` and `bosun lane list`, take what it names, and carry on with the cycle. It repeats on a 45/90/180-minute backoff while the cause stays.
 
-1. **Scout** (`--phase scout`): read `handover`, file an issue, open a `scout` lane. Its brief quotes focus and deny paths word
-   for word, names the away branch, its merged and parked items, the filed ideas' ids (not to be proposed), each open lane's
-   changed files and what earlier passes this period looked at, and asks for a ranked list of ready improvements, each small
-   enough for one lane, items independent of this period's merged items and open lanes first. It asks the scout to dig deep and
-   be imaginative: gaps users hit, missing tests, docs that lie, rough edges, how similar tools do it. Check the pick is new
-   (`bd search`, the away branch's code). Close lane (`--outcome abandoned`) and issue. Nothing worth doing: run the exploratory
-   pass.
-   - **Exploratory:** `--phase idle`, this step once more, `--tier` one up (none there: the same), its issue says
-     exploratory and its brief asks, in place of ready improvements, for a ranked list of ideas, each with its
-     size: wider and bolder, other places to look, bigger ideas, even larger than one lane.
-   - Build from it only what fits one lane, is inside the focus and is no new feature; file the rest (new features, outside the
-     focus, larger than a lane), `bd defer` each, list ids in `handover` under the away branch. Never build those unattended.
-     Nothing to build either: `--phase idle --scouts-empty`, note `both scout passes empty` in `handover` with what both looked
-     at. Never wrap up for it: when the tick says to start the next cycle, scout again from another angle.
+1. **Scout** (`--phase scout`): read `handover`, file an issue, open a `scout` lane, its brief built from `scout.md` beside this
+   file. Check the pick is new (`bd search`, the away branch's code). Close lane (`--outcome abandoned`) and issue. Nothing
+   worth doing: the exploratory pass (`scout.md`). Build from it only what fits one lane, is inside the focus and is no new
+   feature; file the rest (new features, outside the focus, larger than a lane), `bd defer` each, list ids in `handover`. Never
+   build those unattended. Nothing to build either: `--phase idle --scouts-empty`, note it (`scout.md`); never wrap up.
 2. **Build** (`--phase build --item "<title>"`): `bd search`, one issue, then `bosun lane open <issue> --role <builder
    role> --tier <tier> --ratchet --brief <file>`. Team lanes are never ratchet lanes. The brief quotes focus and deny paths, and says: a ready PR (not a
    draft) into the away branch; done when the project's checks, by command, pass locally; CI is shown, not required.

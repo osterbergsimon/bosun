@@ -82,7 +82,7 @@ def frontmatter(text: str) -> dict[str, str]:
 
 def doctrine_files():
     return (sorted(PERSONAS.glob("*.md")) + sorted(TEMPLATES.glob("*.md"))
-            + sorted(SKILLS.glob("*/SKILL.md")))
+            + sorted(SKILLS.glob("*/*.md")))
 
 
 class PersonaTest(unittest.TestCase):
@@ -148,8 +148,12 @@ class RatchetSkillsTest(unittest.TestCase):
     """bosun-7qc.3: only the owner starts the ratchet, and a coordinator runs it with the commands as built."""
 
     @staticmethod
-    def flat(name):
-        return " ".join((SKILLS / name / "SKILL.md").read_text().split())
+    def flat(name, file="SKILL.md"):
+        return " ".join((SKILLS / name / file).read_text().split())
+
+    def scout_brief(self):
+        """The scout step in SKILL.md and the brief file it builds from (bosun-7qc.59)."""
+        return self.flat("bosun-ratchet").split("**Scout**")[1].split("**Build**")[0] + " " + self.flat("bosun-ratchet", "scout.md")
 
     def test_only_the_owner_types_the_owner_commands(self):
         for name, for_owner in SKILL_NAMES.items():
@@ -198,7 +202,7 @@ class RatchetSkillsTest(unittest.TestCase):
         self.assertRegex(wrap_up, r"readies the PR\..{0,80}only on their typed yes for that PR \(no standing yes\): "
                                   r"`bosun ratchet land --pr <n> --head <its sha>`\. Never close it\.")
         self.assertIn("checked before `--phase build`, one whose likely files an open lane changes", text)
-        self.assertIn("each open lane's changed files", text.split("**Scout**")[1].split("**Build**")[0])
+        self.assertIn("each open lane's changed files", self.scout_brief())
         self.assertRegex(text, r"Each new cycle needs `bosun ratchet sync` first.{0,120}a conflict or red check "
                                r"never drops either side, and cycles go on unsynced")
         self.assertIn("Your queued work and open lanes go first",
@@ -225,8 +229,8 @@ class RatchetSkillsTest(unittest.TestCase):
         self.assertIn("Rounds already used still count, two in all: you count them", refused)
 
     def test_an_empty_scout_is_followed_by_one_exploratory_pass(self):
-        scout = self.flat("bosun-ratchet").split("**Scout**")[1].split("**Build**")[0]
-        self.assertRegex(scout, r"Nothing worth doing: run the exploratory pass\.")
+        scout = self.scout_brief()
+        self.assertRegex(scout, r"Nothing worth doing: the exploratory pass \(`scout\.md`\)\.")
         self.assertRegex(scout, r"`--phase idle`, this step once more, `--tier` one up")
         self.assertRegex(scout, r"its brief asks, in place of ready improvements, for a ranked list of ideas, each with "
                                 r"its size.{0,80}bigger ideas, even larger than one lane")
@@ -234,7 +238,7 @@ class RatchetSkillsTest(unittest.TestCase):
 
     def test_the_scout_brief_asks_for_a_deep_imaginative_look_independent_items_first(self):
         """bosun-7qc.59 (owner: "allow it to dig deeper and be more imaginative"), bosun-7qc.53 (the lean)."""
-        scout = self.flat("bosun-ratchet").split("**Scout**")[1].split("**Build**")[0]
+        scout = self.scout_brief()
         self.assertRegex(scout, r"asks for a ranked list of ready improvements, each small enough for one lane, "
                                 r"items independent of this period's merged items and open lanes first")
         self.assertRegex(scout, r"dig deep and be imaginative")
@@ -251,9 +255,10 @@ class RatchetSkillsTest(unittest.TestCase):
     def test_empty_scouts_never_wrap_up_they_scout_again(self):
         """bosun-7qc.61, the owner: "do not wrap up if scout empty"."""
         text = self.flat("bosun-ratchet")
-        self.assertRegex(text, r"Nothing to build either: `--phase idle --scouts-empty`, note `both scout passes empty` "
-                               r"in `handover` with what both looked at\. Never wrap up for it: when the tick says "
-                               r"to start the next cycle, scout again from another angle")
+        self.assertIn("Nothing to build either: `--phase idle --scouts-empty`, note it (`scout.md`); never wrap up.", text)
+        self.assertRegex(self.flat("bosun-ratchet", "scout.md"),
+                         r"Note `both scout passes empty` in `handover` with what both looked at\. Never wrap up or wait "
+                         r"for it: when the tick says to start the next cycle, scout again from another angle")
         stop = text.split("## Stop and wrap up")[1]
         self.assertRegex(stop, r"Start no new cycle once `status` says `draining` \(`off`, or the end time\) or "
                                r"`--max-items` is reached; empty scouts never stop the period: run neither `drained` nor `off` for them")
@@ -272,15 +277,15 @@ class RatchetSkillsTest(unittest.TestCase):
         text = self.flat("bosun-ratchet")
         rule = text.split("**Nobody waits for the owner while the ratchet is on.**")[1].split("1. **Scout**")[0]
         self.assertIn("This overrides each persona line that waits for, asks or tells the owner", rule)
-        self.assertRegex(rule, r"A lane's `blocked` report or question: answer it from the brief, its Decided lines or "
-                               r"Standing yes \(`bosun lane send`\), else park the item with `--ask <issue>`")
-        self.assertRegex(rule, r"A lane stuck at a harness prompt or login: close it `--outcome kept` and park")
+        self.assertRegex(rule, r"A `blocked` report or a lane's question: answer it from the brief, its Decided lines or "
+                               r"Standing yes \(`bosun lane send`\), else park with `--ask <issue>`")
+        self.assertRegex(rule, r"A lane at a harness prompt or login: close it `--outcome kept` and park")
         self.assertRegex(rule, r"An exited lane: `bosun lane restart <lane>` once; exited again: park")
-        self.assertRegex(rule, r"A gate that defers or denies `lane open`: `--phase idle`, retry at the next tick; the "
+        self.assertRegex(rule, r"A gate that defers or denies `lane open`: `--phase idle`, retry next tick; the "
                                r"third in a row parks the item")
-        self.assertRegex(rule, r"A sync block: cycles go on\. Empty scouts: never wrap up, scout again")
-        self.assertRegex(text, r"Other refusals: draining or at the cap, wrap up; else `--phase idle` and step again at "
-                               r"the next tick; never work round")
+        self.assertRegex(rule, r"A sync block: cycles go on\. Empty scouts: scout again, never wrap up")
+        self.assertRegex(text, r"Other refusals: draining or at the cap, wrap up; else `--phase idle`, step again next "
+                               r"tick; never work round")
         # No ratchet path ends in waiting for the owner or telling them in its place.
         for gone in (r"tell the owner", r"owner[^.]{0,80}\band wait\b", r"stop or wrap up"):
             self.assertNotRegex(text, gone)
@@ -290,7 +295,14 @@ class RatchetSkillsTest(unittest.TestCase):
 
     def test_the_exploratory_brief_replaces_the_one_improvement_ask(self):
         self.assertIn("its brief asks, in place of ready improvements, for a ranked list of ideas, each with its size",
-                      self.flat("bosun-ratchet"))
+                      self.scout_brief())
+
+    def test_the_scout_brief_is_a_file_beside_the_skill(self):
+        """bosun-7qc.59: the scout mission lives in skills/bosun-ratchet/scout.md, which SKILL.md names."""
+        brief = SKILLS / "bosun-ratchet" / "scout.md"
+        self.assertTrue(brief.is_file())
+        self.assertLessEqual(len(brief.read_text().splitlines()), 40)
+        self.assertIn("its brief built from `scout.md` beside this file", self.flat("bosun-ratchet"))
 
     def test_the_scout_reads_an_exploratory_brief_as_such(self):
         text = " ".join((PERSONAS / "scout.md").read_text().split())
