@@ -418,7 +418,7 @@ def cmd_ratchet_land(args: argparse.Namespace) -> int:
     if refusal:
         raise CliError(f"{name}: {refusal}")
     sha, branch, base = str(pr["headRefOid"]), str(pr["headRefName"]), str(pr["baseRefName"])
-    # A merge commit, not a squash: each item is already its own reviewed --no-ff merge on the away branch.
+    # A merge commit, not a squash: each item is already its own reviewed squash commit on the away branch.
     try:
         m = subprocess.run(["gh", "pr", "merge", str(number), "--merge", "--match-head-commit", sha],
                            cwd=repo, capture_output=True, text=True, timeout=300)
@@ -494,7 +494,7 @@ def register(sub: argparse._SubParsersAction) -> argparse._SubParsersAction:
     p.add_argument("--scouts-empty", action="store_true",
                    help="--phase idle: record that both scout passes came up empty and queue the owner notice")
     p.add_argument("--close", choices=("merged", "parked"), help="close the cycle")
-    p.add_argument("--sha", help="--close merged: the merge commit on the away branch")
+    p.add_argument("--sha", help="--close merged: the item's squash commit on the away branch")
     p.add_argument("--findings", help="--close parked: why it did not land")
     p.add_argument("--ask", metavar="ISSUE",
                    help="--close parked: the item asks the owner; its bosun issue id, for the owner notice")

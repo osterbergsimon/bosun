@@ -69,7 +69,7 @@ nor `off`: tell the owner, with the filed ideas and their ids, and wait. Drainin
 pick: `--phase idle`); at the item cap nothing merges. Once `draining` or at the cap, and the cycle idle, write the summary
 outside the repo and run `bosun ratchet drained --summary-file <file>`. bosun scans it (secrets, home paths, private IPs and,
 in a public repo, private names) and refuses on a hit; it is the PR body, so name no hosts or paths either. Per merged item:
-title, PR, merge sha, issue (closed, so reopen what they drop); items that change tests or checks, by name, to read first;
+title, PR, commit sha, issue (closed, so reopen what they drop); items that change tests or checks, by name, to read first;
 what was parked or skipped and why (read `handover`), what to drop if unsure; asks; filed ideas for the owner, with ids
 (`handover`). It syncs (conflict or red: tell the owner) and readies the PR. Give the owner its last line; only on their typed
 yes for that PR (no standing yes): `bosun ratchet land --pr <n> --head <its sha>`. Never close it. It lands no other way. After the owner pushes to the away branch, read the head again (`gh pr view <n> --json headRefOid,statusCheckRollup,mergeable,mergeStateStatus`) and give that line before asking for the yes.

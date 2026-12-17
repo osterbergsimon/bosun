@@ -331,7 +331,7 @@ def step(state: Mapping[str, Any], at: datetime, phase: str, item: str | None = 
 def close(state: Mapping[str, Any], at: datetime, outcome: str, sha: str | None = None, pr: int | None = None,
           findings: str | None = None, issue: str | None = None,
           checks: Sequence[Mapping[str, str]] = ()) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Close the cycle as merged (at the merge phase, with the merge commit's sha) or parked (with the
+    """Close the cycle as merged (at the merge phase, with the item's squash commit's sha) or parked (with the
     findings that stopped it). Gives (new state, the `ratchet.cycle` event's data)."""
     cycle = state["cycle"]
     if cycle["phase"] == "idle":
@@ -347,7 +347,7 @@ def close(state: Mapping[str, Any], at: datetime, outcome: str, sha: str | None 
         if cycle["phase"] != "merge":
             raise RatchetError(f"the cycle is at {cycle['phase']}; only a merge closes as merged")
         if not sha or not re.fullmatch(r"[0-9a-f]{7,64}", sha):
-            raise RatchetError("--close merged needs --sha, the merge commit on the away branch")
+            raise RatchetError("--close merged needs --sha, the item's squash commit on the away branch")
         if not data["pr"]:
             raise RatchetError("--close merged needs --pr, the PR that was merged")
         data["sha"] = sha
@@ -391,7 +391,7 @@ def why_no_merge(state: Mapping[str, Any], lane: str) -> str | None:
 
 def merged(state: Mapping[str, Any], at: datetime, lane: str, sha: str, pr: int,
            issue: str | None = None, checks: Sequence[Mapping[str, str]] = ()) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Record `lane`'s item merged into the away branch as merge commit `sha`: the cycle goes to merge
+    """Record `lane`'s item squashed onto the away branch as commit `sha`: the cycle goes to merge
     (from review) and closes as merged, counting toward --max-items. Gives (new state, event data)."""
     why = why_no_merge(state, lane)
     if why:

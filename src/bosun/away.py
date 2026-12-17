@@ -2,9 +2,10 @@
 Standard library only.
 
 An away merge is tried in a clean, detached worktree: the current away branch with the reviewed head
-merged in (`--no-ff`, `away: <item>`). The project's own checks run there, each an argv without a
-shell, with a timeout. Only that very merge commit is pushed, without force, so the away branch gets
-exactly the tree that passed. Rules: docs/architecture.md (The ratchet, The CLI: `bosun lane merge`).
+squashed onto it as one commit (`away: <item>`); a sync merges the integration branch in (`--no-ff`). The
+project's own checks run there, each an argv without a shell, with a timeout. Only that very commit is
+pushed, without force, so the away branch gets exactly the tree that passed. Rules: docs/architecture.md
+(The ratchet, The CLI: `bosun lane merge`).
 """
 
 from __future__ import annotations
@@ -69,16 +70,21 @@ def lacks(repo: Path, tip: str, other: str) -> int:
 
 
 class Trial:
-    """The away branch at `tip` with `sha` merged in, checked out in a temporary worktree (`path`).
-    Remove it with `close()`."""
+    """The away branch at `tip` with `sha` merged in (`--no-ff`), or with `squash` as one single-parent
+    commit, checked out in a temporary worktree (`path`). Remove it with `close()`."""
 
-    def __init__(self, repo: Path, tip: str, sha: str, message: str, conflict: str | None = None) -> None:
+    def __init__(self, repo: Path, tip: str, sha: str, message: str, conflict: str | None = None,
+                 squash: bool = False) -> None:
         self.repo, self.tip, self.sha = repo, tip, sha
         self.path = Path(tempfile.mkdtemp(prefix="bosun-away-"))
         try:
             git(repo, "worktree", "add", "-q", "--detach", str(self.path), tip)
             try:
-                git(self.path, "merge", "-q", "--no-ff", "--no-edit", "-m", message, sha)
+                if squash:
+                    git(self.path, "merge", "-q", "--squash", sha)
+                    git(self.path, "commit", "-q", "--allow-empty", "-m", message)
+                else:
+                    git(self.path, "merge", "-q", "--no-ff", "--no-edit", "-m", message, sha)
             except AwayError:
                 raise Conflict(conflict or f"{sha[:12]} does not merge cleanly onto the away branch at {tip[:12]}; "
                                "merge the away branch into the lane and review again") from None
@@ -294,8 +300,9 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
 
 
 def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneRecord) -> int:
-    """A ratchet lane: merge its reviewed head into the away branch, gated on the project's own checks
-    run on that very merge, and record it under the project's ratchet lock. GitHub CI is shown only."""
+    """A ratchet lane: squash its reviewed head onto the away branch as one commit, gated on the project's
+    own checks run on that very commit, record it under the project's ratchet lock and close the item PR
+    with a note naming the commit (GitHub does not see it as merged). GitHub CI is shown only."""
     from . import scan  # here: scan imports this module
     from .cli.core import (EXIT_ERROR, EXIT_OK, CliError, build_ports, lane_config, load, print_json, project_hooks,
                            run_tool, shown)
@@ -338,8 +345,11 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
     try:
         fetch_commit(repo, branch, args.head)
         tip = away_tip(repo, target)
-        trial = Trial(repo, tip, args.head,
-                      f"away: {item}\n\nPull request #{number} (lane {lane}, head {args.head})")
+        # The squash commit's message: the item, its PR, then every message of the commits it squashes.
+        carried = scan.commit_messages(repo, args.head, tip)
+        trial = Trial(repo, tip, args.head, "\n\n".join(
+            [f"away: {item}", f"Pull request #{number} (lane {lane}, head {args.head})",
+             *(m for _, m in reversed(carried))]), squash=True)
     except AwayError as e:
         raise CliError(f"{lane}: {e}") from None
     try:
@@ -347,15 +357,15 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         refusal = gate(shown(store, project))
         if refusal:
             raise CliError(f"{lane}: {refusal}")
-        # What the item publishes: its added lines, the messages of the commits it carries, its title and its
-        # PR's body (docs: The ratchet, Away merge).
+        # What the item publishes: its added lines, its squash commit's message (its title and the messages it
+        # squashes, each on its own) and its PR's body (docs: The ratchet, Away merge).
         names = names_to_scan(project, repo)
         try:
             hits = (scan.text_hits("item title", item, names)
                     + scan.text_hits("PR body", str(pr.get("body") or ""), names)
                     + scan.diff_hits(scan.added_paths(repo, trial.tip, trial.merge),
                                      scan.added_lines(repo, trial.tip, trial.merge), names)
-                    + scan.message_hits(scan.commit_messages(repo, args.head, trial.tip), names))
+                    + scan.message_hits(carried, names))
         except AwayError as e:
             raise CliError(f"{lane}: cannot scan the item ({e}); nothing merged") from None
         if hits:
@@ -381,8 +391,15 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         st = settled(store, project_hooks(project, repo, cfg, store), project, record)
     finally:
         trial.close()
+    notes = []
+    rc, why = run_tool(["gh", "pr", "close", str(number), "--comment",
+                        f"Squashed onto {target} as {trial.merge} by bosun's away merge; closed, not merged."],
+                       repo)
+    if rc:
+        notes.append(f"could not close PR #{number} ({why}); close it by hand")
     rc, why = run_tool(["git", "push", "-q", "origin", "--delete", branch], repo)
-    note = None if rc == 0 else f"could not delete {branch} on origin ({why})"
+    if rc:
+        notes.append(f"could not delete {branch} on origin ({why})")
     ports = build_ports(project, repo, lane_config(cfg, rec), store)
     record_merged(project, lane, ports, store, pr=number, sha=args.head, merge=trial.merge, target=target)
     result = close_lane(project, lane, "merged", ports, store,
@@ -392,14 +409,15 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
     if args.json:
         print_json({"lane": lane, "project": project, "pr": number, "sha": args.head, "merge": trial.merge,
                     "target": target, "items": len(st["merges"]), "ci": ci, "checks": list(ran.results),
-                    "workspace_removed": result.workspace_removed, "errors": list(result.errors), "note": note})
+                    "workspace_removed": result.workspace_removed, "errors": list(result.errors),
+                    "note": "; ".join(notes) or None})
     else:
         print(f"merged {lane} PR #{number} {args.head[:7]} into {target} as {trial.merge[:7]} "
               f"(items {items}; checks passed; {ci})\n{ran.line()}")
         stop = ratchet.why_no_new_cycle(st)
         if stop:
             print(f"{project}: no new cycle ({stop}); wrap up with `bosun ratchet drained`")
-    if note:
+    for note in notes:
         print(f"bosun: {note}", file=sys.stderr)
     for err in result.errors:
         print(f"bosun: {lane}: {err}", file=sys.stderr)

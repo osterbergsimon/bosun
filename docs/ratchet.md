@@ -148,7 +148,7 @@ nudges a coordinator prints just `sent to <coordinator id>` (the coordinator's l
 
 **The draft summary PR** (`away: <date> (<project>)`) is the live record. Its body has a fixed intro,
 the coordinator's summary (filled at wrap-up), and a merged-items list (`items <n>/<max>`, one line per
-merge with PR, title, merge sha and issue). Every away merge and sync refreshes the generated regions;
+merge with PR, title, squash commit sha and issue). Every away merge and sync refreshes the generated regions;
 do not edit inside the `<!-- bosun:... -->` markers, because a hand-edited region is left alone and
 warns. It stays a draft until wrap-up makes it ready.
 
@@ -220,12 +220,12 @@ PR body, makes the PR ready, posts the wrap-up notice and removes the state. The
 
 ## When you come back
 
-1. **Read the summary PR.** It lists each merged item with its PR, merge sha and issue, the items that
+1. **Read the summary PR.** It lists each merged item with its PR, squash commit sha and issue, the items that
    change tests or checks (read those first), what was parked or skipped and why, and any asks and
    filed ideas with their ids. Reopen a dropped item's issue if you want it back.
-2. **Drop an item you do not want.** Each item is a `--no-ff` merge commit on the away branch; revert
-   one with `git revert -m 1 <merge sha>` using the sha on its summary line, and push to the away
-   branch. The PR head moves, so wait for CI on the new head before saying yes.
+2. **Drop an item you do not want.** Each item is one squash commit on the away branch (its own PR was
+   closed with a note naming that commit); revert one with a plain `git revert <sha>` using the sha on
+   its summary line, and push to the away branch. The PR head moves, so wait for CI on the new head before saying yes.
 3. **Say yes to that PR.** When ready, the coordinator gives you the summary PR line with its head
    sha, CI and mergeability. Reply with your typed yes for that PR; a standing yes never covers it.
    Only then does the coordinator run `bosun ratchet land --pr <n> --head <sha>`, pinned to the head
