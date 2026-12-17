@@ -1,6 +1,7 @@
 """bosun ratchet tick: the watchdog a systemd timer runs (bosun-7qc.4), and its decisions in ratchet.py."""
 
 import os
+import signal
 import sys
 import time
 import unittest
@@ -992,6 +993,41 @@ class TickCliTest(CliCase):
         self.assertEqual(rc, 0, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
         self.assertEqual([s.handle.address for s in bosun_clifake.ORCH.list()], ["h1"])
         self.assertIn("orchard: coordinator working; nothing to do", out)
+
+    def test_a_hang_before_the_spawn_is_cut_by_the_project_limit(self):
+        self.ok("ratchet", "on")
+        real_spawn = bosun_clifake.ORCH.spawn
+        calls = []
+
+        def hang(spec):
+            calls.append(1)
+            return real_spawn(spec)
+
+        with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.2), \
+                mock.patch.object(bosun_cli, "trust_problem", lambda *a, **k: time.sleep(3)), \
+                mock.patch.object(bosun_clifake.ORCH, "spawn", hang):
+            began = time.monotonic()
+            rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
+        self.assertEqual(rc, 1, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertLess(time.monotonic() - began, 2.5)
+        self.assertIn("orchard: the tick timed out after 0.2s", err)
+        self.assertEqual(calls, [])  # cut before the spawn: no terminal made
+        self.assertIsNone(self.store.get_coordinator("orchard"))
+
+    def test_the_tick_leaves_sigalrm_unblocked_for_the_processes_a_start_runs(self):
+        self.ok("ratchet", "on")
+        real_spawn = bosun_clifake.ORCH.spawn
+        masks = []
+
+        def spawn_and_look(spec):
+            masks.append(signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+            return real_spawn(spec)
+
+        with mock.patch.object(bosun_clifake.ORCH, "spawn", spawn_and_look):
+            rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
+        self.assertEqual(rc, 0, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertEqual(len(masks), 1)
+        self.assertNotIn(signal.SIGALRM, masks[0])
 
     def test_the_unit_files_run_the_tick_every_15_minutes(self):
         unit = TESTS.parent / "contrib" / "systemd"

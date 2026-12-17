@@ -7,6 +7,7 @@ Every PortError, ConfigError or usage problem becomes one line on stderr and exi
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import inspect
 import json
@@ -21,7 +22,7 @@ import time
 import tomllib
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from .builtin import DEFAULT_HARNESS, register_builtins
 from .builtin.gates import LaneCap, MachineLaneCap
@@ -939,12 +940,13 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
         except OSError as e:
             warn(f"could not make {inbox_dir(repo, lane_id)} ({e}); messages to {lane_id} will be typed")
             delivery = "terminal"
-    handle = orch.spawn(spec)
-    # The terminal exists from here on: record it before anything else can fail.
-    store.put_coordinator(name, {"lane_id": lane_id, "address": handle.address, "machine": handle.machine,
-                                 "tier": tier, "model": ports.model or args.model, "started_at": time.time(),
-                                 "delivery": delivery, "orchestrator": cfg.orchestrator,
-                                 "environment": cfg.environment})
+    with tick_alarm_held():  # a tick's time limit waits until the terminal is recorded
+        handle = orch.spawn(spec)
+        # The terminal exists from here on: record it before anything else can fail.
+        store.put_coordinator(name, {"lane_id": lane_id, "address": handle.address, "machine": handle.machine,
+                                     "tier": tier, "model": ports.model or args.model,
+                                     "started_at": time.time(), "delivery": delivery,
+                                     "orchestrator": cfg.orchestrator, "environment": cfg.environment})
     emit(store, ports.hooks, "coordinator.started", lane_id, project=name, address=handle.address)
     problem = undelivered(orch, handle)
     if problem:
@@ -2939,13 +2941,7 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
         print(f"{name}: {why}; starting it")
         args = argparse.Namespace(project=name, tier=(coord or {}).get("tier"), model=None, json=False)
         try:
-            # Do not let the time limit cut a start between creating its terminal and recording it: the
-            # alarm is held until the start returns (a pending timeout fires right after the record).
-            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
-            try:
-                cmd_coordinator_start(args)
-            finally:
-                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+            cmd_coordinator_start(args)  # holds the time limit itself between spawn and record
             coord = store.get_coordinator(name)
             text = (f"bosun ratchet tick started you: {why}."
                     + (f" Pending: {'; '.join(what)}." if what else "") + f" {TICK_MESSAGE_END}")
@@ -3001,12 +2997,34 @@ class _TickTimeout(BaseException):
     """One project's tick ran past its time limit."""
 
 
+_tick_alarm = {"held": False, "expired": False}
+
+
+@contextlib.contextmanager
+def tick_alarm_held() -> Iterator[None]:
+    """Hold the tick's time limit over a span that must not be cut (a coordinator's spawn and its record).
+    An alarm that goes off meanwhile is remembered, and _TickTimeout is raised when the span ends. The
+    signal mask stays as it is, so no child inherits a blocked SIGALRM."""
+    _tick_alarm["held"] = True
+    try:
+        yield
+    finally:
+        _tick_alarm["held"] = False
+    if _tick_alarm["expired"]:
+        _tick_alarm["expired"] = False
+        raise _TickTimeout
+
+
 def tick_with_timeout(seconds: float, fn: Callable[[], Any]) -> Any:
     """Run one project's tick under its own time limit (SIGALRM); past it raise _TickTimeout. The signal
     interrupts whatever the tick is waiting on, cancels the timer and restores the old handler."""
     def expired(signum: int, frame: Any) -> None:
+        if _tick_alarm["held"]:
+            _tick_alarm["expired"] = True
+            return
         raise _TickTimeout
 
+    _tick_alarm.update(held=False, expired=False)
     old = signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
