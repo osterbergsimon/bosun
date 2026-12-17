@@ -832,6 +832,7 @@ tests and the rest of bosun use.
 | `bosun ratchet cycle [--phase P] [--item T] [--lane ID] [--pr N] [--budget-min M] [--blocked] [--scouts-empty] [--close merged\|parked] [--sha S] [--findings F] [--ask ISSUE] [--project P]` | records the cycle's next step, or closes it (`merged` at the merge phase with the item's squash commit as `--sha`; `parked` with `--findings`, at most 4000 characters). `--scouts-empty` (with `--phase idle`) records that both scout passes came up empty; `--ask ISSUE` (with `--close parked`) records that the parked item asks the owner, naming its bosun issue id (letters, digits, `.`, `_` or `-` only). Each records only its kind and bosun id under the ratchet lock, queues one fixed-wording owner notice, and posts it on the summary PR through the tick's pending path (a repeated state queues nothing, a `--scouts-empty` once it stopped counting is a new state; a failed post warns, exits 1 and stays pending for a tick). No flags: prints the cycle as JSON |
 | `bosun ratchet sync [--project P]` | takes the integration branch into the away branch, between cycles (see "The ratchet", Sync). Refused from a lane, while draining and while a cycle runs. Prints `synced <integration> <sha7> (<n> commit(s)) into <away branch> as <merge7> (checks passed; not counted: …)`, or that there is nothing to sync; exit 1 with one line when refused |
 | `bosun ratchet drained [--summary-file F] [--project P]` | the wrap-up: closes the period once draining (or on at a cap) and the cycle is idle, leaving the summary PR ready to land. Opens the draft summary PR if it is missing (a `pr create` that fails or gives no url looks the branch's open PR up first, in `on` too) and records it; takes the integration branch into the away branch exactly as `sync` does (checked, compare-and-swap push; a conflict or red check records `blocked`, pushes nothing and leaves the period draining, never dropping either side); writes the body through the generated regions (`gh api --method PATCH` first, `gh pr edit` fallback: the summary, then the merged items); marks it ready (`gh pr ready`); records and posts one wrap-up owner notice comment on the PR; removes `ratchet.json`. A failed edit or ready leaves the period draining with its PR known; run it again. A failed notice post leaves the period draining with its PR ready and the notice recorded for the tick to retry. Prints the sync line when it merged, then `<project>: drained; <n> item(s); PR #<n> (<away branch> into <integration>) ready for the owner at <head sha>; <CI as read>; <mergeability>`, for the coordinator to give the owner |
+| `bosun ratchet drop <item> [--project P]` | reverts one item on the away branch (see "The ratchet", Drop); `<item>` is its PR number (`41` or `#41`) or at least 7 hex digits of its squash commit's sha. During a period (on or draining, any cycle phase) and after `drained` until the summary PR lands. Refused from a lane, with no period and no wrap-up recorded, after the wrap-up when the summary PR is not open (or gh cannot read it), for an item not in the period, without `checks`, and when the squash commit is not on the away branch. A revert that conflicts is refused naming the later items that share its files (`reverting #<n> ... conflicts with later items that share its files: #<pr>, ...; nothing changed`); a red check pushes nothing. Prints `<project>: dropped #<n> '<item>' (<sha7>) from <away branch>: reverted as <revert7> (checks passed; items <n>/<max>)` (`already on origin; recorded, checks not run again` when the revert was found on the branch), `<project>: reopened <issue>` when it reopened one, `<project>: #<n> is already dropped from <branch> (reverted as <sha7>)` on a rerun, and, after the wrap-up, the summary PR line as `drained` prints it (head, CI, mergeability). Warns `later items share its files: #<pr>, ...; check they still stand` when they do |
 | `bosun ratchet push-scan --project P` | run by a ratchet lane's pre-push hook, not by hand: reads git's pre-push input on stdin, in the lane's worktree, and exits 1, nothing pushed, when what the push would publish holds a hit (see "The ratchet", Push scan); prints the scan's refusal lines and how to fix them. Deletions push nothing and pass |
 | `bosun ratchet land --pr <n> --head <sha> [--project P]` | lands the summary PR, and is run only on the owner's typed yes for that PR (a standing yes never covers it). Refused from a lane, while the period is on or draining or `ratchet.json` is unreadable, unless the PR is from an `away/*` branch of this repository into the integration branch and is the PR of the project's last `ratchet.drained` for that branch, and the lane merge gate's rules hold: open, not a draft, at `<sha>`, every check success/skipped/neutral, mergeable and not behind; and, unlike `lane merge`, at least one check succeeded (CI gates the summary PR: none, or only skipped or neutral ones, is refused, `PR #<n> has no successful check yet`). Then `gh pr merge --merge` (a merge commit, not a squash: each item is already its own reviewed squash commit on the away branch) pinned with `--match-head-commit`, no `--admin`, the branch kept. If gh fails its error is printed and nothing else changes. Then the main checkout is fast-forwarded when clean and on the base, as `lane merge` does. Prints `landed PR #<n> <sha7> (<away branch>) into <integration> with a merge commit` |
 | `bosun ratchet tick [--project P] [--digest-hour HH:MM]` | the watchdog a systemd user timer runs every 15 minutes (see "The ratchet", Tick): for each project whose ratchet is on or draining, restarts a gone coordinator (and an idle or blocked one recorded without `unattended`, see "The ratchet", No prompts), nudges an idle one with work pending or past the cycle's deadline under backoff, and comments on the summary PR once per new owner-notice state (retrying a failed post, or the wrap-up notice `drained` left pending). On the first tick at or after `--digest-hour` local time (default `08:00`) it also posts one fixed-wording daily digest comment per project per day (at most once a day, recorded before posting). Each project's tick has its own time limit (120 s, `TICK_PROJECT_TIMEOUT` in `src/bosun/ratchet.py`): past it that project fails with a warning and a timeout `ratchet.tick` event, and the projects after it are still ticked. Refused from a lane. Prints one line per project; exit 1 when it could not act for any |
@@ -932,7 +933,7 @@ commands are `bosun ratchet` (see The CLI).
   lazy end rule, written by whichever command reads it first; `bosun status` shows it without writing)
   → off (`drained`, which removes the file). Only the owner, or the coordinator on the owner's word,
   starts it; every write is refused from a lane, and a lane's `status` or `cycle` (no flags) shows the
-  lazy end without writing it. A period at a cap (`--max-items` merges recorded) stays
+  lazy end without writing it. A period at a cap (`--max-items` merges recorded, not counting dropped ones) stays
   `on` but starts nothing new and may be `drained` without `off`; `on --continue --max-items` with a
   higher cap resumes it.
 - **Cycle:** `idle → scout → build → review → merge → idle`, plus `idle → build` (an owner-picked item),
@@ -948,7 +949,7 @@ commands are `bosun ratchet` (see The CLI).
   processes never lose each other's change:
   `{v: 1, phase: "on"|"draining", period: {started, end (null: until off), ended}, caps: {max_items},
   owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha},
-  merges: [{pr, item, sha, issue?, checks?, paths?, at}],
+  merges: [{pr, item, sha, issue?, checks?, paths?, at, dropped?: {revert, at, checks?}}],
   parks: [{item, pr, at}],
   syncs: [{from, sha, at}], blocked: null or {outcome: conflict|red, reason, from, at},
   reports: [{kind: "scouts-empty", at} or {kind: "parked-ask", issue}], cycle: {phase, item, lane,
@@ -958,6 +959,8 @@ commands are `bosun ratchet` (see The CLI).
   owner?: {sync, coord, wrap: {count, announced}, stall, pending: [{kind, text}], drained: null or {text},
   digest}}`.
   `stall` is the last cycle progress time already announced as stalled, or empty; it resets when that time changes.
+  `dropped` marks a merge that `drop` reverted (`revert` is the revert commit's sha): it stays listed and no
+  longer counts toward `--max-items`.
   `parks` holds one entry per parked close with its bosun item, PR (or null) and time, never findings or other
   agent-written text; a file from before it reads as an empty list. `tick.actions` keeps the tick actions
   recorded in the last 24 hours (pruned as the tick writes), for the daily digest. `digest` is the local day
@@ -971,8 +974,10 @@ commands are `bosun ratchet` (see The CLI).
 - **Events** (`lane_id` null; `data.project` always): `ratchet.on` {branch, pr, end, max_items,
   continued}; `ratchet.off` {branch, reason: `off`|`end`}; `ratchet.cycle` for each step {phase, item,
   lane, reviewer, pr, round, deadline} and for each close {outcome: `merged`|`parked`, item, pr, rounds,
-  lane, lane_minutes, sha or findings} (the ledger); `ratchet.drained` {branch, integration, pr, merged, items,
-  started}; `ratchet.sync` {outcome: `merged`|`current`|`conflict`|`red`, branch, integration, from, sha
+  lane, lane_minutes, sha or findings} (the ledger), and for each drop {outcome: `dropped`, branch, pr, item, sha,
+  revert, issue, at} (no lane: the ledger skips it); `ratchet.drained` {branch, integration, pr, merged (not
+  counting dropped items), items, started, max_items, merges (the period's merges as recorded: the record `drop`
+  reads once `ratchet.json` is gone)}; `ratchet.sync` {outcome: `merged`|`current`|`conflict`|`red`, branch, integration, from, sha
   or reason}; `current` only when a sync clears a block (one with nothing to take in otherwise records
   nothing); `ratchet.tick` {action: `start`|`nudge`|`deadline`|`blocked`|`unknown`|`unreachable`, ok, reason,
   pending, count} for each action of the tick.
@@ -1114,7 +1119,7 @@ commands are `bosun ratchet` (see The CLI).
   not), titled `away: <date> (<project>)`, as a draft. Its body is a fixed intro outside the markers plus
   two generated regions: the coordinator's summary (`away-summary`, at wrap-up, at most 8000 characters,
   shortened to fit) and the merged-items list (`away-items`: `items <n>/<max>` and one line per merge with
-  its title, PR, squash commit sha, issue when known and `shares files with #<pr>` naming the earlier items of the period that changed a file it changes (from each merge's recorded `paths`, the sorted paths the squash commit changes; a merge recorded without them never flags), shortened to fit a 60000-character body, keeping the newest
+  its title, PR, squash commit sha, issue when known and `shares files with #<pr>` naming the earlier items of the period that changed a file it changes (from each merge's recorded `paths`, the sorted paths the squash commit changes; a merge recorded without them never flags); a dropped item's line ends `dropped: reverted as <sha12>` and names instead the later items, not dropped, that share its files (`shares files with #<pr> after it`); `items <n>` counts the items not dropped; shortened to fit a 60000-character body, keeping the newest
   items; at `drained`, the region also ends with `## Held back for the owner`: the queued items that waited on
   the owner (lane reported or `waiting` label; at most 20 shown), read from the queue then). Each region is wrapped in `<!-- bosun:<name> digest=<sha256> -->` and
   `<!-- /bosun:<name> -->` markers; the digest is of the exact content bosun last wrote. Every away merge
@@ -1138,7 +1143,29 @@ commands are `bosun ratchet` (see The CLI).
   draft, its head, CI and mergeability printed. The body write goes through the generated regions, REST
   `PATCH` through `gh api` first and `gh pr edit` as fallback. The coordinator gives the owner that line and
   runs `ratchet land --pr <n> --head <sha>` only on the owner's typed yes for that PR; a standing yes never
-  covers it. No agent closes it. bosun has no command to drop a single item before landing: the owner reverts its squash commit by hand with a plain `git revert <sha>` (docs/ratchet.md, When you come back); after that push the head has moved, and today no bosun command prints the new head, CI and mergeability line (`drained` printed it once and deleted the state), so the coordinator reads it from the PR before asking for the yes.
+  covers it. No agent closes it. An item the owner does not want is dropped before landing with `ratchet drop`
+  (below), which prints the new head, CI and mergeability line after the wrap-up; the head has moved, so the
+  owner's yes is for that new head.
+- **Drop** (`bosun ratchet drop <item>`, bosun-7qc.52; the owner's call, run by the coordinator or by them). It
+  reverts the item's squash commit on the away branch in a clean detached worktree (`git revert --no-commit`
+  onto the away tip on origin, then one commit `away: drop <item>` whose body holds git's own `This reverts
+  commit <sha>` line, committed with `--no-verify`), runs the project's checks there (log
+  `<state>/<project>/checks/drop.log`), and pushes it as the away merge does: a compare-and-swap on the tip it
+  was built on, under the ratchet lock. A conflict is refused, naming the later items, not dropped, whose
+  recorded `paths` share a file with it (or saying none records one), and changes nothing; a red check, a
+  revert that changes nothing, or a squash commit not on the away branch pushes nothing. During a period the
+  drop is recorded in the same hold of the lock (`dropped` on its merge, a `ratchet.cycle` event with outcome
+  `dropped`): the item stays listed, marked, and frees its `--max-items` slot (a period at its cap may start
+  cycles again). After `drained` the record is the `ratchet.drained` event's `merges` with each later drop
+  event of that branch applied; a drop then needs the summary PR open (`gh pr view --json state`), pushes
+  under the lock only while no new period has started, and records its event after the push. Then, best effort
+  (each failure only warns), it refreshes the summary PR's items region (after the wrap-up with the queue's
+  held-back items read again), reopens the item's issue when the tracker says it is closed (`release`, then a
+  comment naming the revert), and, after the wrap-up, prints the summary PR line. A run that died is safe to
+  run again: an item already recorded dropped only finishes the refresh and the reopening; a revert of its
+  squash commit already in the away branch's first-parent history (a run that died after its push, or the
+  owner's own `git revert` pushed by hand) is recorded without a second revert, and without running the checks
+  again. When later items share its files, even a clean drop warns: they may lean on it.
 - **Tick** (`bosun ratchet tick [--project P]`, the watchdog; `src/bosun/ratchet.py` decides, the CLI acts).
   A systemd user timer runs it every 15 minutes over every registered project, so a crash, a reboot or a
   lost wake costs at most one tick plus backoff. Off: nothing. Unreadable: nothing, exit 1. Each project's
