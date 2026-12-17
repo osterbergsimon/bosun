@@ -774,9 +774,6 @@ class AwayMergeTest(CliCase):
 
 
     # -- the draft summary PR body: generated regions, refreshed on merge and sync (bosun-7qc.6)
-    def pr_body(self):
-        return (self.fakebin / "pr-body.txt").read_text()
-
     def region_content(self, name):
         state, m = ratchet_summary._find_region(self.pr_body(), name)
         self.assertEqual(state, "ok", self.pr_body())

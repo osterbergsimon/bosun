@@ -27,6 +27,7 @@ from bosun.model import LaneHandle, LaneRequest, Workspace  # noqa: E402
 from bosun.pipeline import Ports, inbox_dir, message_header, open_lane, send_message  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_pipeline import Log, LoggedOrchestrator, Tracker, Workspaces  # noqa: E402
+from support import settings_of  # noqa: E402
 
 TIERS = {"standard": "claude:sonnet", "deep": "claude:opus", "top": "opencode:x"}
 HEADER = message_header("coordinator orchard-coord", "lane abc-1")
@@ -57,11 +58,6 @@ def setUpModule():  # never the owner's own Claude Code settings (an enabled plu
 
 def req(role="builder", tier="standard", lane="abc-1"):
     return LaneRequest("orchard", "orchard-abc.1", role, tier, lane)
-
-
-def settings_of(spec):
-    argv = list(spec.argv)
-    return json.loads(argv[argv.index("--settings") + 1])
 
 
 class LaunchTest(unittest.TestCase):

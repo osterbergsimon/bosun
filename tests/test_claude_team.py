@@ -25,6 +25,7 @@ from bosun.ports import Harness  # noqa: E402
 from bosun.registry import Registry  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_pipeline import Log, LoggedOrchestrator, Tracker, Workspaces  # noqa: E402
+from support import settings_of  # noqa: E402
 
 TIERS = {"standard": "claude:sonnet", "deep": "claude:opus", "team": "claude-team:opus+sonnet"}
 WS = Workspace(Path("/w/abc-1"), "b", "main")
@@ -45,11 +46,6 @@ def guard_hooks(script):  # the teammate guard before every tool call
 
 def req(tier="team", role="team-lead", lane="abc-1", model=None):
     return LaneRequest("orchard", "orchard-abc.1", role, tier, lane, model=model)
-
-
-def settings_of(spec):
-    argv = list(spec.argv)
-    return json.loads(argv[argv.index("--settings") + 1])
 
 
 class ClaudeTeamTest(unittest.TestCase):

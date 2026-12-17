@@ -5,7 +5,7 @@ import signal
 import sys
 import time
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -20,15 +20,10 @@ from bosun.model import AgentStatus  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
 from ghfake import write_gh  # noqa: E402
-import bosun_clifake  # noqa: E402  (test_cli puts it on the path)
+import bosun_clifake  # noqa: E402
+from support import T0, TZ, fresh  # noqa: E402
 
-TZ = timezone(timedelta(hours=1))
-T0 = datetime(2026, 12, 11, 22, 0, tzinfo=TZ)
 END = "Read bosun ratchet status and follow bosun-ratchet."
-
-
-def fresh(**kw):
-    return ratchet.start(T0, "main", "abc1234", kw.get("end"), kw.get("max_items"))
 
 
 def after(st, at, coord, pending=()):
@@ -303,10 +298,6 @@ class TickCliTest(CliCase):
 
     def ticks(self):
         return [dict(e.data) for e, _ in self.store.read_events() if e.kind == "ratchet.tick"]
-
-    def gh_log(self):
-        log = self.fakebin / "gh.log"
-        return log.read_text().splitlines() if log.exists() else []
 
     def comments(self):
         return [line for line in self.gh_log() if line.startswith("pr comment")

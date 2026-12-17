@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -22,14 +22,9 @@ from bosun.ratchet import RatchetError  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
 from ghfake import write_gh  # noqa: E402
-import bosun_clifake  # noqa: E402  (test_cli puts it on the path)
+import bosun_clifake  # noqa: E402
+from support import T0, TZ, fresh  # noqa: E402
 
-TZ = timezone(timedelta(hours=1))
-T0 = datetime(2026, 12, 11, 22, 0, tzinfo=TZ)
-
-
-def fresh(max_items=None, end=None):
-    return ratchet.start(T0, "main", "abc1234", end, max_items)
 
 
 def walk_to_merge(st, item="faster status"):
@@ -284,10 +279,6 @@ class RatchetCliTest(CliCase):
     def events(self):
         return [(e.kind, dict(e.data)) for e, _ in self.store.read_events() if e.kind.startswith("ratchet.")]
 
-    def gh_log(self):
-        log = self.fakebin / "gh.log"
-        return log.read_text().splitlines() if log.exists() else []
-
     def remote_branch(self, branch):
         return subprocess.run(["git", "ls-remote", "--heads", "origin", branch], cwd=self.repo,
                               capture_output=True, text=True, check=True).stdout.strip()
@@ -518,9 +509,6 @@ class RatchetCliTest(CliCase):
         self.ok("ratchet", "cycle", "--close", "parked", "--findings", "ran out of time")
         self.ok("ratchet", "drained")
 
-
-    def pr_body(self):
-        return (self.fakebin / "pr-body.txt").read_text()
 
     def add_merge(self, pr=61, item="faster status", sha="abcdef1234567890", issue="orchard-abc.1"):
         def change(st):

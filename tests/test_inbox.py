@@ -27,7 +27,8 @@ from bosun.model import LaneRequest  # noqa: E402
 from bosun import cli, pipeline  # noqa: E402
 from bosun.pipeline import Ports, inbox_dir, open_lane, send_message  # noqa: E402
 from bosun.state import LaneRecord, StateStore, record_from_dict, record_to_dict  # noqa: E402
-from test_cli import CliCase, git  # noqa: E402  (first: it puts tests/clifake on sys.path)
+import support  # noqa: E402,F401  (puts tests/clifake on sys.path)
+from test_cli import CliCase, git  # noqa: E402
 import bosun_clifake  # noqa: E402
 from test_pipeline import Harness, Log, LoggedOrchestrator, Tracker, Workspaces  # noqa: E402
 from test_remote_lane import FakeMachine  # noqa: E402

@@ -5,7 +5,6 @@ import json
 import os
 import shlex
 import subprocess
-import sys
 import tempfile
 import time
 import tomllib
@@ -13,17 +12,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-TESTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(TESTS.parent / "src"))
-sys.path.insert(0, str(TESTS / "clifake"))
+from support import GIT_ENV, TESTS, seed_repo  # noqa: E402  (first: puts src and tests/clifake on sys.path)
 
 import bosun_clifake  # noqa: E402
 from bosun import cli, reports, scan  # noqa: E402
 from bosun.config import load_config  # noqa: E402
 from bosun.model import AgentStatus, Issue, Policy  # noqa: E402
-
-GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
-           "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_NOSYSTEM": "1"}
 
 PR_URL = "https://github.com/example/orchard/pull/41"
 GH_JSON = json.dumps([{"number": 41, "state": "OPEN", "isDraft": False, "url": PR_URL,
@@ -86,16 +80,14 @@ class CliCase(unittest.TestCase):
                              Issue("orchard-abc.4", "Import overhaul", type="epic", priority=1),
                              Issue("orchard-abc.5", "Pick a parser", type="decision", priority=1)])
 
-        origin = self.tmp / "origin.git"
-        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.tmp)
-        self.repo = self.tmp / "orchard"
-        git("clone", "-q", str(origin), str(self.repo), cwd=self.tmp)
-        git("checkout", "-q", "-b", "main", cwd=self.repo)
-        (self.repo / "README.md").write_text("orchard\n")
-        git("add", ".", cwd=self.repo)
-        git("commit", "-q", "-m", "init", cwd=self.repo)
-        git("push", "-q", "-u", "origin", "main", cwd=self.repo)
-        git("remote", "set-head", "origin", "main", cwd=self.repo)
+        self.repo = seed_repo(self.tmp, "orchard", origin="origin.git", set_head=True)
+
+    def gh_log(self):
+        log = self.fakebin / "gh.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def pr_body(self):
+        return (self.fakebin / "pr-body.txt").read_text()
 
     def run_cli(self, *argv, cwd=None):
         os.chdir(cwd or self.repo)
@@ -1973,16 +1965,7 @@ class MachineLaneCapTest(CliCase):
     def setUp(self):
         super().setUp()
         self.init_project()
-        origin = self.tmp / "plum.git"
-        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.tmp)
-        self.plum = self.tmp / "plum"
-        git("clone", "-q", str(origin), str(self.plum), cwd=self.tmp)
-        git("checkout", "-q", "-b", "main", cwd=self.plum)
-        (self.plum / "README.md").write_text("plum\n")
-        git("add", ".", cwd=self.plum)
-        git("commit", "-q", "-m", "init", cwd=self.plum)
-        git("push", "-q", "-u", "origin", "main", cwd=self.plum)
-        git("remote", "set-head", "origin", "main", cwd=self.plum)
+        self.plum = seed_repo(self.tmp, "plum", set_head=True)
         self.ok("project", "init", "--key", "PLM", cwd=self.plum)
         git("add", ".", cwd=self.plum)
         git("commit", "-q", "-m", "bosun", cwd=self.plum)
@@ -2036,16 +2019,7 @@ class PerProjectOrchestratorTest(CliCase):
     def setUp(self):
         super().setUp()
         self.init_project()
-        origin = self.tmp / "plum.git"
-        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.tmp)
-        self.plum = self.tmp / "plum"
-        git("clone", "-q", str(origin), str(self.plum), cwd=self.tmp)
-        git("checkout", "-q", "-b", "main", cwd=self.plum)
-        (self.plum / "README.md").write_text("plum\n")
-        git("add", ".", cwd=self.plum)
-        git("commit", "-q", "-m", "init", cwd=self.plum)
-        git("push", "-q", "-u", "origin", "main", cwd=self.plum)
-        git("remote", "set-head", "origin", "main", cwd=self.plum)
+        self.plum = seed_repo(self.tmp, "plum", set_head=True)
         self.ok("project", "init", "--key", "PLM", cwd=self.plum)
         self.set_orchestrator(self.plum, "headless-other")
 

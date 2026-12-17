@@ -21,6 +21,7 @@ from bosun.builtin.claude_team import ClaudeTeamHarness  # noqa: E402
 from bosun.config import _apply_policy, _builtin_policy_states, _policy_from_state  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import NET_COMMAND_DENIES, LaneRequest, Policy, Workspace  # noqa: E402
+from support import settings_of  # noqa: E402
 
 TIERS = {"deep": "claude:opus", "team": "claude-team:opus+sonnet"}
 WS = Workspace(Path("/w/orchard"), "b", "main")
@@ -34,11 +35,6 @@ def builtin(role):
 
 def req(policy=Policy(), role="builder", tier="deep"):
     return LaneRequest("orchard", "orchard-abc.1", role, tier, "abc-1", policy=policy)
-
-
-def settings_of(spec):
-    argv = list(spec.argv)
-    return json.loads(argv[argv.index("--settings") + 1])
 
 
 def launch(policy=Policy(), role="builder", ws=WS, harness=ClaudeHarness, tier="deep"):

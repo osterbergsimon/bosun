@@ -21,15 +21,11 @@ from bosun.model import LaneRequest, Workspace  # noqa: E402
 from bosun.pipeline import _place_files, delivery_of  # noqa: E402
 from bosun.ports import Harness  # noqa: E402
 from bosun.registry import Registry  # noqa: E402
+from support import git, seed_repo  # noqa: E402
 
 TIERS = {"swift": "none", "standard": "claude:sonnet", "deep": "opencode:demo/big", "top": "opencode:big"}
-ENV = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
 LAUNCHER_FILE = ".bosun/lanes/D-1/opencode_launcher.py"
 AGENT_FILE = ".opencode/agents/bosun-code-simplifier.md"
-
-
-def git(cwd, *args):
-    return subprocess.run(["git", *ENV, *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
 def temp_dir(case) -> Path:
@@ -549,17 +545,8 @@ class OpencodePluginInGitTest(unittest.TestCase):
 
     def worktree(self, ignore=None):
         tmp = temp_dir(self)
-        git(tmp, "init", "-q", "--bare", "-b", "main", "origin.git")
-        git(tmp, "clone", "-q", "origin.git", "clone")
-        clone = tmp / "clone"
-        git(clone, "checkout", "-q", "-b", "main")
-        (clone / "f").write_text("1")
-        if ignore is not None:
-            (clone / ".opencode/plugins").mkdir(parents=True)
-            (clone / ".opencode/plugins/.gitignore").write_text(ignore)
-        git(clone, "add", "-A")
-        git(clone, "commit", "-q", "-m", "init")
-        git(clone, "push", "-q", "origin", "main")
+        files = {"f": "1", **({} if ignore is None else {".opencode/plugins/.gitignore": ignore})}
+        clone = seed_repo(tmp, "clone", origin="origin.git", files=files, upstream=False)
         provider = GitWorktreeProvider(clone, root=tmp / "wt")
         return clone, provider, provider.create(req())
 
