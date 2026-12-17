@@ -152,6 +152,26 @@ class AwayMergeTest(CliCase):
         body = ratchet_summary.summary_body("orchard", self.store.get_ratchet("orchard"))
         self.assertIn("checks: `true` pass, `python3 -c pass` pass", body)
 
+    def test_a_red_merge_and_a_red_sync_name_every_check_that_ran(self):
+        red = "python3 -c 'import sys; sys.exit(1)'"
+        self.project(checks=("true", red, "echo never"))
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        rc, _, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"checks: `true` pass, `{red}` fail", err)
+        self.assertNotIn("echo never", err)
+
+    def test_a_red_sync_block_names_every_check_that_ran(self):
+        red = "python3 -c 'import sys; sys.exit(1)'"
+        self.project(checks=("true", red))
+        self.ok("ratchet", "on", "--max-items", "1")
+        self.main_moves()
+        rc, _, err = self.run_cli("ratchet", "sync")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"checks: `true` pass, `{red}` fail", err)
+        self.assertIn("checks: `true` pass", self.store.get_ratchet("orchard")["blocked"]["reason"])
+
     def test_the_merge_line_names_the_checks(self):
         self.project(checks=("true",))
         sha = self.ratchet_lane("--max-items", "3")

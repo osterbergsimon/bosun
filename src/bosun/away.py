@@ -99,6 +99,10 @@ class Trial:
         subprocess.run(["git", "worktree", "prune"], cwd=self.repo, capture_output=True, timeout=GIT_TIMEOUT)
 
 
+def _ran(results: Sequence[Mapping[str, str]]) -> str:
+    return ", ".join(f"`{r['command']}` {r['result']}" for r in results)
+
+
 @dataclass(frozen=True)
 class CheckRun:
     """What `run_checks` ran: `failed` is None when all passed, else why, as one line; `results` is one
@@ -108,8 +112,7 @@ class CheckRun:
 
     def line(self) -> str:
         """`checks: `a` pass, `b` pass; log <path>`: each check with its result, and where the log is."""
-        ran = ", ".join(f"`{r['command']}` {r['result']}" for r in self.results)
-        return f"checks: {ran}; log {self.results[0]['log']}"
+        return f"checks: {_ran(self.results)}; log {self.results[0]['log']}"
 
 
 def run_checks(checks: Sequence[Sequence[str]], cwd: Path, timeout: float, log: Path) -> CheckRun:
@@ -120,7 +123,9 @@ def run_checks(checks: Sequence[Sequence[str]], cwd: Path, timeout: float, log: 
 
     def done(line: str, result: str, why: str | None = None) -> CheckRun | None:
         results.append({"command": line, "result": result, "log": str(log)})
-        return CheckRun(f"check `{line}` {why}; log {log}", tuple(results)) if why else None
+        if not why:
+            return None
+        return CheckRun(f"check `{line}` {why}; log {log}; checks: {_ran(results)}", tuple(results))
 
     with open(log, "w") as out:
         for argv in checks:

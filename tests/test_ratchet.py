@@ -629,6 +629,14 @@ class RatchetCliTest(CliCase):
         self.assertIn("items 1/-", items)
         self.assertIn("#61 faster status", items)
 
+    def test_item_line_survives_damaged_checks_and_fences_backticks(self):
+        base = {"pr": 1, "item": "x", "sha": "a" * 40}
+        for bad in ("bad", ["bad"], 5, [None]):
+            self.assertNotIn("checks", ratchet_summary._item_line({**base, "checks": bad}))
+        line = ratchet_summary._item_line(
+            {**base, "checks": [{"command": "pytest `x`\n -q", "result": "pass"}]})
+        self.assertIn("checks: `` pytest `x` -q `` pass", line)
+
     def test_crlf_body_is_normalised_before_markers_and_digest(self):
         st = fresh(max_items=3)
         st = {**st, "merges": [{"pr": 41, "item": "faster status", "sha": "abcdef123456", "at": ratchet.stamp(T0)}]}
