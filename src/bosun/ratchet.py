@@ -14,7 +14,7 @@ import fnmatch
 import hashlib
 import re
 from datetime import datetime, timedelta
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 VERSION = 1
 CYCLE_PHASES = ("idle", "scout", "build", "review", "merge")
@@ -239,7 +239,7 @@ def why_no_sync(state: Mapping[str, Any], wrap_up: bool = False) -> str | None:
 
 
 def synced(state: Mapping[str, Any], at: datetime, integration_sha: str, sha: str | None,
-           wrap_up: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+           wrap_up: bool = False, checks: Sequence[Mapping[str, str]] = ()) -> tuple[dict[str, Any], dict[str, Any]]:
     """Record the integration branch at `integration_sha` taken into the away branch as merge commit `sha`
     (None: it already was), and clear a block. Never counts toward --max-items. Gives (new state, event data)."""
     why = why_no_sync(state, wrap_up)
@@ -251,6 +251,8 @@ def synced(state: Mapping[str, Any], at: datetime, integration_sha: str, sha: st
     if sha:
         data["sha"] = sha
         syncs.append({"from": integration_sha, "sha": sha, "at": stamp(at)})
+        if checks:
+            data["checks"] = syncs[-1]["checks"] = [dict(c) for c in checks]
     return {**state, "syncs": syncs, "blocked": None}, data
 
 
@@ -327,7 +329,8 @@ def step(state: Mapping[str, Any], at: datetime, phase: str, item: str | None = 
 
 
 def close(state: Mapping[str, Any], at: datetime, outcome: str, sha: str | None = None, pr: int | None = None,
-          findings: str | None = None, issue: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+          findings: str | None = None, issue: str | None = None,
+          checks: Sequence[Mapping[str, str]] = ()) -> tuple[dict[str, Any], dict[str, Any]]:
     """Close the cycle as merged (at the merge phase, with the merge commit's sha) or parked (with the
     findings that stopped it). Gives (new state, the `ratchet.cycle` event's data)."""
     cycle = state["cycle"]
@@ -351,6 +354,8 @@ def close(state: Mapping[str, Any], at: datetime, outcome: str, sha: str | None 
         merge = {"pr": data["pr"], "item": data["item"], "sha": sha, "at": stamp(at)}
         if issue:
             merge["issue"] = issue
+        if checks:
+            data["checks"] = merge["checks"] = [dict(c) for c in checks]
         merges.append(merge)
     elif outcome == "parked":
         text = (findings or "").strip()
@@ -385,7 +390,7 @@ def why_no_merge(state: Mapping[str, Any], lane: str) -> str | None:
 
 
 def merged(state: Mapping[str, Any], at: datetime, lane: str, sha: str, pr: int,
-           issue: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+           issue: str | None = None, checks: Sequence[Mapping[str, str]] = ()) -> tuple[dict[str, Any], dict[str, Any]]:
     """Record `lane`'s item merged into the away branch as merge commit `sha`: the cycle goes to merge
     (from review) and closes as merged, counting toward --max-items. Gives (new state, event data)."""
     why = why_no_merge(state, lane)
@@ -393,7 +398,7 @@ def merged(state: Mapping[str, Any], at: datetime, lane: str, sha: str, pr: int,
         raise RatchetError(why)
     if state["cycle"]["phase"] == "review":
         state = step(state, at, "merge", pr=pr)
-    return close(state, at, "merged", sha=sha, pr=pr, issue=issue)
+    return close(state, at, "merged", sha=sha, pr=pr, issue=issue, checks=checks)
 
 
 def _deny_variants(glob: str) -> list[str]:

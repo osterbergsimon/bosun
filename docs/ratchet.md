@@ -32,6 +32,9 @@ below for what each covers and what none does).
 - **Checks in `.bosun/project.toml`.** The project must name `checks = ["<command>", ...]`, committed to
   the integration branch. An away merge and a sync are gated on them; with none, every merge and sync
   is refused. `checks_timeout` sets seconds per check (default 1800).
+  Each merge and sync prints a second line naming what gated it: `checks: `<command>` pass, ...; log
+  <path>` (also `checks` in `--json`, the merge's entry in the ratchet state and cycle event, and the
+  summary PR's item line).
 - **A repo that can take per-worktree hooks.** The first ratchet lane turns on
   `extensions.worktreeConfig` in the repo's shared git config and leaves it on (it changes nothing for
   your other checkouts); this is how its push scan is set for its worktree only. A repo whose shared

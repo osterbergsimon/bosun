@@ -135,6 +135,62 @@ class AwayMergeTest(CliCase):
         self.assertEqual(rc, 1)
         self.assertIn("--ratchet is for a lane on a new branch", err)
 
+    def test_the_merge_names_each_check_with_its_result_and_log(self):
+        self.project(checks=("true", "python3 -c pass"))
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        out = self.ok("lane", "merge", "abc-1", "--head", sha, "--json")
+        data = json.loads(out)
+        log = str(self.store.root / "orchard" / "checks" / "abc-1.log")
+        want = [{"command": "true", "result": "pass", "log": log},
+                {"command": "python3 -c pass", "result": "pass", "log": log}]
+        self.assertEqual(data["checks"], want)
+        merge = self.store.get_ratchet("orchard")["merges"][0]
+        self.assertEqual(merge["checks"], want)
+        closes = [d for d in self.events("ratchet.cycle") if d.get("outcome") == "merged"]
+        self.assertEqual(closes[0]["checks"], want)
+        body = ratchet_summary.summary_body("orchard", self.store.get_ratchet("orchard"))
+        self.assertIn("checks: `true` pass, `python3 -c pass` pass", body)
+
+    def test_a_red_merge_and_a_red_sync_name_every_check_that_ran(self):
+        red = "python3 -c 'import sys; sys.exit(1)'"
+        self.project(checks=("true", red, "echo never"))
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        rc, _, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"checks: `true` pass, `{red}` fail", err)
+        self.assertNotIn("echo never", err)
+
+    def test_a_red_sync_block_names_every_check_that_ran(self):
+        red = "python3 -c 'import sys; sys.exit(1)'"
+        self.project(checks=("true", red))
+        self.ok("ratchet", "on", "--max-items", "1")
+        self.main_moves()
+        rc, _, err = self.run_cli("ratchet", "sync")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"checks: `true` pass, `{red}` fail", err)
+        self.assertIn("checks: `true` pass", self.store.get_ratchet("orchard")["blocked"]["reason"])
+
+    def test_the_merge_line_names_the_checks(self):
+        self.project(checks=("true",))
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertIn("checks passed; CI green)", out)
+        self.assertIn("checks: `true` pass; log ", out)
+
+    def test_the_sync_names_each_check_with_its_result_and_log(self):
+        self.project(checks=("true",))
+        self.ok("ratchet", "on", "--max-items", "1")
+        self.main_moves()
+        out = self.ok("ratchet", "sync")
+        log = str(self.store.root / "orchard" / "checks" / "sync.log")
+        self.assertIn(f"checks: `true` pass; log {log}", out)
+        want = [{"command": "true", "result": "pass", "log": log}]
+        self.assertEqual(self.store.get_ratchet("orchard")["syncs"][0]["checks"], want)
+        self.assertEqual(self.events("ratchet.sync")[-1]["checks"], want)
+
     def test_checks_green_merges_a_merge_commit_into_the_away_branch_and_counts_it(self):
         self.project()
         sha = self.ratchet_lane("--max-items", "3")
