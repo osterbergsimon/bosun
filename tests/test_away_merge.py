@@ -1452,6 +1452,17 @@ class UnattendedLaneTest(CliCase):
         address = self.ok("coordinator", "start", "orchard").split()[1]
         self.assertTrue(self.refuses(address))
 
+    def test_a_coordinator_started_while_draining_or_with_an_unreadable_period_refuses(self):
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "off")  # draining: the period runs to its wrap-up
+        self.assertEqual(self.ok("ratchet", "status").split()[1:2], ["draining"])
+        address = self.ok("coordinator", "start", "orchard").split()[1]
+        self.assertTrue(self.refuses(address))
+        self.ok("coordinator", "stop", "orchard")
+        (StateStore().root / "orchard" / "ratchet.json").write_text('{"v": 999}')
+        address = self.ok("coordinator", "start", "orchard").split()[1]
+        self.assertTrue(self.refuses(address))
+
 
 class ScanTest(unittest.TestCase):
     """The diff reader and the hit lines, on a real git repo."""

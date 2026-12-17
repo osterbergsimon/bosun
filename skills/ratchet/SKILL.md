@@ -54,7 +54,8 @@ made ready for the owner's yes.
 
 ## Telling the coordinator
 
-You are that project's coordinator: follow `bosun-ratchet` yourself and send nothing. Otherwise
+You are that project's coordinator: follow `bosun-ratchet` yourself and send nothing. Once you are idle,
+the tick restarts you once so you refuse instead of prompting; your successor reads `bosun ratchet status`. Otherwise
 `bosun lane list --project <project>`. No `coordinator` row, or an `exited` one:
 `bosun coordinator start <project>`. An `unknown` one: if `lane list` warned `orchestrator list` or
 `no live status`, bosun could not ask, so tell the owner and start and send nothing; without that warning it

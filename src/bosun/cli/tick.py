@@ -94,6 +94,13 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
         return True
     coord = store.get_coordinator(name)
     state, why = coordinator_state(coord, orchs)
+    if (state == "idle" and coord is not None and coord.get("unattended", False) is False
+            and "start" in ratchet.tick_due(raw, ratchet.now(), "gone", [])[0]):
+        # Started before the period (the owner typed /ratchet on into it): it would stop at a permission
+        # prompt. Idle, its turn is over, so stopping it cuts nothing off; the start below gives the setting.
+        # Only when that start is due now (no backoff, no crash loop), so the project is never left without one.
+        coordinator.cmd_coordinator_stop(argparse.Namespace(project=name))
+        state, why = "gone", f"coordinator {coord['lane_id']} was started without the ratchet's no-prompt setting"
     open_ids, pending = lanes_pending(repo, store, name, coord, orchs)
     try:
         hold = queue_hold(store, name, project_tracker(name, repo, store))

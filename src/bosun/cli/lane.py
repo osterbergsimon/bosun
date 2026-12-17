@@ -23,11 +23,11 @@ from ..pipeline import (LANE_DIR, OUTCOMES, close_lane, inbox_claimed_at, inbox_
 from ..state import LaneRecord, StateStore, check_name
 from . import core, wait
 from .brief import BriefPlacer, PushScanPlacer, kit_line
-from .coordinator import caller_handle, send_timeout, send_to, unattended
+from .coordinator import caller_handle, send_timeout, send_to
 from .core import (CliError, EXIT_DEFERRED, EXIT_ERROR, EXIT_OK, LANE_ROLES, Orchestrators, add_send_wait,
                    build_ports, chosen_projects, coordinator_id, default_base, default_harness_of, lane_config,
                    lane_policy, load, persona_loader, persona_meta, print_json, project_ctx, resolve_project, shown, to_json,
-                   trust_problem, warn)
+                   trust_problem, unattended, warn)
 
 
 def derive_lane_id(issue: str, key: str, role: str, taken: set[str]) -> str:

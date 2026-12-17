@@ -1,5 +1,6 @@
 """bosun ratchet tick: the watchdog a systemd timer runs (bosun-7qc.4), and its decisions in ratchet.py."""
 
+import json
 import os
 import signal
 import sys
@@ -352,6 +353,48 @@ class TickCliTest(CliCase):
         self.assertIn("orchard: coordinator working; nothing to do", out)
         self.assertEqual(len(bosun_clifake.ORCH.list()), 1)
         self.assertIsNone(self.store.get_ratchet("orchard")["tick"]["sent"]["start"])
+
+    def refuses(self):
+        spec = bosun_clifake.ORCH.spec(self.coord_handle())
+        argv = list(spec.argv)
+        settings = json.loads(argv[argv.index("--settings") + 1]) if "--settings" in argv else {}
+        return settings.get("permissions", {}).get("denyInsteadOfPrompting") is True
+
+    def test_an_idle_coordinator_started_before_the_period_is_restarted_so_it_refuses(self):
+        """bosun-7qc.58 M1: the owner types /ratchet on into the coordinator they already run."""
+        self.ok("coordinator", "start", "orchard")
+        self.assertFalse(self.refuses())
+        self.ok("ratchet", "on")
+        self.set_coord(AgentStatus.WORKING)  # still in its /ratchet on turn: never cut off
+        out, _ = self.tick()
+        self.assertIn("orchard: coordinator working; nothing to do", out)
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 1)
+        self.set_coord(AgentStatus.IDLE)
+        self.later(15)
+        out, _ = self.tick()
+        self.assertIn("orchard: coordinator orchard-coord was started without the ratchet's no-prompt "
+                      "setting; starting it", out)
+        old, new = bosun_clifake.ORCH.list()
+        self.assertEqual(old.status, AgentStatus.EXITED)  # stopped first
+        self.assertEqual(self.store.get_coordinator("orchard")["address"], new.handle.address)
+        self.assertTrue(self.refuses())
+        self.assertTrue(self.store.get_coordinator("orchard")["unattended"])
+        (text,) = self.sent()
+        self.assertTrue(text.endswith(END), text)
+        self.set_coord(AgentStatus.IDLE)
+        self.later(15)
+        self.tick()
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 2)  # it has the setting: never restarted for it
+
+    def test_a_coordinator_on_a_harness_that_cannot_refuse_is_not_restarted_for_it(self):
+        from bosun.builtin.claude import ClaudeHarness
+        self.ok("ratchet", "on")
+        with mock.patch.object(ClaudeHarness, "unattended", None):
+            self.ok("coordinator", "start", "orchard")
+        self.assertIsNone(self.store.get_coordinator("orchard")["unattended"])
+        self.set_coord(AgentStatus.IDLE)
+        self.tick()
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 1)
 
     def test_an_exited_coordinator_is_restarted_once_per_backoff(self):
         self.ok("ratchet", "on")

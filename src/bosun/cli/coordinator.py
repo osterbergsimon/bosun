@@ -19,24 +19,14 @@ from ..model import AgentStatus, LaneHandle, LaneRequest, TIERS, Workspace
 from ..pipeline import (Ports, SendResult, delivery_of, inbox_dir, make_inbox, message_header, model_label,
                         send_message, undelivered)
 from ..state import LaneRecord, StateStore
-from .core import (CliError, EXIT_ERROR, EXIT_OK, Orchestrators, _git, add_send_wait, build_ports, context,
-                   coordinator_id, create, default_base, emit, lane_policy, load, make_registry, persona_loader,
-                   persona_meta, print_json, project_ctx, shown, tick_alarm_held, trust_problem, warn)
+from .core import (CliError, EXIT_ERROR, EXIT_OK, Orchestrators, _git, add_send_wait, build_ports, can_refuse,
+                   context, coordinator_id, create, default_base, emit, lane_policy, load, make_registry,
+                   persona_loader, persona_meta, print_json, project_ctx, shown, tick_alarm_held, trust_problem,
+                   unattended, warn)
 
 
 def coordinator_handle(coord: Mapping[str, Any]) -> LaneHandle:
     return LaneHandle(coord["lane_id"], coord["address"], coord.get("machine"))
-
-
-def unattended(ports: Ports) -> Ports:
-    """`ports` with the harness's optional `unattended()` copy, for the ratchet's coordinator and lanes: they
-    refuse instead of waiting at a permission prompt. A harness without it is kept, with a warning."""
-    make = getattr(ports.harness, "unattended", None)
-    if not callable(make):
-        warn(f"harness {getattr(ports.harness, 'name', type(ports.harness).__name__)} cannot refuse instead of "
-             "prompting: this ratchet agent may stop at a permission prompt")
-        return ports
-    return dataclasses.replace(ports, harness=make())
 
 
 def cmd_coordinator_start(args: argparse.Namespace) -> int:
@@ -72,6 +62,7 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
         period = shown(store, name) is not None
     except CliError:  # an unreadable ratchet.json: start it as the ratchet's, the side that never waits
         period = True
+    refusing = can_refuse(ports.harness)  # recorded, so the tick restarts one started without it
     if period:  # the ratchet's coordinator (docs/ratchet.md, No prompts)
         ports = unattended(ports)
     lane_id = coordinator_id(name)
@@ -103,7 +94,8 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
         store.put_coordinator(name, {"lane_id": lane_id, "address": handle.address, "machine": handle.machine,
                                      "tier": tier, "model": ports.model or args.model,
                                      "started_at": time.time(), "delivery": delivery,
-                                     "orchestrator": cfg.orchestrator, "environment": cfg.environment})
+                                     "orchestrator": cfg.orchestrator, "environment": cfg.environment,
+                                     "unattended": period if refusing else None})
     emit(store, ports.hooks, "coordinator.started", lane_id, project=name, address=handle.address)
     problem = undelivered(orch, handle)
     if problem:
