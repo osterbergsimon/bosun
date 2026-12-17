@@ -1018,7 +1018,9 @@ commands are `bosun ratchet` (see The CLI).
 - **Away merge** (`bosun lane merge <lane> --head <sha>` for a lane opened with `--ratchet`). The gate is
   the project's own local checks, not GitHub CI: CI belongs to the integration branch and gates only the
   summary PR, which lands on the owner's yes. A local red the item did not cause is fixed by a later item on the
-  away branch (bosun-7qc.7). One refusal line and exit 1, nothing merged, unless: the ratchet is on or
+  away branch (bosun-7qc.7). One refusal line and exit 1, nothing merged (or, on a rerun of an item already
+  pushed, `<sha12> is already on <branch> but not recorded; run the merge again or take it out of <branch>`:
+  its scan, a check or the gate under the lock refused it), unless: the ratchet is on or
   draining (the running item still lands) with this lane's away branch; `--max-items` is not reached (a
   period at its cap is wrapped up: nothing more merges); the cycle is at `review` or `merge` with this
   lane as its build lane and an item; the project names its checks; the PR is open, not a draft, still at
@@ -1045,10 +1047,18 @@ commands are `bosun ratchet` (see The CLI).
   before that write (bosun-7qc.62) is safe to run again: when the away tip's message carries this lane's and
   head's `Pull request #<n> (lane <lane>, head <sha>)` line, the merge takes that commit (onto its parent)
   instead of making a new one, runs the checks on it, pushes nothing and, under the lock, records it only
-  while origin's away branch still has it (else `<sha12> is no longer on <branch>; run the merge again`).
+  while origin's away branch still has it (else `<sha12> is no longer on <branch>; run the merge again`). If
+  that commit is in the away branch's first-parent history below a later commit, the merge refuses and names
+  it (`its squash commit <sha12> is already on <branch> but not recorded, below a later commit`).
   Then, after the write and in a second hold of the lock, it refreshes the draft summary PR's body (opening
-  it and recording `git.pr` if none is recorded; a failure only warns), so a death in its `gh` calls loses
-  nothing recorded. GitHub does not see the item PR as merged, so bosun
+  it and recording `git.pr` if none is recorded; a failure only warns, even when that hold itself refuses,
+  `could not refresh the summary PR (...)`), so a death in its `gh` calls loses nothing recorded, and the PR
+  and the lane still close. A run that died after the write (bosun-7qc.70) is also safe to run again: when
+  the gate refuses and origin's away branch has this lane's and head's squash commit, recorded in `merges`
+  (or the period's record is gone: wrapped up meanwhile), the merge exits 0 and only closes what was left
+  open: `<lane> PR #<n> <sha7> is already merged into <branch> as <sha7> (items <i>/<n>); closed what was
+  left open` (`is already on <branch> as <sha7> (the ratchet is off)` when the record is gone; a lane branch
+  already deleted is not retried). GitHub does not see the item PR as merged, so bosun
   closes it (`gh pr close --comment`) with a note naming the squash commit (a failure only warns: close it
   by hand). It deletes the lane's branch on origin, emits
   `lane.merged` {pr, sha, merge, target} and runs the close pipeline. CI on the PR is read and shown, never
