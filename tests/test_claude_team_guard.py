@@ -124,6 +124,59 @@ DENIED = [
     "flock /tmp/l -c 'git\tpush'",
     "flock /tmp/l --command='git push'",
     "find \"$d\" -name x -exec git add {} \\;",
+    # bosun-qcf.12: more wrappers, shells the guard does not read, ${IFS}, a second -exec
+    "parallel 'git push' ::: a",
+    "parallel -j 4 'cd sub && git' push ::: a",
+    "script -c 'git push' /dev/null",
+    "script -qc 'git push' /dev/null",
+    "su -c 'git push'",
+    "su bob --command='git push'",
+    "runuser -u bob -- git push",
+    "setsid git push",
+    "ionice -c3 git push",
+    "chrt 10 git push",
+    "taskset 1 git push",
+    "strace -f git push",
+    "unbuffer git push",
+    "busybox sh -c 'git push'",
+    "time -p git push",
+    "exec -a x git push",
+    "command git push",
+    "fish -c 'git push'",
+    "echo 'git push' | fish",
+    "timeout 5 csh -c 'git push'",
+    "tcsh -c 'git push'",
+    "pwsh -Command 'git push'",
+    "git${IFS}push",
+    "/usr/bin/git$IFS'push'",
+    "find . -exec echo {} \\; -exec git add {} \\;",
+    "find . -exec echo {} \\; -name x -execdir git add {} \\;",
+    # bosun-qcf.13
+    "flock -oc 'git push' /tmp/l",  # m2
+    "watch -n 1 git push",
+    "watch -d 'cd sub && git' push",
+    # round-1 review of PR #219
+    "parallel ::: 'git push'",  # M1: commands after :::
+    "parallel -j2 ::: ls 'git push'",
+    "watch -s /tmp 'git push'",  # m1: a valued watch option
+    "git --no-pager${IFS}push",  # m2: ${IFS} splits any word
+    "nice -n1${IFS}git push",
+    "parallel git ::: push",  # m3: the subcommand from the input
+    "echo push | xargs git",
+    "ash -c 'git push'",  # m5
+    "busybox ash -c 'git push'",
+    "coproc git push",
+    "builtin exec git push",
+    "sg grp -c 'git push'",
+    "sg grp 'git push'",
+    "xvfb-run git push",
+    "valgrind git push",
+    "perf stat git push",
+    "systemd-run git push",
+    "firejail git push",
+    "torsocks git push",
+    "gdb -batch -ex run --args git push",
+    "parallel -S host 'git push'",  # n1
 ]
 
 ALLOWED = [
@@ -169,6 +222,27 @@ ALLOWED = [
     "$HOME/.local/bin/tool --help",  # m3: a path on a variable names its program
     "\"$VENV/bin/python\" -m unittest",
     "find \"$d\" -name '*.py'",
+    # bosun-qcf.13 m1: a `$` data word behind a wrapper is data, not the program
+    "nice echo \"$HOME\"",
+    "timeout 300 pytest \"$TEST_DIR\"",
+    "xargs -I{} grep -l \"$pat\" {}",
+    "timeout 10 grep '$PATH' file",
+    "find . -name '*.py' -exec grep -l \"$pat\" {} +",
+    "watch -n1 echo 'git push is fun'",  # n1: watch joins its words
+    # bosun-qcf.12
+    "parallel 'grep -l x' ::: a b",
+    "time -p python3 -m unittest",
+    "command -v git",
+    "fish script.fish",
+    "timeout 30 grep -rn fish docs",
+    "find . -exec echo {} \\; -exec grep -l x {} \\;",
+    # round-1 review of PR #219
+    "parallel echo ::: 'git push'",
+    "grep x f | xargs grep -l fish",  # m4: a shell name as data behind a wrapper
+    "xargs grep -w nu -r .",
+    "timeout 30 grep -rn fish",
+    "./tool-$VER --help",  # n2
+    "echo push | xargs git status",
 ]
 
 
