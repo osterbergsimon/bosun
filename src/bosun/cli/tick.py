@@ -18,7 +18,8 @@ from .coordinator import send_to
 from .core import (CliError, EXIT_ERROR, EXIT_OK, Orchestrators, TickTimeout, emit, error_text, lane_caller, load,
                    project_hooks, resolve_project, tick_alarm, warn)
 from .lane import coordinator_pending
-from .ratchet import finish_drained, flush_owner_notices, project_tracker, settled, update_owner_state
+from .ratchet import (finish_drained, flush_owner_notices, project_tracker, settled, update_owner_state,
+                      write_heartbeat)
 from .status import queue_hold
 
 
@@ -212,6 +213,10 @@ def cmd_ratchet_tick(args: argparse.Namespace) -> int:
     except ratchet.RatchetError as e:
         raise CliError(str(e)) from None
     store = StateStore()
+    try:
+        write_heartbeat(store, ratchet.now())  # what `ratchet on` reads: a tick ran here, whatever it found
+    except OSError as e:
+        warn(f"the tick heartbeat could not be written ({e})")
     projects = core.read_projects()
     names = [resolve_project(args.project)[0]] if args.project else sorted(projects)
     orchs = Orchestrators(store)
