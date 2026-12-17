@@ -323,6 +323,20 @@ class InstallTest(CliCase):
         self.assertIn("no bosun projects yet", p.stdout)
 
 
+class MadeByBosunTest(unittest.TestCase):
+    def test_a_bin_link_into_a_checkout_with_the_core_in_either_shape_is_bosuns(self):
+        from bosun.cli.doctor import _made_by_bosun
+        for shape, core in (("package", "cli/__init__.py"), ("pre-split module", "cli.py"), ("none", None)):
+            with self.subTest(shape), tempfile.TemporaryDirectory() as d:
+                checkout = Path(d)
+                (checkout / "bin").mkdir()
+                (checkout / "bin" / "bosun").write_text("")
+                if core:
+                    (checkout / "src" / "bosun" / core).parent.mkdir(parents=True)
+                    (checkout / "src" / "bosun" / core).write_text("")
+                self.assertEqual(_made_by_bosun(checkout / "bin" / "bosun", "bosun", "bin"), core is not None)
+
+
 class RoleKitTest(CliCase):
     """A role's skills and tools from config reach its brief, and doctor finds missing skills (bosun-a8k.10)."""
 
@@ -1047,7 +1061,7 @@ class LaneFlowTest(CliCase):
                                            Workspace(self.repo, "zed-branch", "main"), None, "started"))
         (self.tmp / "state" / "bosun" / "pr-cache.json").unlink()
         (self.fakebin / "gh.log").unlink()
-        with mock.patch.object(cli, "read_projects", return_value={"orchard": self.repo, "zed": self.repo}):
+        with mock.patch.object(cli.core, "read_projects", return_value={"orchard": self.repo, "zed": self.repo}):
             cli.build_status(StateStore())
         asked = [c.split("--head ")[1].split()[0] for c in self.gh_calls() if "--head" in c]
         self.assertLess(asked.index("zed-branch"), asked.index(parked_branch))
@@ -1924,7 +1938,7 @@ class ErrorTest(CliCase):
         self.assertEqual(cli.load(self.repo).workspace, "git-worktree")
 
     def test_internal_error_is_one_line_unless_debug(self):
-        with mock.patch.object(cli, "read_projects", side_effect=RuntimeError("boom")):
+        with mock.patch.object(cli.core, "read_projects", side_effect=RuntimeError("boom")):
             rc, _, err = self.run_cli("project", "list")
             self.assertEqual((rc, err.count("\n")), (1, 1))
             self.assertIn("internal error: RuntimeError: boom", err)

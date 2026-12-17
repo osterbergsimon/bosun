@@ -789,6 +789,11 @@ took a little longer.
 `src/` and `adapters/*` on `sys.path` and runs `bosun.cli.main`. Every port error, configuration error or
 usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=1` shows it).
 
+`src/bosun/cli/` is one module per area (`lane`, `wait`, `status`, `coordinator`, `doctor`, `project`, `lessons`,
+`ratchet`, `tick`, `brief`), each with its own `register` for the subcommands it owns and `core` for what they share
+(`project_ctx(args)` is the project, repo and state store most commands start with). `bosun.cli` re-exports the names
+tests and the rest of bosun use.
+
 | Command | Does |
 |---|---|
 | `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there, and each `skills/<name>` into the `skill_dirs()` of the harnesses in use (those the registered projects' tiers name; with no project, the default tiers') and `~/.agents/skills` (idempotent; a project that starts using another harness needs `bosun install` again). It checks every target first and changes nothing when one is refused: a file or folder that is not a symlink, a link that bosun did not make (a skill link not pointing at `<a bosun checkout>/skills/<name>`, or a `bin/bosun` link not pointing at `<a bosun checkout>/bin/bosun`, a dangling one from a moved checkout included), or a skills folder that cannot be made |

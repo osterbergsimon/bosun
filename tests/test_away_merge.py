@@ -694,7 +694,7 @@ class AwayMergeTest(CliCase):
         self.project()
         sha = self.wrapped_up()
         (self.fakebin / "merge-fail").write_text("")
-        with mock.patch.object(cli, "pull_base") as pull:
+        with mock.patch.object(cli.core, "pull_base") as pull:
             rc, out, err = self.run_cli("ratchet", "land", "--pr", "50", "--head", sha)
         self.assertEqual((rc, out), (1, ""), err)
         self.assertIn("gh: base branch policy prohibits the merge; nothing else changed", err)

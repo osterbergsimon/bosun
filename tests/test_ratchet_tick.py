@@ -663,7 +663,7 @@ class TickCliTest(CliCase):
 
     def test_a_failed_coordinator_start_is_announced_and_recovery_when_a_later_start_holds(self):
         self.ok("ratchet", "on")
-        with mock.patch.object(bosun_cli, "cmd_coordinator_start", side_effect=bosun_cli.CliError("no tier")):
+        with mock.patch.object(bosun_cli.coordinator, "cmd_coordinator_start", side_effect=bosun_cli.CliError("no tier")):
             _, err = self.tick(rc=1)
         self.assertIn("could not start the coordinator", err)
         (comment,) = self.comments()
@@ -862,7 +862,7 @@ class TickCliTest(CliCase):
                 return 0, ""
             return real(argv, cwd, timeout)
 
-        with mock.patch.object(bosun_cli, "run_tool", run_tool):
+        with mock.patch.object(bosun_cli.core, "run_tool", run_tool):
             self.assertTrue(bosun_cli.flush_owner_notices("orchard", repo, self.store))
             other[0].join(10)
         self.assertEqual(len(posts), 1)
@@ -995,7 +995,7 @@ class TickCliTest(CliCase):
             return real_spawn(spec)
 
         with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.2), \
-                mock.patch.object(bosun_cli, "trust_problem", lambda *a, **k: time.sleep(3)), \
+                mock.patch.object(bosun_cli.coordinator, "trust_problem", lambda *a, **k: time.sleep(3)), \
                 mock.patch.object(bosun_clifake.ORCH, "spawn", counting_spawn):
             began = time.monotonic()
             rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
@@ -1014,7 +1014,7 @@ class TickCliTest(CliCase):
 
         with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.2), \
                 mock.patch.object(bosun_clifake.ORCH, "spawn", slow_failing_spawn), \
-                mock.patch.object(bosun_cli, "flush_owner_notices", lambda *a, **k: time.sleep(3)):
+                mock.patch.object(bosun_cli.tick, "flush_owner_notices", lambda *a, **k: time.sleep(3)):
             began = time.monotonic()
             rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
         self.assertEqual(rc, 1, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
