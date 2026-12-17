@@ -570,10 +570,33 @@ class PairWebTest(BoxCase):
         self.assertIn("  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18002:127.0.0.1:7001 demo@hub.example.com\n",
                       done.stderr)
 
-    def test_a_loopback_address_forwards_its_own_port_to_an_ipv6_box(self):
-        done, _ = self.web("18001", "--address", "[::1]:20001", FAKE_PAIRING="2001:db8::10", BOX_PORT="7000")
+    def test_a_loopback_address_is_forwarded_where_the_browser_dials_it(self):
+        for address, listen in (("[::1]:20001", "[::1]:20001"), ("127.0.0.2:20001", "127.0.0.2:20001"),
+                                ("localhost:20001", "127.0.0.1:20001")):
+            with self.subTest(address):
+                done, _ = self.web("18001", "--address", address, FAKE_PAIRING="2001:db8::10")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(f"-L {listen}:[2001:db8::10]:6768 hub\n", done.stderr)
+
+    def test_the_boxs_port_comes_from_port_or_box_port(self):
+        done, _ = self.web("18001", "--port", "7000")
+        self.assertIn("-L 127.0.0.1:19001:192.0.2.10:7000 hub\n", done.stderr)
+        done, _ = self.web("18001", BOX_PORT="7001")
+        self.assertIn("-L 127.0.0.1:19001:192.0.2.10:7001 hub\n", done.stderr)
+
+    def test_a_bad_pairing_address_from_the_box_prints_no_ssh_line_and_no_link(self):
+        for bad in ("orchard;id", "192.0.2.10:6768", ""):
+            with self.subTest(bad):
+                done, out = self.web("18001", FAKE_PAIRING=bad)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("BOX_PAIRING_ADDRESS", done.stderr)
+                self.assertNotIn("ssh -N", done.stderr)
+                self.assertEqual(out, "")
+        self.assertEqual([c for c in self.calls("exec") if "pair --address" in " ".join(c)], [])  # no link minted
+
+    def test_only_the_default_address_needs_room_above_local_port(self):
+        done, _ = self.web("65000", "--address", "192.0.2.10:6768")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("-L 127.0.0.1:20001:[2001:db8::10]:7000 hub\n", done.stderr)
 
     def test_it_refuses_to_write_the_link_to_a_file_or_pipe(self):
         done = self.box("pair", "--web", "18001", state="running")
@@ -592,7 +615,7 @@ class PairWebTest(BoxCase):
         for args in (("--web", "0"), ("--web", "x"), ("--web", "64536"), ("--web", "18001", "--address", "192.0.2.10"),
                      ("--web", "18001", "--address", "bad host:80"), ("--web", "18001", "--address", "::1:80"),
                      ("--web", "18001", "--address", "192.0.2.10:0"), ("--web", "18001", "--hub", "-oProxyCommand=id"),
-                     ("--address", "127.0.0.1:19001"), ("--hub", "hub")):
+                     ("--address", "127.0.0.1:19001"), ("--hub", "hub"), ("--port", "7000")):
             with self.subTest(args):
                 done = self.box("pair", *args, state="running")
                 self.assertEqual(done.returncode, 2, done.stderr)

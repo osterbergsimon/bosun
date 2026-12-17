@@ -27,7 +27,7 @@ usage: box [--engine podman|docker] [--name NAME] <command>
   logins [--git-name N] [--git-email E] [--gh-host HOST] [--skip-claude]
                           set git's identity and sign gh and claude in
   pair                    print a pairing link for your desktop Orca (a password: terminal only)
-  pair --web LOCAL_PORT [--address HOST:PORT] [--hub HOST] [--hub-port 6768]
+  pair --web LOCAL_PORT [--address HOST:PORT] [--hub HOST] [--hub-port 6768] [--port 6768]
                           the same as a link for the hub's Orca web client on LOCAL_PORT, and its `ssh -L` line;
                           --address is what the browser dials for the box (default 127.0.0.1:LOCAL_PORT+1000)
   tunnel BOX LOCAL_PORT [--hub HOST] [--hub-port 6768] [--port 6768]
@@ -198,7 +198,7 @@ case $cmd in
     timer) options="--install --native" ;;
     project) options="--key --check"; takes=1 ;;
     trust) options=""; takes=1 ;;
-    pair) options="--web --address --hub --hub-port" ;;
+    pair) options="--web --address --hub --hub-port --port" ;;
     status|down|shell) options="" ;;
     tunnel) options="--port --hub --hub-port"; takes=2 ;;
     "") usage >&2; exit 2 ;;
@@ -265,7 +265,7 @@ fi
 case $cmd in
     pair)
         if [ -n "$web" ]; then
-            check_port "--web's LOCAL_PORT" "$web" 64535
+            check_port "--web's LOCAL_PORT" "$web" $([ -n "$address" ] && echo 65535 || echo 64535)
             web=$((10#$web))
             check_hub
             address=${address:-127.0.0.1:$((web + 1000))}
@@ -276,7 +276,7 @@ case $cmd in
                 *) is_ipv4 "$address_host" || is_hostname "$address_host" ;;
             esac || bad "--address is HOST:PORT, the box's server as the browser reaches it (an IPv6 address in [])"
         else
-            case " ${used[*]-} " in *" --address "*|*" --hub"*) bad "--address, --hub and --hub-port go with --web" ;; esac
+            case " ${used[*]-} " in *" --address "*|*" --hub"*|*" --port "*) bad "--address, --hub, --hub-port and --port go with --web" ;; esac
         fi ;;
     up|quadlet|native)
         [ -n "$bind" ] || [ "$cmd" = native ] || bad "$cmd needs --bind ADDR (or BOX_BIND): the host address the box's port is published on"
@@ -364,10 +364,10 @@ WantedBy=timers.target"
     fi
 }
 
-# ssh_line PAGE [SERVER TARGET]: forward the hub's Orca to PAGE and, given, TARGET's Orca to SERVER.
+# ssh_line PAGE [LISTEN SERVER TARGET]: forward the hub's Orca to PAGE and, given, TARGET's Orca to LISTEN:SERVER.
 ssh_line() {
     local server=""
-    [ $# -lt 3 ] || server=" -L 127.0.0.1:$2:$3:$port"
+    [ $# -lt 4 ] || server=" -L $2:$3:$4:$port"
     echo "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:$1:127.0.0.1:$((10#$hub_port))$server $hub"
 }
 
@@ -381,7 +381,7 @@ tunnel() {
     page=$((10#$page))
     server=$((page + 1000))
     ! is_ipv6 "$target" || target="[$target]"
-    ssh_line "$page" "$server" "$target"
+    ssh_line "$page" 127.0.0.1 "$server" "$target"
     cat >&2 <<NEXT
 
 Run that on the machine with the browser, and leave it running. Then, once for this box:
@@ -624,6 +624,21 @@ pair)
         echo >&2
         echo "Paste the link into your desktop Orca: Settings, Remote Orca Servers, Add Server." >&2
     else
+        # A loopback address is the tunnel's: ssh listens where the browser dials.
+        listen=""
+        case $address_host in
+            localhost) listen=127.0.0.1 ;;
+            127.*|\[::1\]) listen=$address_host ;;
+        esac
+        if [ -n "$listen" ]; then
+            target=$(inside printenv BOX_PAIRING_ADDRESS) || true
+            is_ipv4 "$target" || is_ipv6 "$target" || is_hostname "$target" \
+                || die "the box's BOX_PAIRING_ADDRESS is not an address or host name"
+            ! is_ipv6 "$target" || target="[$target]"
+            tunnel_line=$(ssh_line "$web" "$listen" "$address_port" "$target")
+        else
+            tunnel_line=$(ssh_line "$web")
+        fi
         # The box has no web client: the link opens the hub's, which reads the box's link after the `#`.
         if ! offer=$(inside sh -c 'if command -v orca-server >/dev/null 2>&1; then exec orca-server pair --address "$1"; else exec orca-ide pair --address "$1"; fi' box-pair "$address" 2>&1) ||
             [[ $offer != *orca://* ]]; then
@@ -632,13 +647,6 @@ pair)
         fi
         link=orca://${offer#*orca://}
         link=${link%%[[:space:]]*}
-        case $address_host in
-            127.0.0.1|localhost|\[::1\])
-                target=$(inside printenv BOX_PAIRING_ADDRESS) || die "the box has no BOX_PAIRING_ADDRESS"
-                ! is_ipv6 "$target" || target="[$target]"
-                tunnel_line=$(ssh_line "$web" "$address_port" "$target") ;;
-            *) tunnel_line=$(ssh_line "$web") ;;
-        esac
         cat >&2 <<NEXT
 Run this on the machine with the browser, and leave it running:
   $tunnel_line
