@@ -19,6 +19,7 @@ from .model import AgentStatus, Event
 from .pipeline import LANE_DIR, inbox_claimed_at, inbox_dir
 from .state import LaneRecord, StateStore
 
+REMOTE_POLL_AFTER = 15.0  # seconds between reads of a report on another machine that no turn end announced
 REMOTE_RETRY_AFTER = 30.0  # seconds after a failed read of a report on another machine before the next try
 
 
@@ -365,28 +366,38 @@ def adopt_remote(data: dict[str, Any], store: StateStore, project: str, rec: Lan
 
 
 def scan_remote(store: StateStore, projects: Sequence[str], orch_of: Callable[[LaneRecord], Any],
-                deadline: float | None = None) -> Event | None:
-    """lane.reported for the first lane on another machine whose report read is pending (a turn end whose
-    read failed or was cut off) and now succeeds. A read that fails again stays pending, with no event, and
-    is not tried again for REMOTE_RETRY_AFTER. Once `deadline` (time.monotonic) has passed, no more reads
-    start in this scan."""
+                deadline: float | None = None, polled: dict[tuple[str, str], float] | None = None) -> Event | None:
+    """lane.reported for the first lane on another machine whose report there is news: one whose read is
+    pending (a turn end whose read failed or was cut off), or one polled (a harness that reports no turn end
+    would otherwise never be heard): each open lane is read at most once per REMOTE_POLL_AFTER
+    (`polled`, by project and lane, keeps when; the caller's, so the first scan reads them all), and only a
+    report that differs from the last one taken counts. A read that fails stays pending if it was, with no
+    event, and is not tried again for REMOTE_RETRY_AFTER. Once `deadline` (time.monotonic) has passed, no
+    more reads start in this scan."""
+    polled = {} if polled is None else polled
     for project in projects:
         for rec in open_lanes(store, project):
+            if remote_report_path(rec) is None:
+                continue
             pending = rec.times.get("pending")
-            if remote_report_path(rec) is None or pending is None or pending <= answers_after(rec):
+            pending = pending is not None and pending > answers_after(rec)
+            key = (project, rec.request.lane_id)
+            if not pending and time.monotonic() - polled.get(key, float("-inf")) < REMOTE_POLL_AFTER:
                 continue
             if time.time() - rec.times.get("failed", float("-inf")) < REMOTE_RETRY_AFTER:
                 continue
             if deadline is not None and time.monotonic() > deadline:
                 return None
+            polled[key] = time.monotonic()
             text, reason = read_remote(rec, orch_of(rec))
             if reason is not None:
-                mark_failed(store, project, rec.request.lane_id)
+                if pending:
+                    mark_failed(store, project, rec.request.lane_id)
                 continue
             cur, taken, result = settle_remote(store, project, rec, text)
             where = f"{rec.workspace.machine}:{remote_report_path(rec)}"
             data: dict[str, Any] = {"project": project, "report": where, "source": "report"}
-            if text is None and cur is not None:
+            if text is None and cur is not None and pending:
                 data["reason"] = f"no report at {where}"
             elif taken:
                 data["result"] = result

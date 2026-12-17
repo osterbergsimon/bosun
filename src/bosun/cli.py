@@ -1855,10 +1855,11 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
     deadline = None if args.timeout is None else time.monotonic() + max(0.0, args.timeout)
     first = True
     turn = 0
+    polled: dict[tuple[str, str], float] = {}  # when each remote lane's report was last read
     while True:
         # Retries of pending remote reads: the first scan always, later ones only before the deadline.
         event = (reports.scan_reports(store, projects)
-                 or reports.scan_remote(store, projects, orchs.of, None if first else deadline))
+                 or reports.scan_remote(store, projects, orchs.of, None if first else deadline, polled))
         first = False
         if event is None:
             remaining = None if deadline is None else deadline - time.monotonic()
