@@ -134,6 +134,8 @@ lists clients and `orca-server pair revoke <id>` removes one. bosun on the box n
 On a machine where you cannot install Orca, use a browser instead, through a hub that runs desktop Orca:
 [Drive boxes from a browser](box/README.md#drive-boxes-from-a-browser). With the kit's container,
 `box pair --web <local port>` prints the browser's link (terminal only) and the `ssh -L` line it needs.
+What a browser pairing grants, where the browser keeps it and how to revoke it:
+[Keep browser pairings safe](box/README.md#keep-browser-pairings-safe).
 
 ### A first lane
 

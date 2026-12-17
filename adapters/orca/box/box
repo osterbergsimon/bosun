@@ -722,7 +722,12 @@ status)
     if inside claude auth status >/dev/null 2>&1; then echo "claude login: yes"; else echo "claude login: no"; fi
     if inside git config --global user.email >/dev/null 2>&1; then echo "git identity: yes"; else echo "git identity: no"; fi
     echo "--- paired devices"
-    inside sh -c 'if command -v orca-server >/dev/null 2>&1; then exec orca-server pair devices; else exec orca-ide pair devices; fi' 2>&1 | redact || echo "could not list them"
+    devices=$(inside sh -c 'if command -v orca-server >/dev/null 2>&1; then exec orca-server pair devices; else exec orca-ide pair devices; fi' 2>&1) \
+        || devices+=$'\ncould not list them'
+    printf '%s\n' "$devices" | redact
+    # Each one can open terminals. A desktop and a browser or two is usual; more is likely stale.
+    paired=$(printf '%s\n' "$devices" | grep -c '  Last seen ' || true)
+    [ "$paired" -le 3 ] || echo "note: $paired paired devices and links can open terminals here; revoke the ones you no longer use: \`$box shell orca-server pair revoke <id>\`"
     echo "--- bosun doctor"
     inside bosun doctor 2>&1 | redact || echo "doctor reports problems (above)"
     ;;
