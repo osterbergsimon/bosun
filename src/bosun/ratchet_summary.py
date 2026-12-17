@@ -37,7 +37,8 @@ def _summary_intro(project: str, st: Mapping[str, Any]) -> str:
     g = st["git"]
     return (f"The ratchet's work on {project} since {st['period']['started']}, on `{g['branch']}`.\n\n"
             "For the owner: it lands only on their typed yes for this PR (`bosun ratchet land`), as a merge "
-            "commit; no agent closes it. Revert one item with `git revert -m 1 <sha>`.")
+            "commit; no agent closes it. Each item is one squash commit here: drop one with `git revert <sha>` "
+            "and a push to this branch.")
 
 
 def _summary_region_content(summary: str | None) -> str:

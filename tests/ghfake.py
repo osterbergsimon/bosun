@@ -58,6 +58,9 @@ elif cmd == ["pr", "edit"]:
         fail("gh: edit failed")
     if "--body" in argv:
         (b / "pr-body.txt").write_text(argv[argv.index("--body") + 1])
+elif cmd == ["pr", "close"]:
+    if marker("close-fail"):
+        fail("gh: close failed")
 elif cmd == ["pr", "ready"]:
     if marker("ready-fail"):
         fail("gh: ready failed")

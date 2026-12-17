@@ -191,7 +191,7 @@ class AwayMergeTest(CliCase):
         self.assertEqual(self.store.get_ratchet("orchard")["syncs"][0]["checks"], want)
         self.assertEqual(self.events("ratchet.sync")[-1]["checks"], want)
 
-    def test_checks_green_merges_a_merge_commit_into_the_away_branch_and_counts_it(self):
+    def test_checks_green_squashes_the_item_onto_the_away_branch_and_counts_it(self):
         self.project()
         sha = self.ratchet_lane("--max-items", "3")
         before = self.away_tip()
@@ -201,9 +201,18 @@ class AwayMergeTest(CliCase):
         self.assertIn(f"merged abc-1 PR #41 {sha[:7]} into {BRANCH} as {tip[:7]} (items 1/3; checks passed; CI green)",
                       out)
         git("fetch", "-q", "origin", cwd=self.repo)
-        self.assertEqual(out_of("log", "-1", "--format=%P", tip, cwd=self.repo).split(), [before, sha])
+        self.assertEqual(out_of("log", "-1", "--format=%P", tip, cwd=self.repo).split(), [before])  # one parent
+        self.assertEqual(out_of("rev-parse", f"{tip}^{{tree}}", cwd=self.repo),
+                         out_of("rev-parse", f"{sha}^{{tree}}", cwd=self.repo))
         self.assertEqual(out_of("log", "-1", "--format=%s", tip, cwd=self.repo), "away: faster status")
-        self.assertIn("Pull request #41", out_of("log", "-1", "--format=%b", tip, cwd=self.repo))
+        body = out_of("log", "-1", "--format=%b", tip, cwd=self.repo)
+        self.assertIn(f"Pull request #41 (lane abc-1, head {sha})", body)
+        self.assertIn("faster status", body.split("\n", 1)[1])  # the item's own commit messages
+        self.assertNotEqual(subprocess.run(["git", "merge-base", "--is-ancestor", sha, tip],
+                                           cwd=self.repo).returncode, 0)
+        # GitHub does not see the item PR as merged: bosun closes it, naming the squash commit.
+        self.assertIn(f"pr close 41 --comment Squashed onto {BRANCH} as {tip} by bosun's away merge",
+                      (self.fakebin / "gh.log").read_text())
         st = self.store.get_ratchet("orchard")
         self.assertEqual([(m["pr"], m["item"], m["sha"]) for m in st["merges"]], [(41, "faster status", tip)])
         self.assertEqual((st["cycle"]["phase"], st["cycle"]["last_outcome"]), ("idle", "merged"))
@@ -216,6 +225,61 @@ class AwayMergeTest(CliCase):
         self.assertEqual(self.status()["projects"][0]["lanes"], [])
         self.assertEqual(out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=self.repo), "main")  # main untouched
         self.assertEqual(out_of("worktree", "list", "--porcelain", cwd=self.repo).count("worktree "), 1)
+
+    def test_an_item_is_dropped_by_a_plain_revert_and_a_later_sync_stays_a_merge(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        self.ok("lane", "merge", "abc-1", "--head", sha)
+        item = self.away_tip()
+        main = self.main_moves()
+        self.ok("ratchet", "sync")
+        synced = self.away_tip()
+        git("fetch", "-q", "origin", cwd=self.repo)
+        self.assertEqual(out_of("log", "-1", "--format=%P", synced, cwd=self.repo).split(), [item, main])
+        other = self.tmp / "other"
+        git("clone", "-q", "-b", BRANCH, str(self.tmp / "origin.git"), str(other), cwd=self.tmp)
+        git("revert", "--no-edit", item, cwd=other)  # no -m: the item is one ordinary commit
+        self.assertFalse((other / "feature.txt").exists())
+        self.assertTrue((other / "later.txt").exists())
+        body = ratchet_summary.summary_body("orchard", self.store.get_ratchet("orchard"))
+        self.assertIn("drop one with `git revert <sha>`", body)  # the summary PR tells the owner so
+        self.assertNotIn("-m 1", body)
+
+    def test_a_projects_failing_pre_commit_hook_does_not_stop_the_squash(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.set_pr(sha)
+        self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_a_head_carrying_integration_commits_the_away_branch_lacks_is_refused(self):
+        self.project()
+        self.ratchet_lane("--max-items", "3")
+        self.main_moves()
+        git("fetch", "-q", "origin", cwd=self.ws)
+        git("merge", "-q", "--no-edit", "origin/main", cwd=self.ws)
+        git("push", "-q", "--no-verify", "origin", f"HEAD:refs/heads/{self.branch}", cwd=self.ws)
+        sha = out_of("rev-parse", "HEAD", cwd=self.ws)
+        self.set_pr(sha)
+        err = self.refused("abc-1", sha)
+        self.assertIn(f"the head carries 1 commit(s) of main that {BRANCH} lacks; merge {BRANCH} into the lane, "
+                      "not main, and review again", err)
+        self.assert_untouched()
+
+    def test_a_failed_pr_close_warns_and_the_merge_stands(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        (self.fakebin / "close-fail").write_text("")
+        rc, out, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("merged abc-1 PR #41", out)
+        self.assertIn("could not close PR #41 (gh: close failed); close it by hand", err)
+        self.assertEqual(len(self.merges()), 1)
 
     def test_checks_failing_refuse_and_merge_nothing(self):
         self.project()
