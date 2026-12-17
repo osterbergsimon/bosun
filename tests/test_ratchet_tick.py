@@ -1028,7 +1028,23 @@ class TickCliTest(CliCase):
             rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
         self.assertEqual(rc, 1, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
         self.assertLess(time.monotonic() - began, 2.5)
-        self.assertIn("orchard: the tick timed out after 0.2s", err)
+        reason = "the tick timed out after 0.2s (the coordinator start had failed: spawn failed)"
+        self.assertIn(f"orchard: {reason}", err)
+        self.assertEqual([e["reason"] for e in self.ticks()], [reason])
+        self.ok("coordinator", "start", "orchard")  # no expiry left over to cut a start outside a tick
+
+    def test_an_interrupt_in_a_spawn_past_the_limit_stops_the_tick_and_is_not_a_timeout(self):
+        self.ok("ratchet", "on")
+
+        def slow_interrupted_spawn(spec):
+            time.sleep(0.4)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.2), \
+                mock.patch.object(bosun_clifake.ORCH, "spawn", slow_interrupted_spawn):
+            rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
+        self.assertEqual(rc, 130, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertNotIn("timed out", err)
         self.ok("coordinator", "start", "orchard")  # no expiry left over to cut a start outside a tick
 
     def test_the_tick_leaves_sigalrm_unblocked_for_the_processes_a_start_runs(self):

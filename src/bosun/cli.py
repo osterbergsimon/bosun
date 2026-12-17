@@ -3004,16 +3004,17 @@ _tick_alarm = {"held": False, "expired": False}
 def tick_alarm_held() -> Iterator[None]:
     """Hold the tick's time limit over a span that must not be cut (a coordinator's spawn and its record).
     An alarm that goes off meanwhile is remembered, and _TickTimeout is raised when the span ends, also in
-    place of an error the span raised. The signal mask stays as it is, so no child inherits a blocked
-    SIGALRM."""
+    place of an error the span raised (kept as its __cause__); an interrupt or exit still goes through.
+    The signal mask stays as it is, so no child inherits a blocked SIGALRM."""
     _tick_alarm["held"] = True
     try:
         yield
     finally:
         _tick_alarm["held"] = False
-        if _tick_alarm["expired"]:
-            _tick_alarm["expired"] = False
-            raise _TickTimeout
+        expired, _tick_alarm["expired"] = _tick_alarm["expired"], False
+        error = sys.exc_info()[1]
+        if expired and (error is None or isinstance(error, Exception)):
+            raise _TickTimeout from error
 
 
 def tick_with_timeout(seconds: float, fn: Callable[[], Any]) -> Any:
@@ -3058,8 +3059,10 @@ def cmd_ratchet_tick(args: argparse.Namespace) -> int:
 
         try:
             ok = tick_with_timeout(limit, tick_one) and ok
-        except _TickTimeout:
+        except _TickTimeout as e:
             reason = f"the tick timed out after {limit:g}s"
+            if e.__cause__ is not None:
+                reason += f" (the coordinator start had failed: {error_text(e.__cause__)})"
             warn(f"{name}: {reason}")
             emit(store, hooks, "ratchet.tick", None, project=name, action="timeout", ok=False, reason=reason)
             ok = False
