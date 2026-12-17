@@ -123,3 +123,37 @@ There is no step-by-step box guide for Herdr yet. Install bosun on the box as on
 You can have the box be a home, with further machines under it. Which lanes and adapters support this is in
 [Lanes on another machine](architecture.md#lanes-on-another-machine); for Herdr, see
 [multi-host](../adapters/herdr/docs/multi-host.md).
+
+### A box's coordinator with a lane on your machine
+
+A project homed on a box can place a lane on your own machine, say for a GPU or a display. It is the same
+mechanism with the roles swapped: the box is the **home** (its coordinator, bosun state, events and the
+reading of reports live there), your machine is the **target**, called `desk` below. It needs an
+orchestrator that can start lanes on another machine, and both Orca and Herdr can. What you set up once
+depends on how the box reaches your machine:
+
+| Where | What, once |
+|---|---|
+| your machine | `accept_lanes_from = ["box1"]` in `~/.config/bosun/config.toml` (that path, whatever `XDG_CONFIG_HOME` says) |
+| your machine | `bosun`, `git` and the agent program (`claude`) on the login PATH; `git` and `gh` signed in, able to reach the project's origin with the URL the box uses |
+| your machine | Claude Code trusts the project's clone: `git clone <origin url> ~/.local/share/bosun/clones/<project>`, run `claude` there once and accept (bosun reuses that clone; every lane worktree inherits its trust) |
+| the box | `machine = "box1"` in its bosun config |
+| **Orca:** both | the box paired as a client of your desktop's Orca, through an `ssh -R` tunnel from your machine, and a folder workspace there: [the Orca guide](../adapters/orca/README.md#guide-a-lane-on-your-own-machine) |
+| **Herdr:** your machine | an ssh login the box may use (a key in `authorized_keys`; a separate user is safer) |
+| **Herdr:** the box | `hc machine add <user>@desk.example.com --name desk`; `hc machine ls` shows `desk` connected ([multi-host](../adapters/herdr/docs/multi-host.md#a-lane-on-your-machine-from-a-box)) |
+
+Both routes dial from the box to your machine only, and what that grants is the same: **whoever controls
+the box can run anything as your user on your machine** (Orca: a paired client may open terminals there;
+Herdr: the ssh login). The opt-in is the owner's consent, not access control. From the coordinator's
+terminal on the box: `bosun lane open <issue> --role builder --machine desk`. bosun checks the opt-in and
+the programs, makes a worktree under `~/.local/share/bosun/worktrees/<project>/<lane>` on your machine,
+writes the brief there and starts the lane. The lane pushes and opens its PR with your machine's sign-ins
+and writes its report on your machine; the box's `lane wait` reads it there, and `lane send`, `lane list`,
+`status`, `lane merge` and `lane close` work from the box as for any lane. Review lanes run on the box
+(they check out the pushed commit from origin).
+
+Not supported: review, scout or ratchet lanes on your machine; a lane on your machine opening lanes of
+its own. Your machine's bosun does not show these lanes and its `max_lanes` does not count them (the box's
+does). While your machine sleeps or is unreachable the lane is `unknown` and the box waits; it goes on when
+your machine wakes. bosun leaves the clone in place after the last lane. The Orca route was built from the
+code and tested against a fake of Orca's CLI; no live run has been made.

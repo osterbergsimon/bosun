@@ -171,7 +171,7 @@ Or open a lane yourself: `bosun lane open <issue> --role builder`, then `bosun l
 | `serve --supervise`, restarting a box's container | not run |
 | An `environment` other than `local` | passed through and tested against a fake; not run live, and only for an Orca on this machine |
 | An Orca server on another machine as `environment` | does not work (above) |
-| `bosun lane open --machine <name>` | a lane in a paired Orca ([below](#a-lane-on-another-machine)); tested against a fake only, not run live |
+| `bosun lane open --machine <name>` | a lane in a paired Orca: [set up](#guide-a-lane-on-your-own-machine), [how it works](#a-lane-on-another-machine); tested against a fake only, not run live |
 
 The headless run, the same on both routes unless said:
 
@@ -198,6 +198,116 @@ The headless run, the same on both routes unless said:
 | the first message is reported undelivered | look at the lane's terminal: a trust or permission menu, or no agent listed (`orca-server agent hooks status`). A trust menu is answered there, not with `lane send` |
 | no agent starts in a lane's terminal | the agent is not on your login shell's PATH |
 | `lane wait` misses a finished turn | see [next_event](#next_event) |
+
+## Guide: a lane on your own machine
+
+A coordinator on a box can place a lane on your own machine (`bosun lane open <issue> --role builder
+--machine desk`), in your own desktop Orca. It is the standalone box turned around: the box is the
+**home** (coordinator, bosun state, events), your desktop (`desk`) the **target**. How the code does it:
+[A lane on another machine](#a-lane-on-another-machine) and [the helper terminal](#another-machine-the-helper-terminal).
+Tested against a fake of Orca's CLI only; **not run live**. The commands are from `--help` and from a scout's
+run of 1.4.308 and lane-control's earlier setup, with made-up names: `box1` (the box), `desk` (your
+desktop), `box1.example.com`, `orchard` (the project).
+
+### Which way each connection goes
+
+| Connection | From, to | Carries |
+|---|---|---|
+| your UI pairing | your desktop Orca, to the box's server | what you watch and drive on the box ([above](#pair-your-own-machine-for-the-ui)) |
+| the tunnel | **your desktop to the box**, `ssh -R` | opens a port on the box's loopback that leads to your desktop's Orca |
+| the box's pairing | **the box to your desktop's Orca**, through that port | `bosun`'s calls: `terminal create`, `send`, `read` in a helper terminal there |
+
+The two pairings are separate: your desktop is a client of the box's Orca, and the box is a client of yours.
+The tunnel is dialed from your desktop, so the desktop needs no open port and the box needs no route to it.
+Instead of the tunnel the box can dial a direct address of your desktop (a VPN or LAN address: see below).
+
+### Set up, once
+
+Use the same Orca version on both (send and worker events broke across versions in lane-control).
+
+| Where | What |
+|---|---|
+| desktop | `~/.config/bosun/config.toml`: `accept_lanes_from = ["box1"]` (the box's `machine` name below) |
+| desktop | `bosun`, `git`, `gh` (signed in, able to reach `orchard`'s origin by the URL the box uses) and `claude` on the **login** PATH: Orca's terminals run your login shell |
+| desktop | the project's clone, trusted: `git clone <origin url> ~/.local/share/bosun/clones/orchard`, then run `claude` there once and accept its folder trust. Lanes cannot answer that prompt, and every worktree of the clone inherits the trust |
+| desktop | a folder workspace for the helper terminal: `mkdir -p ~/.local/share/bosun && orca-ide repo add --kind folder --path ~/.local/share/bosun`, and the clone: `orca-ide repo add --path ~/.local/share/bosun/clones/orchard` (bosun adds the clone itself if Orca does not know it, but then a folder you do not know of appears in your Orca) |
+| box | `machine = "box1"` in `~/.config/bosun/config.toml` |
+| desktop to box | the tunnel, then the pairing: below |
+
+**The tunnel (the default).** From your desktop, as a systemd user unit or any supervisor that restarts it:
+
+```sh
+ssh -N -o ControlPath=none -o ControlMaster=no -o ExitOnForwardFailure=yes -o BatchMode=yes \
+    -R 127.0.0.1:16768:127.0.0.1:6768 you@box1.example.com
+```
+
+`6768` is your desktop Orca's port; `16768` is a free port on the box's loopback, **not 6768**, which the
+box's own server uses. `ControlPath=none` keeps a multiplexed ssh from handing the forward to a master and
+exiting. `ExitOnForwardFailure` makes a forward that cannot be made fail loudly. Never add `GatewayPorts`: the
+forward must stay on the box's loopback, where only the box's own users reach it.
+
+**The pairing.** On your desktop make an offer whose address is the one the box dials, and on the box add it
+as a saved environment:
+
+```sh
+orca-ide pair --address 127.0.0.1:16768      # on the desktop: prints a code. It is a password
+orca-server environment add --name desk --pairing-code <code>   # on the box
+orca-server environment list                 # on the box: desk is there
+```
+
+- **Keep the code out of argv.** 1.4.308's `environment add` names no way to give the code on stdin, and in
+  argv `ps` shows it to every user on the box until the code expires (it is single use). lane-control fed it on
+  stdin through a node preload that fills in the argument inside the process (`pairing-code-stdin.cjs`).
+  bosun does not ship that yet; until it does, use the hand form on a box nobody else logs in to.
+- A failed `environment add` needs a new code, not a retry. One environment name per desktop on a box.
+- `desk` is the environment's name and the `--machine` value. The opt-in uses another name: your desktop's
+  `accept_lanes_from` lists the home, `box1`, never `desk`.
+- **A direct address instead** (a VPN or LAN): skip the tunnel and give `--address <desktop address>:6768`
+  in `orca-ide pair`. Then the desktop's Orca must listen on that address, and anything that reaches it can
+  try to pair. The tunnel is safer.
+- **Loopback.** `orca-ide pair --help` (1.4.308) says the first network pairing makes a loopback-only Orca
+  listen on every interface. Whether that holds for a pairing made through the tunnel's loopback address is
+  **not checked**. If your desktop's Orca widened, its port is open to your network: pin it with `--bind
+  127.0.0.1` (a CLI-started server) or pair by hand ("Share this computer" with "this computer" chosen).
+
+### Security
+
+- **What the pairing grants.** A paired client with runtime scope opens terminals on your desktop. So
+  **whoever controls the box can run anything there as you**: its coordinator, any lane, anyone with the box's
+  login. Treat the box as part of your desktop's trust. Desktop control (windows, the screen) is not granted
+  without `--grant-desktop-control`; do not pass it.
+- **What the opt-in is.** `accept_lanes_from` is your consent for bosun's lanes, not access control: the
+  pairing already grants the rest.
+- **What the tunnel grants.** A port on the box's loopback that leads to your Orca, and nothing without the
+  pairing. Anyone on the box can reach that port, so the code is what keeps them out: it is single use.
+- **Revoke.** `orca-ide pair devices` lists clients (the box is one; note its id), `orca-ide pair revoke
+  <id>` removes it and the box is refused at once (seen on 1.4.308). If the desktop's Orca widened (above),
+  restart it afterwards. Stop the tunnel (`systemctl --user stop` your unit) and forget `desk` on the box (the remove command of
+  `orca-server environment --help`; not run). Remove `box1` from `accept_lanes_from` to stop
+  new lanes. Lanes already running keep running on your desktop; close them first.
+
+### What then happens
+
+`bosun lane open orchard-7 --role builder --machine desk`, in the coordinator's terminal on the box:
+
+1. the core reads `~/.config/bosun/config.toml` on your desktop through the helper terminal: no file, an
+   unreadable one or no `box1` in `accept_lanes_from` refuses the lane, with the reason;
+2. it checks `bosun`, `git` and `claude` on the desktop's PATH, makes or reuses the clone, a worktree under
+   `~/.local/share/bosun/worktrees/orchard/<lane>` and writes the brief;
+3. `spawn` creates the lane's terminal in your Orca (you see it there) and sends the task. The lane's address
+   on the box is `desk/<handle>`.
+
+**Where things live.** On the desktop: the clone, the worktree, the brief, the agent, its report and its
+PR login (your `git`/`gh`, your Claude login and usage). On the box: the lane record, the project's
+state, the events, `lane wait`'s view and `max_lanes` (the box counts the lane; your desktop's bosun does not
+show it). The report is read from the desktop each time `lane wait` looks. The box's `lane wait` sees the
+agent's state through the pairing, `send` types into the terminal there, `close` and `merge` run their
+checks on the desktop. A pairing that does not answer (desktop asleep, tunnel down) gives `unknown`, never
+`exited`; the box waits and the lane goes on when the link returns.
+
+**Not supported** (also in [the table below](#what-works-and-what-does-not)): review, scout and ratchet lanes
+on the desktop; a lane there opening lanes; an Orca setup script (`orca.yaml`) in the worktree; an
+Orca server on another machine as the box's own `environment`; a live run.
 
 # Reference
 
