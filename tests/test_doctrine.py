@@ -230,7 +230,8 @@ class RatchetSkillsTest(unittest.TestCase):
 
     def test_an_empty_scout_is_followed_by_one_exploratory_pass(self):
         scout = self.scout_brief()
-        self.assertRegex(scout, r"Nothing worth doing: the exploratory pass \(`scout\.md`\)\.")
+        self.assertIn("Nothing worth doing, what to build and file, and both passes empty: `scout.md`", scout)
+        self.assertIn("When a pass finds nothing worth doing:", scout)
         self.assertRegex(scout, r"`--phase idle`, this step once more, `--tier` one up")
         self.assertRegex(scout, r"its brief asks, in place of ready improvements, for a ranked list of ideas, each with "
                                 r"its size.{0,80}bigger ideas, even larger than one lane")
@@ -248,17 +249,20 @@ class RatchetSkillsTest(unittest.TestCase):
 
     def test_ideas_for_the_owner_are_filed_and_never_built_unattended(self):
         text = self.flat("bosun-ratchet")
-        self.assertRegex(text, r"file the rest \(new features, outside the focus, larger than a lane\), `bd defer` each"
+        self.assertIn("Never build unattended what it files", text)
+        self.assertRegex(self.scout_brief(), r"file the rest \(new features, outside the focus, larger than a lane\), `bd defer` each"
                                r".{0,80}`handover`.{0,40}Never build those unattended")
         self.assertIn("ideas for the owner", text.split("## Stop and wrap up")[1])
 
     def test_empty_scouts_never_wrap_up_they_scout_again(self):
         """bosun-7qc.61, the owner: "do not wrap up if scout empty"."""
         text = self.flat("bosun-ratchet")
-        self.assertIn("Nothing to build either: `--phase idle --scouts-empty`, note it (`scout.md`); never wrap up.", text)
+        self.assertIn("never wrap up for empty scouts", text)
         self.assertRegex(self.flat("bosun-ratchet", "scout.md"),
-                         r"Note `both scout passes empty` in `handover` with what both looked at\. Never wrap up or wait "
-                         r"for it: when the tick says to start the next cycle, scout again from another angle")
+                         r"Nothing to build either: `--phase idle --scouts-empty`, and note `both scout passes empty` in "
+                         r"`handover` with what both looked at\. Never wrap up or wait for it: when the tick says to start "
+                         r"the next cycle \(once a sync took in commits, the integration branch moved, or 24 hours "
+                         r"passed\), scout again from another angle")
         stop = text.split("## Stop and wrap up")[1]
         self.assertRegex(stop, r"Start no new cycle once `status` says `draining` \(`off`, or the end time\) or "
                                r"`--max-items` is reached; empty scouts never stop the period: run neither `drained` nor `off` for them")
@@ -277,15 +281,18 @@ class RatchetSkillsTest(unittest.TestCase):
         text = self.flat("bosun-ratchet")
         rule = text.split("**Nobody waits for the owner while the ratchet is on.**")[1].split("1. **Scout**")[0]
         self.assertIn("This overrides each persona line that waits for, asks or tells the owner", rule)
-        self.assertRegex(rule, r"A `blocked` report or a lane's question: answer it from the brief, its Decided lines or "
+        self.assertRegex(rule, r"A `blocked` report or a lane's question: answer it from the brief, Decided lines or "
                                r"Standing yes \(`bosun lane send`\), else park with `--ask <issue>`")
-        self.assertRegex(rule, r"A lane at a harness prompt or login: close it `--outcome kept` and park")
-        self.assertRegex(rule, r"An exited lane: `bosun lane restart <lane>` once; exited again: park")
-        self.assertRegex(rule, r"A gate that defers or denies `lane open`: `--phase idle`, retry next tick; the "
-                               r"third in a row parks the item")
-        self.assertRegex(rule, r"A sync block: cycles go on\. Empty scouts: scout again, never wrap up")
-        self.assertRegex(text, r"Other refusals: draining or at the cap, wrap up; else `--phase idle`, step again next "
-                               r"tick; never work round")
+        self.assertRegex(rule, r"A lane at a harness prompt or login: close it `--outcome kept`, park")
+        self.assertRegex(rule, r"An exited lane: `bosun lane restart <lane>` once, then park")
+        # m1: a deferral is no count to keep; the idle cycle's next tick starts the next one.
+        self.assertRegex(rule, r"A gate that defers or denies `lane open`: `--phase idle`; the tick starts the next cycle")
+        self.assertNotIn("third in a row", text)
+        # m2: a wrap-up a sync block refuses is retried, never waited on.
+        self.assertRegex(rule, r"`drained` refused by a sync block: run it again when the tick says; the owner has the notice")
+        self.assertRegex(text, r"Other refusals: draining or at the cap, wrap up; else `--phase idle`; never work round")
+        self.assertIn("cycles go on unsynced", text)
+        self.assertIn("never wrap up for empty scouts", text)
         # No ratchet path ends in waiting for the owner or telling them in its place.
         for gone in (r"tell the owner", r"owner[^.]{0,80}\band wait\b", r"stop or wrap up"):
             self.assertNotRegex(text, gone)
@@ -342,7 +349,7 @@ class RatchetSkillsTest(unittest.TestCase):
 
     def test_the_coordinator_only_states_are_recorded_with_the_cycle(self):
         text = self.flat("bosun-ratchet")
-        self.assertIn("`--phase idle --scouts-empty`", text)
+        self.assertIn("`--phase idle --scouts-empty`", self.scout_brief())
         self.assertRegex(text, r"bosun ratchet cycle --close parked --findings \"<why>\".{0,100}--ask <issue>")
         self.assertIn("when it asks the owner", text)
 

@@ -533,12 +533,13 @@ def past_deadline(state: Mapping[str, Any], at: datetime) -> str | None:
 
 
 def tick_pending(state: Mapping[str, Any], open_lane_ids: Iterable[str], hold: str | None,
-                 at: datetime) -> list[str]:
+                 at: datetime, integration_tip: str | None = None) -> list[str]:
     """What the ratchet itself has pending for the coordinator, one line each. `open_lane_ids`: the project's
     open lanes; `hold`: why the owner's queue holds back a new cycle, or None. A running cycle whose lane is
     open is not pending, draining or not: the lane's report is (the CLI adds it). An idle cycle after both
-    scout passes came up empty starts nothing until a sync took in new commits or 24 hours passed (then a fresh
-    scout: empty scouts never wrap the period up). A recorded sync block does not stop a new cycle: the line
+    scout passes came up empty starts nothing until a sync took in new commits, the integration branch moved
+    (`integration_tip`, read by the caller) or 24 hours passed (then a fresh scout: empty scouts never wrap the
+    period up). A recorded sync block does not stop a new cycle: the line
     adds a retry of the sync first. At the cap it wraps up."""
     c = state["cycle"]
     open_ids = set(open_lane_ids)
@@ -547,13 +548,14 @@ def tick_pending(state: Mapping[str, Any], open_lane_ids: Iterable[str], hold: s
     if state["phase"] == "draining" and c["phase"] == "idle":
         if blocked:
             out.append(f"the period is draining, but a sync {blocked['outcome']} blocks the wrap-up "
-                       f"({blocked['reason']}): tell the owner; `bosun ratchet drained` once it is settled")
+                       f"({blocked['reason']}): run `bosun ratchet drained` again (it syncs first); the owner has "
+                       "the notice")
         else:
             out.append("the period is draining: wrap it up with `bosun ratchet drained`")
     elif c["phase"] == "idle":
         if cap_reached(state):
             out.append("the period is at its --max-items cap: wrap it up with `bosun ratchet drained`")
-        elif hold is None and not scouts_empty_holds(state, at):
+        elif hold is None and not scouts_empty_holds(state, at, integration_tip):
             if blocked:
                 out.append(f"the cycle is idle, and a sync {blocked['outcome']} is recorded: run `bosun ratchet "
                            "sync` again, then start the next one (it goes on, unsynced, if the sync is still blocked)")
@@ -905,9 +907,13 @@ def reports_of(state: Mapping[str, Any]) -> list[dict[str, str]]:
 SCOUTS_EMPTY_HOLD_HOURS = 24  # an empty scouting stops counting after this long, or once a sync took in commits
 
 
-def scouts_empty_holds(state: Mapping[str, Any], at: datetime) -> bool:
-    """Whether a `scouts-empty` report still holds back the next scout: it is under 24 hours old and no sync
-    that took in commits came after it. An entry without a readable time (a file from before) holds nothing."""
+def scouts_empty_holds(state: Mapping[str, Any], at: datetime, integration_tip: str | None = None) -> bool:
+    """Whether a `scouts-empty` report still holds back the next scout: it is under 24 hours old, no sync
+    that took in commits came after it, and the integration branch has not moved: `integration_tip` (None:
+    unknown) is the sha the away branch last met, the recorded block's, else the last sync's, else the
+    start's. An entry without a readable time (a file from before) holds nothing."""
+    if integration_tip and integration_tip != last_integration(state):
+        return False
     syncs = [t for x in state.get("syncs", []) if isinstance(x, Mapping) for t in [_time_or_none(x.get("at"))]]
     for r in reports_of(state):
         then = _time_or_none(r.get("at"))
@@ -916,6 +922,16 @@ def scouts_empty_holds(state: Mapping[str, Any], at: datetime) -> bool:
                 and not any(t and t > then for t in syncs):
             return True
     return False
+
+
+def last_integration(state: Mapping[str, Any]) -> str | None:
+    """The integration branch's sha the away branch last met: a recorded sync block's, else the last sync
+    that took commits in, else the period's start."""
+    blocked = state.get("blocked")
+    if isinstance(blocked, Mapping) and blocked.get("from"):
+        return blocked["from"]
+    syncs = [x for x in state.get("syncs", []) if isinstance(x, Mapping) and x.get("from")]
+    return syncs[-1]["from"] if syncs else state["git"].get("start_sha") or None
 
 
 def _time_or_none(value: Any) -> datetime | None:

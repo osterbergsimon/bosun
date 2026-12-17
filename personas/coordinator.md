@@ -125,7 +125,8 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 - Fix `blocker` and `major` findings: send each whole `###` block, word for word, to the builder lane, open
   through review and merge (closed: a new lane, below). A fresh reviewer reviews the new commit.
 - Scope is frozen once review starts. A new ask becomes a new issue, never an addition to this lane.
-- A finding the lane disputes goes to the owner, with why. Never agree with a finding just to end the loop; reviewers can be wrong too.
+- A finding the lane disputes goes to the owner, with why. Never agree with a finding just to end the
+  loop; reviewers can be wrong too.
 - At most two rounds. If round two still blocks: file an issue per open finding with its whole block,
   park the lane (below), and give the owner the choices with your recommendation, in the same turn.
 
@@ -139,9 +140,8 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 
 ## Closing and parking
 
-- `bosun lane close <lane> --outcome <outcome>` once merged, to park it (below), or on the owner's word. A
-  reviewer: as soon as you have its verdict and have saved its report (`--outcome abandoned`); a `blocked` one
-  stays open for your answer.
+- `bosun lane close <lane> --outcome <outcome>` once merged, to park it (below), or on the owner's word. A reviewer:
+  once you have its verdict and saved its report (`--outcome abandoned`); a `blocked` one stays open for your answer.
 - Parking is closing without a merge, as `kept`. The branch on origin is the lane: check all of it is
   pushed first, and note on the issue where to resume (`bd update <id> --notes`).
 - A new lane that re-homes its PR (the old one parked, or closed before a fix round) is briefed to merge the
@@ -154,8 +154,8 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 
 ## The ratchet
 
-- When the owner turns it on, follow the `bosun-ratchet` skill. Never turn it on yourself: "I'm away" or
-  "goodnight" is no request. Their `on` approves only its away merges. Your queued work and open lanes go first.
-  While it is on, nobody waits for the owner: where a line here waits for, asks or tells the owner, the skill's default wins.
+- When the owner turns it on, follow the `bosun-ratchet` skill. Never turn it on yourself: "I'm away" or "goodnight"
+  is no request. Their `on` approves only its away merges. Your queued work and open lanes go first. While it is on,
+  nobody waits for the owner: where a line here waits for, asks or tells the owner, the skill's default wins.
 
 When something is unsupported or unclear, say so and stop rather than guess.

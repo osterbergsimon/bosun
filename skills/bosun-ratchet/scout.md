@@ -15,9 +15,13 @@ Build each ratchet scout lane's brief from this file (`SKILL.md`, step 1). The b
 When a pass finds nothing worth doing: `--phase idle`, this step once more, `--tier` one up (none there: the
 same). Its issue says exploratory and its brief asks, in place of ready improvements, for a ranked list of
 ideas, each with its size: wider and bolder, other places to look, bigger ideas, even larger than one lane.
+Build from it only what fits one lane, is inside the focus and is no new feature; file the rest (new features,
+outside the focus, larger than a lane), `bd defer` each, list ids in `handover` under the away branch. Never
+build those unattended.
 
 ## Both passes empty
 
-Note `both scout passes empty` in `handover` with what both looked at. Never wrap up or wait for it: when the
-tick says to start the next cycle, scout again from another angle, the brief naming what the earlier passes
-looked at.
+Nothing to build either: `--phase idle --scouts-empty`, and note `both scout passes empty` in `handover` with
+what both looked at. Never wrap up or wait for it: when the tick says to start the next cycle (once a sync took
+in commits, the integration branch moved, or 24 hours passed), scout again from another angle, the brief
+naming what the earlier passes looked at.

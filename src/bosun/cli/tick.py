@@ -8,7 +8,7 @@ import signal
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from .. import ratchet, reports
+from .. import away, ratchet, reports
 from ..config import ConfigError
 from ..errors import ApiMismatch, PortError
 from ..model import AgentStatus
@@ -86,6 +86,18 @@ def restart_for_prompts(name: str, store: StateStore, orchs: Orchestrators, hook
     return "gone", f"coordinator {lane} was started without the ratchet's no-prompt setting"
 
 
+def integration_tip(name: str, repo: Path, raw: Mapping[str, Any]) -> str | None:
+    """The integration branch's tip on origin, read only while empty scouts hold the next cycle (it fetches);
+    None when unreadable: the hold then ends by a sync or by time alone."""
+    if not ratchet.scouts_empty_holds(raw, ratchet.now()):
+        return None
+    try:
+        return away.away_tip(repo, raw["git"]["integration"])
+    except (away.AwayError, OSError, KeyError) as e:
+        warn(f"{name}: cannot read the integration branch's tip ({e}); empty scouts hold by time")
+        return None
+
+
 def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
                  digest_hour: tuple[int, int] = (8, 0), hook_sink: list[Any] | None = None) -> bool:
     """One tick of one project's ratchet. False when it could not act (or the state is unreadable)."""
@@ -124,8 +136,10 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
         warn(f"{name}: cannot read the owner's queue ({e}); it holds nothing")
         hold = None
 
+    tip = integration_tip(name, repo, raw)
+
     def change(st: dict[str, Any], at: Any) -> Any:
-        todo = pending + ratchet.tick_pending(st, open_ids, hold, at)
+        todo = pending + ratchet.tick_pending(st, open_ids, hold, at, tip)
         late = ratchet.past_deadline(st, at)
         dying = state == "gone" and ratchet.tick_crash_loop(st, at)
         due, clear, about = ratchet.tick_due(st, at, state, todo)

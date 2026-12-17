@@ -26,9 +26,10 @@ It never:
 - waits for you. Each point that would wait has a default: a lane's question is answered from its brief,
   the issue's decisions or your standing yes, else its item is parked with the question for the summary
   (`--ask`); a lane stuck at a prompt or login is closed kept and its item parked; a lane that exited is
-  restarted once, then parked; a gate that defers a lane is retried at the next tick, and parks the item
-  the third time in a row; a blocked sync does not stop cycles; and scouts that come up empty never wrap
-  the period up: a fresh scout runs once a sync takes in new commits or after 24 hours.
+  restarted once, then parked; after a gate defers a lane the cycle goes idle and the next tick starts the
+  next one; a blocked sync does not stop cycles, and a wrap-up it refuses is run again at the next tick
+  (you get the notice); and scouts that come up empty never wrap the period up: a fresh scout runs once
+  a sync takes in new commits, the integration branch moves, or after 24 hours.
 
 Each cycle's scout is asked to dig, from a brief built from `skills/bosun-ratchet/scout.md`: to use the
 project as a user would and look for gaps users hit, missing tests, docs that say what the code does not
@@ -224,7 +225,7 @@ needs you. Each starts `bosun ratchet notice:`:
 | `wrap-up stalled: draining` or `wrap-up stalled: at its cap` | the period is draining or at its cap with an idle cycle, and the coordinator has not wrapped it up for two ticks |
 | `no progress since <time>; N nudges sent` | the period is on and no cycle step or close has happened for 12 hours; one notice per stall, covering a working coordinator past its deadline and one nudged but stuck |
 | `period wrapped up` | `drained` ran and the summary PR is ready for you |
-| `both scout passes empty` | the coordinator found no item in either scout pass; the period stays on and the next cycle scouts again once a sync takes in new commits or after 24 hours |
+| `both scout passes empty` | the coordinator found no item in either scout pass; the period stays on and the next cycle scouts again once a sync takes in new commits, the integration branch moves, or after 24 hours |
 | `item parked with a question for the owner` | an item was parked because it needs your answer; the notice names its issue id |
 
 The last two come from the coordinator, not the tick: it records them with `bosun ratchet cycle
@@ -355,6 +356,7 @@ branch already has the integration branch it clears the block. While the period 
 
 **Both scout passes came up empty.** The coordinator records it with `bosun ratchet cycle --phase idle
 --scouts-empty`; the period stays on and is never drained or turned off for it. The record holds the next
-scout back only until a sync takes in new commits of the integration branch, or 24 hours pass; then the tick
-says to start the next cycle, a fresh scout. A new `--focus` also drops it. Recording it again once it stopped
+scout back only until a sync takes in new commits of the integration branch, the integration branch moves
+past what the away branch last met (the tick reads its tip on origin while the record holds), or 24
+hours pass; then the tick says to start the next cycle, a fresh scout. A new `--focus` also drops it. Recording it again once it stopped
 counting posts a new notice.

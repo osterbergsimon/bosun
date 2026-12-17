@@ -967,8 +967,10 @@ commands are `bosun ratchet` (see The CLI).
   (`YYYY-MM-DD`) a daily digest was last recorded for, or empty.
   `reports` holds only the coordinator-only state kind and, for a parked item, its bosun issue id: never
   agent-written text. A file from before it reads as an empty list. A `scouts-empty` report holds the next scout
-  back only until a sync took in commits after its `at`, or 24 hours; it never drains or wraps up the period (an
-  entry without `at`, from an older file, holds nothing).
+  back only until a sync took in commits after its `at`, the integration branch's tip on origin differs from the
+  sha the away branch last met (the recorded block's `from`, else the last sync's, else `start_sha`; the tick
+  fetches it only while the report holds, and an unreadable tip leaves the hold to time), or 24 hours; it never
+  drains or wraps up the period (an entry without `at`, from an older file, holds nothing).
   Times are ISO 8601 with offset. A file that is not JSON, has another `v` or another shape is unreadable: it starts
   nothing, `status` says so, and `on` never overwrites it (it holds the record of what was merged).
 - **Events** (`lane_id` null; `data.project` always): `ratchet.on` {branch, pr, end, max_items,
@@ -1021,7 +1023,8 @@ commands are `bosun ratchet` (see The CLI).
   nothing and records `blocked`, which keeps its notice and its summary line but holds no cycle back; the
   coordinator tries `sync` again before each cycle, and one that lands (or finds the away branch already
   has the integration branch, after the owner settled it there) clears it. bosun never resolves a
-  conflict, and the coordinator never does by dropping either side: it tells the owner. No checks named:
+  conflict, and the coordinator never does by dropping either side; the owner learns of it from the notice.
+  No checks named:
   refused, as for an away merge. Files written before this (no `syncs` or `blocked`) read as empty.
 - **Away merge** (`bosun lane merge <lane> --head <sha>` for a lane opened with `--ratchet`). The gate is
   the project's own local checks, not GitHub CI: CI belongs to the integration branch and gates only the
@@ -1198,9 +1201,10 @@ commands are `bosun ratchet` (see The CLI).
     ending `Read bosun ratchet status and follow bosun-ratchet.`
   Work pending: an open lane's report not answered yet (`blocked` too: the coordinator answers it or parks the
   item), a lane that exited without one, messages in the coordinator's inbox, a draining period whose cycle
-  is idle (wrap up; or, with a sync block recorded, tell the owner), an idle on period at its `--max-items`
+  is idle (wrap up; or, with a sync block recorded, run `drained` again, which syncs first), an idle on
+  period at its `--max-items`
   cap (wrap up), an idle cycle a new one may follow (on, below its caps, the owner's queue not
-  holding it back, and no `scouts-empty` report under 24 hours old with no sync that took in commits since;
+  holding it back, and no `scouts-empty` report still holding, as under `reports` above;
   `on --continue --focus` with a new focus drops that report; with a sync block recorded the line says to run
   `sync` again first), and a running cycle none of whose
   lanes is open (a running lane at work is not pending, draining or not). Backoff per kind (`start`,
