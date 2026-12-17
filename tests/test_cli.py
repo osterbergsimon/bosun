@@ -18,7 +18,7 @@ sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS / "clifake"))
 
 import bosun_clifake  # noqa: E402
-from bosun import cli, scan  # noqa: E402
+from bosun import cli, reports, scan  # noqa: E402
 from bosun.config import load_config  # noqa: E402
 from bosun.model import AgentStatus, Issue, Policy  # noqa: E402
 
@@ -842,7 +842,7 @@ class LaneFlowTest(CliCase):
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
         report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
         report.write_text("## Result\nstatus: done\n")
-        real, inner = cli.read_result, []
+        real, inner = reports.read_result, []
 
         def read_then_let_a_second_wait_run(path):
             result = real(path)
@@ -851,7 +851,7 @@ class LaneFlowTest(CliCase):
                 inner[0] = self.run_cli("lane", "wait", "--timeout", "0")[:2]
             return result
 
-        with mock.patch.object(cli, "read_result", read_then_let_a_second_wait_run):
+        with mock.patch.object(reports, "read_result", read_then_let_a_second_wait_run):
             rc, out, _ = self.run_cli("lane", "wait", "--timeout", "0")
         delivered = [r for r in ([(rc, out)] + inner) if r[0] == 0]
         self.assertEqual(len(delivered), 1, ((rc, out), inner))
@@ -863,15 +863,15 @@ class LaneFlowTest(CliCase):
         report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
         report.write_text("## Result\nstatus: done\n")
         bosun_clifake.ORCH.emit("lane.reported", "abc-1")
-        real = cli.read_result
+        real = reports.read_result
 
         def send_then_read(path):
             result = real(path)
             self.ok("lane", "send", "abc-1", "also do X")  # lands between adopt's look and the take
             return result
 
-        with mock.patch.object(cli, "scan_reports", return_value=None), \
-                mock.patch.object(cli, "read_result", send_then_read):
+        with mock.patch.object(reports, "scan_reports", return_value=None), \
+                mock.patch.object(reports, "read_result", send_then_read):
             rc, out, _ = self.run_cli("lane", "wait", "--timeout", "0")
         self.assertEqual((rc, out), (0, "lane.reported abc-1 orchard\n"))
 
@@ -881,7 +881,7 @@ class LaneFlowTest(CliCase):
         report = self.tmp / "data/bosun/worktrees/orchard/abc-1/.bosun/lanes/abc-1/report.md"
 
         report.write_text("## Result\nstatus: done\n")
-        with mock.patch.object(cli, "parse_result", side_effect=KeyboardInterrupt):  # killed mid-read
+        with mock.patch.object(reports, "parse_result", side_effect=KeyboardInterrupt):  # killed mid-read
             self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 130)
         self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))
 
@@ -1201,7 +1201,7 @@ class LaneFlowTest(CliCase):
         stale = store.read_lane("orchard", "abc-1")  # read before the other status wrote its mark
         mark = report.stat().st_mtime + 1
         store.update_lane("orchard", "abc-1", lambda r: dataclasses.replace(r, times={**r.times, "idle": mark}))
-        cli.resumed(store, "orchard", stale, AgentStatus.IDLE)
+        reports.resumed(store, "orchard", stale, AgentStatus.IDLE)
         self.assertEqual(store.read_lane("orchard", "abc-1").times["idle"], mark)
 
     def test_wait_ignores_a_report_older_than_the_last_send(self):
@@ -2159,8 +2159,8 @@ class PerProjectOrchestratorTest(CliCase):
 class HelpersTest(unittest.TestCase):
     def test_parse_result(self):
         text = "## Result\nstatus: blocked\nlane: x\n\nWhy: prose\n## Notes\nkey: no\n"
-        self.assertEqual(cli.parse_result(text), {"status": "blocked", "lane": "x"})
-        self.assertEqual(cli.parse_result("no headings"), {})
+        self.assertEqual(reports.parse_result(text), {"status": "blocked", "lane": "x"})
+        self.assertEqual(reports.parse_result("no headings"), {})
 
     def test_optional_takes_one_string_as_one_item(self):
         class H:
