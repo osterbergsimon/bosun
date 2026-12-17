@@ -364,7 +364,7 @@ class TickCliTest(CliCase):
         """bosun-7qc.58 M1: the owner types /ratchet on into the coordinator they already run."""
         self.ok("coordinator", "start", "orchard")
         self.assertFalse(self.refuses())
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.set_coord(AgentStatus.WORKING)  # still in its /ratchet on turn: never cut off
         out, _ = self.tick()
         self.assertIn("orchard: coordinator working; nothing to do", out)
@@ -388,7 +388,7 @@ class TickCliTest(CliCase):
 
     def test_a_coordinator_on_a_harness_that_cannot_refuse_is_not_restarted_for_it(self):
         from bosun.builtin.claude import ClaudeHarness
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         with mock.patch.object(ClaudeHarness, "unattended", None):
             self.ok("coordinator", "start", "orchard")
         self.assertIsNone(self.store.get_coordinator("orchard")["unattended"])
