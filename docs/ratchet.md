@@ -28,7 +28,7 @@ It never:
   (`--ask`); a lane stuck at a prompt or login is closed kept and its item parked; a lane that exited is
   restarted once, then parked; a gate that defers a lane is retried at the next tick, and parks the item
   the third time in a row; a blocked sync does not stop cycles; and scouts that come up empty never wrap
-  the period up: the next cycle scouts again.
+  the period up: a fresh scout runs once a sync takes in new commits or after 24 hours.
 
 Each cycle's scout is asked to dig: to use the project as a user would and look for gaps users hit,
 missing tests, docs that say what the code does not do, rough edges and how similar tools do it, and to
