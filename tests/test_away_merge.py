@@ -22,6 +22,8 @@ from bosun.config import ConfigError, load_config  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
 from ghfake import write_gh  # noqa: E402
+from support import settings_of  # noqa: E402
+from bosun.model import AgentStatus  # noqa: E402
 import bosun_clifake  # noqa: E402,I001
 from test_ratchet import T0  # noqa: E402
 
@@ -530,6 +532,114 @@ class AwayMergeTest(CliCase):
                 self.assertRaises(Killed):
             self.run_cli("lane", "merge", "abc-1", "--head", sha)
         self.assertEqual([m["sha"] for m in self.merges()], [self.away_tip()])
+
+    # -- what a merge leaves after its record, and a rerun's refusals (bosun-7qc.70)
+    def assert_closed(self, tip):
+        self.assertIn(f"pr close 41 --comment Squashed onto {BRANCH} as {tip}", (self.fakebin / "gh.log").read_text())
+        self.assertEqual(out_of("ls-remote", "--heads", "origin", self.branch, cwd=self.repo), "")
+        self.assertFalse(self.ws.exists())
+        self.assertEqual(self.status()["projects"][0]["lanes"], [])
+
+    def test_a_refresh_refused_after_the_record_still_closes_the_pr_and_the_lane(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        real = away.refresh_summary
+
+        def unreadable_meanwhile(*a, **kw):
+            (self.store.root / "orchard" / "ratchet.json").write_text("{")
+            return real(*a, **kw)
+
+        with mock.patch.object(away, "refresh_summary", unreadable_meanwhile):
+            rc, out, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        tip = self.away_tip()
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"as {tip[:7]} (items 1/3", out)
+        self.assertIn("could not refresh the summary PR", err)
+        self.assertIn("ratchet.json is unreadable", err)
+        self.assert_closed(tip)
+
+    def test_a_rerun_after_a_death_past_the_record_finishes_the_closing(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(away, "refresh_summary", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        tip = self.away_tip()
+        self.assertTrue(self.ws.exists())
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertIn(f"abc-1 PR #41 {sha[:7]} is already merged into {BRANCH} as {tip[:7]} (items 1/3)", out)
+        self.assertEqual((self.away_tip(), [m["sha"] for m in self.merges()]), (tip, [tip]))
+        self.assert_closed(tip)
+
+    def test_a_rerun_after_a_death_past_the_record_and_a_wrap_up_still_closes(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(away, "refresh_summary", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        tip = self.away_tip()
+        self.ok("ratchet", "off")
+        self.ok("ratchet", "drained")
+        self.assertFalse(self.store.get_ratchet("orchard"))  # ratchet.json is gone
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertIn(f"abc-1 PR #41 {sha[:7]} is already on {BRANCH} as {tip[:7]} (the ratchet is off); "
+                      "closed what was left open", out)
+        self.assert_closed(tip)
+
+    def test_a_rerun_after_a_death_inside_the_closing_does_not_warn_of_the_deleted_branch(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(away, "close_lane", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        rc, _, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("could not delete", err)
+        self.assert_closed(self.away_tip())
+
+    def test_a_rerun_of_a_pushed_item_whose_checks_fail_says_it_is_on_origin(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(StateStore, "put_ratchet", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        pushed = self.away_tip()
+        failed = away.CheckRun("`flaky` failed (exit 1)", ({"command": "flaky", "result": "fail", "log": "x"},))
+        with mock.patch.object(away, "run_checks", return_value=failed):
+            err = self.refused("abc-1", sha)
+        self.assertIn(f"`flaky` failed (exit 1); {pushed[:12]} is already on {BRANCH} but not recorded", err)
+        self.assertNotIn("nothing merged", err)
+        self.assert_untouched()
+
+    def test_a_rerun_of_a_pushed_item_whose_scan_hits_says_it_is_on_origin(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(StateStore, "put_ratchet", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        pushed = self.away_tip()
+        self.set_pr(sha, body=f"see {LAN_IP_BODY}")  # a hit the first run did not have
+        err = self.run_cli("lane", "merge", "abc-1", "--head", sha)[2]
+        self.assertIn(f"{pushed[:12]} is already on {BRANCH} but not recorded", err)
+        self.assertNotIn("nothing merged", err)
+        self.assert_untouched()
+
+    def test_a_rerun_finds_its_pushed_squash_below_a_later_commit(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(StateStore, "put_ratchet", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        pushed = self.away_tip()
+        git("fetch", "-q", "origin", cwd=self.repo)
+        git("checkout", "-q", "--detach", f"origin/{BRANCH}", cwd=self.repo)
+        git("commit", "-q", "--allow-empty", "-m", "by hand", cwd=self.repo)
+        git("push", "-q", "--no-verify", "origin", f"HEAD:refs/heads/{BRANCH}", cwd=self.repo)
+        git("checkout", "-q", "main", cwd=self.repo)
+        err = self.refused("abc-1", sha)
+        self.assertIn(f"its squash commit {pushed[:12]} is already on {BRANCH} but not recorded", err)
+        self.assert_untouched()
 
     # -- ordinary lanes
     def ordinary_lane(self, carry_away):
@@ -1406,6 +1516,67 @@ class AwayMergeTest(CliCase):
         err = self.scan_refused(sha, TOKEN)
         self.assertIn(f"  a token in the commit message of {first[:12]}, line 3\n", err)
         self.assertEqual(err.count("\n  "), 1, err)
+
+
+class UnattendedLaneTest(CliCase):
+    """bosun-7qc.58: with policy off (the default), a ratchet lane and a coordinator started while the period is
+    on carry the harness setting that refuses instead of prompting; an ordinary lane and coordinator do not."""
+
+    def setUp(self):
+        super().setUp()
+        write_gh(self.fakebin)
+        patcher = mock.patch.object(ratchet, "now", lambda: T0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.init_project("--check", "true")
+
+    def settings(self, address):
+        spec = bosun_clifake.ORCH.spec(next(s.handle for s in bosun_clifake.ORCH.list()
+                                            if s.handle.address == address))
+        return settings_of(spec) if "--settings" in spec.argv else {}
+
+    def refuses(self, address):
+        return self.settings(address).get("permissions", {}).get("denyInsteadOfPrompting") is True
+
+    def test_a_ratchet_lane_and_its_restart_refuse_an_ordinary_lane_does_not(self):
+        ordinary = self.ok("lane", "open", "orchard-abc.2", "--role", "builder").split()[1]
+        self.assertFalse(self.refuses(ordinary))
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        lane = self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet").split()[1]
+        self.assertTrue(self.refuses(lane))
+        bosun_clifake.ORCH.set_status(next(s.handle for s in bosun_clifake.ORCH.list()
+                                           if s.handle.address == lane), AgentStatus.EXITED)
+        again = self.ok("lane", "restart", "abc-1").split()[1]
+        self.assertNotEqual(again, lane)
+        self.assertTrue(self.refuses(again))
+
+    def test_a_harness_that_cannot_refuse_starts_the_lane_with_a_warning(self):
+        from bosun.builtin.claude import ClaudeHarness
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        with mock.patch.object(ClaudeHarness, "unattended", None):
+            rc, out, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("harness claude cannot refuse instead of prompting", err)
+        self.assertFalse(self.refuses(out.split()[1]))
+
+    def test_a_coordinator_started_while_the_period_is_on_refuses(self):
+        address = self.ok("coordinator", "start", "orchard").split()[1]
+        self.assertFalse(self.refuses(address))
+        self.ok("coordinator", "stop", "orchard")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        address = self.ok("coordinator", "start", "orchard").split()[1]
+        self.assertTrue(self.refuses(address))
+
+    def test_a_coordinator_started_while_draining_or_with_an_unreadable_period_refuses(self):
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        self.ok("ratchet", "off")  # draining: the period runs to its wrap-up
+        self.assertEqual(self.ok("ratchet", "status").split()[1:2], ["draining"])
+        address = self.ok("coordinator", "start", "orchard").split()[1]
+        self.assertTrue(self.refuses(address))
+        self.ok("coordinator", "stop", "orchard")
+        (StateStore().root / "orchard" / "ratchet.json").write_text('{"v": 999}')
+        address = self.ok("coordinator", "start", "orchard").split()[1]
+        self.assertTrue(self.refuses(address))
 
 
 class ScanTest(unittest.TestCase):

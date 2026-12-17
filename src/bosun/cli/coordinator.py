@@ -19,9 +19,10 @@ from ..model import AgentStatus, LaneHandle, LaneRequest, TIERS, Workspace
 from ..pipeline import (Ports, SendResult, delivery_of, inbox_dir, make_inbox, message_header, model_label,
                         send_message, undelivered)
 from ..state import LaneRecord, StateStore
-from .core import (CliError, EXIT_ERROR, EXIT_OK, Orchestrators, _git, add_send_wait, build_ports, context,
-                   coordinator_id, create, default_base, emit, lane_policy, load, make_registry, persona_loader,
-                   persona_meta, print_json, project_ctx, tick_alarm_held, trust_problem, warn)
+from .core import (CliError, EXIT_ERROR, EXIT_OK, Orchestrators, _git, add_send_wait, build_ports, can_refuse,
+                   context, coordinator_id, create, default_base, emit, lane_policy, load, make_registry,
+                   persona_loader, persona_meta, print_json, project_ctx, shown, tick_alarm_held, trust_problem,
+                   unattended, warn)
 
 
 def coordinator_handle(coord: Mapping[str, Any]) -> LaneHandle:
@@ -57,6 +58,13 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
         if status is not None and status is not AgentStatus.EXITED:
             raise CliError(f"{name} already has a coordinator ({old['lane_id']} at {old['address']}, "
                            f"{status.value}); `bosun coordinator stop {name}` first")
+    try:
+        period = shown(store, name) is not None
+    except CliError:  # an unreadable ratchet.json: start it as the ratchet's, the side that never waits
+        period = True
+    refusing = can_refuse(ports.harness)  # recorded, so the tick restarts one started without it
+    if period:  # the ratchet's coordinator (docs/ratchet.md, No prompts)
+        ports = unattended(ports)
     lane_id = coordinator_id(name)
     request = LaneRequest(project=name, issue="", role="coordinator", tier=tier, lane_id=lane_id,
                           model=args.model, policy=lane_policy(cfg, "coordinator"))
@@ -86,7 +94,8 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
         store.put_coordinator(name, {"lane_id": lane_id, "address": handle.address, "machine": handle.machine,
                                      "tier": tier, "model": ports.model or args.model,
                                      "started_at": time.time(), "delivery": delivery,
-                                     "orchestrator": cfg.orchestrator, "environment": cfg.environment})
+                                     "orchestrator": cfg.orchestrator, "environment": cfg.environment,
+                                     "unattended": period if refusing else None})
     emit(store, ports.hooks, "coordinator.started", lane_id, project=name, address=handle.address)
     problem = undelivered(orch, handle)
     if problem:
