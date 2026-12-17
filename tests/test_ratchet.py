@@ -645,6 +645,37 @@ class RatchetCliTest(CliCase):
             {**base, "checks": [{"command": "pytest `x`\n -q", "result": "pass"}]})
         self.assertIn("checks: `` pytest `x` -q `` pass", line)
 
+    def test_close_stores_the_items_paths_sorted_and_without_them_stores_none(self):
+        st = walk_to_merge(fresh())
+        st, _ = ratchet.close(st, T0, "merged", sha="def4567", paths=["b.py", "a.py", "b.py"])
+        self.assertEqual(st["merges"][0]["paths"], ["a.py", "b.py"])
+        st = walk_to_merge(fresh())
+        st, _ = ratchet.close(st, T0, "merged", sha="def4567")
+        self.assertNotIn("paths", st["merges"][0])
+
+    def test_an_item_sharing_files_with_earlier_items_names_them(self):
+        merges = [{"pr": 12, "item": "a", "sha": "a" * 40, "paths": ["x.py", "y.py"]},
+                  {"pr": 13, "item": "b", "sha": "b" * 40, "paths": ["z.py"]},
+                  {"pr": 14, "item": "c", "sha": "c" * 40, "paths": ["y.py", "z.py"]}]
+        lines = ratchet_summary._items_region_content({**fresh(), "merges": merges}, 10000).splitlines()
+        item_lines = [ln for ln in lines if ln.startswith("- #")]
+        self.assertNotIn("shares files", item_lines[0])
+        self.assertNotIn("shares files", item_lines[1])
+        self.assertIn("shares files with #12, #13", item_lines[2])
+
+    def test_old_merges_without_paths_render_and_never_flag(self):
+        merges = [{"pr": 1, "item": "a", "sha": "a" * 40}, {"pr": 2, "item": "b", "sha": "b" * 40, "paths": ["x"]},
+                  {"pr": 3, "item": "c", "sha": "c" * 40, "paths": "damaged"}]
+        text = ratchet_summary._items_region_content({**fresh(), "merges": merges}, 10000)
+        self.assertNotIn("shares files", text)
+        self.assertIn("#3 c", text)
+
+    def test_the_overlap_is_found_even_when_earlier_items_are_shortened_away(self):
+        merges = [{"pr": i, "item": "item " + "x" * 200, "sha": "a" * 40, "paths": ["same.py"]} for i in range(1, 60)]
+        text = ratchet_summary._items_region_content({**fresh(), "merges": merges}, 3000)
+        self.assertIn("earlier item(s) not shown", text)
+        self.assertIn("shares files with #", text.splitlines()[-1])
+
     def test_crlf_body_is_normalised_before_markers_and_digest(self):
         st = fresh(max_items=3)
         st = {**st, "merges": [{"pr": 41, "item": "faster status", "sha": "abcdef123456", "at": ratchet.stamp(T0)}]}

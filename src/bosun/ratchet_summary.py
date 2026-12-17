@@ -9,7 +9,7 @@ import json
 import re
 import shutil
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 SUMMARY_MAX = 8000  # the coordinator's summary region, as in docs/research/ratchet-port.md
 BODY_MAX = 60000  # the whole body; generated content is shortened to fit, never refused
@@ -55,7 +55,18 @@ def _code(text: Any) -> str:
     return f"{fence} {text} {fence}" if "`" in text else f"`{text}`"
 
 
-def _item_line(m: Mapping[str, Any]) -> str:
+def _paths(m: Mapping[str, Any]) -> set[str]:
+    paths = m.get("paths")
+    return {p for p in paths if isinstance(p, str)} if isinstance(paths, list) else set()
+
+
+def _shares(merges: Sequence[Mapping[str, Any]]) -> list[list[Any]]:
+    """For each merge, the PRs of the earlier merges that changed a file it changes (none without paths)."""
+    seen = [_paths(m) for m in merges]
+    return [[merges[j].get("pr") for j in range(i) if seen[i] & seen[j]] for i in range(len(merges))]
+
+
+def _item_line(m: Mapping[str, Any], shares: Sequence[Any] = ()) -> str:
     title = " ".join(str(m.get("item", "")).split()).replace("<!--", "&lt;!--")
     title = _shorten(title, 240)
     sha = str(m.get("sha", ""))[:12]
@@ -65,6 +76,9 @@ def _item_line(m: Mapping[str, Any]) -> str:
     checks = ", ".join(f"{_code(c.get('command', ''))} {c.get('result')}"
                        for c in (ran if isinstance(ran, list) else ()) if isinstance(c, Mapping))
     extra += f"; checks: {checks}" if checks else ""
+    if shares:
+        extra += "; shares files with " + ", ".join(f"#{pr}" for pr in shares[:5]) + (
+            f" and {len(shares) - 5} more" if len(shares) > 5 else "")
     return f"- #{m.get('pr')} {title} (`{sha}`{extra})"
 
 
@@ -75,7 +89,7 @@ def _items_region_content(st: Mapping[str, Any], limit: int) -> str:
     header = f"## Merged items\nitems {len(merges)}/{most if most is not None else '-'}"
     if not merges:
         return _shorten(header + "\n\n- nothing merged yet", limit)
-    lines = [_item_line(m) for m in merges]
+    lines = [_item_line(m, s) for m, s in zip(merges, _shares(merges))]
 
     def render(kept: list[str], omitted: int) -> str:
         block = "\n".join(kept)
