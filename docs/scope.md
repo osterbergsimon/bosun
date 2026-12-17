@@ -11,7 +11,8 @@ lists only with an issue that says why.
   stop-and-ask; shown by `bosun status` and `/lanes`, worked in order by the coordinator. No store or command of
   its own.
 - **Lanes:** one issue → one branch, one worktree, one PR, one worker on a tier. Roles: `builder`,
-  `frontend-builder`, `reviewer`, `design-reviewer`, `team-lead` (a builder that splits one issue across teammates; see [how it works](how-it-works.md#team-lanes)),
+  `frontend-builder`, `reviewer`, `design-reviewer`, `team-lead`
+  (a builder that splits one issue across teammates; see [how it works](how-it-works.md#team-lanes)),
   `debugger` and `scout`.
 - **Role kits:** `[roles.<role>]` in config names the skills and tools a role's brief tells it to use
   (machine-wide, a project overrides); `bosun doctor` names configured skills it cannot find.
@@ -38,10 +39,10 @@ lists only with an issue that says why.
   (`docs/architecture.md`).
 - **Lanes on another machine:** `bosun lane open --machine <name>` on a machine that opted in; the
   built-in remote worktree (a clone of origin there) reaches it through the orchestrator.
-- **Per-project orchestrator:** a project may choose its own orchestrator and workspace; open lanes keep theirs
- .
+- **Per-project orchestrator:** a project may choose its own orchestrator and workspace; open lanes keep theirs.
 - **Built-ins:** beads tracker, `git-worktree` workspace, `claude`, `claude-team` and `opencode` harnesses,
-  `remote-worktree` workspace (a lane's clone on another machine), `clean-checkout` and `lane-cap` gates, `ledger` hook, `headless` orchestrator (tests).
+  `remote-worktree` workspace (a lane's clone on another machine), `clean-checkout` and `lane-cap` gates,
+  `ledger` hook, `headless` orchestrator (tests).
 - **Orca adapter and box kit:** orchestrator over `orca-ide` (`adapters/orca/`), and standalone boxes, a
   container image that carries a coordinator and its lanes (`adapters/orca/box/`;
   [how it works](how-it-works.md#a-standalone-box)).
