@@ -433,11 +433,13 @@ class RatchetCliTest(CliCase):
     def test_status_shows_off_then_on(self):
         self.assertEqual(self.ok("ratchet", "status"), "orchard: off\n")
         self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "3")
-        self.assertIn("orchard: on · away/2026-12-11 · PR #50 · items 0/3 · until 2027-12-31T23:00:00+01:00 · cycle idle",
+        self.assertIn("orchard: on · away/2026-12-11 · PR #50 · items 0/3 · until 2027-12-31T23:00:00",
                       self.ok("ratchet", "status"))
         rows = json.loads(self.ok("ratchet", "status", "--json"))
         self.assertEqual((rows[0]["project"], rows[0]["phase"], rows[0]["caps"]), ("orchard", "on", {"max_items": 3}))
-        self.assertEqual(self.status()["projects"][0]["ratchet"], {"on": True, "phase": "idle", "until": "2027-12-31T23:00:00+01:00"})
+        shown = self.status()["projects"][0]["ratchet"]
+        self.assertEqual((shown["on"], shown["phase"]), (True, "idle"))
+        self.assertTrue(shown["until"].startswith("2027-12-31T23:00:00"))  # the local offset varies
 
     def test_status_says_an_unreadable_state_and_on_never_overwrites_it(self):
         path = self.store.root / "orchard" / "ratchet.json"
