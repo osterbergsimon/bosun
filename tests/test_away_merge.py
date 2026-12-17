@@ -297,8 +297,12 @@ class AwayMergeTest(CliCase):
         self.assertEqual(out_of("worktree", "list", "--porcelain", cwd=self.repo).count("worktree "), 2)  # + lane
 
     def test_checks_unset_refuse(self):
-        self.project(checks=None)
+        self.project()  # `ratchet on` refuses a project with none; they are dropped after it started
         sha = self.ratchet_lane()
+        toml = self.repo / ".bosun" / "project.toml"
+        toml.write_text("".join(l for l in toml.read_text().splitlines(True) if not l.startswith("checks")))
+        git("commit", "-q", "-am", "drop the checks", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
         self.set_pr(sha)
         self.assertIn('names no local checks, and an away merge is gated on them: set checks = ["<command>", ...] '
                       "in .bosun/project.toml", self.refused("abc-1", sha))

@@ -3,6 +3,7 @@
 import dataclasses
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -16,6 +17,7 @@ sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS))
 
 from bosun import cli, ratchet, ratchet_summary  # noqa: E402
+from bosun.cli import ratchet as ratchet_cli  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import Queue  # noqa: E402
 from bosun.ratchet import RatchetError  # noqa: E402
@@ -262,7 +264,7 @@ class StoreTest(unittest.TestCase):
 class RatchetCliTest(CliCase):
     def setUp(self):
         super().setUp()
-        self.init_project()
+        self.init_project("--check", "true")
         # gh: `pr create` answers with a PR url, `pr view` returns the stored body, and calls are logged.
         write_gh(self.fakebin)
         self.clock = T0
@@ -304,6 +306,73 @@ class RatchetCliTest(CliCase):
         self.assertEqual(self.events(), [("ratchet.on", {"project": "orchard", "branch": "away/2026-12-11",
                                                          "pr": 50, "end": "2026-12-12T07:00:00+01:00",
                                                          "max_items": 2, "continued": False})])
+
+    def test_on_refuses_a_project_with_no_checks_and_changes_nothing(self):
+        toml = self.repo / ".bosun" / "project.toml"
+        toml.write_text("".join(l for l in toml.read_text().splitlines(True) if not l.startswith("checks")))
+        err = self.refused("ratchet", "on")
+        self.assertIn("names no checks", err)
+        self.assertIn("checks = [", err)
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+        self.assertEqual(self.remote_branch("away/2026-12-11"), "")
+        self.assertEqual([c for c in self.gh_log() if c.startswith("pr create")], [])
+
+    def claude_json(self, trusted):
+        home = Path(os.environ["HOME"])
+        home.mkdir(parents=True, exist_ok=True)
+        (home / ".claude.json").write_text(json.dumps(
+            {"projects": {str(self.repo): {"hasTrustDialogAccepted": trusted}}}))
+
+    def test_on_refuses_an_untrusted_checkout_and_changes_nothing(self):
+        self.claude_json(False)
+        err = self.refused("ratchet", "on")
+        self.assertIn("has not trusted", err)
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+        self.assertEqual(self.remote_branch("away/2026-12-11"), "")
+        self.claude_json(True)
+        self.ok("ratchet", "on")
+
+    def beat(self, ago_min):
+        ratchet_cli.write_heartbeat(self.store, self.clock - timedelta(minutes=ago_min))
+
+    def test_on_warns_when_no_tick_ran_yet(self):
+        rc, _, err = self.run_cli("ratchet", "on")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("no `bosun ratchet tick` has run on this machine", err)
+        self.assertIn("none recorded", err)
+
+    def test_on_warns_when_the_last_tick_is_older_than_30_minutes(self):
+        self.beat(31)
+        rc, _, err = self.run_cli("ratchet", "on")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("last ran 31 min ago", err)
+
+    def test_on_is_quiet_after_a_recent_tick(self):
+        self.beat(29)
+        rc, _, err = self.run_cli("ratchet", "on")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("tick", err)
+
+    def test_on_warns_when_gh_is_not_signed_in_and_still_starts(self):
+        self.beat(1)
+        (self.fakebin / "gh").write_text("#!/bin/sh\n[ \"$1\" = auth ] && { echo 'You are not logged in' >&2; exit 1; }\n"
+                                         "echo https://example.test/o/r/pull/50\n")
+        rc, _, err = self.run_cli("ratchet", "on")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("gh auth status failed", err)
+        self.assertIn("You are not logged in", err)
+        self.assertNotEqual(self.store.get_ratchet("orchard"), {})
+
+    def test_on_continue_does_not_recheck(self):
+        self.ok("ratchet", "on")
+        self.claude_json(False)
+        self.ok("ratchet", "on", "--continue", "--max-items", "3")
+
+    def test_the_tick_writes_the_heartbeat_even_with_every_ratchet_off(self):
+        self.assertIsNone(ratchet_cli.heartbeat_age(self.store, self.clock))
+        self.ok("ratchet", "tick")
+        self.assertEqual(ratchet_cli.heartbeat_age(self.store, self.clock + timedelta(minutes=5)),
+                         timedelta(minutes=5))
 
     def test_on_twice_is_refused_and_continue_changes_the_caps(self):
         self.ok("ratchet", "on", "--max-items", "1")
@@ -714,7 +783,7 @@ class QueueCliTest(CliCase):
 
     def setUp(self):
         super().setUp()
-        self.init_project()
+        self.init_project("--check", "true")
         self.queue = Queue()
         self.store = StateStore()
 

@@ -8,15 +8,17 @@ import shutil
 import subprocess
 import sys
 
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .. import away, ratchet, ratchet_summary, scan
 from ..config import ConfigError
+from ..fsutil import atomic_write
 from ..state import DELETE, StateStore
 from . import core
 from .core import (CliError, EXIT_ERROR, EXIT_OK, chosen_projects, context, create, default_base, emit,
-                   lane_caller, load, make_registry, project_hooks, resolve_project, shown, warn)
+                   lane_caller, load, make_registry, project_hooks, project_trust_problem, resolve_project, shown, warn)
 from .lane import check_problems, merge_refusal, names_to_scan, pr_of_branch, scan_refusal
 from .status import queue_hold, running_return
 
@@ -140,10 +142,48 @@ def project_tracker(name: str, repo: Path, store: StateStore) -> Any:
     return create(reg, "Tracker", cfg.tracker, context(name, repo, cfg, store, reg, lenient=True))
 
 
+HEARTBEAT_FILE = "ratchet-tick.heartbeat"
+HEARTBEAT_STALE = timedelta(minutes=30)
+
+
+def write_heartbeat(store: StateStore, at: datetime) -> None:
+    """Record that a `bosun ratchet tick` ran on this machine at `at`."""
+    atomic_write(store.root / HEARTBEAT_FILE, ratchet.stamp(at) + "\n")
+
+
+def heartbeat_age(store: StateStore, at: datetime) -> timedelta | None:
+    """How long before `at` the last tick ran on this machine; None when none did (or the file is unreadable)."""
+    try:
+        return at - datetime.fromisoformat((store.root / HEARTBEAT_FILE).read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def preflight_on(name: str, repo: Path, store: StateStore) -> None:
+    """Before a new period: refuse what would stall it with the owner gone (no checks, an untrusted
+    checkout), warn about what would stop it later (no recent tick, gh not signed in). Only checks."""
+    if not load(repo).checks:
+        raise CliError(f"{name}: the project names no checks, so every away merge and sync would be refused; "
+                       "add `checks = [\"<command>\", ...]` to .bosun/project.toml on the integration branch")
+    problem = project_trust_problem(name, repo)
+    if problem:
+        raise CliError(f"{name}: {problem}; an agent would stop at its prompt with you gone")
+    age = heartbeat_age(store, ratchet.now())
+    if age is None or age > HEARTBEAT_STALE:
+        warn(f"{name}: no `bosun ratchet tick` has run on this machine in the last 30 minutes "
+             f"({'none recorded' if age is None else f'last ran {int(age.total_seconds() // 60)} min ago'}); "
+             "enable the tick timer (docs/ratchet.md) or nothing restarts a stopped coordinator")
+    rc, why = core.run_tool(["gh", "auth", "status"], repo, timeout=30)
+    if rc:
+        warn(f"{name}: gh auth status failed ({why}); the summary PR and merges need `gh auth login`")
+
+
 def cmd_ratchet_on(args: argparse.Namespace) -> int:
     name, repo, store, hooks = ratchet_project(args)
     if args.max_items is not None and args.max_items < 1:
         raise CliError("--max-items must be 1 or more")
+    if not args.continue_:
+        preflight_on(name, repo, store)
     deny = None if args.deny_paths is None else tuple(p.strip() for p in args.deny_paths.split(",") if p.strip())
     events: list[dict[str, Any]] = []
 

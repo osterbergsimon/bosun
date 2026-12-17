@@ -292,7 +292,7 @@ class TickMachineTest(unittest.TestCase):
 class TickCliTest(CliCase):
     def setUp(self):
         super().setUp()
-        self.init_project()
+        self.init_project("--check", "true")
         write_gh(self.fakebin)
         self.clock = T0
         patcher = mock.patch.object(ratchet, "now", lambda: self.clock)
