@@ -42,6 +42,8 @@ below for what each covers and what none does).
   machine that stays on, not on a machine that sleeps or shuts down. That box needs a model endpoint
   the agent program can reach and a Git host where `git` and `gh` are signed in. See
   [how-it-works.md](how-it-works.md#a-standalone-box).
+- **A repo that allows merge commits.** `land` lands the summary PR with one; a repo that allows only
+  squash or rebase merges refuses it at the very end of a period.
 
 ## Turn it on
 
@@ -225,8 +227,9 @@ PR body, makes the PR ready, posts the wrap-up notice and removes the state. The
    sha, CI and mergeability. Reply with your typed yes for that PR; a standing yes never covers it.
    Only then does the coordinator run `bosun ratchet land --pr <n> --head <sha>`, pinned to the head
    you saw. It needs the PR open, not a draft, at that sha, every check green (at least one succeeded: no
-   checks yet, or only skipped or neutral ones, is refused), mergeable and not behind; it merges with a merge commit and keeps the branch. No
-   agent closes the PR.
+   checks yet, or only skipped or neutral ones, is refused), mergeable and not behind; it merges with a merge commit and keeps the branch (a repo set to delete merged
+   branches deletes it). One period per day: a second `on` that day is refused until the landed
+   `away/<date>` is deleted on origin. No agent closes the PR.
 
 ## Troubleshooting
 

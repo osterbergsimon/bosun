@@ -28,7 +28,7 @@ made ready for the owner's yes.
 ## on
 
 1. `bosun ratchet status --project <project>`. Already on: show it; a change of caps is this same list with
-   `--continue`, where what is not given stays. Draining: it wraps up before a new period.
+   `--continue`, where what is not given stays. Draining: it wraps up before a new period. One period a day: a second `on` that day needs the landed `away/<date>` deleted on origin first (a repo set to delete merged branches does that at land).
 2. The project's `.bosun/project.toml` must name `checks = [...]`: an away merge is gated on them, and
    without them every one is refused. None: say so and do not start.
 3. Show all four caps, each with the value the owner gave or what leaving it out means, and ask them to
@@ -37,7 +37,7 @@ made ready for the owner's yes.
    - **Items** `--max-items N`: at most N merges. Left out: no cap.
    - **Focus** `--focus`: what to prefer. Left out: none.
    - **Deny paths** `--deny-paths`: comma-separated globs no item may touch (`*` also crosses `/`; a folder
-     name denies everything under it, and `**/` also matches no folder). Left
+     name denies everything under it, `**/` also matches no folder, a leading `./` or `/` and a trailing `/` are ignored). Left
      out: none. Name the paths you think deserve it (CI, checks, secrets, releases); do not add them.
    Say what `on` does: it pushes `away/<date>` to origin and opens a draft PR; at wrap-up it is made ready,
    and lands only on their typed yes for it. Until then agents merge reviewed items into that branch

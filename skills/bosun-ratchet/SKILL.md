@@ -16,7 +16,7 @@ the owner's needs, one working builder at most, never an issue claimed or with a
 in the integration branch (checked, no item); a conflict or red check blocks them: tell the owner, never drop either
 side. Lanes, reports, findings: `bosun-lanes` and your persona, not waiting for the owner; asks go in the summary. Run
 `bosun ratchet cycle --phase <phase>` before opening a step's lane, again with `--lane <id>` once open. Other refusals: stop or wrap up, never work round. A `<title>`: a few plain words of your own, no quotes, backticks, backslashes or `$`.
-Wait: `bosun lane wait --timeout <seconds left to the cycle's deadline>`; past it, ask (`bosun lane send`) and wait once more with `--timeout 600`; nothing settled: park.
+Wait: `bosun lane wait --timeout <seconds left to the cycle's deadline>` (set when the scout or build lane starts, `--budget-min`, default 240; it covers its reviews and fix rounds); past it, ask (`bosun lane send`) and wait once more with `--timeout 600`; nothing settled: park.
 
 A message starting `bosun ratchet tick` is the watchdog: you were idle with work pending, past a deadline, or restarted. Run `bosun ratchet status` and `bosun lane list`, take what it names, and carry on with the cycle. It repeats on a 45/90/180-minute backoff while the cause stays.
 
@@ -50,7 +50,7 @@ when it asks the owner), `bosun lane close <lane> --outcome kept`, and note item
 - **A check failed:** read its log. Item's doing: a fix round. Looks like the away branch's own red: decide while the
   cycle holds the item. Park it if `status` says `draining` or fewer than two merges are left under `--max-items` (this
   and the fix), or its two rounds are used. Else `--phase idle` with `--blocked`, keep its lane open, run a fix item: docs
-  and tests only, its builder first reproducing the red on its untouched branch. Reviewed and counted like any item, it never weakens a test.
+  and tests only, its builder first reproducing the red on its untouched branch. The fix goes straight to `--phase build --item "<fix>"` (no scout); `cycle` refusing with `run bosun ratchet sync first`: sync, step again. Reviewed and counted like any item, it never weakens a test.
   - Fix merged: `--phase build --item "<blocked title>" --lane <blocked lane>`, have the lane merge the away branch
     in, review again and merge. Rounds already used still count, two in all: you count them.
   - Green on the untouched branch: it was the item's doing. Drop the fix (`--phase idle`, close its lane `--outcome
@@ -72,4 +72,4 @@ in a public repo, private names) and refuses on a hit; it is the PR body, so nam
 title, PR, merge sha, issue (closed, so reopen what they drop); items that change tests or checks, by name, to read first;
 what was parked or skipped and why (read `handover`), what to drop if unsure; asks; filed ideas for the owner, with ids
 (`handover`). It syncs (conflict or red: tell the owner) and readies the PR. Give the owner its last line; only on their typed
-yes for that PR (no standing yes): `bosun ratchet land --pr <n> --head <its sha>`. Never close it. It lands no other way.
+yes for that PR (no standing yes): `bosun ratchet land --pr <n> --head <its sha>`. Never close it. It lands no other way. After the owner pushes to the away branch, read the head again (`gh pr view <n> --json headRefOid,statusCheckRollup,mergeable,mergeStateStatus`) and give that line before asking for the yes.
