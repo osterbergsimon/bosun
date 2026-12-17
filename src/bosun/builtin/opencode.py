@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from ..errors import PortError
-from ..model import LaneHandle, LaneRequest, LaunchSpec, Workspace
+from ..model import LaneHandle, LaneRequest, LaunchSpec, Workspace, resolve_model, tiers_of
 from ..pipeline import LANE_DIR
 from ..ports import PROMPT_FLAG
 from .claude import SIMPLIFY_ROLES
@@ -95,12 +95,7 @@ class OpencodeHarness:
         return ["opencode", "python3"]
 
     def tiers(self) -> dict[str, str]:
-        out = {}
-        for tier, entry in self._table.items():
-            harness, _, model = entry.partition(":")
-            if harness == "opencode" and model:
-                out[tier] = model
-        return out
+        return tiers_of(self._table, "opencode")
 
     def simplifier(self) -> str:
         """Optional: what `bosun doctor` shows about the pre-PR code-simplifier agent."""
@@ -115,23 +110,14 @@ class OpencodeHarness:
         return _hide(workspace.path, EXCLUDE, _plugin_path(request.lane_id))
 
     def launch(self, request: LaneRequest, persona: str, task: str, workspace: Workspace) -> LaunchSpec:
-        if request.model is not None:
-            harness, _, model = request.model.partition(":")
-            if harness != "opencode" or not model:
-                raise PortError(f"opencode: {request.model!r} is not an opencode model")
-            provider, _, name = model.partition("/")
-            if not (provider and name):
+        model = resolve_model(self._table, "opencode", request)
+        provider, _, name = model.partition("/")
+        if not (provider and name):
+            if request.model is not None:
                 raise PortError(f"opencode: {request.model!r} does not name a provider/model")
-        else:
-            entry = self._table.get(request.tier, "none")
-            model = self.tiers().get(request.tier)
-            if model is None:
-                raise PortError(f"opencode: tier {request.tier!r} is mapped to {entry!r}, not an opencode model")
-            provider, _, name = model.partition("/")
-            if not (provider and name):
-                raise PortError(f"opencode: tier {request.tier!r} is mapped to {entry!r}; "
-                                f'name the model as "opencode:<provider>/<model>"')
-        first = f"Read {request.brief} and do what it says." if request.brief else task
+            raise PortError(f"opencode: tier {request.tier!r} is mapped to {self._table[request.tier]!r}; "
+                            f'name the model as "opencode:<provider>/<model>"')
+        first = request.first_message(task)
         if persona.strip():
             first = f"{persona.rstrip()}\n\n{first}"
         files = {}
