@@ -155,7 +155,7 @@ use `systemctl` without `--user` (no linger needed).
 refused on docker and rootful podman). It adds pasta's `-T,N` (`--network pasta:-T,N`, Quadlet `Network=pasta:-T,N`):
 the box's `127.0.0.1:N` is the host's `127.0.0.1:N`, where your desktop's `ssh -R` lands, and nothing else of the
 host's loopback. `./box desk-tunnel BOX --desk-port N [--port 6768]` prints that desktop's systemd user unit
-(`BOX` is the box host's ssh destination, `--port` your desktop's Orca); it binds `127.0.0.1` only, never `GatewayPorts`.
+(`BOX` is the box host's ssh destination, `--port` your desktop's Orca); it asks for `127.0.0.1` only and never sets `GatewayPorts`, but the box host's sshd decides: keep its `GatewayPorts` at `no` (the default) or `clientspecified`, since `yes` forces the wildcard address.
 
 ## The ratchet's tick timer
 

@@ -753,6 +753,26 @@ class DeskTunnelTest(BoxCase):
         self.assertIn("-R 127.0.0.1:16768:127.0.0.1:7000 ", text)
         self.assertEqual(text.count("-R "), 1)
 
+    def test_an_ipv6_box_is_not_bracketed_for_ssh(self):
+        for target in ("2001:db8::1", "demo@2001:db8::1"):
+            with self.subTest(target):
+                text = self.ok("desk-tunnel", target, "--desk-port", "16768").stdout
+                self.assertIn(f"-R 127.0.0.1:16768:127.0.0.1:6768 {target}\n", text)
+                self.assertNotIn("[2001", text)
+        self.assertEqual(self.box("desk-tunnel", "a b@2001:db8::1", "--desk-port", "16768").returncode, 2)
+
+    def test_ssh_is_found_through_env_not_systemds_fixed_path(self):
+        self.assertIn("ExecStart=/usr/bin/env ssh -N ", self.unit())
+
+    def test_the_ports_are_on_two_machines_so_only_the_boxs_own_refuses_a_clash(self):
+        self.ok("desk-tunnel", "boxhost", "--desk-port", "7000", "--port", "7000")
+        self.ok("desk-tunnel", "boxhost", "--desk-port", "6768", "--port", "7000")
+
+    def test_it_says_the_box_hosts_sshd_decides_the_bind(self):
+        done = self.ok("desk-tunnel", "boxhost", "--desk-port", "16768")
+        self.assertIn("GatewayPorts no", done.stderr)
+        self.assertNotIn("GatewayPorts", done.stdout)
+
     def test_the_unit_is_named_for_the_box(self):
         self.assertIn("bosun-desk-orchard.service", self.ok(
             "--name", "orchard", "desk-tunnel", "boxhost", "--desk-port", "16768").stdout)
@@ -763,7 +783,7 @@ class DeskTunnelTest(BoxCase):
 
     def test_bad_values_are_refused(self):
         for args in (("boxhost",), ("boxhost", "--desk-port", "0"), ("-oProxyCommand=id", "--desk-port", "16768"),
-                     ("a b", "--desk-port", "16768"), ("boxhost", "--desk-port", "6768"),
+                     ("a b", "--desk-port", "16768"),
                      ("boxhost", "--desk-port", "16768", "--hub", "x"), (" ", "--desk-port", "16768")):
             with self.subTest(args):
                 done = self.box("desk-tunnel", *args)

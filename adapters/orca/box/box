@@ -267,7 +267,8 @@ fi
 if [ -n "$desk_port" ]; then
     check_port --desk-port "$desk_port"
     desk_port=$((10#$desk_port))
-    [ "$desk_port" != "$port" ] || bad "--desk-port must differ from --port: the box's own server listens on $port"
+    # desk-tunnel's --port is the desktop's Orca; `up` refuses a clash with the box's own port.
+    [ "$cmd" = desk-tunnel ] || [ "$desk_port" != "$port" ] || bad "--desk-port must differ from --port: the box's own server listens on $port"
 fi
 if [ "$cmd" = desk-tunnel ]; then
     [ -n "$desk_port" ] || bad "desk-tunnel needs --desk-port N: the port on the box's host the desktop's Orca appears on"
@@ -318,10 +319,12 @@ case $cmd in
         [[ $key =~ ^[A-Za-z][A-Za-z0-9]{0,9}$ ]] || bad "give --key: a short word of letters and digits, like ORC" ;;
 esac
 
+check_unit_name() { [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || bad "--name/BOX_NAME cannot name a unit: $name"; }
+
 # The ratchet's watchdog as systemd units named after the box: print them, or with --install write them.
 timer() {
     local unit=$name-ratchet-tick dir=$config/systemd/user ctl="systemctl --user" root="" exec environment="" var
-    [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || bad "--name/BOX_NAME cannot name a unit: $name"
+    check_unit_name
     if [ "$(id -u)" = 0 ]; then
         [ -z "$native_timer" ] || die "run box timer --native as the box's own user, the one \`box native\` installed for"
         root=1 dir=/etc/systemd/system ctl=systemctl
@@ -412,10 +415,11 @@ NEXT
 # Never GatewayPorts: the listener stays on the box host's loopback (what pasta's -T then hands to the container).
 desk_tunnel() {
     local target=$1
-    is_ipv6 "$target" || [[ $target =~ ^[A-Za-z0-9_][A-Za-z0-9_.@-]*$ ]] \
+    # ssh takes an IPv6 destination bare, with or without user@: no brackets, unlike a forward spec.
+    is_ipv6 "${target##*@}" && { [ "$target" = "${target##*@}" ] || [[ ${target%@*} =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; } \
+        || [[ $target =~ ^[A-Za-z0-9_][A-Za-z0-9_.@-]*$ ]] \
         || bad "desk-tunnel's BOX is the box host as an ssh destination: an address, a host name or user@host"
-    [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || bad "--name/BOX_NAME cannot name a unit: $name"
-    ! is_ipv6 "$target" || target="[$target]"
+    check_unit_name
     cat <<UNIT
 # ~/.config/systemd/user/bosun-desk-$name.service, on the desktop
 [Unit]
@@ -424,7 +428,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=ssh -N -o ControlPath=none -o ControlMaster=no -o ExitOnForwardFailure=yes -o BatchMode=yes \\
+ExecStart=/usr/bin/env ssh -N -o ControlPath=none -o ControlMaster=no -o ExitOnForwardFailure=yes -o BatchMode=yes \\
     -o ServerAliveInterval=30 -R 127.0.0.1:$desk_port:127.0.0.1:$port $target
 Restart=always
 RestartSec=10
@@ -437,7 +441,8 @@ UNIT
 Save it on the desktop (the machine whose Orca this opens), then:
   systemctl --user daemon-reload && systemctl --user enable --now bosun-desk-$name.service
   loginctl enable-linger \$USER     so it runs without you logged in
-ssh must log in to $target without a prompt (a key, no password). The listener is on the box host's 127.0.0.1 only.
+ssh must log in to $target without a prompt (a key, no password). The listener is on the box host's 127.0.0.1 only
+as long as its sshd keeps GatewayPorts no (the default) or clientspecified: yes would force the wildcard address.
 On the box host, \`box up --desk-port $desk_port\` (rootless podman) lets the box reach it.
 NEXT
 }
