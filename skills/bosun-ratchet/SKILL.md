@@ -16,7 +16,7 @@ the owner's needs, one working builder at most, never an issue claimed or with a
 in the integration branch (checked, no item); a conflict or red check blocks them: tell the owner, never drop either
 side. Lanes, reports, findings: `bosun-lanes` and your persona, not waiting for the owner; asks go in the summary. Run
 `bosun ratchet cycle --phase <phase>` before opening a step's lane, again with `--lane <id>` once open. Other refusals: stop or wrap up, never work round. A `<title>`: a few plain words of your own, no quotes, backticks, backslashes or `$`.
-Wait: `bosun lane wait --timeout <seconds left to the cycle's deadline>` (set when the scout or build lane starts, `--budget-min`, default 240; it covers its reviews and fix rounds); past it, ask (`bosun lane send`) and wait once more with `--timeout 600`; nothing settled: park.
+Wait: `bosun lane wait --timeout <seconds left to the cycle's deadline>` (set when the scout or build lane starts, `--budget-min`, default 240; it covers its reviews and fix rounds); past it, ask (`bosun lane send`) and wait once more with `--timeout 600`; nothing settled: park. A lane that exited without a report: `bosun lane restart <lane>` once; exited again: park.
 
 A message starting `bosun ratchet tick` is the watchdog: you were idle with work pending, past a deadline, or restarted. Run `bosun ratchet status` and `bosun lane list`, take what it names, and carry on with the cycle. It repeats on a 45/90/180-minute backoff while the cause stays.
 

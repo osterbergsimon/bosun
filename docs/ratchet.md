@@ -153,6 +153,11 @@ the period changed a file it changes). Every away merge and sync refreshes the g
 do not edit inside the `<!-- bosun:... -->` markers, because a hand-edited region is left alone and
 warns. It stays a draft until wrap-up makes it ready.
 
+**A lane whose agent exited** without a report (a reboot, a crash; `bosun ratchet tick` names it as
+`lane <id> exited without a report`) is started once more by the coordinator with `bosun lane restart
+<lane>`: a fresh agent on the same worktree, branch and brief, told to continue from its branch and its
+last report. If it exits again without a report, the item is parked.
+
 **Owner-notice comments** are posted on the summary PR once per new state that stops the ratchet or
 needs you. Each starts `bosun ratchet notice:`:
 
