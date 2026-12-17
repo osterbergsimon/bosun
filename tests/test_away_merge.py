@@ -198,6 +198,13 @@ class AwayMergeTest(CliCase):
         self.assertIn("checks passed; CI not green: unit (failure))", out)
         self.assertEqual(len(self.merges()), 1)
 
+    def test_the_merge_that_fills_the_cap_says_to_wrap_up(self):
+        self.project()
+        sha = self.ratchet_lane("--max-items", "1")
+        self.set_pr(sha)
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertIn("orchard: no new cycle (--max-items 1 reached (1 merged)); wrap up with `bosun ratchet drained`", out)
+
     def test_the_last_slot_is_counted_again_under_the_lock(self):
         self.project()
         sha = self.ratchet_lane("--max-items", "1")

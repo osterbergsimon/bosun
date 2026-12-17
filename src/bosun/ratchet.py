@@ -173,6 +173,8 @@ def change_caps(state: Mapping[str, Any], at: datetime, end: datetime | None | s
             raise RatchetError("--max-items must be 1 or more")
         new["caps"]["max_items"] = max_items
     if focus is not None:
+        if focus != state["owner"].get("focus"):  # a new focus voids "both scout passes came up empty"
+            new["reports"] = [r for r in reports_of(state) if r["kind"] != "scouts-empty"]
         new["owner"]["focus"] = focus
     if deny_paths is not None:
         new["owner"]["deny_paths"] = list(deny_paths)
@@ -495,7 +497,8 @@ def past_deadline(state: Mapping[str, Any], at: datetime) -> str | None:
 def tick_pending(state: Mapping[str, Any], open_lane_ids: Iterable[str], hold: str | None) -> list[str]:
     """What the ratchet itself has pending for the coordinator, one line each. `open_lane_ids`: the project's
     open lanes; `hold`: why the owner's queue holds back a new cycle, or None. A running cycle whose lane is
-    open is not pending, draining or not: the lane's report is (the CLI adds it)."""
+    open is not pending, draining or not: the lane's report is (the CLI adds it). An idle cycle after both
+    scout passes came up empty starts nothing (the coordinator told the owner and waits); at the cap it wraps up."""
     c = state["cycle"]
     open_ids = set(open_lane_ids)
     out = []
@@ -507,7 +510,10 @@ def tick_pending(state: Mapping[str, Any], open_lane_ids: Iterable[str], hold: s
         else:
             out.append("the period is draining: wrap it up with `bosun ratchet drained`")
     elif c["phase"] == "idle":
-        if why_no_new_cycle(state) is None and hold is None:
+        if cap_reached(state):
+            out.append("the period is at its --max-items cap: wrap it up with `bosun ratchet drained`")
+        elif why_no_new_cycle(state) is None and hold is None \
+                and not any(r["kind"] == "scouts-empty" for r in reports_of(state)):
             out.append("the cycle is idle: start the next one")
     if c["phase"] != "idle":
         lanes = [x for x in (c.get("lane"), c.get("reviewer")) if x]

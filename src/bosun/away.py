@@ -368,6 +368,9 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
     else:
         print(f"merged {lane} PR #{number} {args.head[:7]} into {target} as {trial.merge[:7]} "
               f"(items {items}; checks passed; {ci})")
+        stop = ratchet.why_no_new_cycle(st)
+        if stop:
+            print(f"{project}: no new cycle ({stop}); wrap up with `bosun ratchet drained`")
     if note:
         print(f"bosun: {note}", file=sys.stderr)
     for err in result.errors:
