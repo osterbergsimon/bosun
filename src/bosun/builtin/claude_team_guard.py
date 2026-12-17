@@ -123,12 +123,17 @@ def simple(words: list[str], depth: int) -> str | None:
         words = words[1:]
     if not words:
         return None
+    if words[0].startswith("$") or "$(" in words[0]:
+        raise Unsure("a program named by a variable")
     prog, args = os.path.basename(words[0].lstrip("\\")), words[1:]
     if prog in WRAPPERS:
         if prog == "env" and any(a == "-S" or a.startswith("--split-string") for a in args):
             raise Unsure(f"{prog} -S")
-        at = next((i for i, a in enumerate(args) if _runs(os.path.basename(a))), None)
-        return None if at is None else simple(args[at:], depth)
+        at = next((i for i, a in enumerate(args) if _runs(os.path.basename(a))), len(args))
+        for a in args[:at]:  # a shell string such as watch's or flock -c's
+            if " " in a and (why := shell(a, depth + 1)):
+                return why
+        return simple(args[at:], depth)
     if prog == "git":
         return git(args)
     if prog == "gh":
@@ -136,15 +141,30 @@ def simple(words: list[str], depth: int) -> str | None:
     if prog == "eval":
         return shell(" ".join(args), depth + 1)
     if prog in SHELLS:
-        at = next((i for i, a in enumerate(args) if re.fullmatch(r"-[a-z]*c[a-z]*", a)), None)
-        if at is not None and at + 1 >= len(args):
-            raise Unsure(f"{prog} -c without a script")
-        return None if at is None else shell(args[at + 1], depth + 1)
+        return sh(prog, args, depth)
     if prog.rstrip("0123456789.") in INTERPRETERS and any(CODE.search(a) for a in args):
         return f"{prog} code that runs git or gh"
     if prog in WRITERS and any(in_git_dir(a) for a in args):
         return f"{prog} in a .git folder"
     return None
+
+
+def sh(prog: str, args: list[str], depth: int) -> str | None:
+    """A shell runs its -c script, a script file, or what it reads from stdin (unseen: denied)."""
+    i = 0
+    while i < len(args) and args[i][:1] in "-+" and args[i] != "--":
+        if re.fullmatch(r"-[a-z]*c[a-z]*", args[i]):
+            script = args[i + 2:] if args[i + 1:i + 2] == ["--"] else args[i + 1:]
+            if not script:
+                raise Unsure(f"{prog} -c without a script")
+            return shell(script[0], depth + 1)
+        if re.fullmatch(r"-[a-z]*s[a-z]*", args[i]):
+            break
+        i += 2 if args[i] in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") else 1
+    i += i < len(args) and args[i] == "--"
+    if i >= len(args) or args[i].startswith("-"):
+        raise Unsure(f"{prog} reading its script from stdin")
+    return None  # a script file: what it does is not seen
 
 
 def _runs(prog: str) -> bool:
@@ -172,7 +192,8 @@ def git(args: list[str]) -> str | None:
 
 
 def gh(args: list[str]) -> str | None:
-    words = [a for a in args if not a.startswith("-")] + ["", ""]
+    words = [a for i, a in enumerate(args)
+             if not a.startswith("-") and (i == 0 or args[i - 1] not in ("-R", "--repo"))] + ["", ""]
     if words[0] == "api":
         line = " ".join(args)
         method = re.search(r"(?:-X|--method)[ =]?(\w+)", line)
