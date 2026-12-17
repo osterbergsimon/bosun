@@ -31,14 +31,10 @@ list_urls() {
     if [ "$claude_version" = latest ]; then
         echo "# <CLAUDE>: the version written in the file 'latest' (or list again with --claude-version V)."
     fi
-    for file in orca-server-linux-x64.tar.gz orca-server-sha256sums.txt; do
-        echo "$file  $(orca_base)/$file"
-    done
+    for file in orca-server-linux-x64.tar.gz orca-server-sha256sums.txt; do echo "$file  $(orca_base)/$file"; done
     for file in "node-v$node-linux-x64.tar.gz" SHASUMS256.txt; do echo "$file  $(node_base "$node")/$file"; done
     for file in "beads_${bd_version}_linux_amd64.tar.gz" checksums.txt; do echo "$file  $(bd_base)/$file"; done
-    for file in "gh_${gh_version}_linux_amd64.tar.gz" "gh_${gh_version}_checksums.txt"; do
-        echo "$file  $(gh_base)/$file"
-    done
+    for file in "gh_${gh_version}_linux_amd64.tar.gz" "gh_${gh_version}_checksums.txt"; do echo "$file  $(gh_base)/$file"; done
     [ "$claude_version" != latest ] || echo "latest  $claude_base/latest"
     echo "manifest.json  $claude_base/$claude/manifest.json"
     echo "claude  $claude_base/$claude/linux-x64/claude"
@@ -379,9 +375,7 @@ native() {
         fi
     else
         unpack "$dir/node-v$node-linux-x64.tar.gz" "$share/node-v$node" --strip-components=1
-        link node "$share/node-v$node/bin/node"
-        link npm "$share/node-v$node/bin/npm"
-        link npx "$share/node-v$node/bin/npx"
+        for program in node npm npx; do link "$program" "$share/node-v$node/bin/$program"; done
     fi
 
     rm -rf "$share/kit"

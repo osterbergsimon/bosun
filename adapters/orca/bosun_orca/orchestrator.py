@@ -260,7 +260,7 @@ class OrcaOrchestrator:
             # there) and the whole first message is one argv word the program submits as the session opens.
             spec = replace(spec, argv=(*spec.argv, prompt_flag, spec.task), task="")
         command = _command(spec)  # first: a spec it refuses waits for nothing
-        await_setup(spec.cwd, self._sleep, self._clock, program_name(self._program))
+        await_setup(spec.cwd, self._sleep, self._clock, self._program)
         address = self._create(spec, command)
         handle = LaneHandle(lane_id=spec.labels.get("bosun.lane") or spec.name, address=address)
         if spec.task:
@@ -287,13 +287,11 @@ class OrcaOrchestrator:
         try:
             result = self._run(["terminal", "send", "--terminal", handle.address, f"--text={text}", "--enter",
                                 "--wait-submit", str(SUBMIT_WAIT)], any_exit=True)
-        except OrcaError as e:
-            if BLOCKED in (e.code or "") or BLOCKED in e.reason:
+        except PortError as e:
+            if isinstance(e, OrcaError) and (BLOCKED in (e.code or "") or BLOCKED in e.reason):
                 raise PortError(blocked) from None
             if not _unknown_outcome(e):
                 raise
-            raise self._unsure(e) from None
-        except PortError as e:
             raise self._unsure(e) from None
         got = result.get("send")
         got = got if isinstance(got, dict) else {}
@@ -374,7 +372,7 @@ class OrcaOrchestrator:
         if path is None:
             return
         try:
-            terminals = self._rows(self._run(["terminal", "list", "--limit", str(LIMIT)]), "terminals")
+            terminals = rows(self._run(["terminal", "list", "--limit", str(LIMIT)]), "terminals")
             row = next((t for t in terminals if t.get("handle") == address), {})
             pane = {key: row.get(key) for key in ("ptyId", "tabId", "leafId")}
             if not all(isinstance(v, str) and v for v in pane.values()) or pane["tabId"].startswith("pty:"):
@@ -394,7 +392,7 @@ class OrcaOrchestrator:
             pane = json.loads(path.read_text())
             pty, where = pane["ptyId"], (pane["tabId"], pane["leafId"])
             result = self._run(["terminal", "list", "--limit", str(LIMIT)])
-            terminals = self._rows(result, "terminals")
+            terminals = rows(result, "terminals")
         except (PortError, OSError, ValueError, KeyError, TypeError):
             return False
         if result.get("truncated"):
@@ -405,11 +403,11 @@ class OrcaOrchestrator:
     def _snapshot(self) -> dict[str, tuple[AgentStatus, object]]:
         """address -> (status, the agent row's updatedAt) of every terminal."""
         result = self._run(["terminal", "list", "--limit", str(LIMIT)])
-        terminals = self._rows(result, "terminals")
+        terminals = rows(result, "terminals")
         if result.get("truncated"):
             raise PortError(f"orca: `terminal list` gave only part of the terminals (limit {LIMIT})")
         listing = self._run(["agent", "list"])
-        agents = {a["paneKey"]: a for a in self._rows(listing, "agents") if a.get("paneKey")}
+        agents = {a["paneKey"]: a for a in rows(listing, "agents") if a.get("paneKey")}
         all_agents = not listing.get("truncated")
         out = {}
         for t in terminals:
@@ -482,7 +480,7 @@ class OrcaOrchestrator:
             if isinstance(e, OrcaError) and e.code in NO_WORKTREE:
                 raise PortError(f"{e.reason}; Orca runs terminals only in worktrees it knows: set "
                                 f'`workspace = "orca-worktree"` and add the project with '
-                                f"`{program_name(self._program)} repo add --path <main checkout>`") from None
+                                f"`{self._program} repo add --path <main checkout>`") from None
             if not _unknown_outcome(e):
                 raise
             failure = e
@@ -491,13 +489,13 @@ class OrcaOrchestrator:
         if len(new) == 1:
             return new[0]
         left = f"these new terminals are titled {spec.name}: {', '.join(new)}" if new else "it may have left one"
-        raise PortError(f"{failure.reason}; {left}; check `{program_name(self._program)} terminal list`")
+        raise PortError(f"{failure.reason}; {left}; check `{self._program} terminal list`")
 
     def _titled(self, spec: LaunchSpec) -> set[str] | None:
         """The handles of spec.cwd's terminals titled spec.name; None when Orca cannot list them all."""
         try:
             result = self._run(["terminal", "list", "--worktree", f"path:{spec.cwd}", "--limit", str(LIMIT)])
-            terminals = self._rows(result, "terminals")
+            terminals = rows(result, "terminals")
         except PortError:
             return None
         if result.get("truncated"):
@@ -523,11 +521,11 @@ class OrcaOrchestrator:
                         f"see it); nothing was sent")
 
     def _has_agent(self, handle: LaneHandle) -> bool:
-        terminals = self._rows(self._run(["terminal", "list", "--limit", str(LIMIT)]), "terminals")
+        terminals = rows(self._run(["terminal", "list", "--limit", str(LIMIT)]), "terminals")
         pane = next((f"{t.get('tabId')}:{t.get('leafId')}" for t in terminals
                      if t.get("handle") == handle.address), None)
         return pane is not None and any(a.get("paneKey") == pane
-                                        for a in self._rows(self._run(["agent", "list"]), "agents"))
+                                        for a in rows(self._run(["agent", "list"]), "agents"))
 
     def _wait_ready(self, handle: LaneHandle) -> None:
         """Wait until the agent's TUI is idle; a message sent to a booting agent can be dropped."""
@@ -538,7 +536,3 @@ class OrcaOrchestrator:
         if wait.get("satisfied") is not True:
             why = wait.get("blockedReason") or wait.get("status") or "no reason given"
             raise PortError(f"orca: the agent at {handle.address} did not get ready: {why}")
-
-    @staticmethod
-    def _rows(result: dict, key: str) -> list[dict]:
-        return rows(result, key)

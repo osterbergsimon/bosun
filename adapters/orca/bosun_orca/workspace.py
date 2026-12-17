@@ -20,7 +20,7 @@ from bosun.errors import PortError
 from bosun.model import LaneRequest, Workspace
 from bosun.state import StateStore
 
-from .orchestrator import LIMIT, OrcaError, Runner, program_name, rows, run_orca, subprocess_runner
+from .orchestrator import LIMIT, TIMEOUT, OrcaError, Runner, program_name, rows, run_orca, subprocess_runner
 from .setup import HOLD, MARKER, warn
 from .sidebar import Sidebar
 
@@ -80,7 +80,6 @@ class OrcaWorktreeProvider:
             self._mark(path, mode="branch", branch=branch, base=base)
 
         path = self._make(request, branch, f"origin/{base}", check)
-        self._sidebar.opened(request, path)
         return Workspace(path=path, branch=branch, base=base, created=True)
 
     def remove(self, workspace: Workspace, force: bool = False) -> None:
@@ -120,9 +119,7 @@ class OrcaWorktreeProvider:
     def _git(self, *args: str, cwd: Path | None = None) -> str:
         return self._local._git(*args, cwd=cwd)
 
-    def _orca(self, argv: list[str], timeout: float | None = None) -> dict:
-        if timeout is None:
-            return run_orca(self._runner, argv, environment=self._environment, program=self._program)
+    def _orca(self, argv: list[str], timeout: float = TIMEOUT) -> dict:
         return run_orca(self._runner, argv, timeout, environment=self._environment, program=self._program)
 
     def _require_repo(self) -> None:
@@ -130,7 +127,7 @@ class OrcaWorktreeProvider:
             self._orca(["repo", "show", "--repo", f"path:{self._repo}"])
         except OrcaError as e:
             raise PortError(f"{e.reason}; if Orca does not have this project yet, add it with "
-                            f"`{program_name(self._program)} repo add --path {self._repo}`") from None
+                            f"`{self._program} repo add --path {self._repo}`") from None
 
     def _create_detached(self, request: LaneRequest, branch: str) -> Workspace:
         commit = request.commit or ""
@@ -154,11 +151,11 @@ class OrcaWorktreeProvider:
             self._mark(path, mode="commit", branch="", base=self._base)
 
         path = self._make(request, branch, sha, check)
-        self._sidebar.opened(request, path)
         return Workspace(path=path, branch="", base=self._base, created=True, mode="commit", commit=sha)
 
     def _make(self, request: LaneRequest, branch: str, start: str, check) -> Path:
-        """`worktree create`, then `check(path)`. What Orca made is removed again when the check fails."""
+        """`worktree create`, then `check(path)`. What Orca made is removed again when the check fails; else
+        the sidebar is told."""
         branches, worktrees = self._branches(), self._worktrees()
         parent = self._parent(request)
         result = self._orca(["worktree", "create", "--repo", f"path:{self._repo}", "--name", branch,
@@ -173,11 +170,12 @@ class OrcaWorktreeProvider:
         # Only a checkout of this repo that was not there before is ours to use, or to remove.
         if not where or path.resolve() in worktrees or path.resolve() not in self._worktrees():
             raise PortError(f"orca: `worktree create` gave no new worktree of {self._repo} "
-                            f"(got {where or 'no path'}); check `{program_name(self._program)} worktree list`")
+                            f"(got {where or 'no path'}); check `{self._program} worktree list`")
         try:
             check(path)
         except PortError as e:
             raise PortError(f"{e.reason}{self._discard(path, branches)}") from None
+        self._sidebar.opened(request, path)
         return path
 
     def _discard(self, path: Path, branches: set[str]) -> str:
