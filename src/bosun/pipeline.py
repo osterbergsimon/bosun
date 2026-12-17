@@ -33,6 +33,8 @@ LANE_DIR = Path(".bosun") / "lanes"  # inside a lane's workspace: brief.md, repo
 SEND_POLL = 0.25  # seconds between looks at a message file here
 SEND_POLL_REMOTE = 2.0  # on another machine (each look is a read there)
 REMOTE_STEP = 15.0  # seconds for each command around a send on another machine (the move in, the take-back)
+ENDED = ("closed", "failed", "merged")  # phases no restart brings back
+RESTART_CLAIM = 600.0  # seconds a `lane restart` holds times.restarting; an older one was left by a crashed restart
 
 
 @dataclass(frozen=True)
@@ -649,6 +651,13 @@ def _unwind(run: _Run, undo: list[tuple[str, Callable[[], None]]]) -> None:
             run.note(f"unwind {what}", exc)
 
 
+def _note_undelivered(run: _Run, lane_id: str, handle: LaneHandle) -> None:
+    problem = undelivered(run.ports.orchestrator, handle)
+    if problem:
+        run.errors.append(f"first message not delivered to {lane_id} ({problem}); the agent may "
+                          f"be waiting at a prompt: answer it, then resend with `bosun lane send`")
+
+
 def _ran(request: LaneRequest, persona: str, ports: Ports) -> dict[str, str]:
     """What `lane.started` records of what ran the lane (the ledger reads it)."""
     ran = {"role": request.role, "tier": request.tier, "persona_sha": hashlib.sha1(persona.encode()).hexdigest()}
@@ -805,10 +814,7 @@ def open_lane(
                      and _unclaim(ports, state, request.project, request.lane_id, request.issue)))
         ports.tracker.claim(request.issue, request.lane_id)
         claimed = True
-        problem = undelivered(ports.orchestrator, handle)
-        if problem:
-            run.errors.append(f"first message not delivered to {request.lane_id} ({problem}); the agent may "
-                              f"be waiting at a prompt: answer it, then resend with `bosun lane send`")
+        _note_undelivered(run, request.lane_id, handle)
     except PortError as exc:
         return failed(exc.reason)
     except Exception:
@@ -909,7 +915,11 @@ def restart_lane(
     claim and the workspace are the ones it had. `parent`: the starter its reports go to now; None keeps
     the recorded one. Refused ("denied") for a lane closed, failed or merged, and while the orchestrator
     lists its agent as anything but exited or cannot be asked; a lane it no longer lists has exited. A
-    failed start undoes what it made and leaves the record as it was. FileNotFoundError for an unknown lane."""
+    failed start undoes what it made and leaves the record as it was. A restart first claims the lane in its
+    record (times.restarting, under the record's lock), so an overlapping one is refused before it starts an
+    agent; one that finds its claim taken over (it outlived RESTART_CLAIM) stops its own agent and fails. The
+    old terminal, when listed as exited, is stopped once the record names the new one. FileNotFoundError for
+    an unknown lane."""
     record = state.read_lane(project, lane_id)
     request = record.request if parent is None else replace(record.request, parent=parent)
     ws, run = record.workspace, _Run(ports, state, project)
@@ -917,8 +927,9 @@ def restart_lane(
     def refused(reason: str) -> OpenResult:
         return OpenResult("denied", request, reason=reason, step=run.step, errors=tuple(run.errors))
 
-    if record.phase in ("closed", "failed", "merged") or ws is None:
+    if record.phase in ENDED or ws is None:
         return refused(f"lane {lane_id} is {record.phase}" + ("" if ws else ", with no workspace recorded"))
+    listed = []
     if record.handle is not None:
         try:
             listed = [s for s in ports.orchestrator.list() if s.handle.address == record.handle.address
@@ -927,7 +938,24 @@ def restart_lane(
             return refused(f"cannot tell whether lane {lane_id} still runs: {exc.reason}")
         if listed and listed[0].status is not AgentStatus.EXITED:
             return refused(f"lane {lane_id} is still running ({listed[0].status.value} at {record.handle.address})")
-    undo: list[tuple[str, Callable[[], None]]] = []
+    stamp = time.time()
+
+    def claim(cur: LaneRecord) -> LaneRecord | None:  # the lane as checked above, and no live claim on it
+        held = cur.times.get("restarting")
+        if cur.handle != record.handle or cur.phase in ENDED or (held is not None and stamp - held < RESTART_CLAIM):
+            return None
+        return replace(cur, times={**cur.times, "restarting": stamp})
+
+    if not state.update_lane(project, lane_id, claim)[1]:
+        return refused(f"lane {lane_id} is already being restarted (or just was, or has ended)")
+
+    def unclaimed(cur: LaneRecord) -> dict[str, float]:
+        return {k: v for k, v in cur.times.items() if k != "restarting"}
+
+    def release(cur: LaneRecord) -> LaneRecord | None:  # only a claim that is still this call's
+        return replace(cur, times=unclaimed(cur)) if cur.times.get("restarting") == stamp else None
+
+    undo: list[tuple[str, Callable[[], None]]] = [("restart claim", lambda: state.update_lane(project, lane_id, release))]
     try:
         issue = ports.tracker.get(request.issue)
         persona = persona_loader(request.role)
@@ -941,16 +969,29 @@ def restart_lane(
         if problem:
             raise PortError(problem)
         now = time.time()  # also the last message: a report from before the restart answers nothing
-        state.update_lane(project, lane_id, lambda cur: replace(
-            cur, request=request, handle=handle, phase="started", delivery=delivery,
-            seen_marker=delivery == "inbox" and queues_inbox(ports.harness),
-            times={**cur.times, "started": now, "restarted": now, "sent": now}))
+
+        def take(cur: LaneRecord) -> LaneRecord | None:  # only while the claim is still this call's
+            if cur.times.get("restarting") != stamp or cur.phase in ENDED:
+                return None
+            return replace(cur, request=request, handle=handle, phase="started", delivery=delivery,
+                           seen_marker=delivery == "inbox" and queues_inbox(ports.harness),
+                           times={**unclaimed(cur), "started": now, "restarted": now, "sent": now})
+
+        if not state.update_lane(project, lane_id, take)[1]:
+            raise PortError(f"another `lane restart` restarted it meanwhile, or it ended; its new agent "
+                            f"({handle.address}) is stopped")
     except PortError as exc:
         _unwind(run, undo)
         return OpenResult("failed", request, reason=exc.reason, step=run.step, errors=tuple(run.errors))
     except Exception:
         _unwind(run, undo)
         raise
+    if listed:  # the old terminal, exited: stopped, so it does not pile up
+        try:
+            ports.orchestrator.stop(record.handle)
+        except Exception as exc:  # noqa: BLE001 - the new agent runs; a leftover terminal is only noted
+            run.note(f"stop old terminal {record.handle.address}", exc)
+    _note_undelivered(run, lane_id, handle)
     run.emit("lane.started", lane_id, issue=request.issue, address=handle.address, restarted=True,
              **_ran(request, persona, ports))
     return OpenResult("started", request, handle=handle, workspace=ws, step=8, errors=tuple(run.errors))
