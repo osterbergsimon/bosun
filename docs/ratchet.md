@@ -38,6 +38,13 @@ below for what each covers and what none does).
   Each merge and sync prints a second line naming what gated it: `checks: `<command>` pass, ...; log
   <path>` (also `checks` in `--json`, the merge's entry in the ratchet state and cycle event, and the
   summary PR's item line).
+- **`bosun ratchet on` checks these for you.** It only checks and prints; it changes nothing. It refuses
+  (exit 1, no state written) without `--until` (a new period needs an end), when the project names no
+  `checks` or when Claude Code has not trusted the checkout (`bosun doctor` shows the same `UNTRUSTED`
+  line). It warns, and still starts, when no
+  `bosun ratchet tick` ran on this machine in the last 30 minutes (each tick writes a heartbeat time,
+  `ratchet-tick.heartbeat` in the state folder, even with every ratchet off) or when `gh auth status`
+  fails. `on --continue` does not repeat the checks.
 - **A repo that can take per-worktree hooks.** The first ratchet lane turns on
   `extensions.worktreeConfig` in the repo's shared git config and leaves it on (it changes nothing for
   your other checkouts); this is how its push scan is set for its worktree only. A repo whose shared
@@ -58,7 +65,7 @@ four caps and asks you to confirm them before running `bosun ratchet on`. Nothin
 
 | Cap | What it does | Left out |
 |---|---|---|
-| `--until <time>` | no new item after this time: `HH:MM` (the next such local time) or ISO 8601, such as `2027-01-05T09:00` | until `/ratchet off` |
+| `--until <time>` | no new item after this time: `HH:MM` (the next such local time) or ISO 8601, such as `2027-01-05T09:00` | required for a new period; `--continue` keeps the running end |
 | `--max-items <n>` | at most `n` merges; must be 1 or more | no cap |
 | `--focus <text>` | what the scout should prefer | none |
 | `--deny-paths <globs>` | comma-separated globs no item may touch | none |
@@ -179,7 +186,7 @@ needs you. Each starts `bosun ratchet notice:`:
 
 | Notice | What it means |
 |---|---|
-| `sync blocked (conflict)` or `sync blocked (red)` | the integration branch could not be merged into the away branch; no new cycle starts until a sync lands |
+| `sync blocked (conflict)` or `sync blocked (red)` | the integration branch could not be merged into the away branch; cycles go on without it, and a later clean sync clears the block |
 | `coordinator blocked` | the coordinator is at a prompt; the tick could not start or reach it |
 | `coordinator unknown` | the coordinator is listed with an unknown status; the tick could not start or reach it |
 | `coordinator start failed` | the tick could not start or message the coordinator |
@@ -189,7 +196,7 @@ needs you. Each starts `bosun ratchet notice:`:
 | `wrap-up stalled: draining` or `wrap-up stalled: at its cap` | the period is draining or at its cap with an idle cycle, and the coordinator has not wrapped it up for two ticks |
 | `no progress since <time>; N nudges sent` | the period is on and no cycle step or close has happened for 12 hours; one notice per stall, covering a working coordinator past its deadline and one nudged but stuck |
 | `period wrapped up` | `drained` ran and the summary PR is ready for you |
-| `both scout passes empty` | the coordinator found no item in either scout pass; nothing is being built |
+| `both scout passes empty` | the coordinator found no item in either scout pass; the period stays on and the next cycle scouts again once a sync takes in new commits or after 24 hours |
 | `item parked with a question for the owner` | an item was parked because it needs your answer; the notice names its issue id |
 
 The last two come from the coordinator, not the tick: it records them with `bosun ratchet cycle
@@ -298,11 +305,20 @@ shape (including a falsy one: `null`, `false`, `[]`, `""`, `{}` or `0`). Only a 
 `on` refuses to overwrite it, and `land` refuses. It holds the record of what was merged: inspect and
 fix or restore the file rather than deleting it.
 
-**A sync is blocked.** `bosun ratchet status` shows `sync conflict: no new cycle` or
-`sync red: no new cycle`; the summary PR gets a sync-blocked notice on the next tick, not immediately
-when `sync` records the block. Nothing was pushed and neither side was dropped. A conflict stops before
-checks run; a red check logs to `~/.local/state/bosun/<project>/checks/sync.log`. Settle it in the away
+**A sync is blocked.** `bosun ratchet status` shows `sync conflict: cycles go on unsynced` or
+`sync red: cycles go on unsynced`; the summary PR gets a sync-blocked notice on the next tick, not immediately
+when `sync` records the block. A block does not stop the period: new cycles start and build on the away
+branch as it is, and `cycle` refuses with "run `bosun ratchet sync` first" once main has moved past the blocked commit, and the coordinator tries `bosun ratchet sync` again before each one (a later main may merge
+cleanly, a red check may be fixed upstream); a sync that lands, or finds the away branch already has the
+integration branch, clears the block. Nothing was pushed and neither side was dropped. A conflict stops before
+checks run; a red check logs to `~/.local/state/bosun/<project>/checks/sync.log`. Settle it, whenever you like, in the away
 branch yourself: merge the integration branch into it, resolve the conflict or fix the red check, and
 push. Then run `bosun ratchet sync --project <project>` (or let the coordinator run it); when the away
 branch already has the integration branch it clears the block. While the period is draining,
 `bosun ratchet drained` performs the same sync and still refuses on conflict or red.
+
+**Both scout passes came up empty.** The coordinator records it with `bosun ratchet cycle --phase idle
+--scouts-empty`; the period stays on and is never drained or turned off for it. The record holds the next
+scout back only until a sync takes in new commits of the integration branch, or 24 hours pass; then the tick
+says to start the next cycle, a fresh scout. A new `--focus` also drops it. Recording it again once it stopped
+counting posts a new notice.

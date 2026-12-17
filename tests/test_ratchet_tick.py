@@ -124,31 +124,64 @@ class TickMachineTest(unittest.TestCase):
 
     def test_empty_scouts_hold_the_next_cycle_until_the_focus_changes(self):
         st = ratchet.record_report(fresh(), T0, "scouts-empty")
-        self.assertEqual(ratchet.tick_pending(st, [], None), [])
+        self.assertEqual(ratchet.tick_pending(st, [], None, T0), [])
         same = ratchet.change_caps(st, T0, "keep", 3, None, None)  # another cap does not void it
-        self.assertEqual(ratchet.tick_pending(same, [], None), [])
+        self.assertEqual(ratchet.tick_pending(same, [], None, T0), [])
         new = ratchet.change_caps(st, T0, "keep", None, "new focus", None)
-        self.assertEqual(ratchet.tick_pending(new, [], None), ["the cycle is idle: start the next one"])
+        self.assertEqual(ratchet.tick_pending(new, [], None, T0), ["the cycle is idle: start the next one"])
+
+    def test_empty_scouts_stop_counting_after_a_sync_took_in_commits_or_24_hours(self):
+        st = ratchet.record_report(fresh(), T0, "scouts-empty")
+        later = T0 + timedelta(hours=23, minutes=59)
+        self.assertEqual(ratchet.tick_pending(st, [], None, later), [])
+        start = ["the cycle is idle: start the next one"]
+        self.assertEqual(ratchet.tick_pending(st, [], None, T0 + timedelta(hours=24)), start)
+        synced, _ = ratchet.synced(st, T0 + timedelta(hours=1), "a" * 40, "b" * 40)
+        self.assertEqual(ratchet.tick_pending(synced, [], None, T0 + timedelta(hours=1)), start)
+        current, _ = ratchet.synced(st, T0 + timedelta(hours=1), "a" * 40, None)  # nothing taken in: still held
+        self.assertEqual(ratchet.tick_pending(current, [], None, T0 + timedelta(hours=1)), [])
+        before = {**st, "syncs": [{"from": "a", "sha": "b", "at": ratchet.stamp(T0 - timedelta(hours=1))}]}
+        self.assertEqual(ratchet.tick_pending(before, [], None, T0), [])  # a sync before the report does not count
+
+    def test_empty_scouts_never_drain_and_a_fresh_report_after_expiry_notifies_again(self):
+        st = ratchet.record_report(fresh(), T0, "scouts-empty")
+        again = ratchet.record_report(st, T0 + timedelta(hours=2), "scouts-empty")
+        self.assertEqual(again, st)  # still holding: nothing new
+        late = T0 + timedelta(hours=25)
+        self.assertEqual(ratchet.tick_stalled(st), None)
+        self.assertEqual(st["phase"], "on")
+        second = ratchet.record_report(st, late, "scouts-empty")
+        self.assertEqual(ratchet.reports_of(second), [{"kind": "scouts-empty", "at": ratchet.stamp(late)}])
+        self.assertEqual([n["kind"] for n in ratchet.owner_of(second)["pending"]], ["scouts-empty", "scouts-empty"])
+        self.assertEqual(ratchet.tick_pending(second, [], None, late), [])
+        old = {**fresh(), "reports": [{"kind": "scouts-empty"}]}  # a file from before has no time: holds nothing
+        self.assertEqual(ratchet.check(old), old)
+        self.assertEqual(ratchet.tick_pending(old, [], None, T0), ["the cycle is idle: start the next one"])
+
+    def test_a_sync_block_is_no_reason_to_idle_the_tick(self):
+        blocked = {**fresh(), "blocked": {"outcome": "conflict", "reason": "x", "from": "a", "at": "y"}}
+        (line,) = ratchet.tick_pending(blocked, [], None, T0)
+        self.assertIn("a sync conflict is recorded: run `bosun ratchet sync` again, then start the next one", line)
 
     def test_what_the_ratchet_has_pending(self):
         st = fresh()
-        self.assertEqual(ratchet.tick_pending(st, [], None), ["the cycle is idle: start the next one"])
-        self.assertEqual(ratchet.tick_pending(st, [], "the owner's queue comes first: x is ready"), [])
+        self.assertEqual(ratchet.tick_pending(st, [], None, T0), ["the cycle is idle: start the next one"])
+        self.assertEqual(ratchet.tick_pending(st, [], "the owner's queue comes first: x is ready", T0), [])
         capped = {**fresh(max_items=1), "merges": [{"pr": 1}]}
-        self.assertEqual(ratchet.tick_pending(capped, [], None),
+        self.assertEqual(ratchet.tick_pending(capped, [], None, T0),
                          ["the period is at its --max-items cap: wrap it up with `bosun ratchet drained`"])
-        self.assertIn("wrap it up with `bosun ratchet drained`", ratchet.tick_pending(ratchet.drain(st, T0), [], None)[0])
+        self.assertIn("wrap it up with `bosun ratchet drained`", ratchet.tick_pending(ratchet.drain(st, T0), [], None, T0)[0])
         stuck = {**ratchet.drain(st, T0), "blocked": {"outcome": "conflict", "reason": "README.md", "from": "x", "at": "y"}}
-        self.assertEqual(ratchet.tick_pending(stuck, [], None),
+        self.assertEqual(ratchet.tick_pending(stuck, [], None, T0),
                          ["the period is draining, but a sync conflict blocks the wrap-up (README.md): tell the "
                           "owner; `bosun ratchet drained` once it is settled"])
         running = ratchet.step(st, T0, "scout", lane="orc-scout")
-        self.assertEqual(ratchet.tick_pending(running, ["orc-scout"], None), [])
-        self.assertEqual(ratchet.tick_pending(running, [], None),
+        self.assertEqual(ratchet.tick_pending(running, ["orc-scout"], None, T0), [])
+        self.assertEqual(ratchet.tick_pending(running, [], None, T0),
                          ["the cycle is at scout (no item yet) but its lane orc-scout is not open"])
         # Draining with the cycle's lane open and at work: nothing yet (its report will be).
-        self.assertEqual(ratchet.tick_pending(ratchet.drain(running, T0), ["orc-scout"], None), [])
-        self.assertEqual(ratchet.tick_pending(ratchet.drain(running, T0), [], None),
+        self.assertEqual(ratchet.tick_pending(ratchet.drain(running, T0), ["orc-scout"], None, T0), [])
+        self.assertEqual(ratchet.tick_pending(ratchet.drain(running, T0), [], None, T0),
                          ["the cycle is at scout (no item yet) but its lane orc-scout is not open"])
 
     def test_owner_notices_are_queued_once_per_state_and_use_only_bosun_fields(self):
@@ -292,7 +325,7 @@ class TickMachineTest(unittest.TestCase):
 class TickCliTest(CliCase):
     def setUp(self):
         super().setUp()
-        self.init_project()
+        self.init_project("--check", "true")
         write_gh(self.fakebin)
         self.clock = T0
         patcher = mock.patch.object(ratchet, "now", lambda: self.clock)
@@ -336,7 +369,7 @@ class TickCliTest(CliCase):
         self.assertEqual(self.ticks(), [])
 
     def test_no_coordinator_is_started_and_told_to_follow_the_ratchet(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         out, _ = self.tick()
         self.assertIn("orchard: no coordinator is recorded; starting it", out)
         self.assertEqual(self.store.get_coordinator("orchard")["lane_id"], "orchard-coord")
@@ -354,7 +387,7 @@ class TickCliTest(CliCase):
         self.assertIsNone(self.store.get_ratchet("orchard")["tick"]["sent"]["start"])
 
     def test_an_exited_coordinator_is_restarted_once_per_backoff(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard", "--tier", "standard")
         self.set_coord(AgentStatus.EXITED)
         self.tick()
@@ -371,7 +404,7 @@ class TickCliTest(CliCase):
         self.assertEqual([e["count"] for e in self.ticks()], [1, 2])
 
     def test_a_coordinator_the_orchestrator_does_not_list_is_gone(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         coord = self.store.get_coordinator("orchard")
         self.store.put_coordinator("orchard", {**coord, "address": "h99"})  # a reboot: that terminal is gone
@@ -380,7 +413,7 @@ class TickCliTest(CliCase):
         self.assertEqual(self.store.get_coordinator("orchard")["address"], "h2")
 
     def test_a_crash_looping_coordinator_is_started_three_times_then_not_again_with_one_notice(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         for i in range(3):
             out, _ = self.tick()
             self.assertIn("starting it", out)
@@ -407,7 +440,7 @@ class TickCliTest(CliCase):
         self.assertEqual(len(self.comments()), 1)
 
     def test_an_orchestrator_that_cannot_be_asked_starts_and_sends_nothing(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         self.set_coord(AgentStatus.IDLE)
         with mock.patch.object(bosun_clifake.ORCH, "list", side_effect=PortError("server down")):
@@ -421,7 +454,7 @@ class TickCliTest(CliCase):
         self.assertEqual([(e["action"], e["ok"]) for e in self.ticks()], [("unreachable", False)])
 
     def test_an_idle_coordinator_with_work_pending_is_nudged_under_the_backoff(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         self.set_coord(AgentStatus.IDLE)
         self.tick()
@@ -437,7 +470,7 @@ class TickCliTest(CliCase):
         self.assertEqual([(e["action"], e["count"]) for e in self.ticks()], [("nudge", 1), ("nudge", 2)])
 
     def test_a_working_coordinator_is_left_alone_even_past_the_deadline(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         self.ok("ratchet", "cycle", "--phase", "scout", "--lane", "orc-scout", "--budget-min", "30")
         self.later(31)
@@ -451,7 +484,7 @@ class TickCliTest(CliCase):
         self.assertEqual([e["action"] for e in self.ticks()], ["nudge", "deadline"])  # one message, both recorded
 
     def test_a_working_coordinator_past_its_deadline_with_no_progress_gets_one_notice(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         self.set_coord(AgentStatus.WORKING)
         self.ok("ratchet", "cycle", "--phase", "scout", "--lane", "orc-scout", "--budget-min", "30")
@@ -467,7 +500,7 @@ class TickCliTest(CliCase):
         self.assertEqual(len(self.comments()), 1)  # the same stall: no second notice
 
     def test_no_progress_notice_reports_nudges_sent_and_another_stall_after_a_cycle_step(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         self.set_coord(AgentStatus.IDLE)
         self.tick()  # idle cycle pending: one nudge
@@ -495,7 +528,7 @@ class TickCliTest(CliCase):
         self.assertIn("the period is draining: wrap it up with `bosun ratchet drained`", text)
 
     def test_a_listed_coordinator_of_unknown_status_is_reported_never_started_beside(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         self.set_coord(AgentStatus.UNKNOWN)
         _, err = self.tick(rc=1)
@@ -523,7 +556,7 @@ class TickCliTest(CliCase):
         self.assertEqual(self.sent(), [])
 
     def test_a_blocked_coordinator_is_reported_and_not_typed_to(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         self.set_coord(AgentStatus.BLOCKED)
         _, err = self.tick(rc=1)
@@ -532,7 +565,7 @@ class TickCliTest(CliCase):
         self.assertEqual([e["action"] for e in self.ticks()], ["blocked"])
 
     def test_a_lane_report_is_pending_work(self):
-        self.ok("ratchet", "on", "--max-items", "1")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "1")
         st = self.store.get_ratchet("orchard")
         self.store.put_ratchet("orchard", {**st, "merges": [{"pr": 1, "item": "x", "sha": "abc1234", "at": st["period"]["started"]}]})
         self.ok("coordinator", "start", "orchard")
@@ -580,7 +613,7 @@ class TickCliTest(CliCase):
         self.assertEqual(bosun_clifake.ORCH.list(), [])
 
     def test_a_lane_never_runs_the_tick(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         os.environ["BOSUN_LANE"] = "abc-1"
         try:
             _, err = self.tick(rc=1)
@@ -590,7 +623,7 @@ class TickCliTest(CliCase):
         self.assertEqual(bosun_clifake.ORCH.list(), [])
 
     def test_a_sync_block_is_announced_once_and_again_after_it_clears(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         blocked = {"outcome": "conflict", "reason": "a lane wrote /home/owner/x", "from": "abc1234",
                    "at": ratchet.stamp(T0)}
@@ -613,7 +646,7 @@ class TickCliTest(CliCase):
         self.assertEqual(len(self.comments()), 2)
 
     def test_a_failed_owner_notice_is_retried_on_a_later_tick_and_exits_1(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         blocked = {"outcome": "red", "reason": "x", "from": "abc1234", "at": ratchet.stamp(T0)}
         self.store.put_ratchet("orchard", {**self.store.get_ratchet("orchard"), "blocked": blocked})
@@ -637,7 +670,7 @@ class TickCliTest(CliCase):
         self.assertEqual(len(self.comments()), 3)  # nothing new while the state is unchanged
 
     def test_coordinator_failure_and_recovery_are_each_announced_once(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         self.set_coord(AgentStatus.BLOCKED)
         _, err = self.tick(rc=1)
@@ -659,7 +692,7 @@ class TickCliTest(CliCase):
         self.assertIn("coordinator unknown", self.comments()[-1])
 
     def test_an_unreachable_orchestrator_is_announced_once(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         self.set_coord(AgentStatus.IDLE)
         with mock.patch.object(bosun_clifake.ORCH, "list", side_effect=PortError("server down")):
@@ -672,7 +705,7 @@ class TickCliTest(CliCase):
             self.assertEqual(len(self.comments()), 1)
 
     def test_a_failed_coordinator_start_is_announced_and_recovery_when_a_later_start_holds(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         with mock.patch.object(bosun_cli.coordinator, "cmd_coordinator_start", side_effect=bosun_cli.CliError("no tier")):
             _, err = self.tick(rc=1)
         self.assertIn("could not start the coordinator", err)
@@ -704,7 +737,7 @@ class TickCliTest(CliCase):
         self.assertEqual(len(self.comments()), 1)
 
     def test_a_capped_idle_period_is_announced_after_two_ticks_and_resets_when_the_cap_rises(self):
-        self.ok("ratchet", "on", "--max-items", "1")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "1")
         self.ok("coordinator", "start", "orchard")
         st = self.store.get_ratchet("orchard")
         merged = {"pr": 7, "item": "secret lane title", "sha": "abc1234", "at": ratchet.stamp(T0)}
@@ -726,7 +759,7 @@ class TickCliTest(CliCase):
         self.assertEqual(len(self.comments()), 2)
 
     def test_drained_posts_one_wrap_up_comment_and_the_tick_retries_a_failed_post(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("ratchet", "off")
         (self.fakebin / "gh-comment-fail").write_text("")
         rc, out, err = self.run_cli("ratchet", "drained")
@@ -753,7 +786,7 @@ class TickCliTest(CliCase):
         self.assertEqual(len(self.comments()), 2)
 
     def test_an_at_cap_drained_whose_notice_fails_drains_and_never_wedges_a_tick(self):
-        self.ok("ratchet", "on", "--max-items", "1")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "1")
         st = self.store.get_ratchet("orchard")
         merged = {"pr": 7, "item": "x", "sha": "abc1234", "at": ratchet.stamp(T0)}
         self.store.put_ratchet("orchard", {**st, "merges": [merged]})
@@ -769,7 +802,7 @@ class TickCliTest(CliCase):
         self.assertEqual(self.store.get_ratchet("orchard"), {})
 
     def test_a_drained_marker_the_period_cannot_finish_on_warns_once_named(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         st = self.store.get_ratchet("orchard")
         owner = {**ratchet.owner_of(st), "drained": {"text": "t"}}  # as a state the old `drained` left
         self.store.put_ratchet("orchard", ratchet.tick_owner_set(st, owner))  # on below its caps: refused
@@ -778,7 +811,7 @@ class TickCliTest(CliCase):
         self.assertNotIn("orchard: orchard:", err)
 
     def test_coordinator_scouts_empty_notice_posts_once_is_retried_and_is_validated(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         for argv in (("ratchet", "cycle", "--scouts-empty"),
                      ("ratchet", "cycle", "--phase", "scout", "--scouts-empty"),
                      ("ratchet", "cycle", "--phase", "idle", "--blocked", "--scouts-empty"),
@@ -794,7 +827,8 @@ class TickCliTest(CliCase):
         self.assertIn("posting the owner notice on PR #50 failed", err)
         st = self.store.get_ratchet("orchard")
         self.assertEqual(st["cycle"]["phase"], "idle")
-        self.assertEqual(st["reports"], [{"kind": "scouts-empty"}])
+        self.assertEqual([r["kind"] for r in st["reports"]], ["scouts-empty"])
+        self.assertIn("at", st["reports"][0])
         self.assertEqual(len(ratchet.owner_of(st)["pending"]), 1)
         self.assertIn("both scout passes came up empty", ratchet.owner_of(st)["pending"][0]["text"])
         (self.fakebin / "gh-comment-fail").unlink()
@@ -807,10 +841,10 @@ class TickCliTest(CliCase):
         self.assertIn("PR #50", attempts[-1])
         self.ok("ratchet", "cycle", "--phase", "idle", "--scouts-empty")
         self.assertEqual(len(self.comments()), 2)  # the same state recorded again posts nothing more
-        self.assertEqual(self.store.get_ratchet("orchard")["reports"], [{"kind": "scouts-empty"}])
+        self.assertEqual([r["kind"] for r in self.store.get_ratchet("orchard")["reports"]], ["scouts-empty"])
 
     def test_coordinator_parked_ask_notice_carries_only_kind_and_issue_id(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status", "--lane", "orc-b1")
         before = self.store.get_ratchet("orchard")
         for bad in ("private /home/owner/README.md", "", "a\nb"):
@@ -832,7 +866,7 @@ class TickCliTest(CliCase):
         self.assertNotIn("README", comment)
 
     def test_an_identical_sync_block_recorded_again_posts_no_second_comment(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         blocked = {"outcome": "conflict", "reason": "r", "from": "abc1234", "at": ratchet.stamp(T0)}
         self.store.put_ratchet("orchard", {**self.store.get_ratchet("orchard"), "blocked": blocked})
@@ -850,7 +884,7 @@ class TickCliTest(CliCase):
 
     def test_two_runners_flushing_at_once_post_a_notice_once(self):
         import threading
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         blocked = {"outcome": "red", "reason": "r", "from": "abc1234", "at": ratchet.stamp(T0)}
         st = ratchet.tick_owner_observe({**self.store.get_ratchet("orchard"), "blocked": blocked}, T0, "working",
@@ -879,7 +913,7 @@ class TickCliTest(CliCase):
         self.assertEqual(ratchet.owner_of(self.store.get_ratchet("orchard"))["pending"], [])
 
     def test_daily_digest_posts_once_on_the_first_tick_after_the_hour_and_again_next_day(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         self.set_coord(AgentStatus.WORKING)
         self.clock = datetime(2026, 12, 12, 7, 45, tzinfo=TZ)
@@ -901,7 +935,7 @@ class TickCliTest(CliCase):
         self.assertEqual(len(self.digests()), 2)
 
     def test_digest_hour_is_configurable_and_validated(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         self.set_coord(AgentStatus.WORKING)
         self.clock = datetime(2026, 12, 12, 8, 30, tzinfo=TZ)
@@ -918,7 +952,7 @@ class TickCliTest(CliCase):
         self.assertIn("not a time of day", err)
 
     def test_a_failed_digest_post_stays_pending_and_retries_without_a_second_digest(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "orchard")
         self.set_coord(AgentStatus.WORKING)
         self.clock = datetime(2026, 12, 12, 8, 0, tzinfo=TZ)
@@ -944,7 +978,7 @@ class TickCliTest(CliCase):
         git("commit", "-q", "-m", "init", cwd=alpha)
         self.ok("project", "init", "--key", "ALP", "--name", "alpha", cwd=alpha)
         self.store.put_ratchet("alpha", ratchet.start(T0, "main", "abc1234", None, None))
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("coordinator", "start", "alpha")
         self.ok("coordinator", "start", "orchard")
         real_list = bosun_clifake.ORCH.list
@@ -971,7 +1005,7 @@ class TickCliTest(CliCase):
         self.assertIn("orchard: coordinator working; nothing to do", out)
 
     def test_a_timeout_inside_coordinator_spawn_still_records_it_and_the_next_tick_starts_no_second(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         real_spawn = bosun_clifake.ORCH.spawn
         hung = []
 
@@ -996,7 +1030,7 @@ class TickCliTest(CliCase):
         self.assertIn("orchard: coordinator working; nothing to do", out)
 
     def test_a_hang_before_the_spawn_is_cut_by_the_project_limit(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         real_spawn = bosun_clifake.ORCH.spawn
         calls = []
 
@@ -1016,7 +1050,7 @@ class TickCliTest(CliCase):
         self.assertIsNone(self.store.get_coordinator("orchard"))
 
     def test_a_limit_passed_in_a_spawn_that_then_fails_still_cuts_the_tick(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
 
         def slow_failing_spawn(spec):
             time.sleep(0.4)
@@ -1035,7 +1069,7 @@ class TickCliTest(CliCase):
         self.ok("coordinator", "start", "orchard")  # no expiry left over to cut a start outside a tick
 
     def test_an_interrupt_in_a_spawn_past_the_limit_stops_the_tick_and_is_not_a_timeout(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
 
         def slow_interrupted_spawn(spec):
             time.sleep(0.4)
@@ -1049,7 +1083,7 @@ class TickCliTest(CliCase):
         self.ok("coordinator", "start", "orchard")  # no expiry left over to cut a start outside a tick
 
     def test_the_tick_leaves_sigalrm_unblocked_for_the_processes_a_start_runs(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         real_spawn = bosun_clifake.ORCH.spawn
         masks = []
 
