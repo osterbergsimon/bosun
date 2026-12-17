@@ -101,8 +101,8 @@ class CliCase(unittest.TestCase):
         self.assertEqual(rc, 0, f"bosun {' '.join(argv)} -> {rc}\nstdout: {out}\nstderr: {err}")
         return out
 
-    def init_project(self):
-        self.ok("project", "init", "--key", "ORC")
+    def init_project(self, *init_args):
+        self.ok("project", "init", "--key", "ORC", *init_args)
         git("add", ".", cwd=self.repo)
         git("commit", "-q", "-m", "bosun", cwd=self.repo)
         git("push", "-q", cwd=self.repo)

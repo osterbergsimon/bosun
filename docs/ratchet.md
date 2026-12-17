@@ -38,6 +38,13 @@ below for what each covers and what none does).
   Each merge and sync prints a second line naming what gated it: `checks: `<command>` pass, ...; log
   <path>` (also `checks` in `--json`, the merge's entry in the ratchet state and cycle event, and the
   summary PR's item line).
+- **`bosun ratchet on` checks these for you.** It only checks and prints; it changes nothing. It refuses
+  (exit 1, no state written) without `--until` (a new period needs an end), when the project names no
+  `checks` or when Claude Code has not trusted the checkout (`bosun doctor` shows the same `UNTRUSTED`
+  line). It warns, and still starts, when no
+  `bosun ratchet tick` ran on this machine in the last 30 minutes (each tick writes a heartbeat time,
+  `ratchet-tick.heartbeat` in the state folder, even with every ratchet off) or when `gh auth status`
+  fails. `on --continue` does not repeat the checks.
 - **A repo that can take per-worktree hooks.** The first ratchet lane turns on
   `extensions.worktreeConfig` in the repo's shared git config and leaves it on (it changes nothing for
   your other checkouts); this is how its push scan is set for its worktree only. A repo whose shared
@@ -58,7 +65,7 @@ four caps and asks you to confirm them before running `bosun ratchet on`. Nothin
 
 | Cap | What it does | Left out |
 |---|---|---|
-| `--until <time>` | no new item after this time: `HH:MM` (the next such local time) or ISO 8601, such as `2027-01-05T09:00` | until `/ratchet off` |
+| `--until <time>` | no new item after this time: `HH:MM` (the next such local time) or ISO 8601, such as `2027-01-05T09:00` | required for a new period; `--continue` keeps the running end |
 | `--max-items <n>` | at most `n` merges; must be 1 or more | no cap |
 | `--focus <text>` | what the scout should prefer | none |
 | `--deny-paths <globs>` | comma-separated globs no item may touch | none |
