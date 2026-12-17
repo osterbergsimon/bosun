@@ -960,8 +960,9 @@ commands are `bosun ratchet` (see The CLI).
   nothing); `ratchet.tick` {action: `start`|`nudge`|`deadline`|`blocked`|`unknown`|`unreachable`, ok, reason,
   pending, count} for each action of the tick.
 - **Priority.** The owner's work and open lanes come first. `ratchet cycle` refuses to start a new cycle while
-  an item of the owner's queue (not an epic or decision) is ready or has an open lane, or the queue cannot be
-  read. A running cycle's own steps are not held back, nor its returns after a recorded block: `cycle --phase
+  an item of the owner's queue (not an epic or decision) is ready or has an open lane. An item whose lane has
+  reported, or that has the `waiting` label, waits on the owner and holds nothing (`drained` lists it in the
+  summary PR); a queue that cannot be read warns and holds nothing. A running cycle's own steps are not held back, nor its returns after a recorded block: `cycle --phase
   idle --blocked` keeps the item and its lane in the cycle (`blocked_item`), and while that lane is open one fix
   item and the blocked item (`--phase build --lane <its lane>`) may start. A ratchet lane takes only a free lane
   slot (the lane-cap gate counts it like any lane) that no queued or waiting work of the owner's needs, at most
@@ -1063,7 +1064,8 @@ commands are `bosun ratchet` (see The CLI).
   two generated regions: the coordinator's summary (`away-summary`, at wrap-up, at most 8000 characters,
   shortened to fit) and the merged-items list (`away-items`: `items <n>/<max>` and one line per merge with
   its title, PR, squash commit sha, issue when known and `shares files with #<pr>` naming the earlier items of the period that changed a file it changes (from each merge's recorded `paths`, the sorted paths the squash commit changes; a merge recorded without them never flags), shortened to fit a 60000-character body, keeping the newest
-  items). Each region is wrapped in `<!-- bosun:<name> digest=<sha256> -->` and
+  items; at `drained`, the region also ends with `## Held back for the owner`: the queued items that waited on
+  the owner (lane reported or `waiting` label; at most 20 shown), read from the queue then). Each region is wrapped in `<!-- bosun:<name> digest=<sha256> -->` and
   `<!-- /bosun:<name> -->` markers; the digest is of the exact content bosun last wrote. Every away merge
   and sync refreshes the regions under the ratchet lock: a region is rewritten only when its digest still
   matches, so a human edit inside it is left alone and warns, and text outside the markers is never
