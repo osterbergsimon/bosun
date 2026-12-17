@@ -445,6 +445,13 @@ class PolicyTest(ConfigCase):
         with self.assertRaisesRegex(ConfigError, "ghost.test"):
             self.load(MACHINE, project='[roles.builder.policy]\nweb_deny = ["-ghost.test"]\n')
 
+    def test_web_deny_entry_the_hook_would_refuse_fails_at_load(self):
+        for bad in ("*", "exa mple.com", "example.com:8080", "foo)", "+*"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "web_deny.*not a host name"):
+                self.load(MACHINE, project=f'[roles.builder.policy]\nweb_deny = ["{bad}"]\n')
+        c = self.load(MACHINE, project='[roles.builder.policy]\nweb_deny = ["https://Example.com/x", "*.example.org"]\n')
+        self.assertEqual(c.policies["builder"].web_deny, ("https://Example.com/x", "*.example.org"))
+
     def test_web_and_net_commands_layer(self):
         c = self.load(MACHINE + '''
             [roles.builder.policy]
