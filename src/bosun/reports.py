@@ -14,7 +14,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from .errors import PortError
+from .config import ConfigError
+from .errors import ApiMismatch, PortError
 from .model import AgentStatus, Event
 from .pipeline import LANE_DIR, inbox_claimed_at, inbox_dir
 from .state import LaneRecord, StateStore
@@ -370,12 +371,15 @@ def scan_remote(store: StateStore, projects: Sequence[str], orch_of: Callable[[L
     would otherwise never be heard): each open lane is read at most once per REMOTE_POLL_AFTER
     (`polled`, by project and lane, keeps when; the caller's, so the first scan reads them all), and only a
     report that differs from the last one taken counts. A read that fails stays pending if it was, with no
-    event, and is not tried again for REMOTE_RETRY_AFTER. Once `deadline` (time.monotonic) has passed, no
-    more reads start in this scan."""
+    event, and is not tried again for REMOTE_RETRY_AFTER. A lane whose orchestrator cannot be built counts
+    as a failed read. A failed read holds back every lane on that machine alike (`failed` on each), so a
+    machine that hangs costs one read timeout per interval, not one per lane. Once `deadline`
+    (time.monotonic) has passed, no more reads start in this scan."""
     polled = {} if polled is None else polled
+    down: set[str] = set()  # machines a read failed on in this scan
     for project in projects:
         for rec in open_lanes(store, project):
-            if remote_report_path(rec) is None:
+            if remote_report_path(rec) is None or rec.workspace.machine in down:
                 continue
             pending = rec.times.get("pending")
             pending = pending is not None and pending > answers_after(rec)
@@ -387,9 +391,16 @@ def scan_remote(store: StateStore, projects: Sequence[str], orch_of: Callable[[L
             if deadline is not None and time.monotonic() > deadline:
                 return None
             polled[key] = time.monotonic()
-            text, reason = read_remote(rec, orch_of(rec))
+            try:
+                text, reason = read_remote(rec, orch_of(rec))
+            except (ConfigError, ApiMismatch, PortError) as e:
+                text, reason = None, str(e)
             if reason is not None:
-                mark_failed(store, project, rec.request.lane_id)
+                down.add(rec.workspace.machine)
+                for p in projects:
+                    for other in open_lanes(store, p):
+                        if other.workspace is not None and other.workspace.machine == rec.workspace.machine:
+                            mark_failed(store, p, other.request.lane_id)
                 continue
             cur, taken, result = settle_remote(store, project, rec, text)
             where = f"{rec.workspace.machine}:{remote_report_path(rec)}"

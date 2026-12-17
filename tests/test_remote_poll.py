@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bosun import reports  # noqa: E402
+from bosun.config import ConfigError  # noqa: E402
 from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_state import record  # noqa: E402
@@ -72,6 +73,26 @@ class Poll(unittest.TestCase):
         polled = {}
         self.assertIsNone(self.scan(polled))
         self.assertIsNone(self.scan(polled))  # polled just now: within REMOTE_POLL_AFTER
+        self.assertEqual(len(reads), 1)
+
+    def test_an_orchestrator_that_cannot_be_built_is_a_failed_read_not_a_crash(self):
+        def gone(rec):
+            raise ConfigError("orchestrator gone")
+        self.assertIsNone(reports.scan_remote(self.store, ["demo"], gone))
+        self.assertIn("failed", self.store.read_lane("demo", "L1").times)
+
+    def test_a_failed_read_holds_back_the_other_lanes_on_that_machine(self):
+        self.store.write_lane(record("L2", workspace=Workspace(Path("/h/wt2"), "b", "main", "box", True)))
+        reads = []
+
+        def unreachable(machine, path):
+            reads.append(path)
+            raise reports.PortError("unavailable")
+        self.orch.read_file = unreachable
+        self.assertIsNone(self.scan())
+        self.assertEqual(len(reads), 1)  # one machine, one failed read
+        self.assertIn("failed", self.store.read_lane("demo", "L2").times)
+        self.assertIsNone(self.scan())  # and the next scan too: within REMOTE_RETRY_AFTER
         self.assertEqual(len(reads), 1)
 
     def test_no_read_after_the_deadline(self):
