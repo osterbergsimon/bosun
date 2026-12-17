@@ -142,7 +142,9 @@ depends on how the box reaches your machine:
 | **Herdr:** your machine | an ssh login the box may use (a key in `authorized_keys`; a separate user is safer) |
 | **Herdr:** the box | `hc machine add <user>@desk.example.com --name desk`; `hc machine ls` shows `desk` connected ([multi-host](../adapters/herdr/docs/multi-host.md#a-lane-on-your-machine-from-a-box)) |
 
-Both routes dial from the box to your machine only, and what that grants is the same: **whoever controls
+The box's calls reach your machine in both routes. On Orca they go through a tunnel that your machine
+opens to the box (`ssh -R`, so your machine needs ssh to the box and no open port); on Herdr the box
+opens ssh to your machine. What that grants is the same: **whoever controls
 the box can run anything as your user on your machine** (Orca: a paired client may open terminals there;
 Herdr: the ssh login). The opt-in is the owner's consent, not access control. From the coordinator's
 terminal on the box: `bosun lane open <issue> --role builder --machine desk`. bosun checks the opt-in and

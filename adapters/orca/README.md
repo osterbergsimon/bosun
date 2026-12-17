@@ -205,6 +205,9 @@ A coordinator on a box can place a lane on your own machine (`bosun lane open <i
 --machine desk`), in your own desktop Orca. It is the standalone box turned around: the box is the
 **home** (coordinator, bosun state, events), your desktop (`desk`) the **target**. How the code does it:
 [A lane on another machine](#a-lane-on-another-machine) and [the helper terminal](#another-machine-the-helper-terminal).
+**This guide is for a native box**: bosun and Orca run on the host itself (`box native`, or the hand setup
+above). A box in the kit's container cannot use it yet: `ssh -R` binds the container host's loopback, which
+the container's own `127.0.0.1` is not, and no route that keeps the forward on loopback is documented.
 Tested against a fake of Orca's CLI only; **not run live**. The commands are from `--help` and from a scout's
 run of 1.4.308 and lane-control's earlier setup, with made-up names: `box1` (the box), `desk` (your
 desktop), `box1.example.com`, `orchard` (the project).
@@ -246,29 +249,36 @@ box's own server uses. `ControlPath=none` keeps a multiplexed ssh from handing t
 exiting. `ExitOnForwardFailure` makes a forward that cannot be made fail loudly. Never add `GatewayPorts`: the
 forward must stay on the box's loopback, where only the box's own users reach it.
 
+**Before you pair, two warnings.**
+
+- **The loopback.** `orca-ide pair --help` (1.4.308) says the first network pairing makes a loopback-only
+  Orca listen on every interface. Whether that holds for a pairing made through the tunnel is **not
+  checked**. On the desktop, run `ss -ltn | grep 6768` before and after the pairing: it should show
+  `127.0.0.1:6768` only. If it shows `0.0.0.0` or `*`, your desktop's port is open to your network: revoke
+  the pairing (below), restart Orca, and pin it with `--bind 127.0.0.1` (a CLI-started server) or pair by
+  hand ("Share this computer" with "this computer" chosen).
+- **The code goes in argv.** `orca-ide environment add --help` (1.4.308) takes the code only as
+  `--pairing-code <code>`: no stdin, no file, so a shell variable does not help (the argument is still the
+  process's). `ps` shows it to every user on the box until it is used or expires (it is single use). Run
+  it only while no one else is logged in to the box, and revoke the pairing if you think it was seen.
+
 **The pairing.** On your desktop make an offer whose address is the one the box dials, and on the box add it
 as a saved environment:
 
 ```sh
+ss -ltn | grep 6768                          # on the desktop, before: 127.0.0.1 only
 orca-ide pair --address 127.0.0.1:16768      # on the desktop: prints a code. It is a password
 orca-server environment add --name desk --pairing-code <code>   # on the box
 orca-server environment list                 # on the box: desk is there
+ss -ltn | grep 6768                          # on the desktop, after: still 127.0.0.1 only
 ```
 
-- **Keep the code out of argv.** 1.4.308's `environment add` names no way to give the code on stdin, and in
-  argv `ps` shows it to every user on the box until the code expires (it is single use). lane-control fed it on
-  stdin through a node preload that fills in the argument inside the process (`pairing-code-stdin.cjs`).
-  bosun does not ship that yet; until it does, use the hand form on a box nobody else logs in to.
 - A failed `environment add` needs a new code, not a retry. One environment name per desktop on a box.
 - `desk` is the environment's name and the `--machine` value. The opt-in uses another name: your desktop's
   `accept_lanes_from` lists the home, `box1`, never `desk`.
 - **A direct address instead** (a VPN or LAN): skip the tunnel and give `--address <desktop address>:6768`
   in `orca-ide pair`. Then the desktop's Orca must listen on that address, and anything that reaches it can
   try to pair. The tunnel is safer.
-- **Loopback.** `orca-ide pair --help` (1.4.308) says the first network pairing makes a loopback-only Orca
-  listen on every interface. Whether that holds for a pairing made through the tunnel's loopback address is
-  **not checked**. If your desktop's Orca widened, its port is open to your network: pin it with `--bind
-  127.0.0.1` (a CLI-started server) or pair by hand ("Share this computer" with "this computer" chosen).
 
 ### Security
 
@@ -284,7 +294,9 @@ orca-server environment list                 # on the box: desk is there
   <id>` removes it and the box is refused at once (seen on 1.4.308). If the desktop's Orca widened (above),
   restart it afterwards. Stop the tunnel (`systemctl --user stop` your unit) and forget `desk` on the box (the remove command of
   `orca-server environment --help`; not run). Remove `box1` from `accept_lanes_from` to stop
-  new lanes. Lanes already running keep running on your desktop; close them first.
+  new lanes. Lanes already running keep running on your desktop; close them first. Then close the
+  `bosun-exec` terminal in your Orca (bosun keeps that helper open) and delete any
+  `~/.local/share/bosun/.bosun-spool-*` left in it.
 
 ### What then happens
 
