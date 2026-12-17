@@ -47,12 +47,23 @@ def _summary_region_content(summary: str | None) -> str:
     return _shorten(text, SUMMARY_MAX)
 
 
+def _code(text: Any) -> str:
+    """`text` as one markdown code span on one line, fenced with more backticks than it holds."""
+    text = " ".join(str(text).split())
+    fence = "`" * (max((len(r) for r in re.findall(r"`+", text)), default=0) + 1)
+    return f"{fence} {text} {fence}" if "`" in text else f"`{text}`"
+
+
 def _item_line(m: Mapping[str, Any]) -> str:
     title = " ".join(str(m.get("item", "")).split()).replace("<!--", "&lt;!--")
     title = _shorten(title, 240)
     sha = str(m.get("sha", ""))[:12]
     issue = m.get("issue")
     extra = f", issue {issue}" if isinstance(issue, str) and issue else ""
+    ran = m.get("checks")
+    checks = ", ".join(f"{_code(c.get('command', ''))} {c.get('result')}"
+                       for c in (ran if isinstance(ran, list) else ()) if isinstance(c, Mapping))
+    extra += f"; checks: {checks}" if checks else ""
     return f"- #{m.get('pr')} {title} (`{sha}`{extra})"
 
 
