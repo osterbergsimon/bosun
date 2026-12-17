@@ -20,11 +20,15 @@ REASON = ("bosun: teammates make no git writes ({what}): no commits, branches, s
           "PRs. Hand this step to the lead: tell the lead what you changed and what it should do.")
 
 SEPARATORS = set(";&|()")
-PREFIXES = {"!", "{", "}", "if", "then", "else", "elif", "do", "while", "until", "time", "exec", "command"}
+PREFIXES = {"!", "{", "}", "if", "then", "else", "elif", "do", "while", "until"}
 # a command run by one of these: check its arguments from the first word that runs something we read
-WRAPPERS = {"env", "sudo", "doas", "nice", "nohup", "timeout", "xargs", "stdbuf", "find", "watch", "flock"}
+WRAPPERS = {"env", "sudo", "doas", "nice", "nohup", "timeout", "xargs", "stdbuf", "find", "watch", "flock", "time",
+            "exec", "command", "parallel", "script", "su", "runuser", "setsid", "ionice", "chrt", "taskset", "strace",
+            "ltrace", "unbuffer", "busybox", "chroot", "unshare", "nsenter", "prlimit", "numactl", "fakeroot"}
+COMMAND_OPTION = {"flock", "script", "su", "runuser"}  # these run the shell string after -c or --command
 FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
-SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "mksh", "yash"}
+OTHER_SHELLS = {"fish", "csh", "tcsh", "pwsh", "powershell", "nu", "xonsh", "elvish"}  # their syntax is not read
 INTERPRETERS = {"python", "python3", "node", "perl", "ruby"}
 CODE = re.compile(r"\b(git|gh)\b.*\b(commit|push|checkout|switch|stash|rebase|reset|worktree|merge|pull|add|"
                   r"cherry-pick|branch|tag|pr)\b", re.S)
@@ -124,6 +128,8 @@ def simple(words: list[str], depth: int) -> str | None:
         words = words[1:]
     if not words:
         return None
+    if words[0].startswith("-"):  # find's next -exec, after a `\;` the lexer split off
+        words = ["find", *words]
     if _named(words[0]):
         raise Unsure("a program named by a variable")
     prog, args = os.path.basename(words[0].lstrip("\\")), words[1:]
@@ -132,11 +138,18 @@ def simple(words: list[str], depth: int) -> str | None:
             raise Unsure(f"{prog} -S")
         if prog == "find":  # its command follows -exec; what comes before is data such as "$dir"
             args = args[next((i + 1 for i, a in enumerate(args) if a in FIND_EXEC), len(args)):]
-        at = next((i for i, a in enumerate(args) if _runs(os.path.basename(a)) or _named(a)), len(args))
-        strings = args[:at] if prog == "watch" else []  # watch runs its words through sh -c
-        if prog == "flock":  # and flock its -c string
-            strings = [b for a, b in zip(args, args[1:]) if a in ("-c", "--command")]
-            strings += [a[len("--command="):] for a in args if a.startswith("--command=")]
+        if prog == "parallel":  # what follows ::: is data
+            args = args[:next((i for i, a in enumerate(args) if a.startswith(":::")), len(args))]
+        # a `$` word is the program only where a program word can be: after options, numbers and assignments
+        at = next((i for i, a in enumerate(args) if _runs(os.path.basename(a))
+                   or (_named(a) and all(map(_leading, args[:i])))), len(args))
+        strings = []
+        if prog in ("watch", "parallel"):  # they join their words and run them through sh -c
+            start = next((i for i, a in enumerate(args) if not _leading(a)), len(args))
+            strings = [" ".join(args[start:])] + (args if prog == "parallel" else [])
+        if prog in COMMAND_OPTION:
+            strings = [b for a, b in zip(args, args[1:]) if re.fullmatch(r"-[a-zA-Z]*c|--(session-)?command", a)]
+            strings += [a.split("=", 1)[1] for a in args if re.match(r"--(session-)?command=", a)]
         for text in strings:
             if why := shell(text, depth + 1):
                 return why
@@ -149,6 +162,8 @@ def simple(words: list[str], depth: int) -> str | None:
         return shell(" ".join(args), depth + 1)
     if prog in SHELLS:
         return sh(prog, args, depth)
+    if prog in OTHER_SHELLS and (not args or args[0].startswith("-")):
+        raise Unsure(f"{prog}, a shell whose commands are not read")
     if prog.rstrip("0123456789.") in INTERPRETERS and any(CODE.search(a) for a in args):
         return f"{prog} code that runs git or gh"
     if prog in WRITERS and any(in_git_dir(a) for a in args):
@@ -175,13 +190,18 @@ def sh(prog: str, args: list[str], depth: int) -> str | None:
 
 
 def _named(word: str) -> bool:
-    """A program word named by a variable or $(...): `$x`, `"$GIT"`, but not the path `$HOME/bin/tool`."""
-    return os.path.basename(word).startswith("$") or "$(" in word
+    """A program word named by a variable or $(...): `$x`, `"$GIT"`, `git${IFS}push`, not `$HOME/bin/tool`."""
+    return "$" in os.path.basename(word) or "$(" in word
+
+
+def _leading(word: str) -> bool:
+    """A word that can come before a wrapper's program: an option, a number or duration, an assignment."""
+    return word.startswith("-") or bool(re.fullmatch(r"[\d.]+[smhd]?|[A-Za-z_]\w*=.*", word))
 
 
 def _runs(prog: str) -> bool:
     """A program whose arguments this guard reads."""
-    return (prog in ("git", "gh", "eval") or prog in SHELLS or prog in WRITERS or prog in WRAPPERS
+    return (prog in ("git", "gh", "eval") or prog in SHELLS | OTHER_SHELLS or prog in WRITERS or prog in WRAPPERS
             or prog.rstrip("0123456789.") in INTERPRETERS)
 
 

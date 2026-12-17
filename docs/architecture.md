@@ -206,9 +206,11 @@ denies git writes (any git subcommand not known to read: commit, push, branch cr
 stash, rebase, reset, worktree add, add, merge and aliases among them), `gh` writes (any verb but view, list, diff, checks, status or download, so issues too) and write calls to
 `gh api`, an `Agent` call with `isolation`, the worktree tools, and writes into a `.git` folder, with a
 reason that hands the step to the lead. It reads every part of a shell command (chains, pipes, subshells,
-`$(...)`, backticks, `sh -c`, `eval`, wrappers such as `env` or `xargs`, the shell string of `watch` or
-`flock -c`) and denies one it cannot split, a shell that reads its script from stdin, and a program named by
-a variable or `$(...)`; what a script file does is not seen. The lead's calls (no `agent_id`) pass untouched. It is optional and off: its `default_tiers()` are `claude`'s plus `team = "none"`, so a
+`$(...)`, backticks, `sh -c`, `eval`, wrappers such as `env`, `xargs`, `time`, `setsid` or `strace`, each
+`find -exec`, the shell string of `watch`, `parallel`, or `-c` to `flock`, `script` or `su`) and denies one it
+cannot split, a shell that reads its script from stdin, a shell whose syntax it does not read (`fish`, `csh`,
+`pwsh`) unless it runs a script file, and a program named by a variable, `${IFS}` or `$(...)`; what a script
+file does is not seen. The lead's calls (no `agent_id`) pass untouched. It is optional and off: its `default_tiers()` are `claude`'s plus `team = "none"`, so a
 project gets a team only by mapping a tier (normally `team`) to `claude-team:...`. `claude` never turns
 teams on, so its helper agents stay subagents.
 
