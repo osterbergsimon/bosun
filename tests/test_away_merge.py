@@ -674,7 +674,7 @@ class AwayMergeTest(CliCase):
         self.ok("ratchet", "sync")
         self.ok("ratchet", "cycle", "--phase", "scout")
 
-    def test_a_red_check_refuses_the_sync_and_blocks_new_cycles_until_one_lands(self):
+    def test_a_red_check_refuses_the_sync_and_cycles_go_on_until_one_lands(self):
         self.project()
         self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         main = self.main_moves("red", "x\n")
@@ -684,10 +684,14 @@ class AwayMergeTest(CliCase):
         st = self.store.get_ratchet("orchard")
         self.assertEqual((st["blocked"]["outcome"], st["blocked"]["from"]), ("red", main))
         self.assertEqual(self.events("ratchet.sync")[-1]["outcome"], "red")
+        self.ok("ratchet", "cycle", "--phase", "scout")  # a block holds no cycle back, though main moved
+        self.assertIn("sync red: cycles go on unsynced", self.ok("ratchet", "status"))
+        self.assertEqual(self.store.get_ratchet("orchard")["blocked"]["outcome"], "red")
+        self.ok("ratchet", "cycle", "--phase", "idle")
+        self.main_moves("again.txt", "again\n")  # main moves past the blocked commit: retry the sync first
         rc, _, err = self.run_cli("ratchet", "cycle", "--phase", "scout")
         self.assertEqual(rc, 1)
-        self.assertIn("no new cycle: the away branch could not take in main (red:", err)
-        self.assertIn("sync red: no new cycle", self.ok("ratchet", "status"))
+        self.assertIn("run `bosun ratchet sync` first", err)
         self.main_moves(None, remove=["red"])  # main is fixed
         self.ok("ratchet", "sync")
         self.assertIsNone(self.store.get_ratchet("orchard")["blocked"])
@@ -703,9 +707,8 @@ class AwayMergeTest(CliCase):
         self.assertIn(f"does not merge cleanly onto {BRANCH}", err)
         self.assertIn("never resolve it by dropping either side", err)
         self.assertEqual(self.store.get_ratchet("orchard")["blocked"]["outcome"], "conflict")
-        rc, _, err = self.run_cli("ratchet", "cycle", "--phase", "scout")
-        self.assertEqual(rc, 1)
-        self.assertIn("could not take in main (conflict:", err)
+        self.ok("ratchet", "cycle", "--phase", "scout")  # the block keeps the notice, not the cycles
+        self.ok("ratchet", "cycle", "--phase", "idle")
         # the owner settles it on the away branch: the next sync finds it current and clears the block
         other = self.tmp / "other"
         git("fetch", "-q", "origin", "main", cwd=other)
