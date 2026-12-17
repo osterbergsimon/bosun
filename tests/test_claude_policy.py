@@ -14,7 +14,7 @@ sys.path.insert(0, str(TESTS.parent / "src"))
 
 from bosun.builtin.claude import DOMAIN_HOOK, ClaudeHarness, policy_permissions  # noqa: E402
 from bosun.builtin.claude_team import ClaudeTeamHarness  # noqa: E402
-from bosun.config import _builtin_policy_states, _policy_from_state  # noqa: E402
+from bosun.config import _apply_policy, _builtin_policy_states, _policy_from_state  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import NET_COMMAND_DENIES, LaneRequest, Policy, Workspace  # noqa: E402
 
@@ -83,9 +83,14 @@ class PermissionsTest(unittest.TestCase):
         self.assertIn("Bash(git push *)", p["deny"])
         self.assertEqual(p["allow"], ["Edit(//w/orchard/.bosun/**)", "Edit(//tmp/**)"])
 
-    def test_net_commands_off_adds_its_denies_once(self):
-        p = policy_permissions(Policy(net_commands=False, bash_deny=("curl *",)), TOKENS)
-        self.assertEqual(p["deny"], [f"Bash({c})" for c in NET_COMMAND_DENIES])
+    def test_net_command_denies_come_from_config_so_an_explicit_removal_holds(self):
+        p = policy_permissions(Policy(net_commands=False, bash_deny=("wget *",)), TOKENS)
+        self.assertEqual(p["deny"], ["Bash(wget *)"])  # the harness adds none of its own
+        state = _builtin_policy_states()["reviewer"]
+        _apply_policy(state, {"bash_deny": ["-curl *"]}, "reviewer", Path("config.toml"))
+        deny = policy_permissions(_policy_from_state(state), TOKENS)["deny"]
+        self.assertNotIn("Bash(curl *)", deny)
+        self.assertIn("Bash(wget *)", deny)
 
     def test_bash_allow_and_deny(self):
         p = policy_permissions(Policy(bash_allow=("npm test *",), bash_deny=("npm publish *",)), TOKENS)
@@ -95,13 +100,27 @@ class PermissionsTest(unittest.TestCase):
 
     def test_web(self):
         self.assertEqual(policy_permissions(Policy(web="none"), TOKENS)["deny"], ["WebFetch", "WebSearch"])
-        self.assertEqual(policy_permissions(Policy(web=("docs.example.com",)), TOKENS)["allow"],
-                         ["WebFetch(domain:docs.example.com)"])
+
+    def test_a_web_domain_list_is_refused_since_nothing_would_deny_the_rest(self):
+        for web in (("docs.example.com",), ()):
+            with self.subTest(web=web), self.assertRaisesRegex(PortError, "not enforced"):
+                policy_permissions(Policy(web=web), TOKENS)
+        with self.assertRaises(PortError):
+            launch(Policy(web=("docs.example.com",)))
 
     def test_web_deny_covers_a_domain_and_its_subdomains_and_leaves_urls_to_the_hook(self):
-        p = policy_permissions(Policy(web_deny=("Example.com", "*.example.org", "example.net/private")), TOKENS)
-        self.assertEqual(p["deny"], ["WebFetch(domain:example.com)", "WebFetch(domain:*.example.com)",
-                                     "WebFetch(domain:example.org)", "WebFetch(domain:*.example.org)"])
+        p = policy_permissions(Policy(web_deny=("Example.com", "*.example.org", "example.net/private",
+                                                "https://Example.edu/", "example.io/")), TOKENS)
+        self.assertEqual(p["deny"], [f"WebFetch(domain:{d})" for host in ("example.com", "example.org",
+                                                                          "example.edu", "example.io")
+                                     for d in (host, f"*.{host}")])
+
+    def test_a_web_deny_entry_neither_rules_nor_hook_can_read_is_refused(self):
+        for bad in ("*", ".", "a.com) ,Bash(*", "example.com:8443", "ftp://example.com", ""):
+            with self.subTest(entry=bad), self.assertRaisesRegex(PortError, "web_deny"):
+                policy_permissions(Policy(web_deny=("example.org", bad)), TOKENS)
+            with self.subTest(entry=bad, launch=True), self.assertRaises(PortError):
+                launch(Policy(web_deny=(bad,)))
 
     def test_paths(self):
         p = policy_permissions(Policy(read_deny=("/srv/secrets/**", "notes/*.key"), write=("{tmp}/x/",)), TOKENS)
@@ -126,6 +145,16 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(len(groups), 1)
         self.assertEqual(shlex.split(groups[0]["hooks"][0]["command"]),
                          ["python3", f"/w/orchard/{HOOK_REL}", "example.com", "*.example.org"])
+
+    def test_the_placed_hook_is_denied_to_the_file_tools_though_its_folder_is_allowed(self):
+        policy = dataclasses.replace(builtin("reviewer"), web_deny=("example.com",))
+        permissions = settings_of(launch(policy, "reviewer"))["permissions"]
+        self.assertIn("Edit(//w/orchard/.bosun/lanes/abc-1/**)", permissions["allow"])
+        self.assertIn(f"Edit(//w/orchard/{HOOK_REL})", permissions["deny"])
+        url_only = settings_of(launch(Policy(web_deny=("example.net/private",))))["permissions"]
+        self.assertEqual(url_only["deny"], [f"Edit(//w/orchard/{HOOK_REL})"])
+        own_copy = settings_of(launch(policy, "coordinator"))["permissions"]  # bosun's copy, not the lane's
+        self.assertFalse([rule for rule in own_copy["deny"] if DOMAIN_HOOK.name in rule])
 
     def test_no_files_placed_runs_bosuns_own_copy_or_refuses_on_another_machine(self):
         policy = Policy(web_deny=("example.com",))

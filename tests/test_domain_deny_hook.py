@@ -10,6 +10,9 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "src" / "bosun" / "builtin" / "domain_deny_hook.py"
+sys.path.insert(0, str(SCRIPT.parent.parent.parent))
+
+from bosun.builtin.domain_deny_hook import entry  # noqa: E402
 
 
 def hook_input(tool: str, tool_input: dict) -> str:
@@ -34,7 +37,7 @@ class HookTest(unittest.TestCase):
     def assertDenied(self, tool: str, tool_input: dict, *deny: str) -> None:
         out = self.denied(tool, tool_input, *deny)
         self.assertIsNotNone(out, f"{tool} {tool_input} was not denied")
-        self.assertIn(deny[0].removeprefix("*."), out["permissionDecisionReason"])
+        self.assertIn(entry(deny[0]), out["permissionDecisionReason"])
 
     def assertAllowed(self, tool: str, tool_input: dict, *deny: str) -> None:
         self.assertIsNone(self.denied(tool, tool_input, *deny), f"{tool} {tool_input} was denied")
@@ -80,6 +83,29 @@ class HookTest(unittest.TestCase):
             with self.subTest(raw=raw):
                 done = self.run_hook(raw, "example.com")
                 self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+    def test_entries_read_as_the_harness_reads_them(self):
+        self.assertDenied("Bash", {"command": "curl https://example.com"}, "example.com/")
+        self.assertDenied("WebFetch", {"url": "https://api.example.com/"}, "HTTPS://Example.com/")
+        url = "https://example.net/private"
+        self.assertDenied("Bash", {"command": "curl http://example.net/private/x"}, url)
+        self.assertDenied("WebFetch", {"url": "https://www.example.net/private"}, url)
+        self.assertAllowed("Bash", {"command": "curl https://example.net/public"}, url)
+        self.assertAllowed("Bash", {"command": "curl https://example.net/privateer"}, url)
+
+    def test_entries_it_cannot_read_are_skipped(self):
+        for bad in ("*", ".", "a.com) ,Bash(*", "example.com:8443", "ftp://example.com"):
+            with self.subTest(entry=bad):
+                self.assertIsNone(entry(bad))
+                self.assertAllowed("Bash", {"command": "ls"}, bad)
+        self.assertDenied("Bash", {"command": "curl https://example.com/"}, "example.com", "*")
+
+    def test_a_missing_script_blocks_which_claude_code_takes_as_a_deny(self):
+        # The documented fail-closed case: python3 exits 2 when it cannot open the script.
+        done = subprocess.run([sys.executable, str(SCRIPT.with_name("no_such_hook.py")), "example.com"],
+                              input=hook_input("Bash", {"command": "ls"}), text=True, capture_output=True,
+                              check=False)
+        self.assertEqual(done.returncode, 2)
 
     def test_no_deny_list_is_inert(self):
         self.assertAllowed("Bash", {"command": "curl https://example.com/"})

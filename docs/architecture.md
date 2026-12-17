@@ -217,15 +217,22 @@ the launch is unchanged. `write` becomes allow `Edit(<glob>)` plus `blockWritesO
 (file tools only), with `additionalDirectories` for write roots outside the workspace (`{tmp}`; `/tmp` on
 another machine); `read_deny` becomes deny `Read` and `Edit` (`//abs`, `~/x`; a Read deny also stops `cat`
 and the like in commands Claude Code parses); `bash_allow`/`bash_deny` become `Bash(<glob>)`, with
-`net_commands = false` adding its denies; `web = "none"` denies `WebFetch` and `WebSearch`, a domain list
-allows `WebFetch(domain:x)`; each `web_deny` domain denies `WebFetch(domain:x)` and `WebFetch(domain:*.x)`.
+the net command denies coming only from the core's policy (so an owner's `-curl *` holds); `web = "none"`
+denies `WebFetch` and `WebSearch`; a domain list in `web` is refused at launch (a PortError), because rules
+could only allow the listed domains, never deny the rest. Each `web_deny` host denies `WebFetch(domain:x)`
+and `WebFetch(domain:*.x)`; an entry is a host name, `*.host` or a URL (`http(s)://` optional), read by
+the hook's own `entry()` for both, and any other entry (`*`, a port, a stray `)`) is refused at launch.
 `denyInsteadOfPrompting` is always on. bosun sets no `ask` and no mode: the owner's mode decides the rest,
 and a team lane is never put in dontAsk (its teammates would hang). A non-empty `web_deny` also adds the
 domain deny hook, `domain_deny_hook.py` (stdlib, `PreToolUse`, matcher `Bash|WebFetch`, the list on its
 argv), which denies a command or URL naming a listed domain or a subdomain and also takes URL entries.
-It is placed in the lane folder like the inbox hook; where no files are placed (the main checkout, the
-coordinator) it runs from bosun's own copy, and a remote lane without a worktree is refused, as is a
-lane here without `python3`. A write scope inside the workspace (a reviewer's `{lane}`) is not
+It is placed in the lane folder like the inbox hook, with a deny `Edit(<that path>)` so the file tools
+cannot change it though the folder is in the write scope (a Bash command still can: honest agents only);
+where no files are placed (the main checkout, the coordinator) it runs from bosun's own copy, and a remote
+lane without a worktree is refused, as is a lane here without `python3`. It fails open on bad hook input
+and when `python3` is missing where the lane runs (exit 127, a non-blocking hook error; not checked on
+another machine), and fails closed when its script is missing (`python3` exits 2, so every Bash and
+WebFetch call is refused); the file tools still work then, so the lane can write its report and stop. A write scope inside the workspace (a reviewer's `{lane}`) is not
 expressible as rules; bosun-ero.58.4 enforces it with a hook. `opencode` runs the full TUI, `opencode --standalone`: interactive, with
 a server of its own so the agent's commands run in the lane's terminal. bosun passes no `--auto`, but
 opencode's own permission config applies, and **its default runs shell commands without asking**: a lane or
@@ -571,8 +578,8 @@ harness passes it on argv or env at launch, never through a file the agent can w
 |---|---|
 | `write` | Path globs the agent's file tools may change. Tokens: `{workspace}` (the lane's workspace), `{lane}` (`.bosun/lanes/<id>`) and `{tmp}`. |
 | `read_deny` | Path globs never read. |
-| `web` | `"*"`, a list of allowed domains, or `"none"`; it covers web fetch and web search. |
-| `web_deny` | Domains or URLs never fetched/searched, for example `example.com` or `*.example.org`. |
+| `web` | `"*"`, a list of allowed domains, or `"none"`; it covers web fetch and web search. The claude harnesses refuse a domain list (not enforced yet). |
+| `web_deny` | Domains or URLs never fetched/searched, for example `example.com` or `*.example.org`; a host name, `*.host` or an `http(s)` URL. |
 | `bash_allow`, `bash_deny` | Command globs in the subset both harnesses share. `*` goes anywhere, and a trailing ` *` also matches the bare command (`git status *`). |
 | `net_commands` | On or off. Off adds `curl *`, `wget *`, `nc *`, `ssh *` and `scp *` to `bash_deny`. |
 
