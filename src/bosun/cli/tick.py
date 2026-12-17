@@ -67,6 +67,25 @@ def lanes_pending(repo: Path, store: StateStore, name: str, coord: Mapping[str, 
     return [r.request.lane_id for r in recs], out
 
 
+def restart_for_prompts(name: str, store: StateStore, orchs: Orchestrators, hooks: list[Any],
+                        coord: Mapping[str, Any], state: str, why: str) -> tuple[str, str]:
+    """Stop a coordinator started without the ratchet's no-prompt setting (the one the owner typed /ratchet on
+    into), so the start that follows gives it: (gone, why) once stopped, else the (state, why) it had. Only
+    idle (its turn is over) or blocked (stuck at a prompt), and only when that start is due now, so the
+    project is never left without one. A failed stop keeps the record and starts nothing: the next tick
+    tries again, never beside a live one."""
+    lane = coord["lane_id"]
+    try:
+        orchs.of(coord).stop(coordinator.coordinator_handle(coord))
+    except (ConfigError, ApiMismatch, PortError) as e:
+        warn(f"{name}: could not stop coordinator {lane} to start it with the ratchet's no-prompt setting "
+             f"({error_text(e)}); the next tick tries again")
+        return state, why
+    store.put_coordinator(name, None)
+    emit(store, hooks, "coordinator.stopped", lane, project=name, address=coord.get("address"))
+    return "gone", f"coordinator {lane} was started without the ratchet's no-prompt setting"
+
+
 def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
                  digest_hour: tuple[int, int] = (8, 0), hook_sink: list[Any] | None = None) -> bool:
     """One tick of one project's ratchet. False when it could not act (or the state is unreadable)."""
@@ -95,13 +114,9 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
         return True
     coord = store.get_coordinator(name)
     state, why = coordinator_state(coord, orchs)
-    if (state == "idle" and coord is not None and coord.get("unattended", False) is False
+    if (state in ("idle", "blocked") and coord is not None and coord.get("unattended", False) is False
             and "start" in ratchet.tick_due(raw, ratchet.now(), "gone", [])[0]):
-        # Started before the period (the owner typed /ratchet on into it): it would stop at a permission
-        # prompt. Idle, its turn is over, so stopping it cuts nothing off; the start below gives the setting.
-        # Only when that start is due now (no backoff, no crash loop), so the project is never left without one.
-        coordinator.cmd_coordinator_stop(argparse.Namespace(project=name))
-        state, why = "gone", f"coordinator {coord['lane_id']} was started without the ratchet's no-prompt setting"
+        state, why = restart_for_prompts(name, store, orchs, hooks, coord, state, why)
     open_ids, pending = lanes_pending(repo, store, name, coord, orchs)
     try:
         hold = queue_hold(store, name, project_tracker(name, repo, store))

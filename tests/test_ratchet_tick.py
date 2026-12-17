@@ -419,6 +419,66 @@ class TickCliTest(CliCase):
         self.tick()
         self.assertEqual(len(bosun_clifake.ORCH.list()), 2)  # it has the setting: never restarted for it
 
+    def started_before_the_period(self, status, *on_args):
+        self.ok("coordinator", "start", "orchard")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", *on_args)
+        self.set_coord(status)
+
+    def test_a_blocked_coordinator_started_before_the_period_is_restarted_so_it_refuses(self):
+        """Its first turn stopped at a prompt: nothing left to cut off but the stuck step."""
+        self.started_before_the_period(AgentStatus.BLOCKED)
+        out, err = self.tick()
+        self.assertIn("orchard: coordinator orchard-coord was started without the ratchet's no-prompt "
+                      "setting; starting it", out)
+        self.assertNotIn("stopped", out)  # one line per project
+        self.assertNotIn("blocked", err)
+        old, new = bosun_clifake.ORCH.list()
+        self.assertEqual(old.status, AgentStatus.EXITED)
+        self.assertTrue(self.refuses())
+        stopped = [e for e, _ in self.store.read_events() if e.kind == "coordinator.stopped"]
+        self.assertEqual([(e.lane_id, e.data["address"]) for e in stopped], [("orchard-coord", old.handle.address)])
+
+    def test_a_blocked_coordinator_started_with_the_setting_is_left_at_its_prompt(self):
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        self.ok("coordinator", "start", "orchard")
+        self.set_coord(AgentStatus.BLOCKED)
+        _, err = self.tick(rc=1)
+        self.assertIn("coordinator orchard-coord is blocked (waiting at a prompt)", err)
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 1)
+
+    def test_during_draining_it_is_restarted_too(self):
+        self.started_before_the_period(AgentStatus.IDLE)
+        self.ok("ratchet", "off")
+        self.tick()
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 2)
+        self.assertTrue(self.refuses())
+
+    def test_within_a_start_backoff_it_is_not_stopped(self):
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        self.tick()  # starts one: the start backoff runs until it is seen working
+        coord = self.store.get_coordinator("orchard")
+        self.store.put_coordinator("orchard", {**coord, "unattended": False})
+        self.set_coord(AgentStatus.IDLE)
+        self.later(15)
+        out, _ = self.tick()
+        self.assertNotIn("starting it", out)
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 1)
+        self.assertEqual(bosun_clifake.ORCH.list()[0].status, AgentStatus.IDLE)
+
+    def test_a_failed_stop_keeps_the_record_starts_nothing_and_is_tried_again(self):
+        self.started_before_the_period(AgentStatus.IDLE)
+        coord = self.store.get_coordinator("orchard")
+        with mock.patch.object(bosun_clifake.ORCH, "stop", side_effect=PortError("server down")):
+            _, err = self.tick()
+        self.assertIn("orchard: could not stop coordinator orchard-coord to start it with the ratchet's "
+                      "no-prompt setting (server down); the next tick tries again", err)
+        self.assertEqual(self.store.get_coordinator("orchard"), coord)
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 1)
+        self.later(15)
+        out, _ = self.tick()
+        self.assertIn("starting it", out)
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 2)
+
     def test_a_coordinator_on_a_harness_that_cannot_refuse_is_not_restarted_for_it(self):
         from bosun.builtin.claude import ClaudeHarness
         self.ok("ratchet", "on", "--until", "2027-12-31T23:00")

@@ -187,9 +187,11 @@ draining (or with an unreadable `ratchet.json`), and every ratchet lane run with
 instead of prompting (for Claude Code, `permissions.denyInsteadOfPrompting`), with lane policy on or off.
 A command that would ask is refused, and the agent works around it or reports it. Your ordinary lanes keep
 your permission mode. The coordinator you typed `/ratchet on` into was started without it: the first tick
-that finds it idle (its turn over, so nothing is cut off) stops it and starts it again with the setting,
-and the new coordinator picks the period up from `bosun ratchet status`. It is left alone while it works,
-and stopped only when the tick may start a new one at once (no start backoff, no crash-loop pause). On
+that finds it idle (its turn over, so nothing is cut off) or blocked (stuck at a prompt, so only that step
+is lost) stops it and starts it again with the setting, and the new coordinator picks the period up from
+`bosun ratchet status`. It is left alone while it works, and stopped only when the tick may start a new one
+at once (no start backoff, no crash-loop pause); if the stop fails, nothing is started and the next tick
+tries again. On
 opencode there is no such setting; bosun warns, its own permission config decides, and the tick does not
 restart for it. What Claude Code shows at a usage limit or an expired login is not yet checked
 live; either may still stop an agent, and then the tick reports the coordinator `blocked`.
