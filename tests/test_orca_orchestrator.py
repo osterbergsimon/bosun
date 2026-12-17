@@ -1159,9 +1159,11 @@ class RemoteLaneTest(Guarded):
         on = lambda call: [*call[:-3], *DESK]
         self.assertEqual(self.fakes.calls, [
             ["orca-ide", "terminal", "list", "--worktree", f"path:{WT}", "--limit", "10000", *DESK],
-            on(create_call(command, cwd=WT)), on(WAIT), on(TERMINALS), on(AGENTS), on(send_call(TASK))])
-        self.assertFalse((self.store.root / "orca").exists() and any((self.store.root / "orca").glob("pane-*")),
-                         "no pane file: stop's stale-handle check is this machine's")
+            on(create_call(command, cwd=WT)), on(WAIT), on(TERMINALS), on(AGENTS), on(send_call(TASK)),
+            on(TERMINALS)])
+        pane = json.loads((self.store.root / "orca" / "pane-desk%2Fterm_9.json").read_text())
+        self.assertEqual(pane, {"ptyId": "pty-9", "tabId": "tab-9", "leafId": "leaf-9"},
+                         "for stop's stale-handle check")
 
     def test_spawn_adds_the_clone_once_when_orca_there_does_not_know_the_worktree(self):
         self.desk.answers[("terminal", "create")] = [failed("selector_not_found"), created()]
@@ -1170,7 +1172,8 @@ class RemoteLaneTest(Guarded):
         with mock.patch.object(o, "run_command", return_value=CommandResult(0, f"{CLONE}/.git\n")) as run:
             handle = o.spawn(spec(machine="desk", cwd=Path(WT)))
         self.assertEqual(handle.address, "desk/term_9")
-        run.assert_called_once_with("desk", ["git", "-C", WT, "rev-parse", "--git-common-dir"])
+        run.assert_called_once_with("desk", ["git", "-C", WT, "rev-parse", "--path-format=absolute",
+                                             "--git-common-dir"])
         self.assertIn(["orca-ide", "repo", "add", "--path", CLONE, *DESK], self.fakes.calls)
         self.assertEqual(len(self.desk.made("create")), 2)
 
@@ -1183,8 +1186,41 @@ class RemoteLaneTest(Guarded):
             o.spawn(spec(machine="desk", cwd=Path(WT)))
         self.assertEqual(len(self.desk.made("create")), 2, "tried once more, not again and again")
         with mock.patch.object(o, "run_command", return_value=CommandResult(128, "fatal: not a git repository")), \
-                self.assertRaisesRegex(PortError, "cannot find the clone of .* on desk: fatal"):
+                self.assertRaisesRegex(PortError, "cannot add the clone of .* on desk: .*fatal: not a git"):
             o.spawn(spec(machine="desk", cwd=Path(WT)))
+
+    def test_a_closed_tab_there_is_stopped(self):
+        handle = self.orca().spawn(spec(machine="desk", cwd=Path(WT)))
+        self.desk.answers[("terminal", "close")] = failed("terminal_handle_stale", "why")
+        self.desk.answers[("terminal", "list")] = listing(terminal(1))
+        self.orca().stop(handle)
+        self.assertEqual(self.fakes.on("local"), [], "the stale-handle check lists desk, not this machine")
+        self.desk.answers[("terminal", "list")] = listing({**terminal(9), "handle": "term_new"})
+        with self.assertRaisesRegex(PortError, "terminal_handle_stale: why"):
+            self.orca().stop(handle)  # runs on there under a new handle
+
+    def test_a_clone_that_cannot_be_looked_up_is_not_taken_for_a_lost_create(self):
+        self.desk.answers[("terminal", "create")] = failed("selector_not_found")
+        o = self.orca()
+        with mock.patch.object(o, "run_command", side_effect=PortError("orca: helper on desk timed out")), \
+                self.assertRaises(PortError) as raised:
+            o.spawn(spec(machine="desk", cwd=Path(WT)))
+        self.assertEqual(raised.exception.reason,
+                         f"orca: cannot add the clone of {WT} on desk: orca: helper on desk timed out")
+
+    def test_the_clone_is_the_last_line_git_prints_there(self):
+        self.desk.answers[("terminal", "create")] = [failed("selector_not_found"), created()]
+        self.desk.answers[("repo", "add")] = ok({"repo": {"path": CLONE}})
+        o = self.orca()
+        out = CommandResult(0, f"warning: unable to access '/home/me/.config/git/attributes'\n{CLONE}/.git\n\n")
+        with mock.patch.object(o, "run_command", return_value=out):
+            o.spawn(spec(machine="desk", cwd=Path(WT)))
+        self.assertIn(["orca-ide", "repo", "add", "--path", CLONE, *DESK], self.fakes.calls)
+
+    def test_this_orcas_own_environment_is_not_another_machine(self):
+        with self.assertRaisesRegex(PortError, "local is this Orca's own environment; open the lane without"):
+            self.orca().spawn(spec(machine="local", cwd=Path(WT)))
+        self.assertEqual(self.fakes.calls, [])
 
     def test_send_and_stop_go_to_the_terminal_there(self):
         handle = LaneHandle("hka-3", "desk/term_9", "desk")

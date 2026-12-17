@@ -100,6 +100,11 @@ class OrcaError(PortError):
         self.code = code
 
 
+class _NoClone(PortError):
+    """spawn could not add a worktree's clone to Orca there. The create before it had failed, so no terminal
+    was made: not an unknown outcome."""
+
+
 def _unknown_outcome(e: PortError) -> bool:
     """Whether Orca may have done what was asked: no answer from it, or one that only says it took too long."""
     return not isinstance(e, OrcaError) or "timeout" in (e.code or "")
@@ -265,11 +270,13 @@ class OrcaOrchestrator:
 
         With spec.machine, the name of a saved Orca environment (a paired machine), the terminal is made
         there, in the worktree the core made at spec.cwd, and its address is `<machine>/<handle>`. A clone
-        that Orca there does not know yet is added once (`repo add`). There is no Orca setup to wait for
-        and no pane to record: both are this machine's."""
+        that Orca there does not know yet is added once (`repo add`). There is no Orca setup to wait for:
+        that is this machine's."""
         machine = spec.machine
         if machine is not None and (not machine or "/" in machine):
             raise PortError(f"orca: {machine!r} is not an Orca environment name")
+        if machine == self._environment:
+            raise PortError(f"orca: {machine} is this Orca's own environment; open the lane without --machine")
         self._sidebar.sync()  # lanes that reported or merged since (see sidebar.py)
         prompt_flag = spec.labels.get(PROMPT_FLAG)
         if prompt_flag and spec.task:
@@ -287,8 +294,7 @@ class OrcaOrchestrator:
                 self.send(handle, spec.task)
             except PortError as e:
                 self._undelivered[handle.address] = e.reason
-        if machine is None:
-            self._record_pane(handle.address)  # last: by now Orca has had time to give the PTY its pane
+        self._record_pane(handle.address)  # last: by now Orca has had time to give the PTY its pane
         return handle
 
     def undelivered(self, handle: LaneHandle) -> str | None:
@@ -415,9 +421,10 @@ class OrcaOrchestrator:
         path = self._pane_file(address)
         if path is None:
             return
+        environment, terminal = self._at(address)
         try:
-            terminals = rows(self._run(["terminal", "list", "--limit", str(LIMIT)]), "terminals")
-            row = next((t for t in terminals if t.get("handle") == address), {})
+            terminals = rows(self._run_on(environment, ["terminal", "list", "--limit", str(LIMIT)]), "terminals")
+            row = next((t for t in terminals if t.get("handle") == terminal), {})
             pane = {key: row.get(key) for key in ("ptyId", "tabId", "leafId")}
             if not all(isinstance(v, str) and v for v in pane.values()) or pane["tabId"].startswith("pty:"):
                 return
@@ -432,16 +439,17 @@ class OrcaOrchestrator:
         path = self._pane_file(address)
         if path is None:
             return False
+        environment, terminal = self._at(address)
         try:
             pane = json.loads(path.read_text())
             pty, where = pane["ptyId"], (pane["tabId"], pane["leafId"])
-            result = self._run(["terminal", "list", "--limit", str(LIMIT)])
+            result = self._run_on(environment, ["terminal", "list", "--limit", str(LIMIT)])
             terminals = rows(result, "terminals")
         except (PortError, OSError, ValueError, KeyError, TypeError):
             return False
         if result.get("truncated"):
             return False
-        return not any(t.get("handle") == address or t.get("ptyId") == pty
+        return not any(t.get("handle") == terminal or t.get("ptyId") == pty
                        or (t.get("tabId"), t.get("leafId")) == where for t in terminals)
 
     def _snapshot(self, addresses: Iterable[str] = (), local: bool = True) -> dict[str, tuple[AgentStatus, object]]:
@@ -557,7 +565,7 @@ class OrcaOrchestrator:
                 raise PortError(f"{e.reason}; Orca runs terminals only in worktrees it knows: set "
                                 f'`workspace = "orca-worktree"` and add the project with '
                                 f"`{self._program} repo add --path <main checkout>`") from None
-            if not _unknown_outcome(e):
+            if isinstance(e, _NoClone) or not _unknown_outcome(e):
                 raise
             failure = e
         after = self._titled(spec, environment) if before is not None else None
@@ -569,14 +577,18 @@ class OrcaOrchestrator:
         raise PortError(f"{failure.reason}; {left}; check `{self._program} terminal list{where}`")
 
     def _add_repo(self, machine: str, worktree: Path) -> None:
-        """`repo add` on `machine` of the clone that `worktree` there is a worktree of."""
-        res = self.run_command(machine, ["git", "-C", str(worktree), "rev-parse", "--git-common-dir"])
-        if res.returncode != 0 or not res.stdout.strip():
-            raise PortError(f"orca: cannot find the clone of {worktree} on {machine}: "
-                            f"{' '.join(res.stdout.split())[:200] or f'exit {res.returncode}'}")
-        common = PurePosixPath(str(worktree)) / res.stdout.strip()
-        clone = common.parent if common.name == ".git" else common
-        self._run_on(machine, ["repo", "add", "--path", str(clone)])
+        """`repo add` on `machine` of the clone that `worktree` there is a worktree of. Any failure is a
+        _NoClone. git's answer is its last line: run_command gives stderr with stdout."""
+        try:
+            res = self.run_command(machine, ["git", "-C", str(worktree), "rev-parse", "--path-format=absolute",
+                                             "--git-common-dir"])
+            said = res.stdout.strip()
+            if res.returncode != 0 or not said:
+                raise PortError(f"`git rev-parse` there: {' '.join(said.split())[:200] or f'exit {res.returncode}'}")
+            common = PurePosixPath(said.splitlines()[-1])
+            self._run_on(machine, ["repo", "add", "--path", str(common.parent if common.name == ".git" else common)])
+        except PortError as e:
+            raise _NoClone(f"orca: cannot add the clone of {worktree} on {machine}: {e.reason}") from None
 
     def _titled(self, spec: LaunchSpec, environment: str) -> set[str] | None:
         """The handles of spec.cwd's terminals titled spec.name; None when Orca cannot list them all."""

@@ -358,7 +358,7 @@ result says why.
    shell, which would run the task as commands.
 4. `terminal send` with the task (no task: steps 2 to 4 are skipped).
 5. `terminal list`, to record the terminal's `ptyId`, `tabId` and `leafId` for [`stop`](#stop), in
-   `<state dir>/orca/pane-<handle>.json`.
+   `<state dir>/orca/pane-<address>.json`.
 
 **A program Orca cannot see ready.** With the `bosun.prompt_flag` label (a harness sets it when its program
 may not report a status before the first message, so `terminal wait --for tui-idle` may never be satisfied and
@@ -396,12 +396,15 @@ With `spec.machine` (`bosun lane open --machine desk`), the machine is the name 
 a paired Orca (desktop or server). The core makes the worktree there first (through `run_command`, below), in
 its clone `~/.local/share/bosun/clones/<project>`. Then `spawn` runs steps 1 to 4 with `--environment desk`,
 and the lane's address is `desk/<handle>`; `send`, `stop`, `list` and `next_event` send each address to its
-own environment. Step 5 and the setup wait are skipped: there is no Orca setup in a worktree bosun made there,
-and the pane record is for this machine's stale-handle check.
+own environment. The setup wait is skipped: there is no Orca setup in a worktree bosun made there. Step 5
+lists desk, and `stop` checks a stale handle there (a tab closed by hand in desk's Orca counts as stopped).
+A machine named as this Orca's own environment (`local` by default) is refused: that lane needs no `--machine`.
 
 If Orca there does not know the worktree (`selector_not_found`), `spawn` finds its clone with `git rev-parse
---git-common-dir` there, runs `repo add --path <clone> --environment desk` once and tries the create again.
-Later lanes of the project find the clone known. Tested against a fake of the Orca CLI only; not run live.
+--path-format=absolute --git-common-dir` there (the last line of what it prints), runs `repo add --path <clone>
+--environment desk` once and tries the create again. If finding or adding the clone fails, `spawn` says so:
+no terminal was made. Later lanes of the project find the clone known. Tested against a fake of the Orca CLI
+only; not run live.
 
 ## send
 
@@ -510,7 +513,7 @@ by an earlier bosun, or a pane Orca could not tell at spawn. Which fields surviv
 code; only the closed tab's answer has been seen live.
 
 `terminal list` is what Orca reports, not a check of processes: a terminal it leaves out counts as stopped
-even if something in it still runs. The pane records (`pane-<handle>.json`) stay after `stop`; bosun never
+even if something in it still runs. The pane records (`pane-<address>.json`) stay after `stop`; bosun never
 removes them.
 
 Any other failure is a `PortError`.
