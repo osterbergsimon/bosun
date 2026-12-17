@@ -209,11 +209,7 @@ def cap_reached(state: Mapping[str, Any]) -> str | None:
 def why_no_new_cycle(state: Mapping[str, Any]) -> str | None:
     if state["phase"] != "on":
         return "the ratchet is draining"
-    blocked = state.get("blocked")
-    if blocked:
-        return (f"the away branch could not take in {state['git']['integration']} ({blocked['outcome']}: "
-                f"{blocked['reason']}); tell the owner, and run `bosun ratchet sync` once it is settled")
-    return cap_reached(state)
+    return cap_reached(state)  # a recorded sync block does not hold cycles back: they build on the unsynced branch
 
 
 def starts_lane(state: Mapping[str, Any], phase: str) -> bool:
@@ -258,7 +254,8 @@ def synced(state: Mapping[str, Any], at: datetime, integration_sha: str, sha: st
 
 def sync_blocked(state: Mapping[str, Any], at: datetime, outcome: str, reason: str,
                  integration_sha: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Record a sync that could not land (`conflict` or `red`): no new cycle starts until a sync lands."""
+    """Record a sync that could not land (`conflict` or `red`). Cycles go on, on the unsynced away branch; the
+    next sync is tried again before each cycle, and one that lands clears the block."""
     if outcome not in ("conflict", "red"):
         raise RatchetError(f"unknown sync outcome {outcome!r}; conflict or red")
     blocked = {"outcome": outcome, "reason": reason, "from": integration_sha, "at": stamp(at)}
@@ -458,7 +455,7 @@ def describe(state: Mapping[str, Any]) -> str:
         parts.append(f"cap: {why}")
     blocked = state.get("blocked")
     if blocked:
-        parts.append(f"sync {blocked['outcome']}: no new cycle")
+        parts.append(f"sync {blocked['outcome']}: cycles go on unsynced")
     return " · ".join(parts)
 
 
@@ -503,11 +500,14 @@ def past_deadline(state: Mapping[str, Any], at: datetime) -> str | None:
     return f"the cycle's {c['phase']} lane {c.get('lane') or '(not recorded)'} is past its deadline {c['deadline']}"
 
 
-def tick_pending(state: Mapping[str, Any], open_lane_ids: Iterable[str], hold: str | None) -> list[str]:
+def tick_pending(state: Mapping[str, Any], open_lane_ids: Iterable[str], hold: str | None,
+                 at: datetime) -> list[str]:
     """What the ratchet itself has pending for the coordinator, one line each. `open_lane_ids`: the project's
     open lanes; `hold`: why the owner's queue holds back a new cycle, or None. A running cycle whose lane is
     open is not pending, draining or not: the lane's report is (the CLI adds it). An idle cycle after both
-    scout passes came up empty starts nothing (the coordinator told the owner and waits); at the cap it wraps up."""
+    scout passes came up empty starts nothing until a sync took in new commits or 24 hours passed (then a fresh
+    scout: empty scouts never wrap the period up). A recorded sync block does not stop a new cycle: the line
+    adds a retry of the sync first. At the cap it wraps up."""
     c = state["cycle"]
     open_ids = set(open_lane_ids)
     out = []
@@ -521,9 +521,12 @@ def tick_pending(state: Mapping[str, Any], open_lane_ids: Iterable[str], hold: s
     elif c["phase"] == "idle":
         if cap_reached(state):
             out.append("the period is at its --max-items cap: wrap it up with `bosun ratchet drained`")
-        elif why_no_new_cycle(state) is None and hold is None \
-                and not any(r["kind"] == "scouts-empty" for r in reports_of(state)):
-            out.append("the cycle is idle: start the next one")
+        elif hold is None and not scouts_empty_holds(state, at):
+            if blocked:
+                out.append(f"the cycle is idle, and a sync {blocked['outcome']} is recorded: run `bosun ratchet "
+                           "sync` again, then start the next one (it goes on, unsynced, if the sync is still blocked)")
+            else:
+                out.append("the cycle is idle: start the next one")
     if c["phase"] != "idle":
         lanes = [x for x in (c.get("lane"), c.get("reviewer")) if x]
         if not any(x in open_ids for x in lanes):
@@ -671,11 +674,11 @@ TICK_NO_PROGRESS_MIN = 12 * 60  # no ratchet.cycle step or close for this long: 
 # bosun fields phase, state kind, PR and item counts and times are filled in.
 OWNER_WORDING = {
     "sync blocked (conflict)": "the away branch could not take in the integration branch (sync conflict); "
-                               "no new cycle starts until a sync lands",
+                               "cycles go on without it, and a later clean sync clears this",
     "sync blocked (red)": "the away branch could not take in the integration branch (sync red); "
-                          "no new cycle starts until a sync lands",
+                          "cycles go on without it, and a later clean sync clears this",
     "sync blocked": "the away branch could not take in the integration branch (sync blocked); "
-                    "no new cycle starts until a sync lands",
+                    "cycles go on without it, and a later clean sync clears this",
     "coordinator blocked": "the coordinator is blocked at a prompt; the tick could not start or reach it",
     "coordinator unknown": "the coordinator is listed with an unknown status; the tick could not start or reach it",
     "coordinator start failed": "the coordinator could not be started or messaged; the tick could not start or reach it",
@@ -687,7 +690,7 @@ OWNER_WORDING = {
     "wrap-up stalled: at its cap": "the period is at its cap with an idle cycle and the coordinator has not "
                                    "wrapped it up for two ticks",
     "period wrapped up": "the period wrapped up (`drained` ran) and the summary PR is ready for the owner",
-    "both scout passes empty": "both scout passes came up empty; no item was found for this period",
+    "both scout passes empty": "both scout passes came up empty; the next cycle scouts again once main moves or after 24 hours",
     "item parked with a question for the owner": "an item was parked with a question for the owner",
 }
 OWNER_REPORT_LABELS = {
@@ -858,12 +861,36 @@ def reports_of(state: Mapping[str, Any]) -> list[dict[str, str]]:
             continue
         kind = entry.get("kind")
         if kind == "scouts-empty":
-            out.append({"kind": kind})
+            seen = entry.get("at")
+            out.append({"kind": kind, "at": seen} if isinstance(seen, str) else {"kind": kind})
         elif kind == "parked-ask":
             issue = entry.get("issue")
             if isinstance(issue, str) and ISSUE_ID.fullmatch(issue):
                 out.append({"kind": kind, "issue": issue})
     return out
+
+
+SCOUTS_EMPTY_HOLD_HOURS = 24  # an empty scouting stops counting after this long, or once a sync took in commits
+
+
+def scouts_empty_holds(state: Mapping[str, Any], at: datetime) -> bool:
+    """Whether a `scouts-empty` report still holds back the next scout: it is under 24 hours old and no sync
+    that took in commits came after it. An entry without a readable time (a file from before) holds nothing."""
+    syncs = [t for x in state.get("syncs", []) if isinstance(x, Mapping) for t in [_time_or_none(x.get("at"))]]
+    for r in reports_of(state):
+        then = _time_or_none(r.get("at"))
+        if r["kind"] == "scouts-empty" and then and then.tzinfo is not None \
+                and at - then < timedelta(hours=SCOUTS_EMPTY_HOLD_HOURS) \
+                and not any(t and t > then for t in syncs):
+            return True
+    return False
+
+
+def _time_or_none(value: Any) -> datetime | None:
+    try:
+        return parse_time(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def record_report(state: Mapping[str, Any], at: datetime, kind: str, issue: str | None = None) -> dict[str, Any]:
@@ -879,8 +906,10 @@ def record_report(state: Mapping[str, Any], at: datetime, kind: str, issue: str 
     else:
         if issue not in (None, ""):
             raise RatchetError("--scouts-empty takes no issue id")
-        entry = {"kind": kind}
-    reports = reports_of(state)
+        if scouts_empty_holds(state, at):
+            return state
+        entry = {"kind": kind, "at": stamp(at)}
+    reports = [r for r in reports_of(state) if not (kind == "scouts-empty" and r["kind"] == kind)]
     if entry in reports:
         return state
     new = {**state, "reports": [*reports, entry]}
