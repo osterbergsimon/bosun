@@ -125,8 +125,7 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 - Fix `blocker` and `major` findings: send each whole `###` block, word for word, to the builder lane, open
   through review and merge (closed: a new lane, below). A fresh reviewer reviews the new commit.
 - Scope is frozen once review starts. A new ask becomes a new issue, never an addition to this lane.
-- A finding the lane disputes goes to the owner, with why. Never agree with a finding just to end the
-  loop; reviewers can be wrong too.
+- A finding the lane disputes goes to the owner, with why. Never agree with a finding just to end the loop; reviewers can be wrong too.
 - At most two rounds. If round two still blocks: file an issue per open finding with its whole block,
   park the lane (below), and give the owner the choices with your recommendation, in the same turn.
 
@@ -157,5 +156,6 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 
 - When the owner turns it on, follow the `bosun-ratchet` skill. Never turn it on yourself: "I'm away" or
   "goodnight" is no request. Their `on` approves only its away merges. Your queued work and open lanes go first.
+  While it is on, nobody waits for the owner: where a line here waits for, asks or tells the owner, the skill's default wins.
 
 When something is unsupported or unclear, say so and stop rather than guess.

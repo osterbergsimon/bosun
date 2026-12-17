@@ -22,7 +22,19 @@ It never:
   runs at a time, and it takes a free lane slot.
   Work that waits on you does not hold it: a queued item whose lane has reported, or that carries the
   `waiting` label, holds nothing and is listed in the summary PR under "Held back for the owner". A queue it
-  cannot read warns instead of holding the period.
+  cannot read warns instead of holding the period;
+- waits for you. Each point that would wait has a default: a lane's question is answered from its brief,
+  the issue's decisions or your standing yes, else its item is parked with the question for the summary
+  (`--ask`); a lane stuck at a prompt or login is closed kept and its item parked; a lane that exited is
+  restarted once, then parked; a gate that defers a lane is retried at the next tick, and parks the item
+  the third time in a row; a blocked sync does not stop cycles; and scouts that come up empty never wrap
+  the period up: the next cycle scouts again.
+
+Each cycle's scout is asked to dig: to use the project as a user would and look for gaps users hit,
+missing tests, docs that say what the code does not do, rough edges and how similar tools do it, and to
+rank first the improvements independent of what the period already merged and of open lanes. When it
+finds nothing, a second, exploratory scout one tier up looks wider. Only what fits one lane, is inside
+the focus and adds no new feature is built; bigger ideas are filed (deferred) and listed in the summary.
 
 Its title, PRs and branches are public before you land them: the secret and private-name scans run on
 every push a ratchet lane makes, at an away merge and on the wrap-up summary (see "Scans refuse items"
