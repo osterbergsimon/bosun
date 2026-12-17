@@ -372,13 +372,15 @@ def scan_remote(store: StateStore, projects: Sequence[str], orch_of: Callable[[L
     (`polled`, by project and lane, keeps when; the caller's, so the first scan reads them all), and only a
     report that differs from the last one taken counts. A read that fails stays pending if it was, with no
     event, and is not tried again for REMOTE_RETRY_AFTER. A lane whose orchestrator cannot be built counts
-    as a failed read. A failed read holds back every lane on that machine alike (`failed` on each), so a
-    machine that hangs costs one read timeout per interval, not one per lane. Once `deadline`
+    as a failed read. A failed read ends the reads on that machine for this scan, and the lane that failed goes last in the
+    next, so a machine that hangs costs one read timeout per scan, not one per lane, and a lane that always
+    fails starves none. Once `deadline`
     (time.monotonic) has passed, no more reads start in this scan."""
     polled = {} if polled is None else polled
     down: set[str] = set()  # machines a read failed on in this scan
     for project in projects:
-        for rec in open_lanes(store, project):
+        # A lane that failed lately goes last, so one that always fails cannot starve the others.
+        for rec in sorted(open_lanes(store, project), key=lambda r: r.times.get("failed", float("-inf"))):
             if remote_report_path(rec) is None or rec.workspace.machine in down:
                 continue
             pending = rec.times.get("pending")
@@ -397,10 +399,7 @@ def scan_remote(store: StateStore, projects: Sequence[str], orch_of: Callable[[L
                 text, reason = None, str(e)
             if reason is not None:
                 down.add(rec.workspace.machine)
-                for p in projects:
-                    for other in open_lanes(store, p):
-                        if other.workspace is not None and other.workspace.machine == rec.workspace.machine:
-                            mark_failed(store, p, other.request.lane_id)
+                mark_failed(store, project, rec.request.lane_id)
                 continue
             cur, taken, result = settle_remote(store, project, rec, text)
             where = f"{rec.workspace.machine}:{remote_report_path(rec)}"

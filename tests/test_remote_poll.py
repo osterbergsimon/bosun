@@ -81,7 +81,7 @@ class Poll(unittest.TestCase):
         self.assertIsNone(reports.scan_remote(self.store, ["demo"], gone))
         self.assertIn("failed", self.store.read_lane("demo", "L1").times)
 
-    def test_a_failed_read_holds_back_the_other_lanes_on_that_machine(self):
+    def test_a_failed_read_ends_the_reads_on_that_machine_for_the_scan(self):
         self.store.write_lane(record("L2", workspace=Workspace(Path("/h/wt2"), "b", "main", "box", True)))
         reads = []
 
@@ -91,9 +91,22 @@ class Poll(unittest.TestCase):
         self.orch.read_file = unreachable
         self.assertIsNone(self.scan())
         self.assertEqual(len(reads), 1)  # one machine, one failed read
-        self.assertIn("failed", self.store.read_lane("demo", "L2").times)
-        self.assertIsNone(self.scan())  # and the next scan too: within REMOTE_RETRY_AFTER
-        self.assertEqual(len(reads), 1)
+
+    def test_a_lane_that_always_fails_does_not_starve_a_younger_one(self):
+        self.store.write_lane(record("L2", workspace=Workspace(Path("/h/wt2"), "b", "main", "box", True),
+                                     times={"requested": 2.0}))
+        l2 = "/h/wt2/.bosun/lanes/L2/report.md"
+        self.orch.machine_files[("box", l2)] = DONE
+        read = self.orch.read_file
+
+        def only_l1_fails(machine, path):
+            if path == PATH:
+                raise reports.PortError("unreadable")
+            return read(machine, path)
+        self.orch.read_file = only_l1_fails
+        with mock.patch.object(reports, "REMOTE_RETRY_AFTER", 0.0):
+            events = [self.scan() for _ in range(4)]
+        self.assertEqual([e.lane_id for e in events if e], ["L2"])
 
     def test_no_read_after_the_deadline(self):
         self.orch.machine_files[("box", PATH)] = DONE

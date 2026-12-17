@@ -444,9 +444,10 @@ there through `run_command` (origin is the only state the two machines share):
     interval kept by the `wait`, not on the lane record) and gives `lane.reported` (`source` `report`) for a text
     that differs from the last one taken, by the same rules as above. A poll that finds no file gives nothing.
     A failed poll, or a lane whose orchestrator cannot be built, notes `times.failed` like any failed read, so
-    `times.failed` can be set with no `times.pending` (cleared by the next good read), and holds back every lane
-    on that machine for 30 s: a machine that hangs costs one read timeout per 30 s, not one per lane, but the
-    first scan of a `wait` (even `--timeout 0`) does read, outside the deadline. It costs one `read_file` per
+    `times.failed` can be set with no `times.pending` (cleared by the next good read), and holds that lane back
+    for 30 s. A failed read also ends the reads on that machine for the scan, and lanes that failed lately are
+    read last, so a machine that hangs costs one read timeout per scan, not one per lane, and a lane that always
+    fails starves none. The first scan of a `wait` (even `--timeout 0`) does read, outside the deadline. It costs one `read_file` per
     remote lane per 15 s while a `wait` runs. Digest only, no mtime: a report no `wait` took that predates the
     last `lane send` is given as news, and a report written in two steps (draft, final) is given twice.
   Known gap: a report rewritten word for word after a `lane send` counts as the old one.
