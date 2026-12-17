@@ -97,6 +97,12 @@ def write_scope(request: LaneRequest, tokens: Mapping[str, str]) -> list[str]:
     return list(write)
 
 
+def lane_tokens(request: LaneRequest, workspace: Workspace) -> dict[str, str]:
+    """The paths `{workspace}`, `{lane}` and `{tmp}` stand for in a lane's policy, as seen where it runs."""
+    return {"{workspace}": str(workspace.path), "{lane}": str(Path(workspace.path) / LANE_DIR / request.lane_id),
+            "{tmp}": tempfile.gettempdir() if workspace.machine is None else "/tmp"}
+
+
 def pretool_hooks(matcher: str, script: Path, *args: str) -> dict:
     """The `--settings` hooks that run `python3 <script> <args>` before every tool call `matcher` names:
     the domain deny hook (`Bash|WebFetch`, the lane's `web_deny` on argv) and the teammate guard (`*`)."""
@@ -215,8 +221,7 @@ class ClaudeHarness:
             files[str(rel)] = HOOK_SCRIPT.read_text()
             settings = {**settings, **inbox_settings(Path(workspace.path) / rel,
                                                      inbox_dir(workspace.path, request.lane_id))}
-        tokens = {"{workspace}": str(workspace.path), "{lane}": str(Path(workspace.path) / LANE_DIR / request.lane_id),
-                  "{tmp}": tempfile.gettempdir() if workspace.machine is None else "/tmp"}
+        tokens = lane_tokens(request, workspace)
         scope = write_scope(request, tokens)
         for more_files, hooks in (self.lane_hooks(request, workspace), self.policy_hooks(request, workspace),
                                   self.scope_hooks(request, workspace, tokens["{lane}"], scope)):
@@ -236,6 +241,20 @@ class ClaudeHarness:
             argv += ["--append-system-prompt", persona]
         return LaunchSpec(argv=tuple(argv), cwd=workspace.path, name=request.lane_id,
                           machine=workspace.machine, task=first, parent=request.parent, files=files)
+
+    def policy_rules(self, request: LaneRequest, workspace: Workspace) -> dict:
+        """Optional (not part of the port): the rules this harness would give the request's lane, as
+        `bosun policy show` prints them: the `--settings` permissions, and the hooks that deny what rules
+        cannot (the write scope, the denied domains). {} for the empty policy."""
+        tokens = lane_tokens(request, workspace)
+        scope = write_scope(request, tokens)
+        placed = workspace.mode != "none" and request.role != "coordinator"  # the hooks `placed_hook` places
+        names = [*([DOMAIN_HOOK.name] if request.policy.web_deny else []), *([HOOK_SCRIPT.name] if scope else [])]
+        guarded = [str(Path(workspace.path) / LANE_DIR / request.lane_id / f) for f in names if placed]
+        hooks = {"write scope hook (Edit|Write|NotebookEdit allowed only in)": scope,
+                 "domain deny hook (Bash|WebFetch denied for)": list(request.policy.web_deny)}
+        return {k: v for k, v in {"permissions": policy_permissions(request.policy, tokens, guarded),
+                                  "hooks": {k: v for k, v in hooks.items() if v}}.items() if v}
 
     def model_settings(self, model: str) -> tuple[str, dict]:
         """For subclasses: the `--model` value for a model string, and the `--settings` keys it adds

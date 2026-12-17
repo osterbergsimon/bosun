@@ -724,5 +724,27 @@ class LiveLayoutIsolationTest(unittest.TestCase):
         self.assertIn("check-fixture.sh", recipe)
 
 
+class DenialDoctrineTest(unittest.TestCase):
+    """bosun-ero.58.6: a lane reports a refused tool call as `denied:`, and the coordinator proposes the line
+    that widens the policy; neither names a harness (FORBIDDEN, checked on every doctrine file)."""
+
+    @staticmethod
+    def flat(path):
+        return " ".join(path.read_text().split())
+
+    def test_the_report_template_names_the_denied_prefix(self):
+        self.assertRegex(self.flat(TEMPLATES / "report.md"), r"- `denied: <[^>]+>` .{0,80}never route around it")
+
+    def test_builders_report_a_refusal_and_do_not_route_around_it(self):
+        text = self.flat(PERSONAS / "builder.md")
+        self.assertRegex(text, r"A refused action.{0,60}don't route around it\. List it under Notes as "
+                               r"`denied: <what> \(<why you needed it>\)`.{0,80}`status: blocked`")
+
+    def test_the_coordinator_proposes_the_exact_widening_line_and_only_the_owner_widens(self):
+        text = self.flat(SKILLS / "bosun-lanes" / "SKILL.md")
+        self.assertRegex(text, r"A `denied:` note: only the owner widens a policy; ask with the exact "
+                               r"`\[roles\.<role>\.policy\]` line.{0,30}`bosun policy show <role>`")
+
+
 if __name__ == "__main__":
     unittest.main()
