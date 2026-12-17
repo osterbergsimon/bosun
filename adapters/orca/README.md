@@ -1,7 +1,8 @@
 # bosun-orca
 
 The `Orchestrator` and `Workspace` ports over Orca's CLI. Tested floor: Orca 1.4.308.
-The orchestrator starts, messages, watches, lists and stops lanes. It has no capability flags.
+The orchestrator starts, messages, watches, lists and stops lanes, on this machine or on a paired one
+([below](#a-lane-on-another-machine)). Its capability flags: `remote` and `remote_report`.
 [LIVE-CHECK.md](LIVE-CHECK.md) first ran on 2026-12-13 against a live Orca, from a terminal outside Orca:
 steps 0-5, 7, 9 and 10 passed and 8 (an Orca restart) was skipped. In step 6 an exit was seen only within
 one `wait`, and closing a lane whose tab was already closed failed; that was fixed and passed in the
@@ -170,7 +171,7 @@ Or open a lane yourself: `bosun lane open <issue> --role builder`, then `bosun l
 | `serve --supervise`, restarting a box's container | not run |
 | An `environment` other than `local` | passed through and tested against a fake; not run live, and only for an Orca on this machine |
 | An Orca server on another machine as `environment` | does not work (above) |
-| `bosun lane open --machine <name>` | refused: this adapter starts lanes on this machine only |
+| `bosun lane open --machine <name>` | a lane in a paired Orca ([below](#a-lane-on-another-machine)); tested against a fake only, not run live |
 
 The headless run, the same on both routes unless said:
 
@@ -212,7 +213,7 @@ Commands here are shown as `orca-server` (a box); use `orca-ide` on a desktop in
 | `send(handle, text)` | `orca-server terminal send --terminal <handle> --text=<text> --enter --wait-submit 10` |
 | `next_event(timeout)` | polls `terminal list` and `agent list`; with one working lane, `terminal wait` (below) |
 | `install_persona(...)` | none: gives None |
-| `capabilities()` | empty |
+| `capabilities()` | `remote`, `remote_report` |
 | `requires()` | `orca-server`, else `orca-ide` |
 | `workspaces()` (optional) | `orca-worktree`: used when `workspace` is unset; `doctor` warns about any other |
 | `undelivered(handle)` (optional) | why spawn's first message did not arrive |
@@ -252,8 +253,7 @@ is made, since a shell acts on it instead of passing it on.
 In a worktree bosun made, `spawn` does none of this until the project's [setup](#setup) has succeeded.
 
 Once Orca has given a terminal, `spawn` returns its handle. If the agent does not get ready (a trust dialog,
-say), none is seen, or the send fails, nothing more is sent and `undelivered(handle)` says why. A lane on
-another machine is refused.
+say), none is seen, or the send fails, nothing more is sent and `undelivered(handle)` says why.
 
 If `create` times out or gives no handle, bosun takes the one terminal of that worktree titled `<spec.name>`
 that was not there before it asked. If there is none or more than one, the open fails and says to check
@@ -267,6 +267,19 @@ undelivered.
 idle and does not use it: the only way in would be typing the command into its shell, and a terminal list
 does not tell it apart from one you opened. `stop` closes only the lane's own tab; removing the worktree
 closes the idle one with it.
+
+### A lane on another machine
+
+With `spec.machine` (`bosun lane open --machine desk`), the machine is the name of a saved Orca environment,
+a paired Orca (desktop or server). The core makes the worktree there first (through `run_command`, below), in
+its clone `~/.local/share/bosun/clones/<project>`. Then `spawn` runs steps 1 to 4 with `--environment desk`,
+and the lane's address is `desk/<handle>`; `send`, `stop`, `list` and `next_event` send each address to its
+own environment. Step 5 and the setup wait are skipped: there is no Orca setup in a worktree bosun made there,
+and the pane record is for this machine's stale-handle check.
+
+If Orca there does not know the worktree (`selector_not_found`), `spawn` finds its clone with `git rev-parse
+--git-common-dir` there, runs `repo add --path <clone> --environment desk` once and tries the create again.
+Later lanes of the project find the clone known. Tested against a fake of the Orca CLI only; not run live.
 
 ## send
 
@@ -289,9 +302,12 @@ Orca cannot wait for several terminals, so `next_event` (`bosun lane wait`) look
 | not connected with an `exitCause`, or gone from `terminal list` | `lane.exited` |
 
 - **Whose lanes.** Orca keeps no labels or parents on a terminal, so they come from bosun's own lane
-  records: open lanes on this machine opened by the caller's terminal or by the owner (no parent), and every
-  lane of a project whose coordinator the caller is. From a shell outside Orca: every open lane. Only lanes
-  of the environment being asked; `bosun lane wait` asks each one in turn.
+  records: open lanes opened by the caller's terminal or by the owner (no parent), and every lane of a
+  project whose coordinator the caller is. From a shell outside Orca: every open lane. Only lanes of the
+  environment being asked; `bosun lane wait` asks each one in turn. Lanes on another machine are among them:
+  each look takes one `terminal list` and `agent list` per environment the lanes are on.
+- **A machine that does not answer** gives no event: its lanes read `unknown`, not gone, so a lost link is
+  never taken for `lane.exited`. A lane gone from the list of a machine that answers is `lane.exited`.
 - **Once.** What each lane was last seen as is kept in `<state dir>/orca/seen-<caller terminal>.json`
   (`seen-<caller terminal>@<environment>.json` for an environment other than
   `local`; written atomically, under a lock), so a new `lane wait` does not repeat an event. A terminal first seen
@@ -334,7 +350,8 @@ A lane's address is its Orca terminal handle. An agent is matched to its termina
 | anything else (also: no agent row while the agent list is cut short) | `unknown` |
 
 Every terminal of the environment's Orca is listed, with no lane id, labels or parent: Orca keeps none on a
-terminal. A terminal list that Orca cut short is an error.
+terminal. So is every terminal of each machine an open lane runs on, as `<machine>/<handle>`; a machine that
+does not answer gives its lanes as `unknown`. A terminal list that Orca cut short is an error.
 
 ## OpenCode lanes
 
@@ -379,9 +396,9 @@ Any other failure is a `PortError`.
 ## Another machine: the helper terminal
 
 `run_command(machine, argv, timeout)`, `read_file(machine, path)` and `write_file(machine, path, text)` act on
-a paired Orca server: `machine` is its saved environment (id or name), passed as `--environment`. They are
-the first step of box -> hub; `spawn` still refuses another machine and `capabilities()` is still empty, so
-the core does not yet use them. Tested against a fake of the Orca CLI only; not run live.
+a paired Orca server: `machine` is its saved environment (id or name), passed as `--environment`. The core
+uses them for a [lane there](#a-lane-on-another-machine): its opt-in, its worktree, its brief and its report.
+Tested against a fake of the Orca CLI only; not run live.
 
 Orca has no command that runs a program or reads a file there, so each machine gets one terminal titled
 `bosun-exec`, made on first use with `terminal create --worktree path:<folder> --command "exec /bin/sh"
@@ -409,7 +426,8 @@ Orca has no command that runs a program or reads a file there, so each machine g
   new one. A recorded helper Orca no longer has, or whose shell exited, is replaced the same way. A new
   helper is pinged every 5 s, for 60 s at most besides the call's own timeout, until its shell answers.
 - **Files.** `write_file` sends the content gzip+base64 in the script, which unpacks it beside the target and
-  moves it into place, making the folders. `read_file` gives None when there is no such file. Paths are
+  moves it into place, making the folders; a directory at the target is refused, and a failed unpack
+  removes its temporary file. `read_file` gives None when there is no such file. Paths are
   absolute or from the home folder. Text must be UTF-8.
 - **run_command** gives stdout and stderr together, as stdout. A program not found gives 127. It runs with
   `GIT_TERMINAL_PROMPT=0`, so git fails instead of asking. A program that writes to the terminal itself (a
