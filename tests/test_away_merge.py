@@ -684,6 +684,10 @@ class AwayMergeTest(CliCase):
         self.assertIn("sync red: cycles go on unsynced", self.ok("ratchet", "status"))
         self.assertEqual(self.store.get_ratchet("orchard")["blocked"]["outcome"], "red")
         self.ok("ratchet", "cycle", "--phase", "idle")
+        self.main_moves("again.txt", "again\n")  # main moves past the blocked commit: retry the sync first
+        rc, _, err = self.run_cli("ratchet", "cycle", "--phase", "scout")
+        self.assertEqual(rc, 1)
+        self.assertIn("run `bosun ratchet sync` first", err)
         self.main_moves(None, remove=["red"])  # main is fixed
         self.ok("ratchet", "sync")
         self.assertIsNone(self.store.get_ratchet("orchard")["blocked"])

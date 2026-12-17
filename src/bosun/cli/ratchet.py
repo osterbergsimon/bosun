@@ -211,6 +211,18 @@ def cmd_ratchet_off(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def blocked_at_tip(repo: Path, st: Mapping[str, Any]) -> bool:
+    """Whether a recorded sync block is for the integration head as it is now: that sync was just tried and
+    failed, so the cycle builds on the branch as it is. Once main has moved, the sync must be tried again."""
+    blocked = st.get("blocked")
+    if not blocked:
+        return False
+    try:
+        return away.away_tip(repo, st["git"]["integration"]) == blocked.get("from")
+    except (away.AwayError, ValueError):
+        return False
+
+
 def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
     if args.phase and args.close:
         raise CliError("give --phase or --close, not both")
@@ -240,8 +252,7 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
             why = None
             if not running_return(store, name, st, args.phase, args.lane):
                 why = queue_hold(store, name, project_tracker(name, repo, store))
-            # A recorded sync block means a sync was just tried and failed: build on the branch as it is.
-            why = why or (None if st.get("blocked") else away.behind(repo, st))
+            why = why or (None if blocked_at_tip(repo, st) else away.behind(repo, st))
             if why:
                 raise CliError(f"{name}: no new cycle: {why}")
 

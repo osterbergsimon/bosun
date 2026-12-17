@@ -294,7 +294,7 @@ fix or restore the file rather than deleting it.
 **A sync is blocked.** `bosun ratchet status` shows `sync conflict: cycles go on unsynced` or
 `sync red: cycles go on unsynced`; the summary PR gets a sync-blocked notice on the next tick, not immediately
 when `sync` records the block. A block does not stop the period: new cycles start and build on the away
-branch as it is, and the coordinator tries `bosun ratchet sync` again before each one (a later main may merge
+branch as it is, and `cycle` refuses with "run `bosun ratchet sync` first" once main has moved past the blocked commit, and the coordinator tries `bosun ratchet sync` again before each one (a later main may merge
 cleanly, a red check may be fixed upstream); a sync that lands, or finds the away branch already has the
 integration branch, clears the block. Nothing was pushed and neither side was dropped. A conflict stops before
 checks run; a red check logs to `~/.local/state/bosun/<project>/checks/sync.log`. Settle it, whenever you like, in the away
