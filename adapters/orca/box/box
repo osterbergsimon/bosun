@@ -27,6 +27,9 @@ usage: box [--engine podman|docker] [--name NAME] <command>
   logins [--git-name N] [--git-email E] [--gh-host HOST] [--skip-claude]
                           set git's identity and sign gh and claude in
   pair                    print a pairing link for your desktop Orca (a password: terminal only)
+  tunnel BOX LOCAL_PORT [--hub HOST] [--hub-port 6768] [--port 6768]
+                          print the `ssh -L` line that opens the hub's Orca web client for the box at BOX (the
+                          address the hub reaches it by): the page on LOCAL_PORT, the box on LOCAL_PORT+1000
   project <url|name|path> [--key KEY] [--check CMD]...
                           clone or make a project and register it with Orca and bosun
   trust <path>            run claude in a project once, to accept its folder trust
@@ -122,6 +125,7 @@ memory=4g cpus=2 orca_version=$ORCA_VERSION bd_version=$BD_VERSION gh_version=$G
 no_cache="" recreate="" git_name="" git_email="" volume_too="" key="" cmd=""
 offline="" no_image="" gh_host="" skip_claude=""
 from="" list_urls="" install="" native_timer=""
+hub=hub hub_port=6768
 checks=() args=() used=()
 
 while [ $# -gt 0 ]; do
@@ -143,6 +147,8 @@ while [ $# -gt 0 ]; do
                 --bind) bind=$2 ;;
                 --pairing-address) pairing=$2 ;;
                 --port) port=$2 ;;
+                --hub) hub=$2 ;;
+                --hub-port) hub_port=$2 ;;
                 --memory) memory=$2 ;;
                 --cpus) cpus=$2 ;;
                 --orca-version) orca_version=$2 ;;
@@ -188,6 +194,7 @@ case $cmd in
     project) options="--key --check"; takes=1 ;;
     trust) options=""; takes=1 ;;
     pair|status|down|shell) options="" ;;
+    tunnel) options="--port --hub --hub-port"; takes=2 ;;
     "") usage >&2; exit 2 ;;
     *) bad "unknown command $cmd" ;;
 esac
@@ -226,10 +233,12 @@ case $projects in
     "$box_home"|"$box_home"/*) ;;
     *) bad "BOX_PROJECTS must be inside BOX_HOME ($box_home) so projects stay on the home volume" ;;
 esac
-case $port in
-    ''|*[!0-9]*) bad "--port/BOX_PORT must be a port number from 1 to 65535" ;;
-esac
-[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || bad "--port/BOX_PORT must be a port number from 1 to 65535"
+# check_port WHAT VALUE [MAX]
+check_port() {
+    local max=${3:-65535}
+    [[ $2 =~ ^[0-9]{1,5}$ ]] && ((10#$2 >= 1 && 10#$2 <= max)) || bad "$1 must be a port number from 1 to $max"
+}
+check_port --port/BOX_PORT "$port"
 port=$((10#$port))
 if [ -n "$bind" ] && ! is_ipv4 "$bind" && ! is_ipv6 "$bind"; then
     bad "--bind/BOX_BIND must be an IPv4 or IPv6 address (IPv6 without brackets)"
@@ -330,7 +339,30 @@ WantedBy=timers.target"
     fi
 }
 
-# These need no engine: the native timer and install, the list of downloads, and a bundle without a base image to build.
+# Prints only: the ssh line on stdout, what to do with it on stderr.
+tunnel() {
+    local target=$1 page=$2 server
+    is_ipv4 "$target" || is_ipv6 "$target" || is_hostname "$target" \
+        || bad "tunnel's BOX is the box's address as the hub reaches it: an IPv4 or IPv6 address, or a host name"
+    check_port "tunnel's LOCAL_PORT" "$page" 64535
+    check_port --hub-port "$hub_port"
+    [[ $hub =~ ^[A-Za-z0-9_][A-Za-z0-9_.@-]*$ ]] || bad "--hub is an ssh destination, like hub or user@hub.example.com"
+    page=$((10#$page))
+    server=$((page + 1000))
+    ! is_ipv6 "$target" || target="[$target]"
+    echo "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:$page:127.0.0.1:$((10#$hub_port))" \
+        "-L 127.0.0.1:$server:$target:$port $hub"
+    cat >&2 <<NEXT
+
+Run that on the machine with the browser, and leave it running. Then, once for this box:
+  on the box's host: ./box shell orca-server pair --address 127.0.0.1:$server   (a password; do not save it)
+  in the browser: open http://localhost:$page/web-index.html and paste the link
+Keep the same ports for this box: the browser keeps its pairing under them.
+NEXT
+}
+
+# These need no engine: the tunnel line, the native timer and install, the list of downloads, and a bundle without a base image to build.
+if [ "$cmd" = tunnel ]; then tunnel "${args[@]}"; exit; fi
 if [ "$cmd" = timer ] && [ -n "$native_timer" ]; then timer; exit; fi
 if [ "$cmd" = native ]; then native "${args[0]}"; exit; fi
 if [ -n "$list_urls" ]; then list_urls; exit; fi

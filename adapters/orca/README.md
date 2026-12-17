@@ -131,6 +131,9 @@ These steps are from `orca-server ... --help`. A desktop was paired with a first
 **A paired client can open terminals on the box**, so treat the link as a password. `orca-server pair devices`
 lists clients and `orca-server pair revoke <id>` removes one. bosun on the box needs no pairing of its own.
 
+On a machine where you cannot install Orca, use a browser instead, through a hub that runs desktop Orca:
+[Drive boxes from a browser](box/README.md#drive-boxes-from-a-browser).
+
 ### A first lane
 
 Once per project, on the box, in its main checkout:

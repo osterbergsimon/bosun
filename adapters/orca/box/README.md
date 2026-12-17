@@ -4,6 +4,7 @@ A box is a Linux host that runs Orca without a display, bosun, a project's coord
 keeps working when your own machine is off; you watch and drive it from your desktop Orca, over pairing.
 This guide takes you from a host with podman or docker to a coordinator you talk to from your desktop.
 **No internet on that host? Start at [Air-gapped](#air-gapped).**
+No Orca on the machine you sit at? See [Drive boxes from a browser](#drive-boxes-from-a-browser).
 
 **It is a test setup, not a hardened service.** A paired desktop, and anyone who holds a pairing link, can
 open terminals in the box, and the agents in it push with your GitHub login.
@@ -203,6 +204,77 @@ git identity: yes
 - Ask it for a small piece of work. A new worktree appears under the project with the lane's terminal, and
   `./box shell bosun status` lists the lane.
 - Turn your own machine off for a while: the lane goes on, and you see it again when you reconnect.
+
+## Drive boxes from a browser
+
+For a machine where you cannot install Orca. Three hosts:
+
+| Host | Runs |
+|---|---|
+| each **box** (`orchard.example.com`, `demo.example.com`) | the Orca server only; it ships no web client |
+| the **hub** (`hub` in your ssh config) | desktop Orca, left running; its port also serves Orca's web client |
+| the **laptop** | a browser, and ssh to the hub. It needs no route to the boxes; the hub does |
+
+Orca's web client holds **one server per origin** (scheme, host and port), and adding another replaces it.
+So give each box its own local port on the laptop, and one tab. Each box takes two forwards: the page, from
+the hub's Orca, and the box's server, through the hub. `box tunnel` prints them (no engine, no changes):
+
+```sh
+./box tunnel orchard.example.com 18001     # the box's address as the hub reaches it, and the page's local port
+```
+
+```text
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18001:127.0.0.1:6768 -L 127.0.0.1:19001:orchard.example.com:6768 hub
+```
+
+1. Run that line on the laptop (plain ssh; no copy of this kit needed) and leave it running.
+2. On the box's host, make a link that points at the second forward:
+   `./box shell orca-server pair --address 127.0.0.1:19001` (without the kit's container, `orca-server pair
+   --address 127.0.0.1:19001`). **The link is a password**: do not save or send it.
+3. Open `http://localhost:18001/web-index.html` and paste the link.
+4. For the next box take the next port (`./box tunnel demo.example.com 18002`) and open a second tab.
+
+- The second port is the first plus 1000. `--hub user@host` names the hub (default `hub`), `--port` the
+  box's port and `--hub-port` the hub's Orca port (both 6768 by default). If another program on the hub
+  holds 6768, its Orca serves on another port: `curl -sI http://127.0.0.1:<port>/web-index.html` on the hub
+  answers 200 for the right one.
+- **Keep a box's ports the same every time.** The browser keeps the pairing under the page's port, and the
+  link holds the other one. Open `localhost`, not a VPN address over plain http.
+- Instead of the long line, `~/.ssh/config` on the laptop can hold every box, then `ssh -N boxes`:
+
+  ```text
+  Host boxes
+      HostName hub.example.com
+      ExitOnForwardFailure yes
+      # orchard
+      LocalForward 127.0.0.1:18001 127.0.0.1:6768
+      LocalForward 127.0.0.1:19001 orchard.example.com:6768
+      # demo
+      LocalForward 127.0.0.1:18002 127.0.0.1:6768
+      LocalForward 127.0.0.1:19002 demo.example.com:6768
+  ```
+
+- Each browser you pair is listed on its box: `./box shell orca-server pair devices`, and `pair revoke <id>`
+  removes one. Replacing a tab's server does not revoke the old one.
+
+### When the hub and a box run different Orca versions
+
+The web client is the **hub's** Orca; the box runs the version in `versions.env`, or the one you built it
+with. Orca compares protocol versions, not app versions, so they need not match: the kit's default Orca
+speaks protocol 3 and accepts 2 or newer on both sides. A pair too far apart is refused:
+
+| It says | Do |
+|---|---|
+| `Update this Orca client before adding the remote host.` | update Orca on the hub, then reload the tab |
+| `Update Orca on the remote host before adding it.` | update the box ([Upgrade](#upgrade-stop-remove)) |
+
+For a box already added, it says that the client or the server is too old, with both protocol numbers.
+**This is read from the kit's default Orca's code; two different versions have not been run together.**
+
+**How far this has been tried.** With the kit's default Orca: a web client served on one local port drove a
+server on another, also through `ssh -L`, and two origins kept their own servers. **Not run, read from
+Orca's code:** the page served by a desktop Orca's own port, the two forwards above together through a hub,
+and `pair --address` with a port.
 
 ## Report a problem
 

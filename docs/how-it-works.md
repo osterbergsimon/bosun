@@ -79,6 +79,10 @@ client can open terminals on the box, so treat the link as a password. The steps
 [the standalone box guide](../adapters/orca/README.md#guide-a-standalone-box). A desktop Orca has been
 paired to a headless box, and the coordinator there started and driven from it (2026-12-14).
 
+A machine where you cannot install Orca can use a browser: it opens, over ssh, the web client that a desktop
+Orca on a third host (a hub) serves, one tab per box. See
+[Drive boxes from a browser](../adapters/orca/box/README.md#drive-boxes-from-a-browser).
+
 **Herdr** (here herdr-core, `hc`, and its desktop app `herdr-app`) has no pairing link. Your desktop reaches
 the box over ssh. From hc's and herdr-app's own help, **not run with bosun on a box**:
 
