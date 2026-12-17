@@ -238,8 +238,8 @@ The tunnel is dialed from your desktop, so the desktop needs no open port and th
 
 Use the same Orca version on both (send and worker events broke across versions in lane-control).
 
-**1. The tunnel, as a unit on the desktop.** `box desk-tunnel` prints it and starts nothing. Run it anywhere
-(it only prints); `BOX` is the box's ssh destination, and `--desk-port` a free port on the box's loopback,
+**1. The tunnel, as a unit on the desktop.** `box desk-tunnel` prints it and starts nothing. Run it from a
+checkout of bosun (it only prints); `BOX` is the box's ssh destination, and `--desk-port` a free port on the box's loopback,
 **not 6768**, which the box's own server uses:
 
 ```sh
@@ -247,8 +247,8 @@ adapters/orca/box/box desk-tunnel box1.example.com --desk-port 16768 > bosun-des
 ```
 
 The unit is one `ssh -N ... -R 127.0.0.1:16768:127.0.0.1:6768 box1.example.com` with `Restart=always`;
-`--port` changes the desktop Orca's port (default 6768), `box --name NAME` (before the command) the unit's name. Its first line says where to
-save it: `~/.config/systemd/user/bosun-desk-<name>.service` **on the desktop**. Then, on the desktop:
+`--port` changes the desktop Orca's port (default 6768), `box --name NAME` (before the command) the
+unit's name. Its first line says where to save it: `~/.config/systemd/user/bosun-desk-<name>.service` **on the desktop**. Then, on the desktop:
 
 ```sh
 systemctl --user daemon-reload && systemctl --user enable --now bosun-desk-bosun-box.service
@@ -258,8 +258,8 @@ loginctl enable-linger $USER      # so it runs without you logged in
 ssh from the desktop must log in to the box without a prompt (a key, no password). The unit keeps
 `ControlPath=none` (a multiplexed ssh would hand the forward to a master and exit) and
 `ExitOnForwardFailure=yes` (a forward that cannot be made fails loudly). Never add `GatewayPorts`: the forward
-must stay on the box's loopback, where only the box's own users reach it; `GatewayPorts clientspecified` in the
-box's sshd would force the wildcard address. Any supervisor that restarts the same ssh line does as well.
+must stay on the box's loopback, where only the box's own users reach it. Keep the box's sshd `GatewayPorts` at
+`no` (the default) or `clientspecified`; `yes` forces the wildcard address. Any supervisor that restarts the same ssh line does as well.
 
 **2. Keep the desktop's Orca on loopback.** `ss -ltn | grep 6768` on the desktop should show `127.0.0.1:6768`
 only, before and after the pairing. Two facts from the scout's run of 1.4.308 headless: `orca-ide serve`
@@ -271,7 +271,9 @@ port is open to your network: revoke the pairing (below) and restart Orca.
 
 **3. The pairing, by hand.** In the desktop's window use **Share this computer**, with "this computer" chosen:
 that keeps the desktop on loopback. The link must point at the port the box dials, `127.0.0.1:16768` (the
-tunnel's port; whether the window lets you choose it is **not checked**). The code in it is a password. Then,
+tunnel's port; whether the window lets you choose it is **not checked**). If it does not, make the link on
+the desktop with `orca-ide pair --address 127.0.0.1:16768` instead (the scout's step) and keep the
+`--bind 127.0.0.1` pin from step 2. The code in it is a password. Then,
 **in a terminal on the box**:
 
 ```sh
@@ -279,9 +281,9 @@ orca-server environment add --name desk --pairing-code <code>
 orca-server environment list                 # desk is there
 ```
 
-`orca-server environment add --help` (1.4.308 read with the `orca-ide` binary; the two are the same CLI) takes
+`orca-ide environment add --help` (1.4.308) takes
 the code only as `--pairing-code <code>`: no stdin, no file, so a shell variable does not help (the argument is
-still the process's). **`ps` shows it to every user on the box until it is used or expires** (it is single
+still the process's); `orca-server` is expected to take the same, not checked. **`ps` shows it to every user on the box until it is used or expires** (it is single
 use). This is fine **only on a box nobody else logs in to**; otherwise skip it. Revoke the pairing if you
 think it was seen. bosun does not do this step for you: it is a one-time step you do by hand.
 
