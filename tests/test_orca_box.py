@@ -580,6 +580,13 @@ class PairWebTest(BoxCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertIn(f"-L {listen}:[2001:db8::10]:6768 hub\n", done.stderr)
 
+    def test_a_host_name_starting_with_127_is_not_loopback(self):
+        for address in ("127.example.com:20001", "127.0.0.1.example.com:20001"):
+            with self.subTest(address):
+                done, _ = self.web("18001", "--address", address)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertNotIn(f"-L {address.split(':')[0]}:", done.stderr)
+
     def test_the_boxs_port_comes_from_port_or_box_port(self):
         done, _ = self.web("18001", "--port", "7000")
         self.assertIn("-L 127.0.0.1:19001:192.0.2.10:7000 hub\n", done.stderr)

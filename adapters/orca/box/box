@@ -628,7 +628,8 @@ pair)
         listen=""
         case $address_host in
             localhost) listen=127.0.0.1 ;;
-            127.*|\[::1\]) listen=$address_host ;;
+            127.*) ! is_ipv4 "$address_host" || listen=$address_host ;;
+            \[::1\]) listen=$address_host ;;
         esac
         if [ -n "$listen" ]; then
             target=$(inside printenv BOX_PAIRING_ADDRESS) || true
