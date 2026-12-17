@@ -1073,9 +1073,10 @@ commands are `bosun ratchet` (see The CLI).
   orchestrator, `gh` call or other wait stops only that project, with the fixed warning
   `<project>: the tick timed out after 120s`, a `ratchet.tick` event (`action` `timeout`, `ok` false,
   `reason` that fixed line) and exit 1, and the projects after it are still ticked. The alarm is held
-  while a coordinator is starting, until its terminal is recorded, so a pending timeout fires after the
-  record and the next tick cannot start a second coordinator; a start that never returns is left to the
-  service's backstop. A stopped call ends its direct child only, not grandchildren it started. The ratchet
+  only between a coordinator's spawn and the record of its terminal (a flag, not a signal mask, so no
+  child inherits a blocked signal), so a pending timeout fires after the record and the next tick cannot
+  start a second coordinator; every other wait of a start is under the limit. A spawn that never returns
+  is left to the service's backstop, sized for up to ~30 projects (30 × 120 s = 1 h). A stopped call ends its direct child only, not grandchildren it started. The ratchet
   lock is released and any state already written stands. Otherwise,
   under the ratchet lock, it applies the lazy end rule (writing the drain and its `ratchet.off`), decides
   and writes the `tick` field before it acts, so a crash never repeats an action; then it acts, with one
