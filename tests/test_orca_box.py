@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -41,8 +42,16 @@ elif argv[:1] == ["save"]:
 elif any("devices" in arg for arg in argv):
     print("device d1  laptop  {LINK}")
     print("web http://192.0.2.10:6768/#pairing=SECRETCODE")
-elif "pair" in argv[-1]:
-    print("{LINK}")
+elif any("pair --address" in arg for arg in argv):
+    if os.environ.get("FAKE_PAIR_FAIL"):
+        print("Pairing is unavailable (no_endpoint). Start the server first.")
+        sys.exit(1)
+    print("Paste this link in Orca: Settings → Remote Orca Servers → Add Server.")
+    print(os.environ.get("FAKE_LINK", "{LINK}"))
+    print()
+    print("Treat the link like a password: it grants access to this Orca.")
+elif argv[-2:] == ["printenv", "BOX_PAIRING_ADDRESS"]:
+    print(os.environ.get("FAKE_PAIRING", "192.0.2.10"))
 elif argv[:1] == ["exec"] and "claude" in argv and "status" in argv:
     print("someone@example.invalid")
     sys.exit(int(os.environ.get("FAKE_CLAUDE_AUTH", "0")))
@@ -514,6 +523,81 @@ class PairTest(BoxCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertNotIn("SECRET", done.stdout + done.stderr)
         self.assertEqual(self.calls("exec"), [])
+
+
+class PairWebTest(BoxCase):
+    def web(self, *args, **env):
+        """`box pair --web ...` with stdout on a terminal: (result, what the terminal got)."""
+        leader, follower = pty.openpty()
+        self.addCleanup(os.close, leader)
+        done = subprocess.run([str(self.tools / "bash"), str(SCRIPT), "pair", "--web", *args], stdout=follower,
+                              stderr=subprocess.PIPE, env={**self.env, "FAKE_STATE": "running", **env},
+                              stdin=subprocess.DEVNULL, timeout=30, text=True)
+        os.close(follower)
+        out = b""
+        try:
+            while chunk := os.read(leader, 4096):
+                out += chunk
+        except OSError:  # the terminal closed
+            pass
+        return done, out.decode().replace("\r\n", "\n")
+
+    def pair_address(self):
+        (call,) = [c for c in self.calls("exec") if "pair --address" in " ".join(c)]
+        return call[-1]
+
+    def test_the_link_opens_the_hubs_page_with_the_boxs_link_after_the_hash(self):
+        done, out = self.web("18001")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(out, "http://localhost:18001/web-index.html#pairing=orca%3A%2F%2Fpair%3Fcode%3DSECRETCODE\n")
+        self.assertEqual(self.pair_address(), "127.0.0.1:19001")
+        self.assertIn("ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18001:127.0.0.1:6768 "
+                      "-L 127.0.0.1:19001:192.0.2.10:6768 hub\n", done.stderr)
+        self.assertIn("Do not save or send it", done.stderr)
+        self.assertNotIn("SECRET", done.stderr)
+
+    def test_the_link_is_encoded_as_orca_encodes_it(self):
+        link = "orca://pair?code=a+b/c=&d%e'(x)!~*_.-#"
+        done, out = self.web("18001", FAKE_LINK=link)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(out.split("#pairing=", 1)[1], quote(link, safe="-_.!~*'()") + "\n")
+
+    def test_an_address_the_browser_reaches_directly_needs_only_the_page_forward(self):
+        done, _ = self.web("18002", "--address", "192.0.2.10:6768", "--hub", "demo@hub.example.com",
+                           "--hub-port", "7001")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.pair_address(), "192.0.2.10:6768")
+        self.assertIn("  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18002:127.0.0.1:7001 demo@hub.example.com\n",
+                      done.stderr)
+
+    def test_a_loopback_address_forwards_its_own_port_to_an_ipv6_box(self):
+        done, _ = self.web("18001", "--address", "[::1]:20001", FAKE_PAIRING="2001:db8::10", BOX_PORT="7000")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("-L 127.0.0.1:20001:[2001:db8::10]:7000 hub\n", done.stderr)
+
+    def test_it_refuses_to_write_the_link_to_a_file_or_pipe(self):
+        done = self.box("pair", "--web", "18001", state="running")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("terminal", done.stderr)
+        self.assertNotIn("SECRET", done.stdout + done.stderr)
+        self.assertEqual(self.calls("exec"), [])
+
+    def test_a_box_that_makes_no_link_says_why_and_prints_none(self):
+        done, out = self.web("18001", FAKE_PAIR_FAIL="1")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Pairing is unavailable", done.stderr)
+        self.assertEqual(out, "")
+
+    def test_bad_values_are_refused_before_the_engine(self):
+        for args in (("--web", "0"), ("--web", "x"), ("--web", "64536"), ("--web", "18001", "--address", "192.0.2.10"),
+                     ("--web", "18001", "--address", "bad host:80"), ("--web", "18001", "--address", "::1:80"),
+                     ("--web", "18001", "--address", "192.0.2.10:0"), ("--web", "18001", "--hub", "-oProxyCommand=id"),
+                     ("--address", "127.0.0.1:19001"), ("--hub", "hub")):
+            with self.subTest(args):
+                done = self.box("pair", *args, state="running")
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertEqual(done.stdout, "")
+        self.assertEqual(self.calls(), [])
 
 
 class TunnelTest(BoxCase):

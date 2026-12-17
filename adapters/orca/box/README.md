@@ -234,6 +234,21 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18001:127.0.0.1:6768 -L 127.0.0.
 3. Open `http://localhost:18001/web-index.html` and paste the link.
 4. For the next box take the next port (`./box tunnel demo.example.com 18002`) and open a second tab.
 
+With the kit's container, `./box pair --web 18001` on the box's host does steps 2 and 3 as one link, and
+prints the ssh line of step 1 with it (over ssh: `ssh -t`). It writes the link only to a terminal, with the
+same warning as `pair`:
+
+```text
+http://localhost:18001/web-index.html#pairing=<the box's link>
+```
+
+The page is the hub's web client; the box's link rides after the `#`, which a browser never sends to a
+server, so the hub's Orca never receives it. The page reads it, saves the box and connects. The
+ssh line's second forward goes to the box's pairing address (`BOX_PAIRING_ADDRESS`), which must be how the
+hub reaches it. `--address HOST:PORT` sets where the browser dials the box (default `127.0.0.1:` the page's
+port plus 1000); with an address the browser reaches without the tunnel, the line forwards the page only.
+`--hub` and `--hub-port` work as in `tunnel`.
+
 - The second port is the first plus 1000. `--hub user@host` names the hub (default `hub`), `--port` the
   box's port and `--hub-port` the hub's Orca port (both 6768 by default). If another program on the hub
   holds 6768, its Orca serves on another port: `curl -sI http://127.0.0.1:<port>/web-index.html` on the hub
@@ -274,7 +289,8 @@ For a box already added, it says that the client or the server is too old, with 
 **How far this has been tried.** With the kit's default Orca: a web client served on one local port drove a
 server on another, also through `ssh -L`, and two origins kept their own servers. **Not run, read from
 Orca's code:** the page served by a desktop Orca's own port, the two forwards above together through a hub,
-and `pair --address` with a port.
+and `pair --address` with a port. `box pair --web` is tested against a fake box; its link has not been opened
+in a browser (the page's reading of `#pairing=` is read from Orca's code).
 
 ## Report a problem
 
