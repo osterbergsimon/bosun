@@ -113,15 +113,25 @@ def _items_region_content(st: Mapping[str, Any], limit: int) -> str:
     return _shorten(text, limit)
 
 
-def summary_body(project: str, st: Mapping[str, Any], summary: str | None = None) -> str:
+def _held_block(held: Sequence[Any]) -> str:
+    """The queued items that wait on the owner, one line each; empty when there are none."""
+    if not held:
+        return ""
+    lines = [f"- {i.id} {_shorten(' '.join(i.title.split()).replace('<!--', '&lt;!--'), 120)}" for i in held[:20]]
+    more = f"\n- ... and {len(held) - 20} more" if len(held) > 20 else ""
+    return "\n\n## Held back for the owner\nQueued items that wait on you; they held nothing.\n\n" + "\n".join(lines) + more
+
+
+def summary_body(project: str, st: Mapping[str, Any], summary: str | None = None, held: Sequence[Any] = ()) -> str:
     """The summary PR's body: fixed intro, the coordinator's summary region, and the merged-items region.
     Both generated regions carry a digest of what bosun wrote, so a refresh can leave a human edit alone."""
     intro = _summary_intro(project, st)
     summary_content = _summary_region_content(summary)
     summary_region = _region_text("away-summary", summary_content)
     items_base = _region_text("away-items", "")
-    items_limit = max(0, BODY_MAX - len(intro) - len(summary_region) - len(items_base) - 5)
-    items_content = _items_region_content(st, items_limit)
+    held_block = _held_block(held)
+    items_limit = max(0, BODY_MAX - len(intro) - len(summary_region) - len(items_base) - len(held_block) - 5)
+    items_content = _items_region_content(st, items_limit) + held_block
     return intro + "\n\n" + summary_region + "\n\n" + _region_text("away-items", items_content) + "\n"
 
 
@@ -214,7 +224,7 @@ def _write_pr_body(pr: int, body: str, repo: Path) -> tuple[bool, str]:
 
 
 def _update_summary_body(project: str, repo: Path, st: Mapping[str, Any], summary: str | None = None,
-                         strict: bool = False) -> bool:
+                         strict: bool = False, held: Sequence[Any] = ()) -> bool:
     """Bring the summary PR's generated regions up to date. A human-edited region is left alone and warns.
     `strict` (drained): read/write failures raise so the wrap-up stays draining; otherwise they warn."""
     from .cli import CliError, warn
@@ -267,8 +277,9 @@ def _update_summary_body(project: str, repo: Path, st: Mapping[str, Any], summar
         fixed = len(body) + (len(_gap(body)) if body else 0) + 1
     else:
         fixed = len(body)
-    items_limit = max(0, BODY_MAX - fixed - len(_region_text("away-items", "")))
-    items_content = _items_region_content(st, items_limit)
+    held_block = _held_block(held)
+    items_limit = max(0, BODY_MAX - fixed - len(_region_text("away-items", "")) - len(held_block))
+    items_content = _items_region_content(st, items_limit) + held_block
     body, status = _refresh_region(body, "away-items", items_content)
     note(status, "away-items")
     if body == old:
