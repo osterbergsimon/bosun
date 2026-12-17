@@ -261,7 +261,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18001:127.0.0.1:6768 -L 127.0.0.
 ### When the hub and a box run different Orca versions
 
 The web client is the **hub's** Orca; the box runs the version in `versions.env`, or the one you built it
-with. Orca compares protocol versions, not app versions, so they need not match: 1.4.308 speaks protocol 3
+with. Orca compares protocol versions, not app versions, so they need not match: the kit's default Orca speaks protocol 3
 and accepts 2 or newer on both sides. When a pair is too far apart, the web client refuses it:
 
 | It says | Do |
@@ -270,9 +270,9 @@ and accepts 2 or newer on both sides. When a pair is too far apart, the web clie
 | `Update Orca on the remote host before adding it.` | update the box ([Upgrade](#upgrade-stop-remove)) |
 
 For a box already added, it says that the client or the server is too old, with both protocol numbers.
-**This is read from Orca 1.4.308's code; two different versions have not been run together.**
+**This is read from the kit's default Orca's code; two different versions have not been run together.**
 
-**How far this has been tried.** With Orca 1.4.308: a web client served on one local port drove a server on
+**How far this has been tried.** With the kit's default Orca: a web client served on one local port drove a server on
 another, also through `ssh -L`, and two origins kept their own servers. **Not run:** the page served by a
 desktop Orca's own port, the two forwards above together through a hub, and `pair --address` with a port.
 Those three are read from Orca's code.
