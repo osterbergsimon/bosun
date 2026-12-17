@@ -84,6 +84,19 @@ def policy_permissions(policy: Policy, tokens: Mapping[str, str], protect: Seque
     return {k: list(dict.fromkeys(v)) if isinstance(v, list) else v for k, v in out.items() if v}
 
 
+def write_scope(request: LaneRequest, tokens: Mapping[str, str]) -> list[str]:
+    """A lane's `write` globs with their tokens filled in, when they leave out part of its workspace (a
+    readonly role's `{lane}`): rules cannot hold that, a hook does. [] when the scope covers the workspace,
+    when `write` is empty, and for the coordinator, whose lane folder is not a lane's."""
+    write = request.policy.write
+    for token, value in tokens.items():
+        write = [w.replace(token, value) for w in write]
+    roots = [w.split("*")[0].rstrip("/") or "/" for w in write]
+    if request.role == "coordinator" or any(Path(tokens["{workspace}"]).is_relative_to(r) for r in roots):
+        return []
+    return list(write)
+
+
 def pretool_hooks(matcher: str, script: Path, *args: str) -> dict:
     """The `--settings` hooks that run `python3 <script> <args>` before every tool call `matcher` names:
     the domain deny hook (`Bash|WebFetch`, the lane's `web_deny` on argv) and the teammate guard (`*`)."""
@@ -202,13 +215,16 @@ class ClaudeHarness:
             files[str(rel)] = HOOK_SCRIPT.read_text()
             settings = {**settings, **inbox_settings(Path(workspace.path) / rel,
                                                      inbox_dir(workspace.path, request.lane_id))}
-        for more_files, hooks in (self.lane_hooks(request, workspace), self.policy_hooks(request, workspace)):
+        tokens = {"{workspace}": str(workspace.path), "{lane}": str(Path(workspace.path) / LANE_DIR / request.lane_id),
+                  "{tmp}": tempfile.gettempdir() if workspace.machine is None else "/tmp"}
+        scope = write_scope(request, tokens)
+        for more_files, hooks in (self.lane_hooks(request, workspace), self.policy_hooks(request, workspace),
+                                  self.scope_hooks(request, workspace, tokens["{lane}"], scope)):
             if hooks:
                 files.update(more_files)
                 settings = {**settings, "hooks": merge_hooks(settings.get("hooks", {}), hooks)}
-        tokens = {"{workspace}": str(workspace.path), "{lane}": str(Path(workspace.path) / LANE_DIR / request.lane_id),
-                  "{tmp}": tempfile.gettempdir() if workspace.machine is None else "/tmp"}
-        protect = [str(Path(workspace.path) / f) for f in files if Path(f).name == DOMAIN_HOOK.name]
+        guards = {DOMAIN_HOOK.name, *([HOOK_SCRIPT.name] if scope else [])}  # placed hooks the file tools may not change
+        protect = [str(Path(workspace.path) / f) for f in files if Path(f).name in guards]
         permissions = policy_permissions(request.policy, tokens, protect)
         if permissions:
             settings = {**settings, "permissions": permissions}
@@ -236,6 +252,15 @@ class ClaudeHarness:
             return {}, {}
         files, script = self.placed_hook(DOMAIN_HOOK, "domain deny hook", request, workspace)
         return files, pretool_hooks("Bash|WebFetch", script, *request.policy.web_deny)
+
+    def scope_hooks(self, request: LaneRequest, workspace: Workspace, lane: str,
+                    scope: Sequence[str]) -> tuple[dict[str, str], dict]:
+        """The write scope hook (`claude_inbox_hook.py scope`), when `write_scope` gives one, placed by
+        `placed_hook`: it denies Edit, Write and NotebookEdit outside the scope, which is on its argv."""
+        if not scope:
+            return {}, {}
+        files, script = self.placed_hook(HOOK_SCRIPT, "write scope hook", request, workspace)
+        return files, pretool_hooks("Edit|Write|NotebookEdit", script, "scope", lane, *scope)
 
     def placed_hook(self, script: Path, label: str, request: LaneRequest,
                     workspace: Workspace) -> tuple[dict[str, str], Path]:

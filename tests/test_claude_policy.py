@@ -1,10 +1,14 @@
 """The lane policy in the claude harnesses (bosun-ero.58.3): Claude Code permission rules in the one
-`--settings` JSON, and the domain deny hook for a non-empty `web_deny`. claude itself never runs."""
+`--settings` JSON, the domain deny hook for a non-empty `web_deny`, and the write scope hook for a readonly
+role (bosun-ero.58.4). claude itself never runs."""
 
 import dataclasses
 import json
+import os
 import shlex
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -12,7 +16,7 @@ from unittest import mock
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "src"))
 
-from bosun.builtin.claude import DOMAIN_HOOK, ClaudeHarness, policy_permissions  # noqa: E402
+from bosun.builtin.claude import DOMAIN_HOOK, HOOK_SCRIPT, ClaudeHarness, policy_permissions  # noqa: E402
 from bosun.builtin.claude_team import ClaudeTeamHarness  # noqa: E402
 from bosun.config import _apply_policy, _builtin_policy_states, _policy_from_state  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
@@ -180,6 +184,102 @@ class LaunchTest(unittest.TestCase):
         self.assertIn("Bash(gh pr merge *)", settings["permissions"]["deny"])
         self.assertNotIn("defaultMode", settings["permissions"])
         self.assertNotIn("--permission-mode", spec.argv)
+
+
+SCOPE_REL = ".bosun/lanes/abc-1/claude_inbox_hook.py"
+
+
+def scope_groups(spec):
+    return [g for g in settings_of(spec).get("hooks", {}).get("PreToolUse", [])
+            if g["matcher"] == "Edit|Write|NotebookEdit"]
+
+
+class WriteScopeHookTest(unittest.TestCase):
+    """`claude_inbox_hook.py scope <lane> <glob>...` run as Claude Code runs it: hook JSON on stdin."""
+
+    def setUp(self):
+        self.root = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.root)], check=True))
+        self.lane = self.root / ".bosun" / "lanes" / "abc-1"
+        self.lane.mkdir(parents=True)
+
+    def run_hook(self, tool, path, *globs, key="file_path", cwd=None):
+        data = {"tool_name": tool, "tool_input": {key: path}, "cwd": str(cwd or self.root)}
+        done = subprocess.run(["python3", str(HOOK_SCRIPT), "scope", str(self.lane), *(globs or [str(self.lane)])],
+                              input=json.dumps(data), capture_output=True, text=True, check=True)
+        return json.loads(done.stdout)["hookSpecificOutput"] if done.stdout else None
+
+    def log(self):
+        path = self.lane / "denied.log"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_an_edit_in_src_is_denied_with_a_reason_and_logged(self):
+        out = self.run_hook("Edit", str(self.root / "src" / "app.py"))
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn(f"{self.root}/src/app.py is outside this lane's write scope", out["permissionDecisionReason"])
+        self.assertEqual(len(self.log()), 1)
+        self.assertTrue(self.log()[0].endswith(f" Edit {self.root}/src/app.py"))
+
+    def test_a_write_in_the_lane_folder_is_allowed(self):
+        self.assertIsNone(self.run_hook("Write", str(self.lane / "report.md")))
+        self.assertIsNone(self.run_hook("Edit", ".bosun/lanes/abc-1/notes.md"))  # relative to the cwd
+        self.assertEqual(self.log(), [])
+
+    def test_paths_that_leave_the_scope_are_denied(self):
+        for path in (str(self.lane / ".." / "abc-2" / "x.md"), str(self.root / ".bosun" / "lanes" / "abc-10"),
+                     "src/app.py"):
+            self.assertEqual(self.run_hook("Write", path)["permissionDecision"], "deny", path)
+        (self.lane / "out").symlink_to(self.root)
+        self.assertEqual(self.run_hook("Write", str(self.lane / "out" / "x.py"))["permissionDecision"], "deny")
+        self.assertEqual(self.run_hook("NotebookEdit", str(self.root / "n.ipynb"), key="notebook_path")
+                         ["permissionDecision"], "deny")
+        self.assertEqual(len(self.log()), 5)
+
+    def test_globs_and_several_roots(self):
+        globs = (str(self.lane), f"{self.root}/docs/**", str(self.root / "tmp"))
+        for path in ("docs/a/b.md", str(self.root / "tmp" / "x")):
+            self.assertIsNone(self.run_hook("Write", path, *globs), path)
+        self.assertEqual(self.run_hook("Write", "README.md", *globs)["permissionDecision"], "deny")
+
+    def test_bad_input_is_allowed(self):
+        for raw in ("", "not json", json.dumps({"tool_name": "Edit", "tool_input": {}}), "[]"):
+            done = subprocess.run(["python3", str(HOOK_SCRIPT), "scope", str(self.lane), str(self.lane)],
+                                  input=raw, capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout), (0, ""), raw)
+
+
+class WriteScopeLaunchTest(unittest.TestCase):
+    def test_a_readonly_role_gets_the_hook_with_its_scope_on_argv(self):
+        for role in ("reviewer", "design-reviewer", "scout"):
+            spec = launch(builtin(role), role)
+            groups = scope_groups(spec)
+            self.assertEqual(len(groups), 1, role)
+            self.assertEqual(shlex.split(groups[0]["hooks"][0]["command"]),
+                             ["python3", f"/w/orchard/{SCOPE_REL}", "scope", TOKENS["{lane}"], TOKENS["{lane}"]])
+            self.assertEqual(spec.files[SCOPE_REL], HOOK_SCRIPT.read_text())
+            self.assertIn(f"Edit(//w/orchard/{SCOPE_REL})", settings_of(spec)["permissions"]["deny"])
+
+    def test_a_scope_covering_the_workspace_adds_no_hook(self):
+        for policy, role in ((builtin("builder"), "builder"), (builtin("team-lead"), "team-lead"),
+                             (Policy(write=("{workspace}/**",)), "reviewer"), (Policy(write=("/w",)), "scout"),
+                             (Policy(bash_deny=("sudo *",)), "reviewer"), (builtin("coordinator"), "coordinator")):
+            spec = launch(policy, role)
+            self.assertEqual(scope_groups(spec), [], role)
+            self.assertNotIn(SCOPE_REL, json.dumps(settings_of(spec).get("permissions", {})), role)
+        self.assertEqual(scope_groups(launch()), [])
+
+    def test_a_scout_in_the_main_checkout_runs_bosuns_own_copy_or_is_refused_on_another_machine(self):
+        spec = launch(builtin("scout"), "scout", dataclasses.replace(WS, mode="none"))
+        self.assertNotIn(SCOPE_REL, spec.files)
+        self.assertEqual(shlex.split(scope_groups(spec)[0]["hooks"][0]["command"])[1], str(HOOK_SCRIPT))
+        with self.assertRaises(PortError):
+            launch(builtin("scout"), "scout", dataclasses.replace(WS, mode="none", machine="box"))
+
+    def test_a_team_lane_with_a_narrow_scope_keeps_its_guard(self):
+        spec = launch(Policy(write=("{lane}",)), "team-lead", harness=ClaudeTeamHarness, tier="team")
+        commands = json.dumps(settings_of(spec)["hooks"]["PreToolUse"])
+        self.assertIn("claude_team_guard.py", commands)
+        self.assertEqual(len(scope_groups(spec)), 1)
 
 
 if __name__ == "__main__":

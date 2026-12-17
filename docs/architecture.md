@@ -232,8 +232,13 @@ where no files are placed (the main checkout, the coordinator) it runs from bosu
 lane without a worktree is refused, as is a lane here without `python3`. It fails open on bad hook input
 and when `python3` is missing where the lane runs (exit 127, a non-blocking hook error; not checked on
 another machine), and fails closed when its script is missing (`python3` exits 2, so every Bash and
-WebFetch call is refused); the file tools still work then, so the lane can write its report and stop. A write scope inside the workspace (a reviewer's `{lane}`) is not
-expressible as rules; bosun-ero.58.4 enforces it with a hook. `opencode` runs the full TUI, `opencode --standalone`: interactive, with
+WebFetch call is refused); the file tools still work then, so the lane can write its report and stop. A write scope that leaves out part of the workspace (a readonly
+role's `{lane}`) is not expressible as rules, so a lane role's (never the coordinator's) adds the write scope
+hook: `claude_inbox_hook.py scope <lane> <glob>...` (`PreToolUse`, matcher `Edit|Write|NotebookEdit`, the
+scope with its tokens filled in on argv), placed or run from bosun's own copy like the domain deny hook, and
+with the same deny `Edit(<placed path>)`. It denies a path (resolved: `..` and symlinks followed) outside
+every glob with a reason and appends `<time> <tool> <path>` to `{lane}/denied.log`; it fails open on bad
+input, and Bash is not bound by it (honest agents only). `opencode` runs the full TUI, `opencode --standalone`: interactive, with
 a server of its own so the agent's commands run in the lane's terminal. bosun passes no `--auto`, but
 opencode's own permission config applies, and **its default runs shell commands without asking**: a lane or
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets

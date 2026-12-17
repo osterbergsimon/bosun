@@ -7,6 +7,8 @@ The Claude harness places this file in the lane folder (`spec.files`) and wires 
                             additionalContext (JSON on stdout), at its next step or at the start of a turn.
     wait <inbox>            Stop, with asyncRewake: while the session is idle, wait for a message, then
                             write it on stderr and exit 2, which wakes the session.
+    scope <lane> <glob>...  PreToolUse for the file tools in a lane whose write scope is narrower than its
+                            workspace (a readonly role's lane folder): see `scope()`.
 
 Each reads the hook's JSON input. Input that carries `agent_id` is another agent's, not the lane agent's: a
 subagent's tool call, inside the lane agent's turn, or an agent-team teammate's, which runs outside it (the
@@ -45,6 +47,7 @@ takes the lock. So each turn's end re-arms a full wait, and waiters never pile u
 from __future__ import annotations
 
 import fcntl
+import fnmatch
 import json
 import os
 import signal
@@ -257,6 +260,41 @@ def _wait(inbox: Path, me: str, err, limit: float, poll: float) -> int:
     return 0
 
 
+def allowed(path: str, glob: str) -> bool:
+    """`path` (absolute, resolved) is `glob` or inside it; a glob with wildcards matches by fnmatch."""
+    if any(c in glob for c in "*?["):
+        return fnmatch.fnmatchcase(path, glob)
+    root = os.path.realpath(glob)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def scope(lane: Path, globs: list[str], raw: str, out=sys.stdout) -> int:
+    """PreToolUse for Edit, Write and NotebookEdit: deny a path outside every glob, with a reason, and note
+    it in `<lane>/denied.log`. The globs come from argv, set by the harness at launch, never from a file.
+    Bad input is allowed (fails open), as is any call by Bash: honest agents only."""
+    try:
+        data = json.loads(raw)
+        tool, inp = data.get("tool_name", ""), data["tool_input"]
+        target = inp.get("file_path") or inp.get("notebook_path")
+        base = data.get("cwd") or os.getcwd()
+        path = os.path.realpath(os.path.join(base, os.path.expanduser(target)))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return 0
+    if any(allowed(path, os.path.join(base, os.path.expanduser(g))) for g in globs):
+        return 0
+    try:
+        with open(lane / "denied.log", "a") as log:
+            log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {tool} {path}\n")
+    except OSError:
+        pass
+    reason = (f"{path} is outside this lane's write scope ({', '.join(globs)}): this role changes no project "
+              "files. Do not route around this denial (not through Bash or another tool); if you need the "
+              "change, note it under Notes as `denied: <what> (<why>)`, or stop and ask.")
+    out.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": reason}}))
+    return 0
+
+
 def subagent_call(raw: str) -> bool:
     """The hook input is another agent's, a subagent's or a teammate's: it carries `agent_id`."""
     try:
@@ -281,8 +319,10 @@ def main(argv: list[str]) -> int:
         except ValueError:
             limit = WAIT_LIMIT
         return wait(Path(argv[1]), limit=limit, poll=POLL, agent=subagent_call(raw))
-    print("usage: claude_inbox_hook.py mark <inbox> | drain <Event> <inbox> | wait <inbox> [seconds]",
-          file=sys.stderr)
+    if len(argv) >= 2 and argv[0] == "scope":
+        return scope(Path(argv[1]), argv[2:], raw)
+    print("usage: claude_inbox_hook.py mark <inbox> | drain <Event> <inbox> | wait <inbox> [seconds] "
+          "| scope <lane> <glob>...", file=sys.stderr)
     return 0  # never block or wake the session over a bad call
 
 
