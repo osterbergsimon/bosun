@@ -264,7 +264,8 @@ class RemoteLaneCli(CliCase):
         self.assertEqual(self.open_on_box1()[0], 0)
         with mock.patch.object(cli, "WAIT_SLICE", 0.1):
             self.assertEqual(self.run_cli("lane", "wait", "--timeout", "1.0")[0], 2)
-        self.assertEqual(len(self.box1.reads), 1)  # the default interval is far longer than the wait
+        reads = [r for r in self.box1.reads if r[1].endswith("/report.md")]
+        self.assertEqual(len(reads), 1)  # the default interval is far longer than the wait
 
     def test_status_hides_a_report_there_once_the_lane_works_again_after_waiting(self):
         self.assertEqual(self.open_on_box1()[0], 0)
@@ -372,14 +373,14 @@ class RemoteLaneCli(CliCase):
             raise PortError("unavailable")
         with mock.patch.object(bosun_clifake.ORCH, "read_file", unreachable):
             self.assertIn("reason=report unreadable", self.turn_ends()[1])
-            self.assertEqual(len(reads), 1)
+            self.assertEqual(len(reads), 2)  # the poll before the turn end, then the turn end
             self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)
             with mock.patch.object(cli, "WAIT_SLICE", 0.1):
                 self.assertEqual(self.run_cli("lane", "wait", "--timeout", "1.5")[0], 2)  # spans more than one slice
-            self.assertEqual(len(reads), 1)  # within the interval: not read again
+            self.assertEqual(len(reads), 2)  # within the interval: not read again
             with mock.patch.object(reports, "REMOTE_RETRY_AFTER", 0.0):
                 self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)
-            self.assertEqual(len(reads), 2)  # the interval passed: one more read, failed again
+            self.assertEqual(len(reads), 3)  # the interval passed: one more read, failed again
         self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)  # failed just now: waits again
         with mock.patch.object(reports, "REMOTE_RETRY_AFTER", 0.0):
             self.assertIn("status=done", self.ok("lane", "wait", "--timeout", "0"))

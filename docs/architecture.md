@@ -436,7 +436,7 @@ there through `run_command` (origin is the only state the two machines share):
     `wait` reads each open lane's report on the target itself, the first scan and then every 15 s (an
     interval kept by the `wait`, not on the lane record) and gives `lane.reported` (`source` `report`) for a text
     that differs from the last one taken, by the same rules as above. A poll that finds no file, or fails, gives
-    nothing (a failure on a lane that is not pending is not noted on the record: the next `wait` reads once).
+    nothing; a failed poll notes `times.failed` like any failed read, so it is not retried within 30 s.
     It costs one `read_file` per remote lane per 15 s while a `wait` runs, and the same `deadline` rule.
   Known gap: a report rewritten word for word after a `lane send` counts as the old one.
   `report_path` and `doc` stay null (the file is not on this machine); `report` in `status` is the one

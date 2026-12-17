@@ -327,9 +327,7 @@ def mark_failed(store: StateStore, project: str, lane_id: str) -> None:
     at = time.time()
 
     def change(cur: LaneRecord) -> LaneRecord | None:
-        if cur.phase == "closed" or "pending" not in cur.times:
-            return None
-        return dataclasses.replace(cur, times={**cur.times, "failed": at})
+        return None if cur.phase == "closed" else dataclasses.replace(cur, times={**cur.times, "failed": at})
     try:
         store.update_lane(project, lane_id, change)
     except FileNotFoundError:
@@ -391,8 +389,7 @@ def scan_remote(store: StateStore, projects: Sequence[str], orch_of: Callable[[L
             polled[key] = time.monotonic()
             text, reason = read_remote(rec, orch_of(rec))
             if reason is not None:
-                if pending:
-                    mark_failed(store, project, rec.request.lane_id)
+                mark_failed(store, project, rec.request.lane_id)
                 continue
             cur, taken, result = settle_remote(store, project, rec, text)
             where = f"{rec.workspace.machine}:{remote_report_path(rec)}"
