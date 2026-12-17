@@ -737,8 +737,13 @@ class AwayMergeTest(CliCase):
                            "checks not green: unit (pending)"),
                           ({"mergeStateStatus": "BEHIND"}, "PR #50 is behind main"),
                           ({"mergeable": "CONFLICTING"}, "merge conflicts"),
-                          ({"statusCheckRollup": []}, "PR #50 has no checks yet; wait for CI and run land again"),
-                          ({"statusCheckRollup": None}, "PR #50 has no checks yet")):
+                          ({"statusCheckRollup": []}, "PR #50 has no successful check yet; wait for CI and run land again"),
+                          ({"statusCheckRollup": None}, "PR #50 has no successful check yet"),
+                          ({"statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SKIPPED"}]},
+                           "PR #50 has no successful check yet"),
+                          ({"statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "NEUTRAL"},
+                                                  {"name": "lint", "status": "COMPLETED", "conclusion": "SKIPPED"}]},
+                           "PR #50 has no successful check yet")):
             with self.subTest(why=why):
                 self.summary_pr(sha, **over)
                 self.assertIn(why, self.land_refused("--pr", "50", "--head", sha))
