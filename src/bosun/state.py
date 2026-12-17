@@ -232,10 +232,15 @@ class StateStore:
         return self.root / check_name("project", project) / "ratchet.json"
 
     def get_ratchet(self, project: str) -> dict[str, Any]:
+        """The state, {} only when the file is missing (off). A file that is not JSON, or holds anything
+        but a non-empty object (`{}`, `null`, `[]`, `false`, `""`), raises ValueError: it is not off."""
         try:
-            return json.loads(self._ratchet_path(project).read_text())
+            data = json.loads(self._ratchet_path(project).read_text())
         except FileNotFoundError:
             return {}
+        if not isinstance(data, dict) or not data:
+            raise ValueError(f"ratchet.json holds {json.dumps(data)}, not a ratchet state")
+        return data
 
     def put_ratchet(self, project: str, data: Mapping[str, Any]) -> None:
         atomic_write(self._ratchet_path(project), json.dumps(dict(data), indent=2, sort_keys=True) + "\n")
@@ -244,7 +249,7 @@ class StateStore:
         """Read, change and write ratchet.json under an exclusive lock on the project, as `update_lane`
         does for a lane: two bosun processes never lose each other's change. `change` gets the state as
         it is now ({} when there is none) and returns (new state or None to leave it, or DELETE to
-        remove the file; a value given back to the caller). A file that is not JSON raises ValueError."""
+        remove the file; a value given back to the caller). A file that is not a ratchet state raises ValueError."""
         path = self._ratchet_path(project)
         with locked(path, f"bosun: waiting for {project}'s ratchet lock (another bosun ratchet command holds it)"):
             new, value = change(self.get_ratchet(project))
