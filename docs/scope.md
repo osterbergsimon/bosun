@@ -21,7 +21,7 @@ lists only with an issue that says why.
 - **Merge gate:** pinned to the head SHA; checks green; the issue is closed in the same step. A ratchet
   item merges into its away branch on the project's own local checks, which bosun runs itself; GitHub CI
   is shown, not required.
-- **Ratchet:** `bosun ratchet on|off|status|cycle|drained`, one `away/<date>` branch per project, a scout →
+- **Ratchet:** `bosun ratchet on|off|status|cycle|drained|sync|land|tick|push-scan` (`land` merges the summary PR on the owner's typed yes), one `away/<date>` branch per project, a scout →
   build → review → merge cycle, caps (`--max-items`, `--until`), a draft summary PR, and a drain on off, and the
   away merge: `lane open --ratchet` and `lane merge` into the away branch as `away: <item>`, gated on local
   checks, counted under the lock. It runs beside ordinary work: the owner's work and open lanes first (no new
