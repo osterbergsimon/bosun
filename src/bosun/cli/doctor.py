@@ -1,0 +1,282 @@
+"""`bosun install` and `bosun doctor`."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import time
+
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from ..config import Config, ConfigError, RoleKit
+from ..errors import ApiMismatch
+from ..registry import Registry
+from ..state import StateStore
+from . import core
+from .core import (CliError, EXIT_ERROR, EXIT_OK, ROOT, config_dir, harness_names, harnesses_in_use, load,
+                   make_registry, optional, project_trust_problem, projects_path, warn)
+
+
+def _in_the_way(folder: Path) -> Path | None:
+    """The first of folder and its parents that is neither a folder nor missing (a file, a dangling
+    link), so mkdir could not make folder; None when it is a folder or can be made."""
+    while not folder.is_dir():
+        if folder.exists() or folder.is_symlink():
+            return folder
+        folder = folder.parent
+    return None
+
+
+def _link_target(link: Path) -> Path:
+    """Where a symlink points, as written (made absolute), without following it further."""
+    return Path(os.path.normpath(link.parent / os.readlink(link)))
+
+
+def _made_by_bosun(old: Path, name: str, folder: str = "skills") -> bool:
+    """A link bosun made points at <a bosun checkout>/<folder>/<name> (skills/<name>, or bin/bosun): into a
+    checkout that has bin/bosun, or one that is gone (a checkout that moved). For bin/bosun `old` is that
+    file itself, so a checkout must also hold the core (src/bosun/cli/): a user's own <dir>/bin/bosun is not one."""
+    if old.name != name or old.parent.name != folder:
+        return False
+    if not old.exists():
+        return True
+    checkout = old.parent.parent
+    return (checkout / "bin" / "bosun").is_file() and (folder != "bin" or (checkout / "src" / "bosun" / "cli" / "__init__.py").is_file())
+
+
+def skill_homes(harnesses: Mapping[str, Any]) -> list[Path]:
+    """Where skills are read from: each harness's optional `skill_dirs()`, then ~/.agents/skills."""
+    homes = [Path(d).expanduser() for h in harnesses.values() for d in optional(h, "skill_dirs")]
+    return list(dict.fromkeys([*homes, Path.home() / ".agents" / "skills"]))
+
+
+def read_homes(harness: Any) -> list[Path]:
+    """The skill folders one harness reads: its `skill_dirs()`, else the shared ~/.agents/skills."""
+    own = [Path(d).expanduser() for d in optional(harness, "skill_dirs")]
+    return own or [Path.home() / ".agents" / "skills"]
+
+
+def in_project(repo: Path, homes: Sequence[Path]) -> list[Path]:
+    """A project's own counterparts of the home skill folders: the same path below the repo."""
+    return [repo / h.relative_to(Path.home()) for h in homes if h.is_relative_to(Path.home())]
+
+
+def doctor_skills(cfg: Config | None, harnesses: Mapping[str, Any], projects: Mapping[str, Path]) -> None:
+    """Prints the bosun skills not installed in a skill home, and per role its tools (listed, not
+    checked) and the configured skills (by folder name) found nowhere, or missing from the folders one
+    harness in use reads. A project's table also counts the project's own skill folders. Never fails
+    doctor: a harness may also load skills from places bosun cannot see (a plugin)."""
+    homes = skill_homes(harnesses)
+    print(f"skill folders: {', '.join(map(str, homes))}")
+    ours = sorted(p.name for p in (ROOT / "skills").iterdir() if p.is_dir())
+    missing = [f"{name} in {home}" for home in homes for name in ours if not (home / name).is_dir()]
+    if missing:
+        print(f"  bosun skills not installed (run bosun install): {'; '.join(missing)}")
+    tables: list[tuple[str, Mapping[str, RoleKit], Path | None, set[str]]] = [
+        ("", cfg.roles if cfg else {}, None, set(harnesses))]
+    for n, repo in sorted(projects.items()):
+        try:
+            project = load(repo)
+        except ConfigError:
+            continue  # "harness error" above already names it
+        if project.roles != tables[0][1]:
+            used = set(harness_names(project.tiers)) or set(harnesses)
+            tables.append((f"[{n}] ", project.roles, repo, used))
+    for prefix, roles, repo, used in tables:
+        def folders(base: Sequence[Path]) -> list[Path]:
+            return [*base, *(in_project(repo, base) if repo else ())]
+
+        def found(skill: str, base: Sequence[Path]) -> bool:
+            return any((home / skill).is_dir() for home in folders(base))
+
+        for role, kit in sorted(roles.items()):
+            print(f"  {prefix}{role}: skills {', '.join(kit.skills) or 'none'}; tools {', '.join(kit.tools) or 'none'}")
+            lost = [s for s in kit.skills if not found(s, homes)]
+            if lost:
+                print(f"    skills not found in any skill folder: {', '.join(lost)}")
+            for name, harness in harnesses.items():
+                unread = [s for s in kit.skills if s not in lost and not found(s, read_homes(harness))]
+                if name in used and unread:
+                    print(f"    skills not found for {name}: {', '.join(unread)}")
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    """Links bin/bosun into --bin-dir and each skills/<name> into the skill folders of the harnesses in
+    use (their optional `skill_dirs()`) and into ~/.agents/skills."""
+    bin_dir = Path(args.bin_dir).expanduser()
+    cfg = load(None)
+    harnesses, problems = harnesses_in_use(cfg, make_registry(cfg))
+    for problem in problems:
+        warn(problem)
+    homes = skill_homes(harnesses)
+    links = [(bin_dir / "bosun", ROOT / "bin" / "bosun")]
+    links += [(home / skill.name, skill) for home in homes for skill in sorted((ROOT / "skills").iterdir())]
+    for target, src in links:  # check every target first, so a refusal changes nothing
+        folder = _in_the_way(target.parent)
+        if folder is not None:
+            raise CliError(f"{folder} is not a folder, so {target} cannot be made; remove it first")
+        if target.exists() and not target.is_symlink():
+            raise CliError(f"{target} exists and is not a symlink; remove it first")
+        if target.is_symlink() and target.resolve() != src.resolve():
+            old = _link_target(target)
+            if not _made_by_bosun(old, src.name, src.parent.name):
+                raise CliError(f"{target} links to {old}, which bosun did not make; remove it first")
+    for target, src in links:
+        if target.is_symlink() or target.exists():
+            if target.resolve() == src.resolve():
+                print(f"bosun: already installed: {target} -> {src}")
+                continue
+            # A fresh name each time: symlink_to never replaces, so nothing of the user's is touched.
+            tmp = target.with_name(f".{target.name}.{os.getpid()}.{time.time_ns()}.bosun-tmp")
+            tmp.symlink_to(src)
+            os.replace(tmp, target)
+            print(f"bosun: relinked {target} -> {src}")
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(src)
+            print(f"bosun: installed {target} -> {src}")
+    if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
+        warn(f"{bin_dir} is not on PATH")
+    return EXIT_OK
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    path = config_dir() / "config.toml"
+    print(f"config: {path}" + ("" if path.exists() else " (missing: using defaults)"))
+    ok = True
+    harnesses: dict[str, Any] = {}
+    orch_requires: list[str] = []
+    cfg: Config | None = None
+    reg: Registry | None = None
+    projects: dict[str, Path] = {}
+    stores: dict[str, str] = {}  # lessons setting -> the first project naming it
+    try:
+        cfg = load(None)
+        print(f"orchestrator: {cfg.orchestrator or 'MISSING (install an orchestrator adapter whose program is on PATH, or set it)'}")
+        ok &= bool(cfg.orchestrator)
+        print(f"harness: {cfg.harness}   tracker: {cfg.tracker}   workspace: {cfg.workspace}")
+        print(f"gates: {', '.join(cfg.gates) or 'none'}   wrappers: {', '.join(cfg.wrappers) or 'none'}"
+              f"   hooks: {', '.join(cfg.hooks) or 'none'}")
+        reg = make_registry(cfg)
+        print(f"shared lessons: {cfg.shared_lessons or 'off'}")
+        if cfg.shared_lessons and cfg.shared_lessons.partition(":")[0] not in reg.names("Lessons"):
+            print(f"shared lessons error: no Lessons store named {cfg.shared_lessons.partition(':')[0]!r} "
+                  f"(registered: {', '.join(reg.names('Lessons')) or 'none'})")
+            ok = False
+        orch_requires += orchestrator_check(reg, cfg, path)
+        for line in environment_lines(reg, cfg):
+            print(line)
+        harnesses, problems = harnesses_in_use(cfg, reg)
+        print(f"harnesses in use: {', '.join(harnesses) or 'none'}")
+        for name, h in harnesses.items():
+            if callable(get := getattr(h, "simplifier", None)):
+                print(f"code-simplifier: {get()} ({name})")
+        for problem in problems:
+            print(f"harness error: {problem}")
+            ok = False
+    except (ConfigError, ApiMismatch) as e:
+        print(f"config error: {e}")
+        ok = False
+    try:
+        projects = core.read_projects()
+        print(f"projects: {projects_path()} ({len(projects)})")
+        for n, repo in sorted(projects.items()):
+            print(f"  {n}: {repo}" + ("" if (repo / '.bosun' / 'project.toml').exists() else "  (no .bosun/project.toml)"))
+            try:
+                pcfg = load(repo) if repo.is_dir() else None
+                lessons = pcfg.lessons if pcfg is not None else ""
+                print(f"    lessons: {lessons or 'off'}")
+                if lessons and lessons in stores:
+                    print(f"    lessons error: {stores[lessons]} names the same store; each project needs "
+                          "its own")
+                    ok = False
+                if lessons:
+                    stores.setdefault(lessons, n)
+                if lessons and reg is not None and lessons.partition(":")[0] not in reg.names("Lessons"):
+                    print(f"    lessons error: no Lessons store named {lessons.partition(':')[0]!r} "
+                          f"(registered: {', '.join(reg.names('Lessons')) or 'none'})")
+                    ok = False
+                if pcfg is not None and reg is not None and cfg is not None:
+                    ok &= doctor_project_orchestrator(reg, cfg, pcfg, repo, orch_requires)
+            except ConfigError as e:
+                print(f"    lessons error: {e}")
+                ok = False
+            problem = project_trust_problem(n, repo) if repo.is_dir() else None
+            if problem:
+                print(f"    UNTRUSTED: {problem}")
+                ok = False
+    except ConfigError as e:
+        print(f"projects error: {e}")
+        ok = False
+    doctor_skills(cfg, harnesses, projects)
+    print(f"state: {StateStore().root}")
+    tools = {"git": True, "bd": True, "gh": False}
+    tools.update((program, True) for program in orch_requires)
+    for h in harnesses.values():
+        tools.update((program, True) for program in optional(h, "requires"))
+    for tool, needed in tools.items():
+        where = shutil.which(tool)
+        print(f"  {tool:6s} {where or ('MISSING' if needed else 'missing (optional)')}")
+        ok &= bool(where) or not needed
+    return EXIT_OK if ok else EXIT_ERROR
+
+
+def doctor_project_orchestrator(reg: Registry, machine: Config, cfg: Config, repo: Path,
+                                requires: list[str]) -> bool:
+    """`doctor`'s lines for a project's orchestrator and workspace; adds the programs a project's own
+    orchestrator requires to `requires`. False: one is missing or not registered."""
+    own = (cfg.orchestrator, cfg.workspace) != (machine.orchestrator, machine.workspace)
+    print(f"    orchestrator: {cfg.orchestrator or 'MISSING'}   workspace: {cfg.workspace}"
+          + ("   (the project's own)" if own else ""))
+    for line in environment_lines(reg, cfg, "    "):
+        print(line)
+    ok = bool(cfg.orchestrator)
+    if own:
+        for port, value in (("Orchestrator", cfg.orchestrator), ("Workspace", cfg.workspace)):
+            if value and value not in reg.names(port):
+                print(f"    config error: no {port} named {value!r} "
+                      f"(registered: {', '.join(reg.names(port)) or 'none'})")
+                ok = False
+        requires += orchestrator_check(reg, cfg, repo / ".bosun" / "project.toml", "    ")
+    return ok
+
+
+def orchestrator_check(reg: Registry, cfg: Config, path: Path, indent: str = "") -> list[str]:
+    """The programs `cfg`'s orchestrator requires; prints a warning when its workspace is not one the
+    orchestrator runs lanes in, naming the file (`path`) to set it in."""
+    if cfg.orchestrator not in reg.names("Orchestrator"):
+        return []
+    factory = reg.factory("Orchestrator", cfg.orchestrator)
+    workspaces = optional(factory, "workspaces")
+    if workspaces and cfg.workspace not in workspaces:
+        print(f"{indent}  warning: orchestrator {cfg.orchestrator} runs lanes in workspace "
+              f"{' or '.join(workspaces)}, not {cfg.workspace}: set workspace = "
+              f'"{workspaces[0]}" in {path}')
+    return optional(factory, "requires")
+
+
+def environment_lines(reg: Registry, cfg: Config, indent: str = "") -> list[str]:
+    """`bosun doctor`'s lines for the environment `cfg`'s orchestrator drives, from its optional
+    `check_environment`; [] for an orchestrator without one. What the name means is the adapter's."""
+    if cfg.orchestrator not in reg.names("Orchestrator"):
+        return []
+    check = getattr(reg.factory("Orchestrator", cfg.orchestrator), "check_environment", None)
+    if not callable(check):
+        return []
+    shown, problem = check(cfg.environment)
+    return [f"{indent}environment: {shown}"] + ([f"{indent}  warning: {problem}"] if problem else [])
+
+
+def register(sub: argparse._SubParsersAction) -> None:
+    text = ("link bin/bosun into --bin-dir and each skill into ~/.agents/skills and the skill folders of "
+            "the harnesses in use; "
+            "replaces only links bosun made, and changes nothing when it refuses one")
+    p = sub.add_parser("install", help=text, description=text)
+    p.add_argument("--bin-dir", default="~/.local/bin", help="where bin/bosun is linked (default: %(default)s)")
+    p.set_defaults(fn=cmd_install)
+
+    p = sub.add_parser("doctor", help="show the configuration and what is missing")
+    p.set_defaults(fn=cmd_doctor)
+

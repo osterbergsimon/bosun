@@ -195,7 +195,8 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
     checks run on it, then a compare-and-swap push, as the away merge does. A conflict or a red check pushes
     nothing and records a block: no new cycle (or, `wrap_up`, no wrap-up) until a sync lands. Gives the line
     to print."""
-    from .cli import CliError, load, settled
+    from .cli.core import CliError, load
+    from .cli.ratchet import settled
 
     cfg = load(repo)
     why = ratchet.why_no_sync(st, wrap_up)
@@ -269,8 +270,10 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
     """A ratchet lane: merge its reviewed head into the away branch, gated on the project's own checks
     run on that very merge, and record it under the project's ratchet lock. GitHub CI is shown only."""
     from . import scan  # here: scan imports this module
-    from .cli import (EXIT_ERROR, EXIT_OK, CliError, away_refusal, build_ports, check_problems, lane_config, load,
-                      names_to_scan, pr_of_branch, print_json, project_hooks, run_tool, scan_refusal, settled, shown)
+    from .cli.core import (EXIT_ERROR, EXIT_OK, CliError, build_ports, lane_config, load, print_json, project_hooks,
+                           run_tool, shown)
+    from .cli.lane import away_refusal, check_problems, names_to_scan, pr_of_branch, scan_refusal
+    from .cli.ratchet import settled
 
     store = StateStore()
     cfg = load(repo)

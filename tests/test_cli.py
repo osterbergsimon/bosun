@@ -1047,7 +1047,7 @@ class LaneFlowTest(CliCase):
                                            Workspace(self.repo, "zed-branch", "main"), None, "started"))
         (self.tmp / "state" / "bosun" / "pr-cache.json").unlink()
         (self.fakebin / "gh.log").unlink()
-        with mock.patch.object(cli, "read_projects", return_value={"orchard": self.repo, "zed": self.repo}):
+        with mock.patch.object(cli.core, "read_projects", return_value={"orchard": self.repo, "zed": self.repo}):
             cli.build_status(StateStore())
         asked = [c.split("--head ")[1].split()[0] for c in self.gh_calls() if "--head" in c]
         self.assertLess(asked.index("zed-branch"), asked.index(parked_branch))
@@ -1924,7 +1924,7 @@ class ErrorTest(CliCase):
         self.assertEqual(cli.load(self.repo).workspace, "git-worktree")
 
     def test_internal_error_is_one_line_unless_debug(self):
-        with mock.patch.object(cli, "read_projects", side_effect=RuntimeError("boom")):
+        with mock.patch.object(cli.core, "read_projects", side_effect=RuntimeError("boom")):
             rc, _, err = self.run_cli("project", "list")
             self.assertEqual((rc, err.count("\n")), (1, 1))
             self.assertIn("internal error: RuntimeError: boom", err)

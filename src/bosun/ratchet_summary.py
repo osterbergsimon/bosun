@@ -155,7 +155,7 @@ def _refresh_region(body: str, name: str, content: str) -> tuple[str, str]:
 
 
 def _read_pr_body(pr: int, repo: Path) -> tuple[str | None, str]:
-    from .cli import run_tool
+    from .cli.core import run_tool
 
     rc, out = run_tool(["gh", "pr", "view", str(pr), "--json", "body"], repo)
     if rc:
@@ -175,7 +175,7 @@ def _read_pr_body(pr: int, repo: Path) -> tuple[str | None, str]:
 def _write_pr_body(pr: int, body: str, repo: Path) -> tuple[bool, str]:
     """REST PATCH through `gh api` first (gh pr edit fails on organisations with classic Projects), then
     `gh pr edit` as fallback."""
-    from .cli import run_tool
+    from .cli.core import run_tool
 
     rc, why = run_tool(["gh", "api", "--method", "PATCH", f"repos/{{owner}}/{{repo}}/pulls/{pr}",
                         "-f", f"body={body}"], repo)
@@ -278,7 +278,7 @@ def _ensure_summary_pr(project: str, repo: Path, st: Mapping[str, Any],
 def open_summary_pr(project: str, repo: Path, st: Mapping[str, Any],
                     summary: str | None = None) -> tuple[int | None, str]:
     """The draft summary PR from the away branch into the integration branch: (number, "") or (None, why)."""
-    from .cli import run_tool
+    from .cli.core import run_tool
 
     if shutil.which("gh") is None:
         return None, "gh is not installed"
@@ -304,7 +304,7 @@ def open_summary_pr(project: str, repo: Path, st: Mapping[str, Any],
 def cut_away_branch(repo: Path, integration: str, branch: str, at: Any) -> str:
     """Push `branch` to origin: the integration branch plus one empty commit `away: start <date>` (so the
     draft PR can open). The main checkout is not touched. Gives the start commit's sha."""
-    from .cli import CliError, run_tool
+    from .cli.core import CliError, run_tool
 
     rc, why = run_tool(["git", "fetch", "-q", "origin", integration], repo)
     if rc:

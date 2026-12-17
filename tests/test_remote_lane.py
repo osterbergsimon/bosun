@@ -256,14 +256,14 @@ class RemoteLaneCli(CliCase):
         self.assertEqual(self.open_on_box1()[0], 0)
         report = self.wt / ".bosun/lanes/abc-1/report.md"
         threading.Timer(0.3, report.write_text, ["## Result\nstatus: done\n"]).start()
-        with mock.patch.object(cli, "WAIT_SLICE", 0.1), mock.patch.object(reports, "REMOTE_POLL_AFTER", 0.2):
+        with mock.patch.object(cli.wait, "WAIT_SLICE", 0.1), mock.patch.object(reports, "REMOTE_POLL_AFTER", 0.2):
             rc, out, _ = self.run_cli("lane", "wait", "--timeout", "5")
         self.assertEqual(rc, 0, out)
         self.assertIn("status=done", out)
 
     def test_polling_reads_a_lane_there_once_per_interval_not_per_slice(self):
         self.assertEqual(self.open_on_box1()[0], 0)
-        with mock.patch.object(cli, "WAIT_SLICE", 0.1):
+        with mock.patch.object(cli.wait, "WAIT_SLICE", 0.1):
             self.assertEqual(self.run_cli("lane", "wait", "--timeout", "1.0")[0], 2)
         reads = [r for r in self.box1.reads if r[1].endswith("/report.md")]
         self.assertEqual(len(reads), 1)  # the default interval is far longer than the wait
@@ -376,7 +376,7 @@ class RemoteLaneCli(CliCase):
             self.assertIn("reason=report unreadable", self.turn_ends()[1])
             self.assertEqual(len(reads), 2)  # the poll before the turn end, then the turn end
             self.assertEqual(self.run_cli("lane", "wait", "--timeout", "0")[0], 2)
-            with mock.patch.object(cli, "WAIT_SLICE", 0.1):
+            with mock.patch.object(cli.wait, "WAIT_SLICE", 0.1):
                 self.assertEqual(self.run_cli("lane", "wait", "--timeout", "1.5")[0], 2)  # spans more than one slice
             self.assertEqual(len(reads), 2)  # within the interval: not read again
             with mock.patch.object(reports, "REMOTE_RETRY_AFTER", 0.0):
@@ -396,7 +396,7 @@ class RemoteLaneCli(CliCase):
         hc.during_wait = {"terminals": [{**terminal, "status": "done", "turn": 1}]}  # the turn ends
         hc.wait = {"reason": "children", "children": []}
         hc.files[("box1", report)] = "## Result\nstatus: done\nsummary: built it\n"
-        with mock.patch.object(cli, "build_orchestrator", lambda *a, **k: HerdrOrchestrator(hc)):
+        with mock.patch.object(cli.core, "build_orchestrator", lambda *a, **k: HerdrOrchestrator(hc)):
             rc, out, err = self.run_cli("lane", "wait", "--timeout", "5")
         self.assertEqual(rc, 0, err)
         self.assertEqual(out, f"lane.reported abc-1 orchard status=done summary=built it report=box1:{report}\n")
