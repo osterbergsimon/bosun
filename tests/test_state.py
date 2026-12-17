@@ -10,7 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from bosun import fsutil, state  # noqa: E402
-from bosun.model import Event, LaneHandle, LaneRequest, Workspace  # noqa: E402
+from bosun.model import Event, LaneHandle, LaneRequest, Policy, Workspace  # noqa: E402
 from bosun.state import LaneRecord, StateStore, record_from_dict, record_to_dict  # noqa: E402
 
 
@@ -88,6 +88,22 @@ class LaneTest(Base):
         d = record_to_dict(r)
         del d["environment"]  # a record from before it: the adapter's default
         self.assertEqual(record_from_dict(d).environment, "")
+
+    def test_round_trip_policy(self):
+        for web in ("*", "none", ("docs.example.com", "*.example.org")):
+            pol = Policy(write=("{lane}", "{tmp}"), read_deny=("~/.ssh/**",), web=web, web_deny=("example.com",),
+                         bash_allow=("bosun *",), bash_deny=("git commit *",), net_commands=False)
+            req = LaneRequest("demo", "i", "reviewer", "swift", "L1", policy=pol)
+            r = LaneRecord(req)
+            self.store.write_lane(r)
+            back = self.store.read_lane("demo", "L1")
+            self.assertEqual(back.request.policy, pol)
+            self.assertEqual(back, r)
+
+    def test_record_from_before_policy_reads_as_default_policy(self):
+        d = record_to_dict(record())
+        del d["request"]["policy"]
+        self.assertEqual(record_from_dict(d).request.policy, Policy())
 
     def test_record_from_before_workspace_modes_reads_as_branch(self):
         d = record_to_dict(record())
