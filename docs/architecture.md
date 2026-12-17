@@ -555,7 +555,7 @@ the default. A project that names an orchestrator other than the machine's (as t
 the PATH default when its file sets none) but no `workspace` gets that
 orchestrator's first `workspaces()` (else `git-worktree`), never the machine's `workspace`, which goes with the
 machine's orchestrator. Extensions stay machine-wide, so every orchestrator a project names is registered
-from the machine file. A lane record keeps the orchestrator and workspace provider it was opened with
+from the machine file. A lane record keeps the request's `policy` (a record from before it reads as the empty policy), and the orchestrator and workspace provider it was opened with
 (`orchestrator`, `workspace_provider`), and `lane send`, `wait`, `close`, `merge`, `list` and `status`
 use those, so changing a project's setting never strands an open lane: new lanes get the new one. A record
 from before these fields means the machine's. The coordinator record keeps its orchestrator the same way
@@ -624,7 +624,8 @@ shell wrappers). Every role gets `web = "*"`, an empty `web_deny`, `read_deny` f
 `git push * main`, `sudo *`, `rm -rf /*` and `rm -rf ~*`. Every role except the coordinator also denies
 `gh pr merge *`; the coordinator's defaults let it merge a PR. Builders (builder, frontend-builder, debugger
 and team-lead, whose teammates run under its rules) get `write = [{workspace}, {tmp}]` and leave
-`net_commands` on. Readonly roles turn `net_commands` off and get `write = [{lane}]`:
+`net_commands` on. Readonly roles turn `net_commands` off. The reviewer, design-reviewer and scout get `write = [{lane}]`; the
+coordinator gets `write = [{workspace}/.bosun/**, {tmp}]`:
 
 | Role | Extra `bash_deny` |
 |---|---|

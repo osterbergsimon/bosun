@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
 from .fsutil import atomic_write, locked
-from .model import Event, LaneHandle, LaneRequest, Workspace
+from .model import Event, LaneHandle, LaneRequest, Policy, Workspace
 
 PHASES = ("requested", "started", "reported", "merged", "closed", "failed")
 DELIVERIES = ("terminal", "inbox")
@@ -94,6 +94,7 @@ def record_to_dict(r: LaneRecord) -> dict:
             "lane_id": q.lane_id, "brief": None if q.brief is None else str(q.brief),
             "parent": _handle_to(q.parent), "workspace": q.workspace, "commit": q.commit,
             "machine": q.machine, "base": q.base, "model": q.model,
+            "policy": {k: list(v) if isinstance(v, tuple) else v for k, v in vars(q.policy).items()},
         },
         "workspace": None if w is None else {
             "path": str(w.path), "branch": w.branch, "base": w.base,
@@ -125,6 +126,7 @@ def record_from_dict(d: dict) -> LaneRecord:
             parent=_handle_from(q.get("parent")),
             workspace=q.get("workspace", "branch"), commit=q.get("commit"), machine=q.get("machine"),
             base=q.get("base"), model=q.get("model"),
+            policy=Policy(**{k: v for k, v in (q.get("policy") or {}).items() if k in Policy.__dataclass_fields__}),
         ),
         workspace=None if w is None else Workspace(
             Path(w["path"]), w["branch"], w["base"], w.get("machine"), w.get("created", False),
