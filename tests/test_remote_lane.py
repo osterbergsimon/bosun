@@ -29,7 +29,8 @@ from bosun.model import AgentStatus, CommandResult, LaneHandle, LaneRequest, Wor
 from bosun.ports import CAPABILITIES, PERSONA_TEMPLATES  # noqa: E402
 from bosun.pipeline import Ports, open_lane  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
-from test_cli import GIT_ENV, CliCase, git  # noqa: E402  (first: it puts tests/clifake on sys.path)
+from support import GIT_ENV, seed_repo  # noqa: E402  (puts tests/clifake on sys.path)
+from test_cli import CliCase, git  # noqa: E402
 import bosun_clifake  # noqa: E402
 from test_pipeline import Harness, Log, LoggedOrchestrator, Tracker  # noqa: E402
 from test_herdr_orchestrator import Fake as FakeHc  # noqa: E402  (puts adapters/herdr on sys.path)
@@ -412,15 +413,7 @@ class RemoteWorktreeRemove(unittest.TestCase):
         env = mock.patch.dict(os.environ, GIT_ENV)
         env.start()
         self.addCleanup(env.stop)
-        origin = self.tmp / "origin.git"
-        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.tmp)
-        self.repo = self.tmp / "repo"
-        git("clone", "-q", str(origin), str(self.repo), cwd=self.tmp)
-        git("checkout", "-q", "-b", "main", cwd=self.repo)
-        (self.repo / "a.txt").write_text("a\n")
-        git("add", ".", cwd=self.repo)
-        git("commit", "-q", "-m", "a", cwd=self.repo)
-        git("push", "-q", "-u", "origin", "main", cwd=self.repo)
+        self.repo = seed_repo(self.tmp, "repo", origin="origin.git", files={"a.txt": "a\n"}, message="a")
         self.box1 = FakeMachine(self.tmp / "box1")
         orch = HeadlessOrchestrator()
         orch.machine_runner = self.box1.run_command

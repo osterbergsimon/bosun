@@ -28,6 +28,7 @@ from bosun.lessons import (ABSOLUTE_PATH, HOME_PATH, HOST, KEY_BLOCK, PRIVATE_IP
 from bosun.model import Lesson  # noqa: E402
 from bosun.ports import API, Lessons  # noqa: E402
 from bosun.registry import Registry  # noqa: E402
+from support import seed_repo  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
 
 FAKE_UVX = r'''#!/usr/bin/env python3
@@ -143,15 +144,7 @@ class LessonsCliCase(CliCase):
                                   if not l.startswith("lessons =")) + "\n")
 
     def second_project(self, name="demo"):
-        origin = self.tmp / f"{name}.git"
-        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.tmp)
-        repo = self.tmp / name
-        git("clone", "-q", str(origin), str(repo), cwd=self.tmp)
-        git("checkout", "-q", "-b", "main", cwd=repo)
-        (repo / "README.md").write_text(f"{name}\n")
-        git("add", ".", cwd=repo)
-        git("commit", "-q", "-m", "init", cwd=repo)
-        git("push", "-q", "-u", "origin", "main", cwd=repo)
+        repo = seed_repo(self.tmp, name)
         self.ok("project", "init", "--key", "DEM", cwd=repo)
         git("add", ".", cwd=repo)
         git("commit", "-q", "-m", "bosun", cwd=repo)

@@ -11,27 +11,14 @@ from bosun.builtin.git_worktree import GitWorktreeProvider  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import LaneRequest, Workspace  # noqa: E402
 from bosun.ports import WorkspaceProvider  # noqa: E402
-
-ENV = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
-
-
-def git(cwd, *args):
-    return subprocess.run(["git", *ENV, *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
-
+from support import git, seed_repo  # noqa: E402
 
 class WorktreeTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         t = Path(tmp.name).resolve()
-        git(t, "init", "-q", "--bare", "-b", "main", "origin.git")
-        git(t, "clone", "-q", "origin.git", "clone")
-        self.clone = t / "clone"
-        git(self.clone, "checkout", "-q", "-b", "main")
-        (self.clone / "f").write_text("1")
-        git(self.clone, "add", "f")
-        git(self.clone, "commit", "-q", "-m", "init")
-        git(self.clone, "push", "-q", "origin", "main")
+        self.clone = seed_repo(t, "clone", origin="origin.git", files={"f": "1"}, upstream=False)
         self.root = t / "wt"
         self.p = GitWorktreeProvider(self.clone, root=self.root)
         self.req = LaneRequest("proj", "My Issue: fix/it!", "builder", "standard", "lane-1")
