@@ -372,7 +372,7 @@ class OrcaOrchestrator:
     # -- internals ---------------------------------------------------------
 
     def _run(self, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
-        return run_orca(self._runner, argv, timeout, any_exit, self._environment, self._program)
+        return self._run_on(self._environment, argv, timeout, any_exit)
 
     def _run_on(self, environment: str, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
         return run_orca(self._runner, argv, timeout, any_exit, environment, self._program)

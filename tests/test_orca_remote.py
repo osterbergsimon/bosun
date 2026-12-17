@@ -186,6 +186,7 @@ class RemoteTest(unittest.TestCase):
         (self.home / "dir").mkdir()
         with self.assertRaisesRegex(PortError, "cannot read dir"):
             self.orch.read_file("desk", "dir")
+        self.assertEqual(remote._why(b"\xffno such file\n"), "\ufffdno such file")  # an error not in UTF-8 still says why
 
     def test_long_output_pages_while_limited(self):
         self.fake.page = 3

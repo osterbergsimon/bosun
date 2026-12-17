@@ -23,7 +23,7 @@ import secrets
 import shlex
 import threading
 import zlib
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Callable, Iterator
 from urllib.parse import quote
@@ -71,7 +71,7 @@ class Remote:
         if code == MISSING:
             return None
         if code != 0:
-            raise PortError(f"orca: cannot read {path} on {machine}: {_text(out, 'the error')[:200].strip()}")
+            raise PortError(f"orca: cannot read {path} on {machine}: {_why(out)}")
         return _text(out, f"{path} on {machine}")
 
     def write_file(self, machine: str, path: str, text: str) -> None:
@@ -87,7 +87,7 @@ class Remote:
         for step in steps:
             code, out = self._call(machine, step, max(1.0, deadline - self._clock()))
             if code != 0:
-                raise PortError(f"orca: cannot write {path} on {machine}: {_text(out, 'the error')[:200].strip()}")
+                raise PortError(f"orca: cannot write {path} on {machine}: {_why(out)}")
 
     # -- one call ----------------------------------------------------------
 
@@ -168,9 +168,9 @@ class Remote:
             except PortError as e:
                 if getattr(e, "code", None) not in GONE:
                     raise
-                cursor = None
-            if cursor is not None:
-                return handle, cursor
+            else:
+                if cursor is not None:
+                    return handle, cursor
             self._forget(machine)
         return self._create(machine, deadline)
 
@@ -224,10 +224,8 @@ class Remote:
 
     def _close(self, machine: str, handle: str) -> None:
         self._forget(machine)
-        try:
+        with suppress(PortError):  # already gone, or Orca does not answer: either way it is not used again
             self._run(machine, ["terminal", "close", "--terminal", handle, "--tab"])
-        except PortError:
-            pass  # already gone, or Orca does not answer: either way it is not used again
 
     # -- the record --------------------------------------------------------
 
@@ -267,3 +265,8 @@ def _text(data: bytes, what: str) -> str:
         return data.decode()
     except UnicodeDecodeError:
         raise PortError(f"orca: {what} is not UTF-8 text") from None
+
+
+def _why(data: bytes) -> str:
+    """The start of a failed command's output, for an error message."""
+    return data.decode(errors="replace")[:200].strip()
