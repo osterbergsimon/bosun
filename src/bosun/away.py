@@ -71,14 +71,19 @@ def lacks(repo: Path, tip: str, other: str) -> int:
 
 class Trial:
     """The away branch at `tip` with `sha` merged in (`--no-ff`), or with `squash` as one single-parent
-    commit, checked out in a temporary worktree (`path`). Remove it with `close()`."""
+    commit, checked out in a temporary worktree (`path`). Remove it with `close()`. `pushed`: `tip` is that
+    squash commit itself, already on origin from a run that died before its state write; it is taken as
+    the merge, onto its parent, and nothing new is made."""
 
     def __init__(self, repo: Path, tip: str, sha: str, message: str, conflict: str | None = None,
-                 squash: bool = False) -> None:
+                 squash: bool = False, pushed: bool = False) -> None:
         self.repo, self.tip, self.sha = repo, tip, sha
         self.path = Path(tempfile.mkdtemp(prefix="bosun-away-"))
         try:
             git(repo, "worktree", "add", "-q", "--detach", str(self.path), tip)
+            if pushed:
+                self.tip, self.merge = git(repo, "rev-parse", f"{tip}^"), tip
+                return
             try:
                 git(self.path, "merge", "-q", *(("--squash",) if squash else ("--no-ff", "--no-edit", "-m", message)),
                     sha)
@@ -86,7 +91,10 @@ class Trial:
                 raise Conflict(conflict or f"{sha[:12]} does not merge cleanly onto the away branch at {tip[:12]}; "
                                "merge the away branch into the lane and review again") from None
             if squash:  # the lane's commits passed its hooks; the project's checks are the gate here
-                git(self.path, "commit", "-q", "--no-verify", "--allow-empty", "-m", message)
+                if git(self.path, "write-tree") == git(repo, "rev-parse", f"{tip}^{{tree}}"):
+                    raise AwayError(f"{sha[:12]} changes nothing on the away branch at {tip[:12]}; "
+                                    "nothing to merge")
+                git(self.path, "commit", "-q", "--no-verify", "-m", message)
             self.merge = git(self.path, "rev-parse", "HEAD")
         except BaseException:
             self.close()
@@ -227,6 +235,17 @@ def behind(repo: Path, st: Mapping[str, Any]) -> str | None:
     return None
 
 
+def refresh_summary(store: StateStore, hooks: Sequence[Any], name: str, repo: Path) -> Any:
+    """Open or refresh the draft summary PR, recording its number under the lock if it was just opened.
+    Run after a state write, never inside it: a death in its `gh` calls then loses nothing recorded."""
+    from .cli.ratchet import settled
+
+    def refresh(st: dict[str, Any], at: Any) -> Any:
+        new = ratchet_summary._ensure_summary_pr(name, repo, st)
+        return (new if new != st else None), new, []
+    return settled(store, hooks, name, refresh)
+
+
 def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: Mapping[str, Any],
             wrap_up: bool = False) -> str:
     """A trial merge of the integration branch onto the away branch in a clean worktree, the project's
@@ -277,10 +296,7 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
         if st.get("blocked"):
             record(main)
         else:
-            def refresh(st: dict[str, Any], at: Any) -> Any:
-                new = ratchet_summary._ensure_summary_pr(name, repo, st)
-                return (new if new != st else None), new, []
-            settled(store, hooks, name, refresh)
+            refresh_summary(store, hooks, name, repo)
         return (f"{name}: {branch} already has {integration} at {main[:7]}; nothing to sync"
                 + (" (block cleared)" if st.get("blocked") else ""))
     if not cfg.checks:
@@ -358,9 +374,11 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
                            f"merge {target} into the lane, not {integration}, and review again")
         # The squash commit's message: the item, its PR, then every message of the commits it squashes.
         carried = scan.commit_messages(repo, args.head, tip)
+        made = f"Pull request #{number} (lane {lane}, head {args.head})"
+        # A run that died after its push left this very squash commit as the tip: take it, make no second.
+        pushed = made in git(repo, "log", "-1", "--format=%B", tip).splitlines()
         trial = Trial(repo, tip, args.head, "\n\n".join(
-            [f"away: {item}", f"Pull request #{number} (lane {lane}, head {args.head})",
-             *(m for _, m in reversed(carried))]), squash=True)
+            [f"away: {item}", made, *(m for _, m in reversed(carried))]), squash=True, pushed=pushed)
     except AwayError as e:
         raise CliError(f"{lane}: {e}") from None
     try:
@@ -392,14 +410,18 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
                 raise CliError(f"{lane}: {why}; nothing merged")
             new, data = ratchet.merged(st, at, lane, trial.merge, number, issue=rec.request.issue,
                                     checks=ran.results, paths=paths)
-            try:
-                push(repo, trial.merge, target, trial.tip)  # under the lock: the count and the branch move together
+            try:  # under the lock: the count and the branch move together
+                if not pushed:
+                    push(repo, trial.merge, target, trial.tip)
+                elif lacks(repo, away_tip(repo, target), trial.merge):
+                    raise AwayError(f"{trial.merge[:12]} is no longer on {target}; run the merge again")
             except AwayError as e:
                 raise CliError(f"{lane}: {e}") from None
-            new = ratchet_summary._ensure_summary_pr(project, repo, new)
             return new, new, [("ratchet.cycle", {"project": project, **data})]
 
-        st = settled(store, project_hooks(project, repo, cfg, store), project, record)
+        hooks = project_hooks(project, repo, cfg, store)
+        settled(store, hooks, project, record)
+        st = refresh_summary(store, hooks, project, repo)
     finally:
         trial.close()
     notes = []
