@@ -94,7 +94,7 @@ class OrcaRemoteLaneCli(CliCase):
         # Programs the lane needs on desk's PATH (the helper's shell gets this process's PATH).
         stubs = self.tmp / "desk-stubs"
         stubs.mkdir()
-        for name in ("bosun", "fakeagent-bin"):
+        for name in ("bosun", "claude", "fakeagent-bin"):
             (stubs / name).write_text("#!/bin/sh\nexit 0\n")
             (stubs / name).chmod(0o755)
         os.environ["PATH"] = f"{stubs}{os.pathsep}{os.environ['PATH']}"
