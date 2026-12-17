@@ -158,6 +158,15 @@ warns. It stays a draft until wrap-up makes it ready.
 <lane>`: a fresh agent on the same worktree, branch and brief, told to continue from its branch and its
 last report. If it exits again without a report, the item is parked.
 
+**No agent waits at a permission prompt.** The coordinator, when started while the period is on, and
+every ratchet lane run with the setting that refuses instead of prompting (for Claude Code,
+`permissions.denyInsteadOfPrompting`), with lane policy on or off. A command that would ask is refused,
+and the agent works around it or reports it. Your ordinary lanes keep your permission mode. A coordinator
+you started before `bosun ratchet on` keeps its settings: stop it and let the tick start it again
+(`bosun coordinator stop <project>`). On opencode there is no such setting; bosun warns, and its own
+permission config decides. What Claude Code shows at a usage limit or an expired login is not yet checked
+live; either may still stop an agent, and then the tick reports the coordinator `blocked`.
+
 **Owner-notice comments** are posted on the summary PR once per new state that stops the ratchet or
 needs you. Each starts `bosun ratchet notice:`:
 

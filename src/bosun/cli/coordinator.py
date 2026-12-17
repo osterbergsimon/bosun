@@ -21,11 +21,22 @@ from ..pipeline import (Ports, SendResult, delivery_of, inbox_dir, make_inbox, m
 from ..state import LaneRecord, StateStore
 from .core import (CliError, EXIT_ERROR, EXIT_OK, Orchestrators, _git, add_send_wait, build_ports, context,
                    coordinator_id, create, default_base, emit, lane_policy, load, make_registry, persona_loader,
-                   persona_meta, print_json, project_ctx, tick_alarm_held, trust_problem, warn)
+                   persona_meta, print_json, project_ctx, shown, tick_alarm_held, trust_problem, warn)
 
 
 def coordinator_handle(coord: Mapping[str, Any]) -> LaneHandle:
     return LaneHandle(coord["lane_id"], coord["address"], coord.get("machine"))
+
+
+def unattended(ports: Ports) -> Ports:
+    """`ports` with the harness's optional `unattended()` copy, for the ratchet's coordinator and lanes: they
+    refuse instead of waiting at a permission prompt. A harness without it is kept, with a warning."""
+    make = getattr(ports.harness, "unattended", None)
+    if not callable(make):
+        warn(f"harness {getattr(ports.harness, 'name', type(ports.harness).__name__)} cannot refuse instead of "
+             "prompting: this ratchet agent may stop at a permission prompt")
+        return ports
+    return dataclasses.replace(ports, harness=make())
 
 
 def cmd_coordinator_start(args: argparse.Namespace) -> int:
@@ -57,6 +68,12 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
         if status is not None and status is not AgentStatus.EXITED:
             raise CliError(f"{name} already has a coordinator ({old['lane_id']} at {old['address']}, "
                            f"{status.value}); `bosun coordinator stop {name}` first")
+    try:
+        period = shown(store, name) is not None
+    except CliError:  # an unreadable ratchet.json: start it as the ratchet's, the side that never waits
+        period = True
+    if period:  # the ratchet's coordinator (docs/ratchet.md, No prompts)
+        ports = unattended(ports)
     lane_id = coordinator_id(name)
     request = LaneRequest(project=name, issue="", role="coordinator", tier=tier, lane_id=lane_id,
                           model=args.model, policy=lane_policy(cfg, "coordinator"))
