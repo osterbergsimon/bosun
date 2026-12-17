@@ -224,8 +224,8 @@ PR body, makes the PR ready, posts the wrap-up notice and removes the state. The
 3. **Say yes to that PR.** When ready, the coordinator gives you the summary PR line with its head
    sha, CI and mergeability. Reply with your typed yes for that PR; a standing yes never covers it.
    Only then does the coordinator run `bosun ratchet land --pr <n> --head <sha>`, pinned to the head
-   you saw. It needs the PR open, not a draft, at that sha, every check green (at least one: no checks
-   yet is refused), mergeable and not behind; it merges with a merge commit and keeps the branch. No
+   you saw. It needs the PR open, not a draft, at that sha, every check green (at least one succeeded: no
+   checks yet, or only skipped or neutral ones, is refused), mergeable and not behind; it merges with a merge commit and keeps the branch. No
    agent closes the PR.
 
 ## Troubleshooting
