@@ -254,8 +254,8 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18001:127.0.0.1:6768 -L 127.0.0.
       LocalForward 127.0.0.1:19002 demo.example.com:6768
   ```
 
-- Each browser you pair is listed on its box: `./box shell orca-server pair devices`, and `pair revoke <id>`
-  removes one. Replacing a tab's server does not revoke the old one.
+- Each browser you pair stays paired on its box until you revoke it: see
+  [Keep browser pairings safe](#keep-browser-pairings-safe).
 
 ### One command for the link: `box pair --web`
 
@@ -277,6 +277,42 @@ server, so the hub's Orca never receives it. The page reads it, saves the box an
   be how the hub reaches it; if it is not, use `box tunnel` instead.
 - `--port` (or `BOX_PORT`) is the box's port: give the one you gave `up`. `--hub` and `--hub-port` work as
   in `tunnel`.
+
+### Keep browser pairings safe
+
+**What a link grants.** It holds the box's address, a device token and the box's public key. Whoever
+opens it pairs a device that can open terminals in the box, and so act with the box's GitHub and Claude
+logins. It cannot control the desktop: Orca grants that only with `--grant-desktop-control`, which the kit
+never passes. The hub's page itself is no secret; the link is.
+
+**Where the browser keeps it** (read from Orca's code, not tried): the token goes into the page's
+`localStorage`, under its origin. On a secure origin (`localhost`, https) the page also makes a key and
+keeps it in IndexedDB; over plain http to any other address it runs on the token alone. So:
+
+- Open the page through a tunnel to `localhost`, as above, or over https. Never plain http to a VPN or LAN
+  address (`http://192.0.2.10:18001`).
+- Never open a link in a shared or synced browser profile, or on a machine someone else administers. On
+  a borrowed machine use a private window, and revoke the device when you are done.
+- Never save or send a link. If one got out, revoke it.
+
+**Revoke what you no longer use.** Closing the tab, clearing the browser or giving the tab another box
+revokes nothing on the box. `./box status` lists the devices and links, with a note when there are more
+than three. `Last seen Never` is a link that was never opened.
+
+```sh
+./box shell orca-server pair devices          # one line each: the id first
+./box shell orca-server pair revoke <id>
+```
+
+**Who can reach the port.** The kit serves with `--refuse-public`: Orca accepts loopback, LAN (10/8,
+172.16/12, 192.168/16, link-local, fc00::/7) and Tailscale (100.64/10) addresses, and addresses on its own
+networks, and refuses the rest. In the container it judges the address the container sees, and port
+publishing can hide the real one: on rootful docker (2026-12-17) a client on the host's `127.0.0.1`
+arrived as `172.17.0.1`, a LAN address. Where the engine proxies every connection that way,
+`--refuse-public` refuses nothing. Whether a remote client keeps its address through docker's NAT or
+rootless podman's pasta was not checked. Count on `--bind` and the firewall to keep the
+box off the internet ([Port, bind and pairing address](#port-bind-and-pairing-address)); `--refuse-public`
+is a second guard, not the first.
 
 ### When the hub and a box run different Orca versions
 

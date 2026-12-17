@@ -42,6 +42,8 @@ elif argv[:1] == ["save"]:
 elif any("devices" in arg for arg in argv):
     print("device d1  laptop  {LINK}")
     print("web http://192.0.2.10:6768/#pairing=SECRETCODE")
+    for n in range(int(os.environ.get("FAKE_DEVICES", "0"))):  # in Orca's own shape
+        print(f"dev{{n}}  browser-{{n}} (Remote Orca)  Paired 2026-12-01T00:00:00.000Z  Last seen Never")
 elif any("pair --address" in arg for arg in argv):
     if os.environ.get("FAKE_PAIR_FAIL"):
         print("Pairing is unavailable (no_endpoint). Start the server first.")
@@ -676,6 +678,13 @@ class StatusTest(BoxCase):
         for command in ("orca-server status", "orca-server pair devices"):
             self.assertTrue(any(command in c for c in inside), command)
         self.assertTrue(any(c.endswith("bosun doctor") for c in inside))
+
+    def test_status_notes_when_more_than_a_few_devices_are_paired(self):
+        for paired, noted in ((3, False), (4, True)):
+            done = self.ok("status", state="running", FAKE_DEVICES=str(paired))
+            self.assertEqual(f"{paired} paired devices and links" in done.stdout, noted, done.stdout)
+            if noted:
+                self.assertIn("pair revoke <id>", done.stdout)
 
     def test_status_of_a_box_that_is_not_running_fails(self):
         done = self.box("status", state="stopped")
@@ -1572,6 +1581,14 @@ class GuideTest(unittest.TestCase):
 
     def test_the_bundle_needs_no_file_outside_itself_to_follow_the_guide(self):
         self.assertNotIn("](../README.md#a-first-lane)", self.guide[self.guide.index("## Air-gapped"):])
+
+    def test_the_browser_pairing_guide_says_how_to_keep_and_revoke_a_pairing(self):
+        safe = self.guide[self.guide.index("### Keep browser pairings safe"):]
+        safe = safe[:safe.index("\n### ")]
+        for text in ("--grant-desktop-control", "plain http", "pair revoke <id>", "--refuse-public"):
+            self.assertIn(text, safe)
+        for path in (ROOT / "adapters" / "orca" / "README.md", ROOT / "docs" / "how-it-works.md"):
+            self.assertIn("box/README.md#keep-browser-pairings-safe", path.read_text())
 
     def test_the_report_and_pitfall_lists(self):
         unsent = self.guide[self.guide.index("**Do not send**"):self.guide.index("## Pitfalls")]

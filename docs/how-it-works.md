@@ -81,7 +81,8 @@ paired to a headless box, and the coordinator there started and driven from it (
 
 A machine where you cannot install Orca can use a browser: it opens, over ssh, the web client that a desktop
 Orca on a third host (a hub) serves, one tab per box; `box pair --web` prints a box's link for it, to a
-terminal only. See [Drive boxes from a browser](../adapters/orca/box/README.md#drive-boxes-from-a-browser).
+terminal only. See [Drive boxes from a browser](../adapters/orca/box/README.md#drive-boxes-from-a-browser)
+and [Keep browser pairings safe](../adapters/orca/box/README.md#keep-browser-pairings-safe).
 
 **Herdr** (here herdr-core, `hc`, and its desktop app `herdr-app`) has no pairing link. Your desktop reaches
 the box over ssh. From hc's and herdr-app's own help, **not run with bosun on a box**:
