@@ -182,15 +182,11 @@ class PortTest(Guarded):
                     with self.assertRaisesRegex(PortError, "refusing.*screen reader"):
                         OrcaOrchestrator(Fake(), program=name)
 
-    def test_the_default_where_orca_ide_is_the_only_orchestrator_program(self):
-        with mock.patch.dict(os.environ, {"ORCA_PROGRAM": ""}), \
-                mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "orca-ide" else None):
-            self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "orca")
-
-    def test_the_default_where_orca_server_is_the_only_orchestrator_program(self):
-        with mock.patch.dict(os.environ, {"ORCA_PROGRAM": ""}), \
-                mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == "orca-server" else None):
-            self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "orca")
+    def test_the_default_where_one_orca_program_is_the_only_orchestrator_program(self):
+        for program in ("orca-ide", "orca-server"):
+            with self.subTest(program=program), mock.patch.dict(os.environ, {"ORCA_PROGRAM": ""}), \
+                    mock.patch.object(cli.shutil, "which", side_effect=lambda p: "/bin/x" if p == program else None):
+                self.assertEqual(cli.default_orchestrator(cli.adapter_registry()), "orca")
 
     def test_herdr_stays_the_default_where_both_are_installed(self):
         with mock.patch.dict(os.environ, {"ORCA_PROGRAM": ""}), \
@@ -755,11 +751,15 @@ class NextEventTest(Guarded):
             self.assertEqual(self.next(), None if kind is None else (kind, "hka-1"), state)
 
     def test_several_lanes_give_one_event_per_call(self):
-        self.working(1, 2)
-        self.shows({1: "done", 2: "blocked"})
-        self.assertEqual(self.next(), ("lane.reported", "hka-1"))
-        self.assertEqual(self.next(), ("lane.asked", "hka-2"))
-        self.assertIsNone(self.next())
+        for name, setup in (("both working first", lambda: self.working(1, 2)),
+                            ("a lane first seen blocked after another event", lambda: (self.working(1), self.lane(2)))):
+            with self.subTest(name):
+                self.setUp()
+                setup()
+                self.shows({1: "done", 2: "blocked"})
+                self.assertEqual(self.next(), ("lane.reported", "hka-1"))
+                self.assertEqual(self.next(), ("lane.asked", "hka-2"))
+                self.assertIsNone(self.next())
 
     def test_an_event_for_one_lane_still_records_the_lanes_after_it(self):
         for first in ("working", "blocked"):
@@ -771,14 +771,6 @@ class NextEventTest(Guarded):
                 self.assertEqual(self.next(), ("lane.reported", "hka-1"))
                 self.shows({1: "done"})  # hka-2 is gone before the next look
                 self.assertEqual(self.next(), ("lane.exited", "hka-2"))
-
-    def test_a_lane_first_seen_blocked_after_another_event_is_still_told(self):
-        self.working(1)
-        self.lane(2)
-        self.shows({1: "done", 2: "blocked"})
-        self.assertEqual(self.next(), ("lane.reported", "hka-1"))
-        self.assertEqual(self.next(), ("lane.asked", "hka-2"))
-        self.assertIsNone(self.next())
 
     def test_a_row_from_before_a_send_is_not_the_new_turn(self):
         for state, kind in (("done", "lane.reported"), ("blocked", "lane.asked")):
@@ -1081,14 +1073,11 @@ class SubprocessTest(Guarded):
     def test_list_through_the_stub(self):
         answers = {"terminal": ok({"terminals": [terminal(1)], "truncated": False}).stdout,
                    "agent": ok({"agents": [agent(1, "done")], "truncated": False}).stdout}
-        self.stub(f"import sys\nprint({answers!r}[sys.argv[1]])")
-        self.assertEqual([s.status for s in OrcaOrchestrator().list()], [AgentStatus.DONE])
-
-    def test_list_through_an_orca_server_stub(self):
-        answers = {"terminal": ok({"terminals": [terminal(1)], "truncated": False}).stdout,
-                   "agent": ok({"agents": [agent(1, "done")], "truncated": False}).stdout}
-        self.stub(f"import sys\nprint({answers!r}[sys.argv[1]])", "orca-server")
-        self.assertEqual([s.status for s in OrcaOrchestrator().list()], [AgentStatus.DONE])
+        for name in ("orca-ide", "orca-server"):
+            with self.subTest(program=name):
+                self.stub(f"import sys\nprint({answers!r}[sys.argv[1]])", name)
+                self.assertEqual([s.status for s in OrcaOrchestrator().list()], [AgentStatus.DONE])
+                (self.bin / name).unlink()
 
     def test_missing_program(self):
         with self.assertRaisesRegex(PortError, "not found on PATH"):

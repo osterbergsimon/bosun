@@ -85,18 +85,16 @@ class WorktreeTest(unittest.TestCase):
         git(self.clone, "update-ref", "-d", f"refs/heads/{ws.branch}")
         self.assertRefused(ws)
 
-    def test_remove_unborn_head_refuses_staged_edit_to_tracked_file(self):
-        ws = self.p.create(self.req)
-        git(self.clone, "update-ref", "-d", f"refs/heads/{ws.branch}")
-        (ws.path / "f").write_text("2")
-        git(ws.path, "add", "f")
-        self.assertRefused(ws)
-
-    def test_remove_unborn_head_refuses_unstaged_edit(self):
-        ws = self.p.create(self.req)
-        git(self.clone, "update-ref", "-d", f"refs/heads/{ws.branch}")
-        (ws.path / "f").write_text("2")
-        self.assertRefused(ws)
+    def test_remove_unborn_head_refuses_an_edit_to_a_tracked_file(self):
+        for staged in (True, False):
+            with self.subTest(staged=staged):
+                self.setUp()
+                ws = self.p.create(self.req)
+                git(self.clone, "update-ref", "-d", f"refs/heads/{ws.branch}")
+                (ws.path / "f").write_text("2")
+                if staged:
+                    git(ws.path, "add", "f")
+                self.assertRefused(ws)
 
     def test_remove_detached_branch_gone_refuses_staged_file(self):
         ws = self.p.create(self.req)
@@ -244,22 +242,18 @@ class WorktreeTest(unittest.TestCase):
                 self.assertFalse(ws.path.exists())
                 self.assertNotIn(str(ws.path), git(self.clone, "worktree", "list"))
 
-    def test_review_checkout_with_a_staged_new_file_stays(self):
-        ws = self.p.create(self.review(self.pushed_commit()))
-        (ws.path / "new.py").write_text("x")
-        git(ws.path, "add", "new.py")
-        with self.assertRaises(PortError) as cm:
-            self.p.remove(ws, force=True)
-        self.assertIn("uncommitted", cm.exception.reason)
-        self.assertTrue((ws.path / "new.py").exists())
-
     def test_review_checkout_with_uncommitted_changes_stays_even_with_force(self):
-        ws = self.p.create(self.review(self.pushed_commit()))
-        (ws.path / "f").write_text("changed")
-        with self.assertRaises(PortError) as cm:
-            self.p.remove(ws, force=True)
-        self.assertIn("uncommitted", cm.exception.reason)
-        self.assertTrue((ws.path / "f").exists())
+        for name, staged in (("new.py", True), ("f", False)):  # a staged new file; a changed tracked file
+            with self.subTest(name):
+                self.setUp()
+                ws = self.p.create(self.review(self.pushed_commit()))
+                (ws.path / name).write_text("x" if staged else "changed")
+                if staged:
+                    git(ws.path, "add", name)
+                with self.assertRaises(PortError) as cm:
+                    self.p.remove(ws, force=True)
+                self.assertIn("uncommitted", cm.exception.reason)
+                self.assertTrue((ws.path / name).exists())
 
     def test_review_checkout_with_unpushed_commits_stays_even_with_force(self):
         ws = self.p.create(self.review(self.pushed_commit()))

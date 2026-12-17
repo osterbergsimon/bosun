@@ -49,19 +49,16 @@ class LaneTest(Base):
         self.store.write_lane(r)
         self.assertEqual(self.store.read_lane("demo", "L2"), r)
 
-    def test_round_trip_ratchet_lane_base(self):
-        q = LaneRequest("demo", "i", "builder", "deep", "L3", base="away/2026-12-11")
-        r = LaneRecord(q, Workspace(Path("/w/L3"), "b", "away/2026-12-11", created=True))
-        self.store.write_lane(r)
-        self.assertEqual(self.store.read_lane("demo", "L3").request.base, "away/2026-12-11")
-        self.assertEqual(self.store.read_lane("demo", "L3"), r)
-
-    def test_round_trip_model_override(self):
-        q = LaneRequest("demo", "i", "builder", "swift", "L4", model="claude:opus")
-        r = LaneRecord(q, Workspace(Path("/w/L4"), "b", "main", created=True))
-        self.store.write_lane(r)
-        self.assertEqual(self.store.read_lane("demo", "L4").request.model, "claude:opus")
-        self.assertEqual(self.store.read_lane("demo", "L4"), r)
+    def test_round_trip_ratchet_lane_base_and_model_override(self):
+        for lane, tier, extra, base in (("L3", "deep", {"base": "away/2026-12-11"}, "away/2026-12-11"),
+                                        ("L4", "swift", {"model": "claude:opus"}, "main")):
+            with self.subTest(lane):
+                q = LaneRequest("demo", "i", "builder", tier, lane, **extra)
+                r = LaneRecord(q, Workspace(Path(f"/w/{lane}"), "b", base, created=True))
+                self.store.write_lane(r)
+                for field, value in extra.items():
+                    self.assertEqual(getattr(self.store.read_lane("demo", lane).request, field), value)
+                self.assertEqual(self.store.read_lane("demo", lane), r)
 
     def test_round_trip_remote_report(self):
         r = record(phase="reported", times={"requested": 1.0, "reported": 2.0},

@@ -306,21 +306,17 @@ class AwayMergeTest(CliCase):
         self.ok("ratchet", "off")
         self.assertIn("items 1/2", self.ok("lane", "merge", "abc-1", "--head", sha))
 
-    def test_a_deny_path_hit_refuses(self):
-        self.project()
-        sha = self.ratchet_lane("--deny-paths", "secrets/*,.github/*", files={"secrets/key.txt": "x\n"})
-        self.set_pr(sha)
-        self.assertIn("the item changes a denied path: secrets/key.txt", self.refused("abc-1", sha))
-        self.assert_untouched()
-
-    def test_a_denied_folder_name_refuses(self):
-        self.project()
-        sha = self.ratchet_lane("--deny-paths", "secrets/", files={"secrets/key.txt": "x\n"})
-        self.set_pr(sha)
-        start = self.away_tip()
-        self.assertIn("the item changes a denied path: secrets/key.txt", self.refused("abc-1", sha))
-        self.assertEqual(self.away_tip(), start)
-        self.assert_untouched()
+    def test_a_deny_path_hit_or_denied_folder_name_refuses(self):
+        for deny in ("secrets/*,.github/*", "secrets/"):
+            with self.subTest(deny):
+                self.setUp()
+                self.project()
+                sha = self.ratchet_lane("--deny-paths", deny, files={"secrets/key.txt": "x\n"})
+                self.set_pr(sha)
+                start = self.away_tip()
+                self.assertIn("the item changes a denied path: secrets/key.txt", self.refused("abc-1", sha))
+                self.assertEqual(self.away_tip(), start)
+                self.assert_untouched()
 
     def test_the_wrong_cycle_or_pr_refuses(self):
         self.project()

@@ -273,20 +273,6 @@ class RemoteFailuresTest(RemoteCase):
         self.assertEqual(self.send(clock).route, "inbox")
         self.assertEqual(self.orch.sent(self.handle), [])
 
-    def test_a_move_in_that_fails_after_it_ran_and_is_not_taken_is_typed_once(self):
-        self.breaks["into"] = "after"
-        result = self.send(Clock())
-        self.assertEqual(result.route, "typed")
-        self.assertEqual(self.orch.sent(self.handle), ["fix round"])
-        self.assertEqual(self.left(), [])
-
-    def test_a_move_in_that_never_ran_is_typed_and_its_temp_file_removed(self):
-        self.breaks["into"] = "before"
-        result = self.send(Clock())
-        self.assertEqual((result.route, result.path), ("typed", None))
-        self.assertEqual(self.orch.sent(self.handle), ["fix round"])
-        self.assertEqual(self.left(), [])
-
     def test_a_move_in_that_ran_and_was_claimed_before_its_error_is_not_typed(self):
         claimed = []
 
@@ -327,13 +313,6 @@ class RemoteFailuresTest(RemoteCase):
         self.assertEqual(self.orch.sent(self.handle), [])
         self.assertEqual(list(self.inbox.glob("*.md")), [])
 
-    def test_a_move_in_that_never_ran_is_set_aside_even_when_that_call_fails_after_it_ran(self):
-        self.breaks["into"], self.breaks["dead"] = "before", "after"
-        result = self.send(Clock())
-        self.assertEqual((result.route, result.path), ("typed", None))
-        self.assertEqual(self.orch.sent(self.handle), ["fix round"])
-        self.assertEqual(self.left(), [])
-
     def test_a_failed_move_in_with_an_unreadable_inbox_is_pending_not_typed(self):
         self.breaks["into"] = "after"
         self.unreadable = True
@@ -342,12 +321,20 @@ class RemoteFailuresTest(RemoteCase):
         self.assertIn("may be in it", result.reason)
         self.assertEqual(self.orch.sent(self.handle), [])
 
-    def test_a_take_back_that_fails_after_it_ran_is_typed_once(self):
-        self.breaks["back"] = "after"
-        result = self.send(Clock())
-        self.assertEqual(result.route, "typed")
-        self.assertEqual(self.orch.sent(self.handle), ["fix round"])
-        self.assertEqual(self.left(), [])
+    def test_a_failure_that_leaves_the_message_unclaimed_is_typed_once(self):
+        for breaks, path_dropped in (({"into": "after"}, False),  # move in ran, not taken
+                                     ({"into": "before"}, True),  # move in never ran: temp file removed
+                                     ({"into": "before", "dead": "after"}, True),  # set aside though that call failed after it ran
+                                     ({"back": "after"}, False)):  # take back ran
+            with self.subTest(breaks=breaks):
+                self.setUp()
+                self.breaks.update(breaks)
+                result = self.send(Clock())
+                self.assertEqual(result.route, "typed")
+                if path_dropped:
+                    self.assertIsNone(result.path)
+                self.assertEqual(self.orch.sent(self.handle), ["fix round"])
+                self.assertEqual(self.left(), [])
 
     def test_a_take_back_that_never_ran_leaves_it_pending_in_the_inbox(self):
         self.breaks["back"] = "before"
