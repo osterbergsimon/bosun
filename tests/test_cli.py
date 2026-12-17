@@ -459,6 +459,43 @@ class RoleKitTest(CliCase):
         self.assertNotIn("builder:", out)
 
 
+class PolicyShowTest(CliCase):
+    """bosun-ero.58.6: `bosun policy show <role> [--harness H]` prints the layered policy and, for a harness,
+    the rules a lane of that role would get: a dry run that launches nothing."""
+
+    def test_prints_the_layered_policy_of_a_role_even_with_policy_off(self):
+        self.init_project()
+        (self.repo / ".bosun" / "project.toml").write_text(
+            (self.repo / ".bosun" / "project.toml").read_text()
+            + '\n[roles.reviewer.policy]\nbash_deny = ["+npm publish *"]\n')
+        out = self.ok("policy", "show", "reviewer")
+        self.assertIn("policy for a reviewer lane in orchard: off", out)
+        self.assertIn('write = ["{lane}"]', out)
+        self.assertIn('"npm publish *"', out)
+        self.assertIn("net_commands = false", out)
+        self.assertNotIn("rules", out)
+
+    def test_with_a_harness_prints_the_rules_it_builds(self):
+        self.init_project()
+        out = self.ok("policy", "show", "reviewer", "--harness", "claude")
+        rules = json.loads(out[out.index("\n{"):])
+        self.assertIn("Bash(gh pr merge *)", rules["permissions"]["deny"])
+        self.assertIn("Bash(curl *)", rules["permissions"]["deny"])
+        self.assertTrue(rules["permissions"]["allow"][0].endswith("/.bosun/lanes/<lane>/**)"))
+        self.assertEqual(list(rules["hooks"].values()), [[str(self.repo / ".bosun" / "lanes" / "<lane>")]])
+        coordinator = self.ok("policy", "show", "coordinator", "--harness", "claude")
+        self.assertNotIn("gh pr merge", coordinator.split("claude rules")[1])
+
+    def test_a_refused_harness_or_role_is_one_line(self):
+        self.init_project()
+        rc, _, err = self.run_cli("policy", "show", "builder", "--harness", "nope")
+        self.assertEqual(rc, 1)
+        self.assertIn("not registered", err)
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.run_cli("policy", "show", "wizard")
+
+
 class PolicyRequestTest(CliCase):
     """bosun-ero.58.2: lane open and coordinator start build the role policy onto the request, while the
     machine has `policy = true` (bosun-ero.58.3); with it off the request carries the empty policy."""

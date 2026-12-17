@@ -86,6 +86,7 @@ One bullet each, with these prefixes where they apply:
 
 - `deviation: <what you did that the brief did not say, and why>`
 - `agents-md: <a line the next agent would need that AGENTS.md lacks>` (never commit it yourself)
+- `denied: <an action a rule refused, and why you needed it>` (one per denial; never route around it)
 - `outside: <what you made outside the worktree: a process and its pid, a port, a folder; how to remove it>`
 - anything else the coordinator should know
 

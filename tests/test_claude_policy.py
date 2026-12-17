@@ -60,6 +60,33 @@ class PolicyOffTest(unittest.TestCase):
         self.assertEqual(launch(), plain)
 
 
+class PolicyRulesTest(unittest.TestCase):
+    """bosun-ero.58.6: `policy_rules` exposes what launch builds, without placing anything."""
+
+    def rules(self, policy, role="builder"):
+        with mock.patch("bosun.builtin.claude.tempfile.gettempdir", return_value="/tmp"):
+            return ClaudeHarness(TIERS).policy_rules(req(policy, role), WS)
+
+    def test_the_empty_policy_has_no_rules(self):
+        self.assertEqual(self.rules(Policy()), {})
+
+    def test_the_permissions_are_the_ones_launch_puts_in_settings(self):
+        for role in ("builder", "reviewer"):
+            with self.subTest(role=role):
+                policy = builtin(role)
+                self.assertEqual(self.rules(policy, role)["permissions"],
+                                 settings_of(launch(policy, role))["permissions"])
+
+    def test_the_hooks_name_the_write_scope_and_the_denied_domains(self):
+        hooks = self.rules(dataclasses.replace(builtin("reviewer"), web_deny=("example.com",)), "reviewer")["hooks"]
+        self.assertEqual(sorted(sum(hooks.values(), [])), ["/w/orchard/.bosun/lanes/abc-1", "example.com"])
+        self.assertNotIn("hooks", self.rules(builtin("builder")))
+
+    def test_a_policy_the_rules_cannot_hold_is_refused_as_at_launch(self):
+        with self.assertRaisesRegex(PortError, "not enforced"):
+            self.rules(Policy(web=("docs.example.com",)))
+
+
 class PermissionsTest(unittest.TestCase):
     def test_builder_defaults(self):
         p = policy_permissions(builtin("builder"), TOKENS)

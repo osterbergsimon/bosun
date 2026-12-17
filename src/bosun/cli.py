@@ -908,6 +908,35 @@ def lane_policy(cfg: Config, role: str) -> Policy:
     return cfg.policies[role] if cfg.policy else Policy()
 
 
+def cmd_policy_show(args: argparse.Namespace) -> int:
+    """Print the policy a lane of a role gets (the machine's and the project's config over the built-in
+    defaults) and, with --harness, the rules that harness turns it into: a dry run, nothing launched."""
+    name, repo = resolve_project(args.project)
+    cfg = load(repo)
+    policy = cfg.policies[args.role]
+    print(f"policy for a {args.role} lane in {name}: "
+          + ("on" if cfg.policy else "off (lanes carry none until the machine config sets policy = true)"))
+    for f in dataclasses.fields(policy):
+        print(f"{f.name} = {json.dumps(getattr(policy, f.name))}")
+    if args.harness:
+        reg = make_registry(cfg)
+        if args.harness not in reg.names("Harness"):
+            raise CliError(f"--harness {args.harness!r}: not registered ({', '.join(reg.names('Harness'))})")
+        ctx = context(name, repo, cfg, StateStore(), reg, lenient=True)
+        harness = create(reg, "Harness", args.harness, ctx)
+        rules = getattr(harness, "policy_rules", None)
+        if not callable(rules):
+            raise CliError(f"{args.harness} does not turn a lane policy into rules")
+        request = LaneRequest(project=name, issue="", role=args.role, tier="standard", lane_id="<lane>", policy=policy)
+        try:
+            out = rules(request, Workspace(path=repo, branch="<branch>", base=default_base(repo)))
+        except PortError as e:
+            raise CliError(str(e)) from None
+        print(f"\n{args.harness} rules (a lane in {repo}; the owner's own settings and mode still apply):")
+        print(json.dumps(out, indent=2) if out else "none")
+    return 0
+
+
 def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: StateStore, cfg: Config, tier: str,
                        ports: Ports, orch: Any, orchs: Orchestrators) -> int:
     old = store.get_coordinator(name)
@@ -3110,6 +3139,14 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("text")
     add_send_wait(p)
     p.set_defaults(fn=cmd_coordinator_send)
+
+    pol = sub.add_parser("policy", help="what a lane's policy is").add_subparsers(
+        dest="sub", required=True, metavar="SUBCOMMAND")
+    p = pol.add_parser("show", help="the policy a lane of a role gets, and with --harness the rules it becomes")
+    p.add_argument("role", choices=ROLES)
+    p.add_argument("--harness", help="also print this harness's rules for it")
+    p.add_argument("--project", help="the project (default: the one here)")
+    p.set_defaults(fn=cmd_policy_show)
 
     lane = sub.add_parser("lane", help="open, wait on, message, list and close lanes").add_subparsers(
         dest="sub", required=True, metavar="SUBCOMMAND")
