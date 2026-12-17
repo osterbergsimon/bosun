@@ -257,6 +257,27 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18001:127.0.0.1:6768 -L 127.0.0.
 - Each browser you pair is listed on its box: `./box shell orca-server pair devices`, and `pair revoke <id>`
   removes one. Replacing a tab's server does not revoke the old one.
 
+### One command for the link: `box pair --web`
+
+With the kit's container, `./box pair --web 18001` on the box's host does steps 2 and 3 as one link, and
+prints the ssh line of step 1 with it (over ssh: `ssh -t`). It writes the link only to a terminal, with the
+same warning as `pair`:
+
+```text
+http://localhost:18001/web-index.html#pairing=<the box's link>
+```
+
+The page is the hub's web client; the box's link rides after the `#`, which a browser never sends to a
+server, so the hub's Orca never receives it. The page reads it, saves the box and connects.
+
+- `--address HOST:PORT` is where the browser dials the box; the default is `127.0.0.1` on the page's port
+  plus 1000. For a loopback address (`127.0.0.1`, `localhost`, `[::1]`) the ssh line forwards that address
+  and port to the box; for any other it forwards the page only.
+- The box forward goes to the box's pairing address (`BOX_PAIRING_ADDRESS`, read from the box), which must
+  be how the hub reaches it; if it is not, use `box tunnel` instead.
+- `--port` (or `BOX_PORT`) is the box's port: give the one you gave `up`. `--hub` and `--hub-port` work as
+  in `tunnel`.
+
 ### When the hub and a box run different Orca versions
 
 The web client is the **hub's** Orca; the box runs the version in `versions.env`, or the one you built it
@@ -274,7 +295,8 @@ For a box already added, it says that the client or the server is too old, with 
 **How far this has been tried.** With the kit's default Orca: a web client served on one local port drove a
 server on another, also through `ssh -L`, and two origins kept their own servers. **Not run, read from
 Orca's code:** the page served by a desktop Orca's own port, the two forwards above together through a hub,
-and `pair --address` with a port.
+and `pair --address` with a port. `box pair --web` is tested against a fake box; its link has not been opened
+in a browser (the page's reading of `#pairing=` is read from Orca's code).
 
 ## Report a problem
 
