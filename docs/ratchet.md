@@ -153,6 +153,11 @@ the period changed a file it changes). Every away merge and sync refreshes the g
 do not edit inside the `<!-- bosun:... -->` markers, because a hand-edited region is left alone and
 warns. It stays a draft until wrap-up makes it ready.
 
+**A merge that dies halfway is safe to run again.** If `bosun lane merge` dies after it pushed the
+item but before it recorded it (a reboot, a kill), run it again: it finds its own squash commit at the
+away tip, checks it and records that one, so the item is counted once. The summary PR is refreshed only
+after the merge is recorded. A head that changes nothing on the away branch is refused.
+
 **Owner-notice comments** are posted on the summary PR once per new state that stops the ratchet or
 needs you. Each starts `bosun ratchet notice:`:
 

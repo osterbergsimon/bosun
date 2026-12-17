@@ -1001,15 +1001,22 @@ commands are `bosun ratchet` (see The CLI).
   reviewed head squashed onto the away tip as one single-parent commit `away: <item>`, its body
   `Pull request #<n> (lane <lane>, head <sha>)` and then the message of each commit it squashes, oldest
   first, committed with `--no-verify`: the lane's commits passed the project's hooks, and the checks are the
-  gate here; a sync stays a real merge, so `lacks` counts by ancestry), each an
+  gate here; a sync stays a real merge, so `lacks` counts by ancestry; a squash whose tree equals the tip's
+  is refused, `changes nothing on the away branch`), each an
   argv without a shell, in order, each with the project's timeout (the check and what it started are
   killed past it); their output goes to `<state>/<project>/checks/<lane>.log`, which a refusal names.
   Then, under the ratchet lock, it reads the state again (another coordinator may have taken the last
   slot meanwhile), pushes that squash commit to the away branch as a compare-and-swap on the tip it was built on
   (`--force-with-lease=<branch>:<tip>`; the commit descends from that tip, so it is still a fast-forward):
   refused if the branch moved, forward or back (run it again) and records it: the cycle goes to `merge` and closes as `merged` with the squash
-  commit's sha, counted in `merges` (a `ratchet.cycle` close event). Then it refreshes the draft summary
-  PR's body under the lock (a failure only warns). GitHub does not see the item PR as merged, so bosun
+  commit's sha, counted in `merges` (a `ratchet.cycle` close event). A run that died after its push and
+  before that write (bosun-7qc.62) is safe to run again: when the away tip's message carries this lane's and
+  head's `Pull request #<n> (lane <lane>, head <sha>)` line, the merge takes that commit (onto its parent)
+  instead of making a new one, runs the checks on it, pushes nothing and, under the lock, records it only
+  while origin's away branch still has it (else `<sha12> is no longer on <branch>; run the merge again`).
+  Then, after the write and in a second hold of the lock, it refreshes the draft summary PR's body (opening
+  it and recording `git.pr` if none is recorded; a failure only warns), so a death in its `gh` calls loses
+  nothing recorded. GitHub does not see the item PR as merged, so bosun
   closes it (`gh pr close --comment`) with a note naming the squash commit (a failure only warns: close it
   by hand). It deletes the lane's branch on origin, emits
   `lane.merged` {pr, sha, merge, target} and runs the close pipeline. CI on the PR is read and shown, never
