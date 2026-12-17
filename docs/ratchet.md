@@ -157,6 +157,11 @@ queued items that waited on you. Every away merge and sync refreshes the generat
 do not edit inside the `<!-- bosun:... -->` markers, because a hand-edited region is left alone and
 warns. It stays a draft until wrap-up makes it ready.
 
+**A merge that dies halfway is safe to run again.** If `bosun lane merge` dies after it pushed the
+item but before it recorded it (a reboot, a kill), run it again: it finds its own squash commit at the
+away tip, checks it and records that one, so the item is counted once. The summary PR is refreshed only
+after the merge is recorded. A head that changes nothing on the away branch is refused.
+
 **A lane whose agent exited** without a report (a reboot, a crash; `bosun ratchet tick` names it as
 `lane <id> exited without a report`) is started once more by the coordinator with `bosun lane restart
 <lane>`: a fresh agent on the same worktree, branch and brief, told to continue from its branch and its
