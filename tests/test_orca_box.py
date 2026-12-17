@@ -63,6 +63,21 @@ TOOLS = ("bash", "sh", "env", "sed", "git", "dirname", "basename", "tr", "cat", 
          "tar", "gzip", "sha256sum", "mkdir", "rm", "cp", "mv", "ln", "ls", "chmod", "grep", "mktemp", "head")
 
 
+def tool_path(name, path=None):
+    """Where `name` is on `path`, preferring a real binary to a script: a shell wrapper first on PATH (an rm guard
+    that runs the next rm on PATH) breaks once linked into a PATH of its own."""
+    found = []
+    for folder in (os.environ["PATH"] if path is None else path).split(os.pathsep):
+        candidate = os.path.join(folder, name)
+        if folder and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            found.append(candidate)
+    for candidate in found:
+        with open(candidate, "rb") as f:
+            if f.read(2) != b"#!":
+                return candidate
+    return found[0] if found else None
+
+
 class BoxCase(unittest.TestCase):
     engines = ("docker",)
 
@@ -74,7 +89,7 @@ class BoxCase(unittest.TestCase):
         for folder in (self.bin, self.tools, self.home):
             folder.mkdir()
         for tool in TOOLS:  # a PATH with no real docker or podman on it
-            found = shutil.which(tool)
+            found = tool_path(tool)
             if found:
                 (self.tools / tool).symlink_to(found)
         for engine in self.engines:
@@ -1672,6 +1687,22 @@ class NativeTimerTest(BundleCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("box native", done.stderr)
         self.assertFalse((self.home / ".config").exists())
+
+
+class ToolPathTest(unittest.TestCase):
+    def test_a_wrapper_that_needs_the_next_binary_on_path_is_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wrap, real = Path(tmp, "wrap"), Path(tmp, "real")
+            wrap.mkdir()
+            real.mkdir()
+            guard = wrap / "rm"
+            guard.write_text("#!/bin/sh\n# Stand-in for rm, first on PATH: runs the next rm on PATH.\n")
+            guard.chmod(0o755)
+            (real / "rm").write_bytes(b"\x7fELF")
+            (real / "rm").chmod(0o755)
+            self.assertEqual(tool_path("rm", f"{wrap}{os.pathsep}{real}"), str(real / "rm"))
+            self.assertEqual(tool_path("rm", str(real)), str(real / "rm"))
+            self.assertIsNone(tool_path("nope", str(real)))
 
 
 class GuideTest(unittest.TestCase):
