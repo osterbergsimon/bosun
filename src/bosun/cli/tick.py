@@ -98,7 +98,8 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
     try:
         hold = queue_hold(store, name, project_tracker(name, repo, store))
     except (ConfigError, ApiMismatch, PortError) as e:
-        hold = f"cannot read the owner's queue ({e})"
+        warn(f"{name}: cannot read the owner's queue ({e}); it holds nothing")
+        hold = None
 
     def change(st: dict[str, Any], at: Any) -> Any:
         todo = pending + ratchet.tick_pending(st, open_ids, hold)

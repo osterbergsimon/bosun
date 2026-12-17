@@ -754,7 +754,7 @@ class QueueCliTest(CliCase):
         self.ok("ratchet", "on")
         self.ok("ratchet", "cycle", "--phase", "scout")
 
-    def test_an_unreadable_queue_keeps_the_ready_list_and_holds_the_ratchet(self):
+    def test_an_unreadable_queue_keeps_the_ready_list_and_warns_without_holding_the_ratchet(self):
         def broken(tracker):
             raise PortError("bd list failed")
         patcher = mock.patch.object(bosun_clifake.FakeTracker, "queue", broken, create=True)
@@ -765,8 +765,10 @@ class QueueCliTest(CliCase):
         self.assertIn("queue: bd list failed", err)
         self.assertEqual(json.loads(out)["projects"][0]["ready_count"], 3)
         self.ok("ratchet", "on")
-        self.assertIn("no new cycle: cannot read the owner's queue (bd list failed)", self.refused())
-        self.assertEqual(self.phase(), "idle")
+        rc, _, err = self.run_cli("ratchet", "cycle", "--phase", "scout")  # warns, holds nothing
+        self.assertEqual(rc, 0, err)
+        self.assertIn("cannot read the owner's queue (bd list failed)", err)
+        self.assertEqual(self.phase(), "scout")
 
     def test_a_queued_epic_or_decision_is_shown_and_holds_nothing(self):
         self.ok("ratchet", "on")
@@ -839,6 +841,34 @@ class QueueCliTest(CliCase):
         self.assertEqual(self.phase(), "idle")
         self.queueing()
         self.ok("ratchet", "cycle", "--phase", "scout")
+
+    def test_a_queued_item_whose_lane_has_reported_holds_nothing(self):
+        self.ok("ratchet", "on")
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
+        self.queueing(in_progress=["orchard-abc.2"])
+        self.assertIn("has an open lane (abc-2)", self.refused())
+        self.store.update_lane("orchard", "abc-2", lambda r: dataclasses.replace(r, phase="reported"))
+        self.ok("ratchet", "cycle", "--phase", "scout")
+
+    def test_a_queued_item_with_a_waiting_label_holds_nothing(self):
+        issues = bosun_clifake.FakeTracker.issues
+        issues["orchard-abc.2"] = dataclasses.replace(issues["orchard-abc.2"], labels=("queued", "waiting"))
+        self.ok("ratchet", "on")
+        self.queueing(ready=["orchard-abc.2"])
+        self.ok("ratchet", "cycle", "--phase", "scout")
+
+    def test_the_summary_lists_the_items_held_back_for_the_owner(self):
+        from bosun.cli.status import queue_held_back
+        issues = bosun_clifake.FakeTracker.issues
+        issues["orchard-abc.2"] = dataclasses.replace(issues["orchard-abc.2"], labels=("queued", "waiting"))
+        self.queueing(ready=["orchard-abc.2"], waiting=["orchard-abc.3"])
+        held = queue_held_back(self.store, "orchard", bosun_clifake.FakeTracker())
+        self.assertEqual([i.id for i in held], ["orchard-abc.2"])
+        body = ratchet_summary.summary_body("orchard", fresh(), held=held)
+        self.assertIn("Held back for the owner", body)
+        self.assertIn("orchard-abc.2", body)
+        self.assertNotIn("orchard-abc.3", body)
+        self.assertNotIn("Held back", ratchet_summary.summary_body("orchard", fresh()))
 
     def test_an_item_in_a_lane_holds_back_a_new_cycle_until_the_lane_closes(self):
         self.ok("ratchet", "on")
