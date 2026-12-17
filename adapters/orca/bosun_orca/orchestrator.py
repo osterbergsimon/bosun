@@ -150,16 +150,17 @@ def _status(terminal: dict, agent: dict | None, all_agents: bool) -> AgentStatus
 
 
 def run_orca(runner: Runner, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False,
-             environment: str = "local", program: str = "") -> dict:
+             environment: str | None = "local", program: str = "") -> dict:
     """The one way the adapter calls Orca: run `<program> ARGV... --environment <environment> --json` (see
     `program_name`) and give the `result` of its `{ok, result, error}` answer. Anything else is a PortError
     (OrcaError, with `error.code`, when Orca says why). `any_exit`: give the result of an `ok: true` answer
     whatever the exit status, for `terminal wait` and `send`, which exit 1 to say no and put why in the
     result. `environment` is the saved Orca environment (id or name) to drive; `local` is this machine's
-    own Orca."""
+    own Orca; None leaves `--environment` out (for `environment list`, which is not about one)."""
     program = program_name(program)
     what = f"`{program} {' '.join(argv[:2])}`"
-    res = runner([program, *argv, "--environment", environment or "local", "--json"], timeout)
+    scope = [] if environment is None else ["--environment", environment or "local"]
+    res = runner([program, *argv, *scope, "--json"], timeout)
     try:
         out = json.loads(res.stdout)
     except ValueError:
@@ -391,7 +392,7 @@ class OrcaOrchestrator:
 
     def machines(self) -> list[str]:
         """The saved Orca environments lanes can be placed on (`environment list`; not this instance's own)."""
-        out = self._ask(["environment", "list"], "environment list")
+        out = run_orca(self._runner, ["environment", "list"], TIMEOUT, environment=None, program=self._program)
         found = out.get("environments")
         if not isinstance(found, list):
             raise PortError("orca: no 'environments' list in Orca's answer")
@@ -414,19 +415,6 @@ class OrcaOrchestrator:
     def _version(self, environment: str) -> str | None:
         version = self._run_on(environment, ["status"]).get("appVersion")
         return str(version) if version else None
-
-    def _ask(self, argv: list[str], what: str) -> dict:
-        """A call that takes no `--environment` (`environment list`): the `result` of Orca's answer."""
-        exe = program_name(self._program)
-        res = self._runner([exe, *argv, "--json"], TIMEOUT)
-        try:
-            out = json.loads(res.stdout)
-            result = out["result"] if out.get("ok") is True else None
-        except (ValueError, AttributeError, KeyError, TypeError):
-            result = None
-        if not isinstance(result, dict):
-            raise PortError(f"orca: `{exe} {what}` gave no answer (exit {res.returncode})")
-        return result
 
     def run_command(self, machine: str, argv: list[str], timeout: float = 60.0) -> CommandResult:
         return self._remote.run_command(machine, argv, timeout)

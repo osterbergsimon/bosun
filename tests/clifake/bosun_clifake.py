@@ -7,7 +7,7 @@ from pathlib import Path
 
 from bosun.builtin.headless import HeadlessOrchestrator
 from bosun.errors import PortError
-from bosun.model import AgentStatus, Event, Issue, LaunchSpec
+from bosun.model import AgentStatus, CommandResult, Event, Issue, LaunchSpec
 
 API = {"Tracker": 1, "Orchestrator": 1, "Harness": 1}
 
@@ -131,6 +131,24 @@ ORCH = HeadlessOrchestrator()
 ORCH2 = HeadlessOrchestrator()
 
 
+class MachinesOrchestrator(HeadlessOrchestrator):
+    """`headless-machines`: lists two machines for `doctor`; `desk` opted in, `box` did not. Never a default."""
+
+    never_default = True
+
+    def capabilities(self):
+        return frozenset({"remote", "remote_report"})
+
+    def machines(self):
+        return ["desk", "box"]
+
+    def read_file(self, machine, path):
+        return 'accept_lanes_from = ["hub"]\n' if machine == "desk" else None
+
+    def run_command(self, machine, argv, timeout=60.0):
+        return CommandResult(0, "", "")
+
+
 class OtherOrchestrator:
     """`headless-other`: a second shared orchestrator (ORCH2), for a project that chooses its own. Never a
     machine's default; it needs `otherorch-bin` on PATH."""
@@ -209,6 +227,7 @@ def register(registry):
     registry.add("Tracker", "fake", FakeTracker)
     registry.add("Orchestrator", "headless-shared", lambda: ORCH)
     registry.add("Orchestrator", "headless-other", OtherOrchestrator)
+    registry.add("Orchestrator", "headless-machines", MachinesOrchestrator)
     for name in ("forgetful-a", "forgetful-b"):
         registry.add("Orchestrator", name, lambda name=name: ForgetfulOrchestrator(FORGETFUL[name]))
     registry.add("Harness", "fakeagent", FakeAgentHarness)

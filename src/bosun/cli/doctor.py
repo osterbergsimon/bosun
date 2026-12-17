@@ -294,12 +294,23 @@ def machine_lines(reg: Registry, cfg: Config, harnesses: Mapping[str, Any],
         return [f"machines: cannot list them: {getattr(e, 'reason', e)}"]
     lines = [f"machines to place lanes on: {', '.join(names) or 'none'}"]
     programs = list(dict.fromkeys(["bosun", "git", *(p for h in harnesses.values() for p in optional(h, "requires"))]))
+    # Every machine is asked at once, each by its own orchestrator, and all share one deadline: a stale
+    # call to a machine that never answered then cannot meet another's, and doctor takes `timeout` at most.
+    outs: dict[str, list[str]] = {name: [] for name in names}
+    workers = []
     for name in names:
-        out: list[str] = []
-        worker = threading.Thread(target=_machine_line, args=(out, orch, cfg.machine, name, programs), daemon=True)
-        worker.start()
-        worker.join(timeout)
-        lines.append(out[0] if out else f"  {name}: warning: no answer within {timeout:g} s")
+        try:
+            own = build_orchestrator(cfg, StateStore(), reg)
+        except ConfigError as e:
+            outs[name].append(f"  {name}: warning: cannot ask: {e}")
+            continue
+        workers.append(threading.Thread(target=_machine_line, args=(outs[name], own, cfg.machine, name, programs),
+                                        daemon=True))
+        workers[-1].start()
+    deadline = time.monotonic() + timeout
+    for worker in workers:
+        worker.join(max(0.0, deadline - time.monotonic()))
+    lines += [out[0] if out else f"  {name}: warning: no answer within {timeout:g} s" for name, out in outs.items()]
     return lines
 
 

@@ -2170,6 +2170,17 @@ class PerProjectOrchestratorTest(CliCase):
             self.assertEqual(rc, 1)  # every one failed
             self.assertIn("app closed", err)
 
+    def test_doctor_lists_machines_and_a_warning_machine_leaves_the_exit_code(self):
+        config = self.tmp / "config" / "bosun" / "config.toml"
+        base_rc, base_out, _ = self.run_cli("doctor")
+        self.assertNotIn("machines to place lanes on", base_out)  # headless-shared has no machines()
+        config.write_text('machine = "hub"\n' + config.read_text().replace("headless-shared", "headless-machines"))
+        rc, out, _ = self.run_cli("doctor")
+        self.assertIn("machines to place lanes on: desk, box\n", out)
+        self.assertIn("  desk: answers; accepts lanes from hub", out)
+        self.assertIn("  box: answers; warning: it does not accept lanes from hub", out)
+        self.assertEqual(rc, base_rc)  # a machine warning never fails doctor
+
     def test_doctor_shows_each_projects_orchestrator_and_checks_its_programs(self):
         rc, out, _ = self.run_cli("doctor")
         self.assertEqual(rc, 1)

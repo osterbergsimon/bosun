@@ -3,6 +3,7 @@
 import json
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -104,6 +105,21 @@ class MachineLinesTest(unittest.TestCase):
         out = self.lines(orch, timeout=0.2)
         self.assertEqual(out[1], "  desk: warning: no answer within 0.2 s")
         self.assertEqual(len(out), 3)
+
+    def test_machines_are_asked_at_once_so_two_hanging_ones_cost_one_timeout(self):
+        orch = FakeOrchestrator(hang=["desk", "box"])
+        self.addCleanup(orch.release.set)
+        start = time.monotonic()
+        out = self.lines(orch, timeout=0.5)
+        self.assertLess(time.monotonic() - start, 0.9)  # one timeout, not two
+        self.assertEqual(out[1:], ["  desk: warning: no answer within 0.5 s", "  box: warning: no answer within 0.5 s"])
+
+    def test_every_machine_is_asked_by_its_own_orchestrator(self):
+        built = []
+        orch = FakeOrchestrator({m: 'accept_lanes_from = ["hub"]\n' for m in ("desk", "box")})
+        with mock.patch.object(doctor, "build_orchestrator", side_effect=lambda *a: built.append(1) or orch):
+            doctor.machine_lines(Reg(FakeOrchestrator), Config(orchestrator="fake", machine="hub"), {}, 5.0)
+        self.assertEqual(len(built), 3)  # one to list, one per machine
 
     def test_an_orchestrator_without_machines_prints_nothing(self):
         class Plain:
