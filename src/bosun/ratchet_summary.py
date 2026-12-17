@@ -276,7 +276,7 @@ def _ensure_summary_pr(project: str, repo: Path, st: Mapping[str, Any],
     if not isinstance(pr, int) or isinstance(pr, bool):
         opened, why = open_summary_pr(project, repo, st, summary)
         if opened is None:
-            warn(f"{project}: could not open the draft summary PR ({why}); the next merge or drained tries")
+            warn(f"{project}: could not open the draft summary PR ({why}); the next sync, away merge or drained opens it")
             return st
         return {**st, "git": {**st["git"], "pr": opened}}  # opened with the current body
     try:

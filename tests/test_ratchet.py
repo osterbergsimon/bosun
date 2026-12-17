@@ -314,6 +314,14 @@ class RatchetCliTest(CliCase):
         self.assertEqual(len([c for c in self.gh_log() if c.startswith("pr create")]), 1)
         self.assertEqual([d["continued"] for k, d in self.events()], [False, True])
 
+    def test_on_over_a_draining_period_points_at_the_wrap_up_not_continue(self):
+        self.ok("ratchet", "on")
+        self.ok("ratchet", "off")
+        err = self.refused("ratchet", "on")
+        self.assertIn("draining", err)
+        self.assertIn("`bosun ratchet drained`", err)
+        self.assertNotIn("--continue", err)
+
     def test_on_refuses_bad_caps_before_touching_git(self):
         self.assertIn("--max-items must be 1 or more", self.refused("ratchet", "on", "--max-items", "0"))
         self.assertIn("not a time of day", self.refused("ratchet", "on", "--until", "24:00"))

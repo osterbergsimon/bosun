@@ -122,12 +122,21 @@ class TickMachineTest(unittest.TestCase):
         self.assertEqual(after(st, T0, "gone")[0], ["start"])
         ratchet.check(after(st, T0, "gone")[1])  # still a readable state
 
+    def test_empty_scouts_hold_the_next_cycle_until_the_focus_changes(self):
+        st = ratchet.record_report(fresh(), T0, "scouts-empty")
+        self.assertEqual(ratchet.tick_pending(st, [], None), [])
+        same = ratchet.change_caps(st, T0, "keep", 3, None, None)  # another cap does not void it
+        self.assertEqual(ratchet.tick_pending(same, [], None), [])
+        new = ratchet.change_caps(st, T0, "keep", None, "new focus", None)
+        self.assertEqual(ratchet.tick_pending(new, [], None), ["the cycle is idle: start the next one"])
+
     def test_what_the_ratchet_has_pending(self):
         st = fresh()
         self.assertEqual(ratchet.tick_pending(st, [], None), ["the cycle is idle: start the next one"])
         self.assertEqual(ratchet.tick_pending(st, [], "the owner's queue comes first: x is ready"), [])
         capped = {**fresh(max_items=1), "merges": [{"pr": 1}]}
-        self.assertEqual(ratchet.tick_pending(capped, [], None), [])
+        self.assertEqual(ratchet.tick_pending(capped, [], None),
+                         ["the period is at its --max-items cap: wrap it up with `bosun ratchet drained`"])
         self.assertIn("wrap it up with `bosun ratchet drained`", ratchet.tick_pending(ratchet.drain(st, T0), [], None)[0])
         stuck = {**ratchet.drain(st, T0), "blocked": {"outcome": "conflict", "reason": "README.md", "from": "x", "at": "y"}}
         self.assertEqual(ratchet.tick_pending(stuck, [], None),
@@ -529,7 +538,8 @@ class TickCliTest(CliCase):
         self.ok("coordinator", "start", "orchard")
         self.set_coord(AgentStatus.IDLE)
         self.tick()
-        self.assertEqual(self.sent(), [])  # at its cap, nothing pending
+        self.assertEqual(len(self.sent()), 1)  # at its cap: told to wrap up
+        self.assertIn("--max-items cap: wrap it up with `bosun ratchet drained`", self.sent()[0])
         os.environ["BOSUN_LANE"] = "orchard-coord"
         self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
         del os.environ["BOSUN_LANE"]
@@ -538,8 +548,8 @@ class TickCliTest(CliCase):
         report.parent.mkdir(parents=True, exist_ok=True)
         report.write_text("## Result\nstatus: blocked\nsummary: a question\n")
         self.tick()  # a blocked report is the coordinator's to answer or park: pending too
-        (text,) = self.sent()
-        self.assertIn(f"lane {rec.request.lane_id} has a report not answered yet", text)
+        self.assertEqual(len(self.sent()), 2)
+        self.assertIn(f"lane {rec.request.lane_id} has a report not answered yet", self.sent()[1])
 
     def test_a_coordinator_start_waits_for_one_already_starting(self):
         import fcntl

@@ -153,6 +153,9 @@ def cmd_ratchet_on(args: argparse.Namespace) -> int:
             end = ratchet.parse_until(args.until, at) if args.until else None
             if raw:
                 st = ratchet.check(raw)
+                if not args.continue_ and st["phase"] == "draining":
+                    raise CliError(f"the ratchet is draining for {name} on {st['git']['branch']}; "
+                                   "wrap it up (`bosun ratchet drained`) before a new period")
                 if not args.continue_:
                     raise CliError(f"the ratchet is already {st['phase']} for {name} on {st['git']['branch']}; "
                                    "change its caps with `on --continue`")
@@ -169,7 +172,7 @@ def cmd_ratchet_on(args: argparse.Namespace) -> int:
             st["git"]["start_sha"] = sha
             pr, why = ratchet_summary.open_summary_pr(name, repo, st)
             if pr is None:
-                warn(f"no draft summary PR yet ({why}); `bosun ratchet drained` opens it")
+                warn(f"no draft summary PR yet ({why}); the next sync, away merge or `bosun ratchet drained` opens it")
             st["git"]["pr"] = pr
             events.append({"continued": False})
             return st, st
