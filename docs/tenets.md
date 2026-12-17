@@ -32,8 +32,7 @@ its own worktree). Two lanes that touch the same files run one after the other.
   harness's flags or an extension.
   *Why:* lane-control's instructions called one orchestrator directly, so its core never was agnostic.
 - **The core is orchestrator-agnostic.** Real orchestrators live only in `adapters/<name>/`; the test-only
-  `headless` one is built in. Not yet fully met: the core still defaults to one orchestrator by name
-  (`bosun-7ok`).
+  `headless` one is built in.
   *Why:* changing the orchestrator should not change the core or what agents are told.
 - **The core is agent-agnostic too.** Each tier names its harness (`harness:model`); defaults, required
   programs and skill folders come from the harness, and a test keeps agent and model names out of the core.

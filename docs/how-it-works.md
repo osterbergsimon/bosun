@@ -23,6 +23,14 @@ edits the project's files.
 
 The full rules are in [the tenets](tenets.md#from-issue-to-merge).
 
+### Team lanes
+
+A **team lane** is a lane whose worker, the `team-lead`, splits one issue across up to three teammates in
+its own worktree. Use it for an issue that is big but breaks into independent pieces; the coordinator opens
+one with role `team-lead`, and it still ends in one PR. The `team` tier is off until you map it, because
+it costs more usage: add it to the project's `tiers`, for example `tiers = { team = "claude-team:opus+sonnet" }`
+in `.bosun/project.toml`, or pass `--tiers team=claude-team:opus+sonnet` to `bosun project init`.
+
 ## Where it runs
 
 ### One machine
