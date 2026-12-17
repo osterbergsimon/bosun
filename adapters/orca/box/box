@@ -21,6 +21,9 @@ usage: box [--engine podman|docker] [--name NAME] <command>
   native DIR [--bind ADDR] [--pairing-address HOST] [--port 6768]
                           install from a bundle without a container; --bind writes a systemd user unit
   quadlet --bind ADDR ... print a systemd (Quadlet) unit for the box; podman only, takes `up`'s options but the version ones
+  timer [--native] [--install]
+                          systemd units that run `bosun ratchet tick` in the box every 15 minutes (--native: on a
+                          `native` install): printed, or with --install written; starts nothing
   logins [--git-name N] [--git-email E] [--gh-host HOST] [--skip-claude]
                           set git's identity and sign gh and claude in
   pair                    print a pairing link for your desktop Orca (a password: terminal only)
@@ -118,7 +121,7 @@ memory=4g cpus=2 orca_version=$ORCA_VERSION bd_version=$BD_VERSION gh_version=$G
     claude_version=$CLAUDE_VERSION bosun_ref=$BOSUN_REF bosun_repo=$BOSUN_REPO
 no_cache="" recreate="" git_name="" git_email="" volume_too="" key="" cmd=""
 offline="" no_image="" gh_host="" skip_claude=""
-from="" list_urls=""
+from="" list_urls="" install="" native_timer=""
 checks=() args=() used=()
 
 while [ $# -gt 0 ]; do
@@ -130,6 +133,8 @@ while [ $# -gt 0 ]; do
         --no-image) no_image=1; used+=("$1"); shift ;;
         --skip-claude) skip_claude=1; used+=("$1"); shift ;;
         --list-urls) list_urls=1; used+=("$1"); shift ;;
+        --install) install=1; used+=("$1"); shift ;;
+        --native) native_timer=1; used+=("$1"); shift ;;
         --*)
             [ $# -ge 2 ] || bad "$1 needs a value"
             case $1 in
@@ -180,6 +185,7 @@ case $cmd in
     native) options="--bind --pairing-address --port"; takes=1 ;;
     logins) options="--git-name --git-email --gh-host --skip-claude" ;;
     rm) options="--volume" ;;
+    timer) options="--install --native" ;;
     project) options="--key --check"; takes=1 ;;
     trust) options=""; takes=1 ;;
     pair|status|down|shell) options="" ;;
@@ -275,7 +281,70 @@ case $cmd in
         [[ $key =~ ^[A-Za-z][A-Za-z0-9]{0,9}$ ]] || bad "give --key: a short word of letters and digits, like ORC" ;;
 esac
 
-# These need no engine: the native install, the list of downloads, and a bundle without a base image to build.
+# The ratchet's watchdog as systemd units named after the box: print them, or with --install write them.
+timer() {
+    local unit=$name-ratchet-tick dir=$config/systemd/user ctl="systemctl --user" root="" exec environment="" var
+    [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || bad "--name/BOX_NAME cannot name a unit: $name"
+    if [ "$(id -u)" = 0 ]; then
+        [ -z "$native_timer" ] || die "run box timer --native as the box's own user, the one \`box native\` installed for"
+        root=1 dir=/etc/systemd/system ctl=systemctl
+    fi
+    if [ -n "$native_timer" ]; then
+        [ -x "$share/bosun/bin/bosun" ] || die "no bosun in $share: install with \`box native\` first"
+        unit_safe data "$share"
+        exec="$(unit_path "$share/bosun/bin/bosun") ratchet tick"
+        environment=$(native_environment)
+        # The user's systemd may not have what the shell has; bosun finds its config and state by these.
+        for var in XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME; do
+            case ${!var:-} in
+                /*) unit_safe "$var" "${!var}"
+                    environment+=$'\n'"Environment=$var=$(unit_path "${!var}")" ;;
+            esac
+        done
+    else
+        local program
+        program=$(command -v "$engine")
+        unit_safe engine "$program"
+        # `timeout` in the box too: killing the engine's client leaves what it started running.
+        exec="$(unit_path "$program") exec $name timeout 1h bosun ratchet tick"
+    fi
+
+    local service timer
+    service="[Unit]
+Description=bosun ratchet tick for the box $name
+After=$name.service
+
+[Service]
+Type=oneshot
+${environment:+$environment
+}ExecStart=$exec
+TimeoutStartSec=1h"
+    timer="[Unit]
+Description=bosun ratchet tick for the box $name every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target"
+
+    local next="  $ctl daemon-reload && $ctl enable --now $unit.timer"
+    [ -n "$root" ] || next+=$'\n  loginctl enable-linger $USER     so it runs without you logged in, and after a reboot'
+    if [ -n "$install" ]; then
+        mkdir -p "$dir"
+        printf '%s\n' "$service" > "$dir/$unit.service"
+        printf '%s\n' "$timer" > "$dir/$unit.timer"
+        printf 'Wrote %s and %s. Next:\n%s\n' "$dir/$unit.service" "$dir/$unit.timer" "$next"
+    else
+        printf '# %s\n%s\n\n# %s\n%s\n' "$dir/$unit.service" "$service" "$dir/$unit.timer" "$timer"
+        printf '\nNothing was written; --install writes these two files. Then:\n%s\n' "$next" >&2
+    fi
+}
+
+# These need no engine: the native timer and install, the list of downloads, and a bundle without a base image to build.
+if [ "$cmd" = timer ] && [ -n "$native_timer" ]; then timer; exit; fi
 if [ "$cmd" = native ]; then native "${args[0]}"; exit; fi
 if [ -n "$list_urls" ]; then list_urls; exit; fi
 if [ "$cmd" = bundle ]; then
@@ -364,6 +433,9 @@ if [ -n "$bind" ] && is_ipv6 "$bind"; then publish_bind="[$bind]"; fi
 serve=(box-serve --bind 0.0.0.0 --port "$port" --pairing-address "$pairing" --refuse-public)
 
 case $cmd in
+timer)
+    timer
+    ;;
 bundle)
     bundle "${args[0]}"
     ;;

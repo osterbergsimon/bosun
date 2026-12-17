@@ -150,6 +150,38 @@ the unit runs the image `up` built, so give those to `up`. **Stopping or restart
 its lanes.** For rootful podman, run `box` with `sudo`, save the unit under `/etc/containers/systemd/` and
 use `systemctl` without `--user` (no linger needed).
 
+## The ratchet's tick timer
+
+The [ratchet](../../../docs/ratchet.md) needs `bosun ratchet tick` every 15 minutes: it restarts a
+coordinator that is gone and nudges an idle one. `box timer` makes the user units for it, on the host, under
+the same `--name` and `--engine` (or `BOX_NAME`, `BOX_ENGINE`) as the box. One step, for the container and
+for Quadlet:
+
+```sh
+./box timer --install && systemctl --user daemon-reload && systemctl --user enable --now bosun-box-ratchet-tick.timer
+loginctl enable-linger "$USER"   # so it runs without you logged in, and after a reboot
+```
+
+On a box installed with [`box native`](#without-a-container-air-gapped), run it as the box's user, with the
+same `HOME` and XDG settings as the install:
+
+```sh
+~/box-bundle/kit/box timer --native --install && systemctl --user daemon-reload && systemctl --user enable --now bosun-box-ratchet-tick.timer
+```
+
+- It writes `<name>-ratchet-tick.service` and `.timer` to `${XDG_CONFIG_HOME:-~/.config}/systemd/user`.
+  Without `--install` it only prints them. It starts nothing, and the box need not be running; a tick while
+  the box is down fails, and the next one tries again.
+- The container's service runs `<engine> exec <name> timeout 1h bosun ratchet tick`, with the engine's
+  full path. Settings your shell gives the engine (`DOCKER_HOST`, `CONTAINER_HOST`) are not copied: add
+  them with `systemctl --user edit bosun-box-ratchet-tick.service`.
+- The native service runs the installed `bosun` with the same `PATH` and `bosun-box.env` as the box's unit,
+  and your `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` when set.
+- Rootful podman: `sudo ./box --engine podman timer --install` writes to `/etc/systemd/system`; then use
+  `systemctl` without `--user`, as it prints.
+- After you change the name or the engine, write the units again. Disable and delete the old ones.
+- See what it did: `journalctl --user -u bosun-box-ratchet-tick -n 50`.
+
 ## What working looks like
 
 `./box status` shows:

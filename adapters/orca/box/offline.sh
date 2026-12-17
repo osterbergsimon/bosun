@@ -270,6 +270,21 @@ unit_path() {
     printf '%s' "$out"
 }
 
+# A quote or a backslash would need more than unit_path's escaping.
+unit_safe() {
+    case $2 in *\\*|*\"*|*\'*) die "refusing a $1 path with a quote or backslash (systemd ExecStart cannot take it): $2" ;; esac
+}
+
+# The environment `native` installs bosun for, as [Service] lines: the box's unit and the ratchet tick's.
+native_environment() {
+    cat <<UNIT
+Environment=PATH=$(unit_path "$bin"):/usr/local/bin:/usr/bin:/bin
+Environment=DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+# For an internal CA, and your model endpoint's settings:
+EnvironmentFile=-${config//%/%%}/bosun-box.env
+UNIT
+}
+
 ours() { case $(readlink -f "$1" 2>/dev/null) in "$(readlink -f "$share")"/*) return 0 ;; *) return 1 ;; esac; }
 
 # unpack <tarball> <folder> [tar options...]: into a new folder, moved into place whole.
@@ -308,9 +323,7 @@ native() {
     if [ "$(id -u)" = 0 ]; then
         die "run box native as the box's own user, not root: it installs into that user's home and writes a systemd user unit; use box up for a container"
     fi
-    case $share in
-        *\\*|*\"*|*\'*) die "refusing a data path with a quote or backslash (systemd ExecStart cannot take it): $share" ;;
-    esac
+    unit_safe data "$share"
     verify "$dir"
     dir=$(cd "$dir" && pwd)
     command -v git >/dev/null || die "install git first (from your internal mirror)"
@@ -394,10 +407,7 @@ native() {
 Description=bosun box (Orca server)
 
 [Service]
-Environment=PATH=$(unit_path "$bin"):/usr/local/bin:/usr/bin:/bin
-Environment=DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-# For an internal CA, and your model endpoint's settings:
-EnvironmentFile=-${config//%/%%}/bosun-box.env
+$(native_environment)
 ExecStart=$(unit_path "$share")/kit/serve.sh --bind $bind --port $port --pairing-address $pairing --refuse-public
 # Leave lanes running when the server restarts.
 KillMode=process
