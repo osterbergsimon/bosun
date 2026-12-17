@@ -33,7 +33,7 @@ made ready for the owner's yes.
    without them every one is refused. None: say so and do not start.
 3. Show all four caps, each with the value the owner gave or what leaving it out means, and ask them to
    confirm. Run nothing until they do.
-   - **End** `--until HH:MM` or an ISO 8601 time: no new item after it. Left out: until `/ratchet off`.
+   - **End** `--until HH:MM` or an ISO 8601 time: no new item after it. Required for a new period (`on` refuses without it); `--continue` keeps the running end.
    - **Items** `--max-items N`: at most N merges. Left out: no cap.
    - **Focus** `--focus`: what to prefer. Left out: none.
    - **Deny paths** `--deny-paths`: comma-separated globs no item may touch (`*` also crosses `/`; a folder

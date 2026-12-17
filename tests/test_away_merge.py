@@ -79,7 +79,7 @@ class AwayMergeTest(CliCase):
         """A period, a ratchet build lane abc-1 with one commit pushed, its cycle at review: the head sha.
         no_verify: push past the lane's push scan, as a lane that skips its hook would, so a test of the
         away merge's own scan gets text the push scan would have refused."""
-        self.ok("ratchet", "on", *on_args)
+        self.ok("ratchet", "on", *(on_args if "--until" in on_args else ("--until", "2027-12-31T23:00", *on_args)))
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
         self.ok("ratchet", "cycle", "--phase", "build", "--item", item, "--lane", "abc-1")
         ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
@@ -136,7 +136,7 @@ class AwayMergeTest(CliCase):
         rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
         self.assertEqual(rc, 1)
         self.assertIn("the ratchet is off for orchard", err)
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "scout", "--ratchet")
         self.assertEqual(rc, 1)
         self.assertIn("--ratchet is for a lane on a new branch", err)
@@ -171,7 +171,7 @@ class AwayMergeTest(CliCase):
     def test_a_red_sync_block_names_every_check_that_ran(self):
         red = "python3 -c 'import sys; sys.exit(1)'"
         self.project(checks=("true", red))
-        self.ok("ratchet", "on", "--max-items", "1")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "1")
         self.main_moves()
         rc, _, err = self.run_cli("ratchet", "sync")
         self.assertEqual(rc, 1)
@@ -188,7 +188,7 @@ class AwayMergeTest(CliCase):
 
     def test_the_sync_names_each_check_with_its_result_and_log(self):
         self.project(checks=("true",))
-        self.ok("ratchet", "on", "--max-items", "1")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "1")
         self.main_moves()
         out = self.ok("ratchet", "sync")
         log = str(self.store.root / "orchard" / "checks" / "sync.log")
@@ -303,8 +303,12 @@ class AwayMergeTest(CliCase):
         self.assertEqual(out_of("worktree", "list", "--porcelain", cwd=self.repo).count("worktree "), 2)  # + lane
 
     def test_checks_unset_refuse(self):
-        self.project(checks=None)
+        self.project()  # `ratchet on` refuses a project with none; they are dropped after it started
         sha = self.ratchet_lane()
+        toml = self.repo / ".bosun" / "project.toml"
+        toml.write_text("".join(l for l in toml.read_text().splitlines(True) if not l.startswith("checks")))
+        git("commit", "-q", "-am", "drop the checks", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
         self.set_pr(sha)
         self.assertIn('names no local checks, and an away merge is gated on them: set checks = ["<command>", ...] '
                       "in .bosun/project.toml", self.refused("abc-1", sha))
@@ -393,7 +397,7 @@ class AwayMergeTest(CliCase):
 
     def test_an_away_branch_moved_backward_is_not_overwritten(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         start = self.away_tip()
         other = self.tmp / "other"
         git("clone", "-q", "-b", BRANCH, str(self.tmp / "origin.git"), str(other), cwd=self.tmp)
@@ -545,7 +549,7 @@ class AwayMergeTest(CliCase):
 
     def test_an_ordinary_lane_carrying_away_commits_is_refused(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         sha = self.ordinary_lane(carry_away=True)
         self.set_pr(sha, base="main")
         rc, out, err = self.run_cli("lane", "merge", "abc-2", "--head", sha)
@@ -556,7 +560,7 @@ class AwayMergeTest(CliCase):
 
     def test_an_ordinary_lane_without_away_commits_still_merges_while_the_ratchet_runs(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         sha = self.ordinary_lane(carry_away=False)
         self.set_pr(sha, base="main")
         self.assertIn("merged abc-2 PR #41", self.ok("lane", "merge", "abc-2", "--head", sha))
@@ -565,7 +569,7 @@ class AwayMergeTest(CliCase):
 
     def test_an_ordinary_lane_may_not_merge_into_an_away_branch(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         sha = self.ordinary_lane(carry_away=False)
         self.set_pr(sha)
         rc, _, err = self.run_cli("lane", "merge", "abc-2", "--head", sha)
@@ -608,7 +612,7 @@ class AwayMergeTest(CliCase):
 
     def test_sync_lands_mains_commits_in_the_away_branch_after_the_checks_pass(self):
         self.project()
-        self.ok("ratchet", "on", "--max-items", "1")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "1")
         before = self.away_tip()
         main = self.main_moves()
         out = self.ok("ratchet", "sync")
@@ -628,7 +632,7 @@ class AwayMergeTest(CliCase):
 
     def test_the_sync_is_not_counted_toward_max_items(self):
         self.project()
-        self.ok("ratchet", "on", "--max-items", "1")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "1")
         self.main_moves()
         self.ok("ratchet", "sync")
         st = self.store.get_ratchet("orchard")
@@ -648,7 +652,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_new_cycle_waits_for_the_sync_when_main_moved(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.main_moves()
         for phase in (("scout",), ("build", "--item", "a")):
             rc, _, err = self.run_cli("ratchet", "cycle", "--phase", *phase)
@@ -660,7 +664,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_scouts_pick_builds_when_main_moved_during_the_scout(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("ratchet", "cycle", "--phase", "scout", "--lane", "s-1")
         self.main_moves()
         self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status")
@@ -674,7 +678,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_red_check_refuses_the_sync_and_blocks_new_cycles_until_one_lands(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         main = self.main_moves("red", "x\n")
         err = self.sync_refused()
         self.assertIn("sync refused, nothing pushed: check", err)
@@ -693,7 +697,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_conflict_refuses_the_sync_and_drops_neither_side(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.away_commit("README.md", "away side\n")
         self.main_moves("README.md", "main side\n")
         err = self.sync_refused()
@@ -718,7 +722,7 @@ class AwayMergeTest(CliCase):
 
     def test_an_away_branch_that_moved_during_the_sync_is_not_overwritten(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.main_moves()
         real = away.run_checks
 
@@ -736,7 +740,7 @@ class AwayMergeTest(CliCase):
 
     def test_the_sync_runs_only_between_cycles_and_never_from_a_lane(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.main_moves()
         with mock.patch.dict("os.environ", {"BOSUN_LANE": "abc-1"}):
             rc, _, err = self.run_cli("ratchet", "sync")
@@ -750,7 +754,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_ratchet_lane_never_takes_an_issue_with_an_open_lane(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
         rc, _, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder", "--ratchet")
         self.assertEqual(rc, 1)
@@ -759,7 +763,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_failed_lane_record_does_not_hold_the_issue(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
         self.store.update_lane("orchard", "abc-2", lambda r: dataclasses.replace(r, phase="failed"))
         bosun_clifake.FakeTracker.release(bosun_clifake.FakeTracker(), "orchard-abc.2")
@@ -768,7 +772,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_ratchet_lane_never_takes_a_claimed_issue(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         tracker = bosun_clifake.FakeTracker
         i = tracker.issues["orchard-abc.3"]
         tracker.issues["orchard-abc.3"] = type(i)(i.id, i.title, status="in_progress")
@@ -779,7 +783,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_ratchet_lane_leaves_ordinary_work_free_to_open(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
         rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
         self.assertEqual(rc, 1)
@@ -797,7 +801,7 @@ class AwayMergeTest(CliCase):
 
     def wrapped_up(self):
         """A period wrapped up (drained): the away branch's tip, which the summary PR shows."""
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("ratchet", "off")
         self.summary_pr(self.away_tip())
         self.ok("ratchet", "drained")
@@ -805,7 +809,7 @@ class AwayMergeTest(CliCase):
 
     def test_wrap_up_syncs_writes_the_summary_in_the_body_and_readies_the_pr(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         before = self.away_tip()
         main = self.main_moves()
         self.ok("ratchet", "off")
@@ -836,7 +840,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_wrap_up_conflict_leaves_the_period_draining_and_the_pr_a_draft(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.away_commit("README.md", "away side\n")
         self.main_moves("README.md", "main side\n")
         self.ok("ratchet", "off")
@@ -854,7 +858,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_wrap_up_red_check_leaves_the_period_draining(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.main_moves("red", "x\n")
         self.ok("ratchet", "off")
         rc, _, err = self.run_cli("ratchet", "drained")
@@ -868,7 +872,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_failed_ready_leaves_the_period_draining_and_a_rerun_edits_and_readies(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("ratchet", "off")
         self.summary_pr(self.away_tip())
         summary = self.tmp / "summary.md"
@@ -957,7 +961,7 @@ class AwayMergeTest(CliCase):
 
     def test_land_refuses_while_the_period_is_on_or_draining_and_from_a_lane(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         sha = self.away_tip()
         self.summary_pr(sha)
         self.assertIn("the ratchet is on for orchard", self.land_refused("--pr", "50", "--head", sha))
@@ -1045,7 +1049,7 @@ class AwayMergeTest(CliCase):
     def test_a_noop_sync_opens_and_records_the_summary_pr_under_the_lock(self):
         self.project()
         (self.fakebin / "gh-fail").write_text("")
-        rc, out, err = self.run_cli("ratchet", "on")
+        rc, out, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertEqual(rc, 0, err)
         self.assertIsNone(self.store.get_ratchet("orchard")["git"]["pr"])
         (self.fakebin / "gh-fail").unlink()
@@ -1055,7 +1059,7 @@ class AwayMergeTest(CliCase):
 
     def test_sync_refreshes_the_summary_pr_body(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         st = self.store.get_ratchet("orchard")
         merged = {"pr": 41, "item": "older merge", "sha": "abcdef123456", "at": ratchet.stamp(T0),
                   "issue": "orchard-abc.1"}
@@ -1128,7 +1132,7 @@ class AwayMergeTest(CliCase):
         git("add", ".", cwd=self.repo)
         git("commit", "-q", "-m", "old", cwd=self.repo)
         git("push", "-q", cwd=self.repo)
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
         self.ok("ratchet", "cycle", "--phase", "build", "--item", "move notes", "--lane", "abc-1")
         ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
@@ -1202,7 +1206,7 @@ class AwayMergeTest(CliCase):
         self.project()
         self.register_other()
         self.visibility("PUBLIC")
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("ratchet", "off")
         self.summary_pr(self.away_tip())
         summary = self.tmp / "summary.md"
@@ -1225,7 +1229,7 @@ class AwayMergeTest(CliCase):
     # -- the push scan: a ratchet lane's own pushes, before they leave the machine
     def open_ratchet_lane(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
         self.ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
         self.branch = out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=self.ws)
@@ -1314,7 +1318,7 @@ class AwayMergeTest(CliCase):
         git("add", ".", cwd=self.repo)
         git("commit", "-q", "-m", "old", cwd=self.repo)
         git("push", "-q", cwd=self.repo)
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
         self.ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
         self.branch = out_of("rev-parse", "--abbrev-ref", "HEAD", cwd=self.ws)
@@ -1380,7 +1384,7 @@ class AwayMergeTest(CliCase):
 
     def test_a_ratchet_lane_is_not_placed_on_another_machine(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet",
                                   "--machine", "box1")
         self.assertEqual(rc, 1)
@@ -1388,7 +1392,7 @@ class AwayMergeTest(CliCase):
 
     def test_the_away_merge_scans_the_commit_messages_it_carries(self):
         self.project()
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
         self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status", "--lane", "abc-1")
         self.ws = self.tmp / "data" / "bosun" / "worktrees" / "orchard" / "abc-1"
