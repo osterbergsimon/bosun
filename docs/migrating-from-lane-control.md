@@ -373,8 +373,8 @@ and how to undo it.
   `lane-limits.sh`, `design-shots`, `lane-control`, and reads under `~/.config/lane-control`:
   `grep -RIn --exclude-dir=.git --exclude-dir=lane-control -e "lane-heavy" -e "lane-room" -e "lane-tier" -e "lane-limits.sh" -e "design-shots" -e "lane-control" <your scripts and repos>`.
 - **Remove:** Replace each caller before removing the helper. For example, CI that takes `lane-heavy`
-  slots must run the command directly or throttle it in CI; bosun has no machine-wide load gate yet
-  (bosun-8dc).
+  slots must run the command directly or throttle it in CI; bosun has a machine-wide lane count
+  (`max_lanes`) but no load gate (bosun-8dc).
 - **Check:** The search finds no remaining caller, and the affected builds and CI commands run once
   without the lane-control helper.
 - **Undo:** Restore the edited files from version control or your backup; nothing has been removed yet.
@@ -597,14 +597,15 @@ These can be cleaned at any time, before the final removal in 2B. Each item has 
 
 ## Gaps: what bosun does not do yet
 
-lane-control features a project may rely on and their state in bosun. Each was checked against the
-current code; items already done are left out.
+lane-control features a project may rely on and their state in bosun. Each was checked against
+`bosun --help` and its issue; items already done are left out. The night manager is not a gap: the
+timer-driven `bosun ratchet tick` (a systemd timer, see [ratchet.md](ratchet.md)) replaces its night
+check-ins and ratchet wake-ups.
 
 | lane-control feature | What bosun does now | Issue |
 |---|---|---|
-| Machine load caps and the heavy-work gate (`lane-heavy`, `lane-room`) | Only the per-project `lane-cap` gate; no machine-wide heavy-work slots or load/memory gate | bosun-8dc |
+| Machine load caps and the heavy-work gate (`lane-heavy`, `lane-room`) | A machine-wide lane count (`max_lanes`) and the per-project `lane-cap` gate; no load or memory gate and no heavy-work slots | bosun-8dc |
 | Unregistering a project (`project remove`) | `bosun project list` only; remove the line from `~/.config/bosun/projects.toml` by hand | bosun-rlq |
 | Choosing the orchestrator at `project init` | No flag; set `orchestrator = "orca"` in `.bosun/project.toml` by hand | bosun-o0i |
 | Budget stops (ceilings, usage feed, `budget-stopped`) | No budget gate or usage hook built in; planned as an extension (Gate + Hook) | bosun-ero.3 |
-| Night manager (scheduled night check-ins and ratchet wake-ups) | `bosun ratchet` exists, but there is no timer-driven tick or night check-in | bosun-7qc.4 |
 | Machine coordinator (cross-project budget split and night judgment) | Dropped as a separate persona; not planned ([scope.md](scope.md), Out) | none filed (dropped) |
