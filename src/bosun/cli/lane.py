@@ -27,7 +27,7 @@ from .coordinator import caller_handle, send_timeout, send_to
 from .core import (CliError, EXIT_DEFERRED, EXIT_ERROR, EXIT_OK, LANE_ROLES, Orchestrators, add_send_wait,
                    build_ports, chosen_projects, coordinator_id, default_base, default_harness_of, lane_config,
                    lane_policy, load, persona_loader, persona_meta, print_json, project_ctx, resolve_project, shown, to_json,
-                   trust_problem, warn)
+                   trust_problem, unattended, warn)
 
 
 def derive_lane_id(issue: str, key: str, role: str, taken: set[str]) -> str:
@@ -125,7 +125,7 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     ports = dataclasses.replace(ports, workspace=BriefPlacer(ports.workspace, brief_text, ports.orchestrator,
                                                              kit_line(cfg.roles.get(args.role))))
     if args.ratchet:  # every push the lane makes is scanned first (docs/ratchet.md, The push scan)
-        ports = dataclasses.replace(ports, workspace=PushScanPlacer(ports.workspace, name))
+        ports = unattended(dataclasses.replace(ports, workspace=PushScanPlacer(ports.workspace, name)))
     result = open_lane(request, ports, store, persona_loader(), home=cfg.machine)
     for err in result.errors:
         warn(err)
@@ -229,6 +229,8 @@ def cmd_lane_restart(args: argparse.Namespace) -> int:
     store = StateStore()
     cfg = lane_config(load(repo), rec)
     ports = build_ports(project, repo, cfg, store, rec.request.tier, model=rec.request.model)
+    if rec.request.base is not None:  # a ratchet lane: only `--ratchet` sets its base
+        ports = unattended(ports)
     result = restart_lane(project, args.lane, ports, store, persona_loader(), home=cfg.machine,
                           parent=caller_handle(project, store, ports.orchestrator))
     for err in result.errors:

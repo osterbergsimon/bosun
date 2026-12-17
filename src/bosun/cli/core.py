@@ -437,6 +437,21 @@ def trust_problem(harness: Any, repo: Path) -> str | None:
         return None
 
 
+def can_refuse(harness: Any) -> bool:
+    """Has the harness the optional `unattended()`, whose agents refuse instead of prompting?"""
+    return callable(getattr(harness, "unattended", None))
+
+
+def unattended(ports: Ports) -> Ports:
+    """`ports` with the harness's optional `unattended()` copy, for the ratchet's coordinator and lanes: they
+    refuse instead of waiting at a permission prompt. A harness without it is kept, with a warning."""
+    if not can_refuse(ports.harness):
+        warn(f"harness {getattr(ports.harness, 'name', type(ports.harness).__name__)} cannot refuse instead of "
+             "prompting: this ratchet agent may stop at a permission prompt")
+        return ports
+    return dataclasses.replace(ports, harness=ports.harness.unattended())
+
+
 def project_trust_problem(name: str, repo: Path) -> str | None:
     """Every harness the project's tiers use, asked for its trust problem in this checkout."""
     try:
