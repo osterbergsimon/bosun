@@ -125,31 +125,64 @@ class TickMachineTest(unittest.TestCase):
 
     def test_empty_scouts_hold_the_next_cycle_until_the_focus_changes(self):
         st = ratchet.record_report(fresh(), T0, "scouts-empty")
-        self.assertEqual(ratchet.tick_pending(st, [], None), [])
+        self.assertEqual(ratchet.tick_pending(st, [], None, T0), [])
         same = ratchet.change_caps(st, T0, "keep", 3, None, None)  # another cap does not void it
-        self.assertEqual(ratchet.tick_pending(same, [], None), [])
+        self.assertEqual(ratchet.tick_pending(same, [], None, T0), [])
         new = ratchet.change_caps(st, T0, "keep", None, "new focus", None)
-        self.assertEqual(ratchet.tick_pending(new, [], None), ["the cycle is idle: start the next one"])
+        self.assertEqual(ratchet.tick_pending(new, [], None, T0), ["the cycle is idle: start the next one"])
+
+    def test_empty_scouts_stop_counting_after_a_sync_took_in_commits_or_24_hours(self):
+        st = ratchet.record_report(fresh(), T0, "scouts-empty")
+        later = T0 + timedelta(hours=23, minutes=59)
+        self.assertEqual(ratchet.tick_pending(st, [], None, later), [])
+        start = ["the cycle is idle: start the next one"]
+        self.assertEqual(ratchet.tick_pending(st, [], None, T0 + timedelta(hours=24)), start)
+        synced, _ = ratchet.synced(st, T0 + timedelta(hours=1), "a" * 40, "b" * 40)
+        self.assertEqual(ratchet.tick_pending(synced, [], None, T0 + timedelta(hours=1)), start)
+        current, _ = ratchet.synced(st, T0 + timedelta(hours=1), "a" * 40, None)  # nothing taken in: still held
+        self.assertEqual(ratchet.tick_pending(current, [], None, T0 + timedelta(hours=1)), [])
+        before = {**st, "syncs": [{"from": "a", "sha": "b", "at": ratchet.stamp(T0 - timedelta(hours=1))}]}
+        self.assertEqual(ratchet.tick_pending(before, [], None, T0), [])  # a sync before the report does not count
+
+    def test_empty_scouts_never_drain_and_a_fresh_report_after_expiry_notifies_again(self):
+        st = ratchet.record_report(fresh(), T0, "scouts-empty")
+        again = ratchet.record_report(st, T0 + timedelta(hours=2), "scouts-empty")
+        self.assertEqual(again, st)  # still holding: nothing new
+        late = T0 + timedelta(hours=25)
+        self.assertEqual(ratchet.tick_stalled(st), None)
+        self.assertEqual(st["phase"], "on")
+        second = ratchet.record_report(st, late, "scouts-empty")
+        self.assertEqual(ratchet.reports_of(second), [{"kind": "scouts-empty", "at": ratchet.stamp(late)}])
+        self.assertEqual([n["kind"] for n in ratchet.owner_of(second)["pending"]], ["scouts-empty", "scouts-empty"])
+        self.assertEqual(ratchet.tick_pending(second, [], None, late), [])
+        old = {**fresh(), "reports": [{"kind": "scouts-empty"}]}  # a file from before has no time: holds nothing
+        self.assertEqual(ratchet.check(old), old)
+        self.assertEqual(ratchet.tick_pending(old, [], None, T0), ["the cycle is idle: start the next one"])
+
+    def test_a_sync_block_is_no_reason_to_idle_the_tick(self):
+        blocked = {**fresh(), "blocked": {"outcome": "conflict", "reason": "x", "from": "a", "at": "y"}}
+        (line,) = ratchet.tick_pending(blocked, [], None, T0)
+        self.assertIn("a sync conflict is recorded: run `bosun ratchet sync` again, then start the next one", line)
 
     def test_what_the_ratchet_has_pending(self):
         st = fresh()
-        self.assertEqual(ratchet.tick_pending(st, [], None), ["the cycle is idle: start the next one"])
-        self.assertEqual(ratchet.tick_pending(st, [], "the owner's queue comes first: x is ready"), [])
+        self.assertEqual(ratchet.tick_pending(st, [], None, T0), ["the cycle is idle: start the next one"])
+        self.assertEqual(ratchet.tick_pending(st, [], "the owner's queue comes first: x is ready", T0), [])
         capped = {**fresh(max_items=1), "merges": [{"pr": 1}]}
-        self.assertEqual(ratchet.tick_pending(capped, [], None),
+        self.assertEqual(ratchet.tick_pending(capped, [], None, T0),
                          ["the period is at its --max-items cap: wrap it up with `bosun ratchet drained`"])
-        self.assertIn("wrap it up with `bosun ratchet drained`", ratchet.tick_pending(ratchet.drain(st, T0), [], None)[0])
+        self.assertIn("wrap it up with `bosun ratchet drained`", ratchet.tick_pending(ratchet.drain(st, T0), [], None, T0)[0])
         stuck = {**ratchet.drain(st, T0), "blocked": {"outcome": "conflict", "reason": "README.md", "from": "x", "at": "y"}}
-        self.assertEqual(ratchet.tick_pending(stuck, [], None),
+        self.assertEqual(ratchet.tick_pending(stuck, [], None, T0),
                          ["the period is draining, but a sync conflict blocks the wrap-up (README.md): tell the "
                           "owner; `bosun ratchet drained` once it is settled"])
         running = ratchet.step(st, T0, "scout", lane="orc-scout")
-        self.assertEqual(ratchet.tick_pending(running, ["orc-scout"], None), [])
-        self.assertEqual(ratchet.tick_pending(running, [], None),
+        self.assertEqual(ratchet.tick_pending(running, ["orc-scout"], None, T0), [])
+        self.assertEqual(ratchet.tick_pending(running, [], None, T0),
                          ["the cycle is at scout (no item yet) but its lane orc-scout is not open"])
         # Draining with the cycle's lane open and at work: nothing yet (its report will be).
-        self.assertEqual(ratchet.tick_pending(ratchet.drain(running, T0), ["orc-scout"], None), [])
-        self.assertEqual(ratchet.tick_pending(ratchet.drain(running, T0), [], None),
+        self.assertEqual(ratchet.tick_pending(ratchet.drain(running, T0), ["orc-scout"], None, T0), [])
+        self.assertEqual(ratchet.tick_pending(ratchet.drain(running, T0), [], None, T0),
                          ["the cycle is at scout (no item yet) but its lane orc-scout is not open"])
 
     def test_owner_notices_are_queued_once_per_state_and_use_only_bosun_fields(self):
@@ -837,7 +870,8 @@ class TickCliTest(CliCase):
         self.assertIn("posting the owner notice on PR #50 failed", err)
         st = self.store.get_ratchet("orchard")
         self.assertEqual(st["cycle"]["phase"], "idle")
-        self.assertEqual(st["reports"], [{"kind": "scouts-empty"}])
+        self.assertEqual([r["kind"] for r in st["reports"]], ["scouts-empty"])
+        self.assertIn("at", st["reports"][0])
         self.assertEqual(len(ratchet.owner_of(st)["pending"]), 1)
         self.assertIn("both scout passes came up empty", ratchet.owner_of(st)["pending"][0]["text"])
         (self.fakebin / "gh-comment-fail").unlink()
@@ -850,7 +884,7 @@ class TickCliTest(CliCase):
         self.assertIn("PR #50", attempts[-1])
         self.ok("ratchet", "cycle", "--phase", "idle", "--scouts-empty")
         self.assertEqual(len(self.comments()), 2)  # the same state recorded again posts nothing more
-        self.assertEqual(self.store.get_ratchet("orchard")["reports"], [{"kind": "scouts-empty"}])
+        self.assertEqual([r["kind"] for r in self.store.get_ratchet("orchard")["reports"]], ["scouts-empty"])
 
     def test_coordinator_parked_ask_notice_carries_only_kind_and_issue_id(self):
         self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
