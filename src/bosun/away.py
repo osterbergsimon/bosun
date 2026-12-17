@@ -321,6 +321,18 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
             f"(checks passed; not counted: {ratchet.describe(new)})\n{ran.line()}")
 
 
+def recorded(repo: Path, merges: Sequence[Mapping[str, Any]], mark: str) -> Mapping[str, Any] | None:
+    """The recorded merge whose squash commit's message names `mark` (`(lane L, head H)`), or None."""
+    for m in reversed(merges):
+        try:
+            message = git(repo, "log", "-1", "--format=%B", m["sha"])
+        except AwayError:
+            continue
+        if f"Pull request #{m['pr']} {mark}" in message.splitlines():
+            return m
+    return None
+
+
 def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneRecord) -> int:
     """A ratchet lane: squash its reviewed head onto the away branch as one commit, gated on the project's
     own checks run on that very commit, record it under the project's ratchet lock and close the item PR
@@ -349,9 +361,50 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
             return f"the item changes a denied path: {', '.join(hits[:5])}" + (" ..." if len(hits) > 5 else "")
         return None
 
+    def finish(number: int, merge: str, st: Mapping[str, Any], ran: Any = None, ci: str | None = None) -> int:
+        """Close the item PR (a note naming the commit: GitHub does not see it as merged), delete its branch,
+        record the lane merged and close it. `ran` None: a rerun found the merge already recorded."""
+        notes = []
+        comment = f"Squashed onto {target} as {merge} by bosun's away merge; closed, not merged."
+        rc, why = run_tool(["gh", "pr", "close", str(number), "--comment", comment], repo)
+        if rc:
+            notes.append(f"could not close PR #{number} ({why}); close it by hand")
+        rc, why = run_tool(["git", "push", "-q", "origin", "--delete", branch], repo)
+        if rc:
+            notes.append(f"could not delete {branch} on origin ({why})")
+        ports = build_ports(project, repo, lane_config(cfg, rec), store)
+        record_merged(project, lane, ports, store, pr=number, sha=args.head, merge=merge, target=target)
+        result = close_lane(project, lane, "merged", ports, store,
+                            reason=args.reason or f"PR #{number} merged into {target}")
+        most = st["caps"].get("max_items")
+        items = f"{len(st['merges'])}/{most if most is not None else '-'}"
+        if args.json:
+            print_json({"lane": lane, "project": project, "pr": number, "sha": args.head, "merge": merge,
+                        "target": target, "items": len(st["merges"]), "ci": ci,
+                        "checks": list(ran.results) if ran else [],
+                        "workspace_removed": result.workspace_removed, "errors": list(result.errors),
+                        "note": "; ".join(notes) or None})
+        else:
+            print(f"merged {lane} PR #{number} {args.head[:7]} into {target} as {merge[:7]} "
+                  f"(items {items}; checks passed; {ci})\n{ran.line()}" if ran else
+                  f"{lane} PR #{number} {args.head[:7]} is already merged into {target} as {merge[:7]} "
+                  f"(items {items}); closed what was left open")
+            stop = ratchet.why_no_new_cycle(st)
+            if stop:
+                print(f"{project}: no new cycle ({stop}); wrap up with `bosun ratchet drained`")
+        for note in notes:
+            print(f"bosun: {note}", file=sys.stderr)
+        for err in result.errors:
+            print(f"bosun: {lane}: {err}", file=sys.stderr)
+        return EXIT_OK if result.ok else EXIT_ERROR
+
     st = shown(store, project)
     refusal = gate(st)
     if refusal:
+        # A run that died after its record (bosun-7qc.70): its merge is counted; finish the closing.
+        done = st and recorded(repo, st["merges"], f"(lane {lane}, head {args.head})")
+        if done:
+            return finish(done["pr"], done["sha"], st)
         raise CliError(f"{lane}: {refusal}")
     item = st["cycle"]["item"]
     if not cfg.checks:
@@ -364,6 +417,7 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
     bad = check_problems(pr.get("statusCheckRollup"))
     ci = ("CI not run" if not pr.get("statusCheckRollup")
           else "CI green" if not bad else f"CI not green: {', '.join(bad)}")
+    found = None
     try:
         fetch_commit(repo, branch, args.head)
         tip = away_tip(repo, target)
@@ -375,14 +429,22 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         # The squash commit's message: the item, its PR, then every message of the commits it squashes.
         carried = scan.commit_messages(repo, args.head, tip)
         made = f"Pull request #{number} (lane {lane}, head {args.head})"
-        # A run that died after its push left this very squash commit as the tip: take it, make no second.
-        pushed = made in git(repo, "log", "-1", "--format=%B", tip).splitlines()
+        # A run that died after its push left this very squash commit on the away branch: at the tip, take it
+        # and make no second; below a later commit, say so.
+        found = git(repo, "log", "--first-parent", "-F", f"--grep={made}", "--format=%H", "-1", tip,
+                    "--not", st["git"]["start_sha"])
+        pushed = found == tip
         trial = Trial(repo, tip, args.head, "\n\n".join(
             [f"away: {item}", made, *(m for _, m in reversed(carried))]), squash=True, pushed=pushed)
     except AwayError as e:
+        if found and not pushed:
+            raise CliError(f"{lane}: {e}; its squash commit {found[:12]} is already on {target} but not recorded, "
+                           f"below a later commit; take it out of {target} and run the merge again") from None
         raise CliError(f"{lane}: {e}") from None
     try:
         paths = trial.changed_paths()
+        nothing = (f"{trial.merge[:12]} is already on {target} but not recorded; run the merge again or take it "
+                   f"out of {target}") if pushed else "nothing merged"
         refusal = gate(shown(store, project))
         if refusal:
             raise CliError(f"{lane}: {refusal}")
@@ -396,18 +458,18 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
                                      scan.added_lines(repo, trial.tip, trial.merge), names)
                     + scan.message_hits(carried, names))
         except AwayError as e:
-            raise CliError(f"{lane}: cannot scan the item ({e}); nothing merged") from None
+            raise CliError(f"{lane}: cannot scan the item ({e}); {nothing}") from None
         if hits:
-            raise CliError(f"{lane}: {scan_refusal(hits)}")
+            raise CliError(f"{lane}: {scan_refusal(hits, nothing)}")
         log = store.root / project / "checks" / f"{lane}.log"
         ran = run_checks(cfg.checks, trial.path, cfg.checks_timeout, log)
         if ran.failed:
-            raise CliError(f"{lane}: {ran.failed}; nothing merged ({ci})")
+            raise CliError(f"{lane}: {ran.failed}; {nothing} ({ci})")
 
         def record(st: dict[str, Any], at: Any) -> Any:
             why = gate(st)  # again, under the lock: another coordinator may have taken the last slot
             if why:
-                raise CliError(f"{lane}: {why}; nothing merged")
+                raise CliError(f"{lane}: {why}; {nothing}")
             new, data = ratchet.merged(st, at, lane, trial.merge, number, issue=rec.request.issue,
                                     checks=ran.results, paths=paths)
             try:  # under the lock: the count and the branch move together
@@ -420,37 +482,11 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
             return new, new, [("ratchet.cycle", {"project": project, **data})]
 
         hooks = project_hooks(project, repo, cfg, store)
-        settled(store, hooks, project, record)
-        st = refresh_summary(store, hooks, project, repo)
+        st = settled(store, hooks, project, record)
+        try:  # best effort: the merge is recorded; the PR and the lane must still close (bosun-7qc.70)
+            st = refresh_summary(store, hooks, project, repo)
+        except CliError as e:
+            print(f"bosun: could not refresh the summary PR ({e}); the next merge or sync does", file=sys.stderr)
     finally:
         trial.close()
-    notes = []
-    comment = f"Squashed onto {target} as {trial.merge} by bosun's away merge; closed, not merged."
-    rc, why = run_tool(["gh", "pr", "close", str(number), "--comment", comment], repo)
-    if rc:
-        notes.append(f"could not close PR #{number} ({why}); close it by hand")
-    rc, why = run_tool(["git", "push", "-q", "origin", "--delete", branch], repo)
-    if rc:
-        notes.append(f"could not delete {branch} on origin ({why})")
-    ports = build_ports(project, repo, lane_config(cfg, rec), store)
-    record_merged(project, lane, ports, store, pr=number, sha=args.head, merge=trial.merge, target=target)
-    result = close_lane(project, lane, "merged", ports, store,
-                        reason=args.reason or f"PR #{number} merged into {target}")
-    most = st["caps"].get("max_items")
-    items = f"{len(st['merges'])}/{most if most is not None else '-'}"
-    if args.json:
-        print_json({"lane": lane, "project": project, "pr": number, "sha": args.head, "merge": trial.merge,
-                    "target": target, "items": len(st["merges"]), "ci": ci, "checks": list(ran.results),
-                    "workspace_removed": result.workspace_removed, "errors": list(result.errors),
-                    "note": "; ".join(notes) or None})
-    else:
-        print(f"merged {lane} PR #{number} {args.head[:7]} into {target} as {trial.merge[:7]} "
-              f"(items {items}; checks passed; {ci})\n{ran.line()}")
-        stop = ratchet.why_no_new_cycle(st)
-        if stop:
-            print(f"{project}: no new cycle ({stop}); wrap up with `bosun ratchet drained`")
-    for note in notes:
-        print(f"bosun: {note}", file=sys.stderr)
-    for err in result.errors:
-        print(f"bosun: {lane}: {err}", file=sys.stderr)
-    return EXIT_OK if result.ok else EXIT_ERROR
+    return finish(number, trial.merge, st, ran, ci)

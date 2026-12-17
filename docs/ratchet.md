@@ -159,8 +159,15 @@ warns. It stays a draft until wrap-up makes it ready.
 
 **A merge that dies halfway is safe to run again.** If `bosun lane merge` dies after it pushed the
 item but before it recorded it (a reboot, a kill), run it again: it finds its own squash commit at the
-away tip, checks it and records that one, so the item is counted once. The summary PR is refreshed only
-after the merge is recorded. A head that changes nothing on the away branch is refused.
+away tip, checks it and records that one, so the item is counted once. If its scan or a check now fails,
+the refusal says `<sha12> is already on <branch> but not recorded; run the merge again or take it out of
+<branch>`, not `nothing merged`: the commit is on origin, uncounted. If something was pushed onto the away
+branch after it, the rerun names the item's squash commit below that commit and refuses. The summary PR
+is refreshed only after the merge is recorded, and that refresh is best effort: if it fails (the ratchet
+was switched off or its state became unreadable meanwhile) the merge warns and still closes the item PR
+and the lane. If the merge died after its record but before that closing, run it again: it finds the
+merge already recorded for this lane and head, and closes what was left open (`is already merged into
+<branch> ... closed what was left open`). A head that changes nothing on the away branch is refused.
 
 **A lane whose agent exited** without a report (a reboot, a crash; `bosun ratchet tick` names it as
 `lane <id> exited without a report`) is started once more by the coordinator with `bosun lane restart
