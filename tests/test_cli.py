@@ -323,6 +323,20 @@ class InstallTest(CliCase):
         self.assertIn("no bosun projects yet", p.stdout)
 
 
+class MadeByBosunTest(unittest.TestCase):
+    def test_a_bin_link_into_a_checkout_with_the_core_in_either_shape_is_bosuns(self):
+        from bosun.cli.doctor import _made_by_bosun
+        for shape, core in (("package", "cli/__init__.py"), ("pre-split module", "cli.py"), ("none", None)):
+            with self.subTest(shape), tempfile.TemporaryDirectory() as d:
+                checkout = Path(d)
+                (checkout / "bin").mkdir()
+                (checkout / "bin" / "bosun").write_text("")
+                if core:
+                    (checkout / "src" / "bosun" / core).parent.mkdir(parents=True)
+                    (checkout / "src" / "bosun" / core).write_text("")
+                self.assertEqual(_made_by_bosun(checkout / "bin" / "bosun", "bosun", "bin"), core is not None)
+
+
 class RoleKitTest(CliCase):
     """A role's skills and tools from config reach its brief, and doctor finds missing skills (bosun-a8k.10)."""
 

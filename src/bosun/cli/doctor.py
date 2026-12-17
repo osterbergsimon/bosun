@@ -37,13 +37,15 @@ def _link_target(link: Path) -> Path:
 def _made_by_bosun(old: Path, name: str, folder: str = "skills") -> bool:
     """A link bosun made points at <a bosun checkout>/<folder>/<name> (skills/<name>, or bin/bosun): into a
     checkout that has bin/bosun, or one that is gone (a checkout that moved). For bin/bosun `old` is that
-    file itself, so a checkout must also hold the core (src/bosun/cli/): a user's own <dir>/bin/bosun is not one."""
+    file itself, so a checkout must also hold the core (src/bosun/cli/, or cli.py in a checkout from before the split): a user's own <dir>/bin/bosun is not one."""
     if old.name != name or old.parent.name != folder:
         return False
     if not old.exists():
         return True
     checkout = old.parent.parent
-    return (checkout / "bin" / "bosun").is_file() and (folder != "bin" or (checkout / "src" / "bosun" / "cli" / "__init__.py").is_file())
+    core = checkout / "src" / "bosun"
+    return (checkout / "bin" / "bosun").is_file() and (
+        folder != "bin" or any((core / p).is_file() for p in ("cli.py", "cli/__init__.py")))
 
 
 def skill_homes(harnesses: Mapping[str, Any]) -> list[Path]:
