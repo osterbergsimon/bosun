@@ -248,7 +248,7 @@ class AwayMergeTest(CliCase):
         self.assertFalse((other / "feature.txt").exists())
         self.assertTrue((other / "later.txt").exists())
         body = ratchet_summary.summary_body("orchard", self.store.get_ratchet("orchard"))
-        self.assertIn("drop one with `git revert <sha>`", body)  # the summary PR tells the owner so
+        self.assertIn("drop one with `bosun ratchet drop <pr>`", body)  # the summary PR tells the owner so
         self.assertNotIn("-m 1", body)
 
     def test_a_projects_failing_pre_commit_hook_does_not_stop_the_squash(self):

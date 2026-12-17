@@ -198,12 +198,44 @@ def drain(state: Mapping[str, Any], at: datetime) -> dict[str, Any]:
     return {**state, "phase": "draining", "period": {**state["period"], "ended": stamp(at)}}
 
 
+def counted(state: Mapping[str, Any]) -> int:
+    """The merges that count toward --max-items: every one not dropped since."""
+    return sum(1 for m in state.get("merges") or () if not m.get("dropped"))
+
+
 def cap_reached(state: Mapping[str, Any]) -> str | None:
     """Why no new cycle may start for a cap, or None."""
     most = state["caps"].get("max_items")
-    if most is not None and len(state["merges"]) >= most:
-        return f"--max-items {most} reached ({len(state['merges'])} merged)"
+    if most is not None and counted(state) >= most:
+        return f"--max-items {most} reached ({counted(state)} merged)"
     return None
+
+
+def find_merge(merges: Sequence[Mapping[str, Any]], item: str) -> int:
+    """The index of the merge `item` names: its PR number (`41` or `#41`) or a prefix of at least 7 hex
+    digits of its squash commit's sha."""
+    text = item.strip().removeprefix("#")
+    found = [i for i, m in enumerate(merges) if text.isdigit() and m.get("pr") == int(text)]
+    if not found and re.fullmatch(r"[0-9a-f]{7,64}", text):
+        found = [i for i, m in enumerate(merges) if str(m.get("sha", "")).startswith(text)]
+    if len(found) != 1:
+        what = f"#{text}" if text.isdigit() else text
+        raise RatchetError(f"no item {what} in this period" if not found else f"{what} names more than one item")
+    return found[0]
+
+
+def dropped(state: Mapping[str, Any], at: datetime, index: int, revert: str,
+            checks: Sequence[Mapping[str, str]] = ()) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Record merge `index` dropped: its squash commit reverted on the away branch as commit `revert`. It
+    stays listed, marked, and no longer counts toward --max-items. Gives (new state, event data)."""
+    merges = [dict(m) for m in state["merges"]]
+    m = merges[index]
+    if m.get("dropped"):
+        raise RatchetError(f"#{m.get('pr')} is already dropped (reverted as {m['dropped'].get('revert')})")
+    m["dropped"] = {"revert": revert, "at": stamp(at), **({"checks": [dict(c) for c in checks]} if checks else {})}
+    data = {"outcome": "dropped", "branch": state["git"]["branch"], "pr": m.get("pr"), "item": m.get("item"),
+            "sha": m.get("sha"), "revert": revert, "issue": m.get("issue"), "at": stamp(at)}
+    return {**state, "merges": merges}, data
 
 
 def why_no_new_cycle(state: Mapping[str, Any]) -> str | None:
@@ -440,7 +472,7 @@ def describe(state: Mapping[str, Any]) -> str:
     g, caps, c = state["git"], state["caps"], state["cycle"]
     parts = [state["phase"], g["branch"], f"PR #{g['pr']}" if g.get("pr") else "no PR yet"]
     most = caps.get("max_items")
-    parts.append(f"items {len(state['merges'])}/{most if most is not None else '-'}")
+    parts.append(f"items {counted(state)}/{most if most is not None else '-'}")
     parts.append(f"until {state['period']['end']}" if state["period"].get("end") else "until off")
     cyc = f"cycle {c['phase']}"
     if c["phase"] != "idle":
@@ -753,7 +785,7 @@ def _items_and_pr(state: Mapping[str, Any]) -> tuple[str, str]:
     pr_text = f"PR #{pr}" if isinstance(pr, int) and not isinstance(pr, bool) else "no PR"
     most = state["caps"].get("max_items")
     most_text = str(most) if isinstance(most, int) and not isinstance(most, bool) else "-"
-    return f"items {len(state.get('merges') or [])}/{most_text}", pr_text
+    return f"items {counted(state)}/{most_text}", pr_text
 
 
 def owner_notice_text(state: Mapping[str, Any], at: datetime, kind: str, issue: str | None = None) -> str:

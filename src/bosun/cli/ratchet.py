@@ -1,4 +1,4 @@
-"""`bosun ratchet on|off|cycle|sync|drained|push-scan|land|status`."""
+"""`bosun ratchet on|off|cycle|sync|drained|drop|push-scan|land|status`."""
 
 from __future__ import annotations
 
@@ -406,11 +406,44 @@ def finish_drained(name: str) -> Callable[[dict[str, Any], Any], Any]:
         ratchet.may_drain(st)
         g = st["git"]
         data = {"project": name, "branch": g["branch"], "integration": g["integration"], "pr": g["pr"],
-                "merged": len(st["merges"]), "items": [m["item"] for m in st["merges"]],
-                "started": st["period"]["started"]}
+                "merged": ratchet.counted(st), "items": [m["item"] for m in st["merges"]],
+                "started": st["period"]["started"], "max_items": st["caps"].get("max_items"),
+                "merges": st["merges"]}  # the record `drop` reads until the summary PR lands
         return DELETE, data, [("ratchet.drained", data)]
 
     return finish
+
+
+def wrapped_up(store: StateStore, name: str) -> dict[str, Any] | None:
+    """The project's last wrapped-up period as `drop` reads it once `ratchet.json` is gone: its git fields,
+    cap and merges from its `ratchet.drained` event, each later drop of its branch (a `ratchet.cycle` event,
+    outcome `dropped`) applied. None: nothing wrapped up (or wrapped up before the event held its merges)."""
+    last: dict[str, Any] | None = None
+    drops: list[Mapping[str, Any]] = []
+    for e, _ in store.read_events():
+        if e.data.get("project") != name:
+            continue
+        if e.kind == "ratchet.drained":
+            last, drops = dict(e.data), []
+        elif (e.kind == "ratchet.cycle" and e.data.get("outcome") == "dropped" and last
+              and e.data.get("branch") == last["branch"]):
+            drops.append(e.data)
+    if last is None or not isinstance(last.get("merges"), list):
+        return None
+    merges = [dict(m) for m in last["merges"]]
+    for d in drops:
+        for m in merges:
+            if m.get("sha") == d.get("sha") and not m.get("dropped"):
+                m["dropped"] = {"revert": d.get("revert"), "at": d.get("at")}
+    return {"git": {k: last.get(k) for k in ("branch", "integration", "pr")},
+            "caps": {"max_items": last.get("max_items")}, "merges": merges}
+
+
+def cmd_ratchet_drop(args: argparse.Namespace) -> int:
+    """Revert one item on the away branch, during a period or after the wrap-up (`away.drop_item`)."""
+    name, repo, store, hooks = ratchet_project(args)
+    print("\n".join(away.drop_item(name, repo, store, hooks, args.item)))
+    return EXIT_OK
 
 
 def ready_line(repo: Path, data: Mapping[str, Any]) -> str:
@@ -565,6 +598,11 @@ def register(sub: argparse._SubParsersAction) -> argparse._SubParsersAction:
     p.add_argument("--summary-file", help="a summary for the owner, put in the summary PR's body")
     p.add_argument("--project")
     p.set_defaults(fn=cmd_ratchet_drained)
+    p = rat.add_parser("drop", help="revert one item on the away branch, gated on the checks; record it, free "
+                                    "its slot and reopen its issue (during a period, or until the summary PR lands)")
+    p.add_argument("item", help="the item's PR number or squash commit sha (at least 7 digits)")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_ratchet_drop)
     p = rat.add_parser("push-scan", help="run by a ratchet lane's pre-push hook: refuse a push holding a "
                                          "secret or private name (git's pre-push input on stdin)")
     p.add_argument("--project", required=True)

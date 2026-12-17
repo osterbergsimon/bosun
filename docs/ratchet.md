@@ -252,11 +252,19 @@ PR body, makes the PR ready, posts the wrap-up notice and removes the state. The
 
 1. **Read the summary PR.** It lists each merged item with its PR, squash commit sha and issue, the items that
    change tests or checks (read those first), what was parked or skipped and why, and any asks and
-   filed ideas with their ids. Reopen a dropped item's issue if you want it back.
+   filed ideas with their ids.
 2. **Drop an item you do not want.** Each item is one squash commit on the away branch (its own PR was
-   closed with a note naming that commit); revert one with a plain `git revert <sha>` using the sha on
-   its summary line, and push to the away branch. An item marked `shares files with #<pr>` may not revert
-   cleanly without the item it names. The PR head moves, so wait for CI on the new head before saying yes.
+   closed with a note naming that commit). Have the coordinator run `bosun ratchet drop <pr>` (or the sha on
+   its summary line, at least 7 digits): it reverts that commit in a clean worktree, runs the project's
+   checks there, pushes the revert to the away branch, marks the item `dropped` in the summary PR (the item
+   count frees its slot) and reopens its issue. It works while the period runs, and after the wrap-up
+   until the summary PR lands; then it also prints the summary PR line with its new head, CI and
+   mergeability. A
+   revert that conflicts is refused, naming the later items that share its files, and changes nothing; a
+   red check pushes nothing. A clean drop still warns when later items share its files (`check they still
+   stand`). Running it again never reverts twice: an item already dropped, or whose revert is already on the
+   branch (one you pushed by hand with `git revert <sha>` counts too), is recorded, not reverted again. The PR
+   head moves, so wait for CI on the new head before saying yes.
 3. **Say yes to that PR.** When ready, the coordinator gives you the summary PR line with its head
    sha, CI and mergeability. Reply with your typed yes for that PR; a standing yes never covers it.
    Only then does the coordinator run `bosun ratchet land --pr <n> --head <sha>`, pinned to the head

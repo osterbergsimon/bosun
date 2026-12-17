@@ -11,6 +11,8 @@ import shutil
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from .ratchet import counted
+
 SUMMARY_MAX = 8000  # the coordinator's summary region, as in docs/research/ratchet-port.md
 BODY_MAX = 60000  # the whole body; generated content is shortened to fit, never refused
 SUMMARY_PLACEHOLDER = "(no summary from the coordinator yet)"
@@ -37,8 +39,8 @@ def _summary_intro(project: str, st: Mapping[str, Any]) -> str:
     g = st["git"]
     return (f"The ratchet's work on {project} since {st['period']['started']}, on `{g['branch']}`.\n\n"
             "For the owner: it lands only on their typed yes for this PR (`bosun ratchet land`), as a merge "
-            "commit; no agent closes it. Each item is one squash commit here: drop one with `git revert <sha>` "
-            "and a push to this branch.")
+            "commit; no agent closes it. Each item is one squash commit here: drop one with "
+            "`bosun ratchet drop <pr>`, which reverts it, runs the checks and reopens its issue.")
 
 
 def _summary_region_content(summary: str | None) -> str:
@@ -66,7 +68,17 @@ def _shares(merges: Sequence[Mapping[str, Any]]) -> list[list[Any]]:
     return [[merges[j].get("pr") for j in range(i) if seen[i] & seen[j]] for i in range(len(merges))]
 
 
-def _item_line(m: Mapping[str, Any], shares: Sequence[Any] = ()) -> str:
+def shared_after(merges: Sequence[Mapping[str, Any]], index: int) -> list[Any]:
+    """The PRs of the later merges, not dropped, that changed a file merge `index` changes."""
+    mine = _paths(merges[index])
+    return [m.get("pr") for m in merges[index + 1:] if not m.get("dropped") and mine & _paths(m)]
+
+
+def _prs(prs: Sequence[Any]) -> str:
+    return ", ".join(f"#{pr}" for pr in prs[:5]) + (f" and {len(prs) - 5} more" if len(prs) > 5 else "")
+
+
+def _item_line(m: Mapping[str, Any], shares: Sequence[Any] = (), after: Sequence[Any] = ()) -> str:
     title = " ".join(str(m.get("item", "")).split()).replace("<!--", "&lt;!--")
     title = _shorten(title, 240)
     sha = str(m.get("sha", ""))[:12]
@@ -76,9 +88,14 @@ def _item_line(m: Mapping[str, Any], shares: Sequence[Any] = ()) -> str:
     checks = ", ".join(f"{_code(c.get('command', ''))} {c.get('result')}"
                        for c in (ran if isinstance(ran, list) else ()) if isinstance(c, Mapping))
     extra += f"; checks: {checks}" if checks else ""
+    drop = m.get("dropped")
+    if isinstance(drop, Mapping):
+        tail = f" dropped: reverted as `{str(drop.get('revert', ''))[:12]}`"
+        if after:
+            tail += f"; shares files with {_prs(after)} after it"
+        return f"- #{m.get('pr')} {title} (`{sha}`{extra}){tail}"
     if shares:
-        extra += "; shares files with " + ", ".join(f"#{pr}" for pr in shares[:5]) + (
-            f" and {len(shares) - 5} more" if len(shares) > 5 else "")
+        extra += f"; shares files with {_prs(shares)}"
     return f"- #{m.get('pr')} {title} (`{sha}`{extra})"
 
 
@@ -86,10 +103,11 @@ def _items_region_content(st: Mapping[str, Any], limit: int) -> str:
     """The merged-items region: counts and one line per merge, shortened to fit `limit`."""
     merges = st.get("merges") or []
     most = (st.get("caps") or {}).get("max_items")
-    header = f"## Merged items\nitems {len(merges)}/{most if most is not None else '-'}"
+    header = f"## Merged items\nitems {counted(st)}/{most if most is not None else '-'}"
     if not merges:
         return _shorten(header + "\n\n- nothing merged yet", limit)
-    lines = [_item_line(m, s) for m, s in zip(merges, _shares(merges))]
+    lines = [_item_line(m, s, shared_after(merges, i) if m.get("dropped") else ())
+             for i, (m, s) in enumerate(zip(merges, _shares(merges)))]
 
     def render(kept: list[str], omitted: int) -> str:
         block = "\n".join(kept)

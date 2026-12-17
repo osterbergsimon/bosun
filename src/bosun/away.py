@@ -11,6 +11,7 @@ pushed, without force, so the away branch gets exactly the tree that passed. Rul
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import shutil
@@ -71,12 +72,13 @@ def lacks(repo: Path, tip: str, other: str) -> int:
 
 class Trial:
     """The away branch at `tip` with `sha` merged in (`--no-ff`), or with `squash` as one single-parent
-    commit, checked out in a temporary worktree (`path`). Remove it with `close()`. `pushed`: `tip` is that
-    squash commit itself, already on origin from a run that died before its state write; it is taken as
-    the merge, onto its parent, and nothing new is made."""
+    commit, or with `revert` its single-parent commit `sha` reverted, checked out in a temporary worktree
+    (`path`). Remove it with `close()`. `pushed`: `tip` is that squash commit itself, already on origin from
+    a run that died before its state write; it is taken as the merge, onto its parent, and nothing new is
+    made."""
 
     def __init__(self, repo: Path, tip: str, sha: str, message: str, conflict: str | None = None,
-                 squash: bool = False, pushed: bool = False) -> None:
+                 squash: bool = False, pushed: bool = False, revert: bool = False) -> None:
         self.repo, self.tip, self.sha = repo, tip, sha
         self.path = Path(tempfile.mkdtemp(prefix="bosun-away-"))
         try:
@@ -84,16 +86,17 @@ class Trial:
             if pushed:
                 self.tip, self.merge = git(repo, "rev-parse", f"{tip}^"), tip
                 return
+            how = (("revert", "--no-commit") if revert else ("merge", "-q", "--squash") if squash
+                   else ("merge", "-q", "--no-ff", "--no-edit", "-m", message))
             try:
-                git(self.path, "merge", "-q", *(("--squash",) if squash else ("--no-ff", "--no-edit", "-m", message)),
-                    sha)
+                git(self.path, *how, sha)
             except AwayError:
                 raise Conflict(conflict or f"{sha[:12]} does not merge cleanly onto the away branch at {tip[:12]}; "
                                "merge the away branch into the lane and review again") from None
-            if squash:  # the lane's commits passed its hooks; the project's checks are the gate here
+            if squash or revert:  # the lane's commits passed its hooks; the project's checks are the gate here
                 if git(self.path, "write-tree") == git(repo, "rev-parse", f"{tip}^{{tree}}"):
-                    raise AwayError(f"{sha[:12]} changes nothing on the away branch at {tip[:12]}; "
-                                    "nothing to merge")
+                    raise AwayError(f"{'reverting ' if revert else ''}{sha[:12]} changes nothing on the away "
+                                    f"branch at {tip[:12]}; nothing to {'drop' if revert else 'merge'}")
                 git(self.path, "commit", "-q", "--no-verify", "-m", message)
             self.merge = git(self.path, "rev-parse", "HEAD")
         except BaseException:
@@ -385,10 +388,10 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         result = close_lane(project, lane, "merged", ports, store,
                             reason=args.reason or f"PR #{number} merged into {target}")
         most = st["caps"].get("max_items") if st else None
-        items = f"{len(st['merges'])}/{most if most is not None else '-'}" if st else None
+        items = f"{ratchet.counted(st)}/{most if most is not None else '-'}" if st else None
         if args.json:
             print_json({"lane": lane, "project": project, "pr": number, "sha": args.head, "merge": merge,
-                        "target": target, "items": len(st["merges"]) if st else None, "ci": ci,
+                        "target": target, "items": ratchet.counted(st) if st else None, "ci": ci,
                         "checks": list(ran.results) if ran else [],
                         "workspace_removed": result.workspace_removed, "errors": list(result.errors),
                         "note": "; ".join(notes) or None})
@@ -501,3 +504,157 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
     finally:
         trial.close()
     return finish(number, trial.merge, st, ran, ci)
+
+
+REVERTS = "This reverts commit {sha}"  # git revert's own line: a revert the owner pushed by hand counts too
+
+
+def summary_open(repo: Path, pr: Any) -> str | None:
+    """Why the wrapped-up summary PR `pr` takes no drop (it is not open, or unreadable), or None."""
+    from .cli.core import run_tool
+
+    rc, out = run_tool(["gh", "pr", "view", str(pr), "--json", "state"], repo)
+    try:
+        state = json.loads(out)["state"] if rc == 0 else None
+    except (ValueError, KeyError, TypeError):
+        state = None
+    if state == "OPEN":
+        return None
+    return f"the summary PR #{pr} is {state}, not open" if state else f"cannot read the summary PR #{pr} ({out})"
+
+
+def emit_drop(store: StateStore, hooks: Sequence[Any], name: str, data: Mapping[str, Any]) -> None:
+    """Record a drop made after the wrap-up: its `ratchet.cycle` event (`dropped`) is then the period's record."""
+    from .cli.core import emit
+
+    emit(store, hooks, "ratchet.cycle", None, project=name, **data)
+
+
+def drop_item(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], item: str) -> list[str]:
+    """`bosun ratchet drop`: revert one item's squash commit on the away branch in a clean worktree, gated on
+    the project's checks, pushed as a compare-and-swap, recorded, then the summary refreshed and the item's
+    issue reopened. During a period (on or draining) and after `drained` until the summary PR lands. A rerun
+    takes a revert already on the branch (`This reverts commit <sha>`) instead of making a second, and finishes
+    what a death left. Gives the lines to print."""
+    from .cli.core import CliError, load, shown, warn
+    from .cli.ratchet import project_tracker, ready_line, settled, wrapped_up
+    from .cli.status import queue_held_back
+
+    st = shown(store, name)
+    view = st if st is not None else wrapped_up(store, name)
+    if view is None:
+        raise CliError(f"{name}: no period to drop from: the ratchet is off and no wrap-up is recorded")
+    branch = view["git"]["branch"]
+    why = st is None and summary_open(repo, view["git"]["pr"])
+    if why:
+        raise CliError(f"{name}: {why}; nothing changed")
+    try:
+        index = ratchet.find_merge(view["merges"], item)
+    except ratchet.RatchetError as e:
+        raise CliError(f"{name}: {e}; nothing changed") from None
+    m = view["merges"][index]
+    sha = m["sha"]
+    label = f"#{m.get('pr')} {m.get('item')!r} ({sha[:7]})"
+    after = ratchet_summary.shared_after(view["merges"], index)
+
+    def record(revert: str, tip: str | None, checks: Sequence[Mapping[str, str]]) -> None:
+        """Push `revert` onto `tip` (None: it is on origin already) and record the drop, under the lock."""
+        def pushed() -> None:
+            try:
+                if tip:
+                    push(repo, revert, branch, tip)
+            except AwayError as e:
+                raise CliError(f"{name}: {e}") from None
+
+        if st is None:  # wrapped up: the ratchet lock still orders the push, and the event is the record
+            def locked(raw: dict[str, Any]) -> Any:
+                if raw:
+                    raise CliError(f"{name}: a period started meanwhile; nothing pushed")
+                pushed()
+                return None, None
+            store.update_ratchet(name, locked)
+            emit_drop(store, hooks, name, ratchet.dropped(view, ratchet.now(), index, revert, checks)[1])
+            return
+
+        def change(st: dict[str, Any], at: Any) -> Any:
+            if st["git"]["branch"] != branch:
+                raise CliError(f"{name}: the away branch is now {st['git']['branch']}, not {branch}; nothing pushed")
+            j = ratchet.find_merge(st["merges"], sha)
+            if st["merges"][j].get("dropped"):
+                return None, None, []  # another run dropped it meanwhile
+            pushed()
+            new, data = ratchet.dropped(st, at, j, revert, checks)
+            return new, None, [("ratchet.cycle", {"project": name, **data})]
+        settled(store, hooks, name, change)
+
+    lines = []
+    if m.get("dropped"):
+        revert = m["dropped"]["revert"]
+        lines.append(f"{name}: #{m.get('pr')} is already dropped from {branch} (reverted as {revert[:7]})")
+    else:
+        try:
+            tip = away_tip(repo, branch)
+            revert = git(repo, "log", "--first-parent", "-F", f"--grep={REVERTS.format(sha=sha)}", "--format=%H",
+                         "-1", tip)
+        except AwayError as e:
+            raise CliError(f"{name}: {e}") from None
+        how = "already on origin; recorded, checks not run again"
+        if revert:
+            record(revert, None, ())
+        else:
+            cfg = load(repo)
+            if not cfg.checks:
+                raise CliError(f"{name} names no local checks, and a drop is gated on them: set "
+                               'checks = ["<command>", ...] in .bosun/project.toml')
+            try:
+                git(repo, "merge-base", "--is-ancestor", sha, tip)
+            except AwayError:
+                raise CliError(f"{name}: {sha[:12]} is not on {branch} at {tip[:12]}; nothing changed") from None
+            shared = (f"later items that share its files: {ratchet_summary._prs(after)}" if after
+                     else f"later commits on {branch} (no later item records a shared file)")
+            try:
+                trial = Trial(repo, tip, sha, f"away: drop {m.get('item')}\n\n{REVERTS.format(sha=sha)}, "
+                              f"pull request #{m.get('pr')} (bosun ratchet drop).", revert=True,
+                              conflict=f"reverting {label} conflicts with {shared}")
+            except AwayError as e:  # a conflict too
+                raise CliError(f"{name}: {e}; nothing changed") from None
+            try:
+                ran = run_checks(cfg.checks, trial.path, cfg.checks_timeout, store.root / name / "checks" / "drop.log")
+                if ran.failed:
+                    raise CliError(f"{name}: {ran.failed}; nothing pushed")
+                record(trial.merge, trial.tip, ran.results)
+            finally:
+                trial.close()
+            revert, how = trial.merge, "checks passed"
+        now = shown(store, name) if st is not None else wrapped_up(store, name)
+        most = now["caps"].get("max_items")
+        lines.append(f"{name}: dropped {label} from {branch}: reverted as {revert[:7]} "
+                     f"({how}; items {ratchet.counted(now)}/{most if most is not None else '-'})")
+    if after:
+        warn(f"{name}: later items share its files: {ratchet_summary._prs(after)}; check they still stand")
+    if st is not None:
+        try:  # best effort, as after an away merge: the drop is recorded
+            refresh_summary(store, hooks, name, repo)
+        except CliError as e:
+            warn(f"could not refresh the summary PR ({e}); the next merge or sync does")
+    else:
+        try:
+            held = queue_held_back(store, name, project_tracker(name, repo, store))
+        except Exception as e:  # noqa: BLE001 - the body still shows the drop
+            warn(f"{name}: cannot read the queue ({e}); the summary lists no held-back items")
+            held = []
+        ratchet_summary._update_summary_body(name, repo, wrapped_up(store, name), held=held)
+    issue = m.get("issue")
+    if issue:
+        try:
+            tracker = project_tracker(name, repo, store)
+            if tracker.get(issue).status == "closed":
+                tracker.release(issue)
+                tracker.comment(issue, f"Dropped from {branch}: its squash commit {sha[:12]} was reverted as "
+                                       f"{revert[:12]} (bosun ratchet drop); open again.")
+                lines.append(f"{name}: reopened {issue}")
+        except Exception as e:  # noqa: BLE001 - the drop stands; reopen it by hand
+            warn(f"{name}: could not reopen {issue} ({e}); reopen it by hand")
+    if st is None:
+        lines.append(f"{name}: {ready_line(repo, view['git'])}")
+    return lines
