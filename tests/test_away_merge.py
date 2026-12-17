@@ -232,12 +232,11 @@ class AwayMergeTest(CliCase):
         self.set_pr(sha)
         self.ok("lane", "merge", "abc-1", "--head", sha)
         item = self.away_tip()
-        before = item
         main = self.main_moves()
         self.ok("ratchet", "sync")
         synced = self.away_tip()
         git("fetch", "-q", "origin", cwd=self.repo)
-        self.assertEqual(out_of("log", "-1", "--format=%P", synced, cwd=self.repo).split(), [before, main])
+        self.assertEqual(out_of("log", "-1", "--format=%P", synced, cwd=self.repo).split(), [item, main])
         other = self.tmp / "other"
         git("clone", "-q", "-b", BRANCH, str(self.tmp / "origin.git"), str(other), cwd=self.tmp)
         git("revert", "--no-edit", item, cwd=other)  # no -m: the item is one ordinary commit

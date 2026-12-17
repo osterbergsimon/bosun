@@ -392,9 +392,8 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
     finally:
         trial.close()
     notes = []
-    rc, why = run_tool(["gh", "pr", "close", str(number), "--comment",
-                        f"Squashed onto {target} as {trial.merge} by bosun's away merge; closed, not merged."],
-                       repo)
+    comment = f"Squashed onto {target} as {trial.merge} by bosun's away merge; closed, not merged."
+    rc, why = run_tool(["gh", "pr", "close", str(number), "--comment", comment], repo)
     if rc:
         notes.append(f"could not close PR #{number} ({why}); close it by hand")
     rc, why = run_tool(["git", "push", "-q", "origin", "--delete", branch], repo)
