@@ -183,6 +183,9 @@ def cmd_ratchet_on(args: argparse.Namespace) -> int:
     if args.max_items is not None and args.max_items < 1:
         raise CliError("--max-items must be 1 or more")
     if not args.continue_:
+        if not args.until:
+            raise CliError(f"{name}: a new period needs --until HH:MM (or an ISO 8601 time): without an end it "
+                           "would run until someone turns it off; `on --continue` keeps a running period's end")
         preflight_on(name, repo, store)
     deny = None if args.deny_paths is None else tuple(p.strip() for p in args.deny_paths.split(",") if p.strip())
     events: list[dict[str, Any]] = []

@@ -307,10 +307,22 @@ class RatchetCliTest(CliCase):
                                                          "pr": 50, "end": "2026-12-12T07:00:00+01:00",
                                                          "max_items": 2, "continued": False})])
 
+    def test_on_without_until_is_refused_and_changes_nothing(self):
+        err = self.refused("ratchet", "on")
+        self.assertIn("needs --until", err)
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
+        self.assertEqual(self.remote_branch("away/2026-12-11"), "")
+
+    def test_on_continue_needs_no_until_and_keeps_the_end(self):
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        end = self.store.get_ratchet("orchard")["period"]["end"]
+        self.ok("ratchet", "on", "--continue", "--max-items", "3")
+        self.assertEqual(self.store.get_ratchet("orchard")["period"]["end"], end)
+
     def test_on_refuses_a_project_with_no_checks_and_changes_nothing(self):
         toml = self.repo / ".bosun" / "project.toml"
         toml.write_text("".join(l for l in toml.read_text().splitlines(True) if not l.startswith("checks")))
-        err = self.refused("ratchet", "on")
+        err = self.refused("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertIn("names no checks", err)
         self.assertIn("checks = [", err)
         self.assertEqual(self.store.get_ratchet("orchard"), {})
@@ -325,31 +337,31 @@ class RatchetCliTest(CliCase):
 
     def test_on_refuses_an_untrusted_checkout_and_changes_nothing(self):
         self.claude_json(False)
-        err = self.refused("ratchet", "on")
+        err = self.refused("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertIn("has not trusted", err)
         self.assertEqual(self.store.get_ratchet("orchard"), {})
         self.assertEqual(self.remote_branch("away/2026-12-11"), "")
         self.claude_json(True)
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
 
     def beat(self, ago_min):
         ratchet_cli.write_heartbeat(self.store, self.clock - timedelta(minutes=ago_min))
 
     def test_on_warns_when_no_tick_ran_yet(self):
-        rc, _, err = self.run_cli("ratchet", "on")
+        rc, _, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertEqual(rc, 0, err)
         self.assertIn("no `bosun ratchet tick` has run on this machine", err)
         self.assertIn("none recorded", err)
 
     def test_on_warns_when_the_last_tick_is_older_than_30_minutes(self):
         self.beat(31)
-        rc, _, err = self.run_cli("ratchet", "on")
+        rc, _, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertEqual(rc, 0, err)
         self.assertIn("last ran 31 min ago", err)
 
     def test_on_is_quiet_after_a_recent_tick(self):
         self.beat(29)
-        rc, _, err = self.run_cli("ratchet", "on")
+        rc, _, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertEqual(rc, 0, err)
         self.assertNotIn("tick", err)
 
@@ -357,14 +369,14 @@ class RatchetCliTest(CliCase):
         self.beat(1)
         (self.fakebin / "gh").write_text("#!/bin/sh\n[ \"$1\" = auth ] && { echo 'You are not logged in' >&2; exit 1; }\n"
                                          "echo https://example.test/o/r/pull/50\n")
-        rc, _, err = self.run_cli("ratchet", "on")
+        rc, _, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertEqual(rc, 0, err)
         self.assertIn("gh auth status failed", err)
         self.assertIn("You are not logged in", err)
         self.assertNotEqual(self.store.get_ratchet("orchard"), {})
 
     def test_on_continue_does_not_recheck(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.claude_json(False)
         self.ok("ratchet", "on", "--continue", "--max-items", "3")
 
@@ -375,36 +387,36 @@ class RatchetCliTest(CliCase):
                          timedelta(minutes=5))
 
     def test_on_twice_is_refused_and_continue_changes_the_caps(self):
-        self.ok("ratchet", "on", "--max-items", "1")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "1")
         self.assertIn("already on for orchard on away/2026-12-11; change its caps with `on --continue`",
-                      self.refused("ratchet", "on"))
+                      self.refused("ratchet", "on", "--until", "2027-12-31T23:00"))
         out = self.ok("ratchet", "on", "--continue", "--max-items", "4")
         self.assertIn("items 0/4", out)
         self.assertEqual(len([c for c in self.gh_log() if c.startswith("pr create")]), 1)
         self.assertEqual([d["continued"] for k, d in self.events()], [False, True])
 
     def test_on_over_a_draining_period_points_at_the_wrap_up_not_continue(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("ratchet", "off")
-        err = self.refused("ratchet", "on")
+        err = self.refused("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertIn("draining", err)
         self.assertIn("`bosun ratchet drained`", err)
         self.assertNotIn("--continue", err)
 
     def test_on_refuses_bad_caps_before_touching_git(self):
-        self.assertIn("--max-items must be 1 or more", self.refused("ratchet", "on", "--max-items", "0"))
+        self.assertIn("--max-items must be 1 or more", self.refused("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "0"))
         self.assertIn("not a time of day", self.refused("ratchet", "on", "--until", "24:00"))
         self.assertEqual(self.remote_branch("away/2026-12-11"), "")
         self.assertEqual(self.store.get_ratchet("orchard"), {})
 
     def test_on_refuses_an_away_branch_that_is_already_on_origin(self):
         git("push", "-q", "origin", "HEAD:refs/heads/away/2026-12-11", cwd=self.repo)
-        self.assertIn("origin already has away/2026-12-11", self.refused("ratchet", "on"))
+        self.assertIn("origin already has away/2026-12-11", self.refused("ratchet", "on", "--until", "2027-12-31T23:00"))
         self.assertEqual(self.store.get_ratchet("orchard"), {})
 
     def test_on_without_gh_still_starts_and_drained_opens_the_pr(self):
         (self.fakebin / "gh-fail").write_text("")
-        rc, out, err = self.run_cli("ratchet", "on")
+        rc, out, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertEqual(rc, 0, err)
         self.assertIn("no draft summary PR yet", err)
         self.assertIsNone(self.store.get_ratchet("orchard")["git"]["pr"])
@@ -416,16 +428,16 @@ class RatchetCliTest(CliCase):
 
     def test_on_is_refused_from_a_lane(self):
         with mock.patch.dict("os.environ", {"BOSUN_LANE": "abc-1"}):
-            self.assertIn("lanes never run the ratchet", self.refused("ratchet", "on"))
+            self.assertIn("lanes never run the ratchet", self.refused("ratchet", "on", "--until", "2027-12-31T23:00"))
 
     def test_status_shows_off_then_on(self):
         self.assertEqual(self.ok("ratchet", "status"), "orchard: off\n")
-        self.ok("ratchet", "on", "--max-items", "3")
-        self.assertIn("orchard: on · away/2026-12-11 · PR #50 · items 0/3 · until off · cycle idle",
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "3")
+        self.assertIn("orchard: on · away/2026-12-11 · PR #50 · items 0/3 · until 2027-12-31T23:00:00+01:00 · cycle idle",
                       self.ok("ratchet", "status"))
         rows = json.loads(self.ok("ratchet", "status", "--json"))
         self.assertEqual((rows[0]["project"], rows[0]["phase"], rows[0]["caps"]), ("orchard", "on", {"max_items": 3}))
-        self.assertEqual(self.status()["projects"][0]["ratchet"], {"on": True, "phase": "idle", "until": None})
+        self.assertEqual(self.status()["projects"][0]["ratchet"], {"on": True, "phase": "idle", "until": "2027-12-31T23:00:00+01:00"})
 
     def test_status_says_an_unreadable_state_and_on_never_overwrites_it(self):
         path = self.store.root / "orchard" / "ratchet.json"
@@ -434,11 +446,11 @@ class RatchetCliTest(CliCase):
         rc, out, _ = self.run_cli("ratchet", "status")
         self.assertEqual(rc, 1)
         self.assertIn("orchard: unreadable:", out)
-        self.assertIn("unreadable", self.refused("ratchet", "on"))
+        self.assertIn("unreadable", self.refused("ratchet", "on", "--until", "2027-12-31T23:00"))
         self.assertIn("unreadable", self.refused("ratchet", "off"))
         self.assertIn("unreadable", self.refused("ratchet", "cycle"))
         path.write_text(json.dumps({"v": 9}))
-        self.assertIn("version 9", self.refused("ratchet", "on"))
+        self.assertIn("version 9", self.refused("ratchet", "on", "--until", "2027-12-31T23:00"))
         self.assertEqual(path.read_text(), json.dumps({"v": 9}))
         self.assertIsNone(self.status()["projects"][0]["ratchet"])
 
@@ -451,7 +463,7 @@ class RatchetCliTest(CliCase):
                 rc, out, _ = self.run_cli("ratchet", "status")
                 self.assertEqual(rc, 1)
                 self.assertIn("orchard: unreadable:", out)
-                self.assertIn("unreadable", self.refused("ratchet", "on"))
+                self.assertIn("unreadable", self.refused("ratchet", "on", "--until", "2027-12-31T23:00"))
                 self.assertIn("unreadable", self.refused("ratchet", "off"))
                 self.assertEqual(path.read_text(), text)
                 self.assertFalse(cli.tick_project("orchard", Path("."), self.store, mock.Mock()))
@@ -469,7 +481,7 @@ class RatchetCliTest(CliCase):
         self.assertIn("draining", self.refused("ratchet", "cycle", "--phase", "scout"))
 
     def test_off_drains_and_drained_closes_with_the_summary(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertIn("the ratchet is on and below its caps", self.refused("ratchet", "drained"))
         self.assertIn("orchard: draining", self.ok("ratchet", "off"))
         self.assertIn("orchard: draining", self.ok("ratchet", "off"))  # again: no change, no event
@@ -494,7 +506,7 @@ class RatchetCliTest(CliCase):
         self.assertIn("the ratchet is off for orchard", self.refused("ratchet", "drained"))
 
     def test_cycle_records_each_step_and_max_items_stops_the_next(self):
-        self.ok("ratchet", "on", "--max-items", "1")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "1")
         self.ok("ratchet", "cycle", "--phase", "scout", "--lane", "orc-s1")
         self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status", "--lane", "orc-b1")
         self.ok("ratchet", "cycle", "--phase", "review", "--lane", "orc-b1-r1", "--pr", "61")
@@ -514,7 +526,7 @@ class RatchetCliTest(CliCase):
 
     def test_cycle_refusals_are_one_line_and_change_nothing(self):
         self.assertIn("the ratchet is off for orchard", self.refused("ratchet", "cycle", "--phase", "scout"))
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         before = self.store.get_ratchet("orchard")
         self.assertIn("next is scout, build, idle, not merge", self.refused("ratchet", "cycle", "--phase", "merge"))
         self.assertIn("no cycle to close", self.refused("ratchet", "cycle", "--close", "parked", "--findings", "x"))
@@ -529,7 +541,7 @@ class RatchetCliTest(CliCase):
     def test_drained_keeps_the_pr_gh_made_when_the_body_edit_fails(self):
         self.stateful_gh()
         (self.fakebin / "create-no-url").write_text("")
-        self.ok("ratchet", "on")  # gh made PR #50 but said nothing useful: found by `pr list`
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")  # gh made PR #50 but said nothing useful: found by `pr list`
         self.assertEqual(self.store.get_ratchet("orchard")["git"]["pr"], 50)
         self.store.update_ratchet("orchard", lambda st: ({**st, "git": {**st["git"], "pr": None}}, None))
         self.ok("ratchet", "off")
@@ -549,7 +561,7 @@ class RatchetCliTest(CliCase):
         self.assertEqual(self.store.get_ratchet("orchard"), {})
 
     def test_a_bad_time_in_the_state_is_unreadable_not_a_crash(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.store.update_ratchet("orchard", lambda st: ({**st, "period": {**st["period"], "end": "tomorrow"}}, None))
         rc, out, err = self.run_cli("status", "--json")
         self.assertEqual(rc, 0, err)
@@ -574,12 +586,12 @@ class RatchetCliTest(CliCase):
         tree = subprocess.run(["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "away: start 2026-12-11"],
                               cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
         git("push", "-q", "origin", f"{tree}:refs/heads/away/2026-12-11", cwd=self.repo)
-        err = self.refused("ratchet", "on")
+        err = self.refused("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertIn("holding only the start commit of an `on` that did not finish", err)
         self.assertIn("git push origin --delete away/2026-12-11", err)
 
     def test_drained_waits_for_the_running_cycle(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("ratchet", "cycle", "--phase", "build", "--item", "x")
         self.ok("ratchet", "off")
         self.assertIn("a cycle is at build (x)", self.refused("ratchet", "drained"))
@@ -601,7 +613,7 @@ class RatchetCliTest(CliCase):
         return m.group(2)
 
     def test_on_creates_marked_generated_regions_with_counts(self):
-        self.ok("ratchet", "on", "--max-items", "2")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "2")
         body = self.pr_body()
         self.assertIn("The ratchet's work on orchard", body)
         self.assertIn("<!-- bosun:away-summary digest=", body)
@@ -614,7 +626,7 @@ class RatchetCliTest(CliCase):
         self.assertEqual(digest, hashlib.sha256(self.region_content(body, "away-items").encode()).hexdigest())
 
     def test_drained_refreshes_the_regions_keeps_outside_text_and_the_summary(self):
-        self.ok("ratchet", "on", "--max-items", "3")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "3")
         self.add_merge()
         body = self.pr_body()
         (self.fakebin / "pr-body.txt").write_text(body + "\nOwner note outside the markers.\n")
@@ -634,7 +646,7 @@ class RatchetCliTest(CliCase):
         self.assertNotIn("pr edit", "\n".join(self.gh_log()))
 
     def test_a_hand_edited_items_region_is_left_alone_and_warns(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.add_merge()
         body = self.pr_body()
         state, m = ratchet_summary._find_region(body, "away-items")
@@ -652,7 +664,7 @@ class RatchetCliTest(CliCase):
         self.assertEqual(self.region_content(after, "away-summary"), "Summary from the coordinator.")
 
     def test_a_hand_edited_summary_region_is_left_alone_and_warns_even_without_a_new_summary(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         body = self.pr_body()
         state, m = ratchet_summary._find_region(body, "away-summary")
         edited = body[:m.start(2)] + "my own summary" + body[m.end(2):]
@@ -665,7 +677,7 @@ class RatchetCliTest(CliCase):
         self.assertEqual(self.region_content(self.pr_body(), "away-summary"), "my own summary")
 
     def test_the_summary_region_is_shortened_to_8000_characters_and_never_fails(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("ratchet", "off")
         summary = self.tmp / "summary.md"
         summary.write_text("x" * 9000)
@@ -678,7 +690,7 @@ class RatchetCliTest(CliCase):
         self.assertLessEqual(len(body), 60000)
 
     def test_body_writes_fall_back_from_gh_api_to_pr_edit(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         body = self.pr_body()
         self.assertIn("away-items", body)
         (self.fakebin / "api-fail").write_text("")
@@ -693,7 +705,7 @@ class RatchetCliTest(CliCase):
         self.assertIn("Fallback summary.", self.region_content(self.pr_body(), "away-summary"))
 
     def test_a_long_owner_note_outside_the_markers_is_counted_in_the_body_limit(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.add_merge()
         note = "owner note " + "x" * 58000
         (self.fakebin / "pr-body.txt").write_text(self.pr_body() + "\n" + note + "\n")
@@ -820,7 +832,7 @@ class QueueCliTest(CliCase):
     def test_a_tracker_without_a_queue_has_an_empty_one(self):
         self.assertFalse(hasattr(bosun_clifake.FakeTracker, "queue"))
         self.assertEqual(self.status()["projects"][0]["queue"], {"ready": [], "in_progress": [], "waiting": []})
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("ratchet", "cycle", "--phase", "scout")
 
     def test_an_unreadable_queue_keeps_the_ready_list_and_holds_the_ratchet(self):
@@ -833,12 +845,12 @@ class QueueCliTest(CliCase):
         self.assertEqual(rc, 0)
         self.assertIn("queue: bd list failed", err)
         self.assertEqual(json.loads(out)["projects"][0]["ready_count"], 3)
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertIn("no new cycle: cannot read the owner's queue (bd list failed)", self.refused())
         self.assertEqual(self.phase(), "idle")
 
     def test_a_queued_epic_or_decision_is_shown_and_holds_nothing(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.queueing(ready=["orchard-abc.5"], waiting=["orchard-abc.4"])  # before the fake's claim drops the type
         self.ok("lane", "open", "orchard-abc.4", "--role", "builder")  # even with a lane on it
         queue = self.status()["projects"][0]["queue"]
@@ -849,7 +861,7 @@ class QueueCliTest(CliCase):
 
     def blocked_item(self):
         """An item in its lane recorded as blocked, then an item of the owner's queue ready."""
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         lane = self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet").split()[0]
         self.ok("ratchet", "cycle", "--phase", "build", "--item", "blocked item", "--lane", lane)
         self.ok("ratchet", "cycle", "--phase", "review", "--lane", "r-1", "--pr", "61")
@@ -888,7 +900,7 @@ class QueueCliTest(CliCase):
             self.assertIn("orchard-abc.2 is ready", self.refused("build", *more))
 
     def test_idle_without_a_recorded_block_exempts_nothing(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         lane = self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet").split()[0]
         self.ok("ratchet", "cycle", "--phase", "build", "--item", "x", "--lane", lane)
         self.ok("ratchet", "cycle", "--phase", "idle")
@@ -901,7 +913,7 @@ class QueueCliTest(CliCase):
 
     def test_a_ready_item_holds_back_a_new_cycle(self):
         self.queueing(ready=["orchard-abc.2"])
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         for phase in (["scout"], ["build", "--item", "x"]):
             self.assertIn("no new cycle: the owner's queue comes first: orchard-abc.2 is ready",
                           self.refused(*phase))
@@ -910,7 +922,7 @@ class QueueCliTest(CliCase):
         self.ok("ratchet", "cycle", "--phase", "scout")
 
     def test_an_item_in_a_lane_holds_back_a_new_cycle_until_the_lane_closes(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("lane", "open", "orchard-abc.2", "--role", "builder")
         for part in ("in_progress", "waiting"):
             self.queueing(**{part: ["orchard-abc.2"]})
@@ -920,11 +932,11 @@ class QueueCliTest(CliCase):
 
     def test_a_queued_item_without_a_lane_that_cannot_start_holds_nothing_back(self):
         self.queueing(in_progress=["orchard-abc.2"], waiting=["orchard-abc.3"])
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("ratchet", "cycle", "--phase", "scout")
 
     def test_the_queue_never_stops_a_running_cycle(self):
-        self.ok("ratchet", "on")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.ok("ratchet", "cycle", "--phase", "scout", "--lane", "s-1")
         self.queueing(ready=["orchard-abc.2"])
         self.ok("ratchet", "cycle", "--phase", "build", "--item", "faster status")
