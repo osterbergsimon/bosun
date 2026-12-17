@@ -11,11 +11,15 @@ lists only with an issue that says why.
   stop-and-ask; shown by `bosun status` and `/lanes`, worked in order by the coordinator. No store or command of
   its own.
 - **Lanes:** one issue → one branch, one worktree, one PR, one worker on a tier. Roles: `builder`,
-  `frontend-builder`, `reviewer`, `design-reviewer`, `debugger` and `scout`.
+  `frontend-builder`, `reviewer`, `design-reviewer`, `team-lead`
+  (a builder that splits one issue across teammates; see [how it works](how-it-works.md#team-lanes)),
+  `debugger` and `scout`.
 - **Role kits:** `[roles.<role>]` in config names the skills and tools a role's brief tells it to use
   (machine-wide, a project overrides); `bosun doctor` names configured skills it cannot find.
 - **Brief and report contract:** a fixed template in each direction.
-- **Tiers:** `swift`, `standard`, `deep` and `top`, mapped per project to harness:model, or `none`.
+- **Tiers:** `swift`, `standard`, `deep` and `top`, mapped per project to harness:model, or `none`; plus the
+  opt-in `team` tier for team lanes (`none` until a project maps it; see
+  [architecture](architecture.md#personas-and-skills)).
 - **Review:** a fresh reviewer lane per round. Findings are tagged blocker/major/minor/nit, and after two
   rounds the coordinator settles it or escalates.
 - **Merge gate:** pinned to the head SHA; checks green; the issue is closed in the same step. A ratchet
@@ -34,15 +38,18 @@ lists only with an issue that says why.
 - **Ports:** Tracker, Gate, Workspace, Harness, Wrapper, Orchestrator, Hook and Lessons
   (`docs/architecture.md`).
 - **Lanes on another machine:** `bosun lane open --machine <name>` on a machine that opted in; the
-  built-in remote worktree (a clone of origin there) reaches it through the orchestrator (bosun-t7h.13).
-- **Per-project orchestrator:** a project may choose its own orchestrator and workspace; open lanes keep theirs
-  (bosun-ero.45).
-- **Built-ins:** beads tracker, `git-worktree` workspace, `claude` and `opencode` harnesses, `clean-checkout` and
-  `lane-cap` gates, `ledger` hook, `headless` orchestrator (tests).
+  built-in remote worktree (a clone of origin there) reaches it through the orchestrator.
+- **Per-project orchestrator:** a project may choose its own orchestrator and workspace; open lanes keep theirs.
+- **Built-ins:** beads tracker, `git-worktree` workspace, `claude`, `claude-team` and `opencode` harnesses,
+  `remote-worktree` workspace (a lane's clone on another machine), `clean-checkout` and `lane-cap` gates,
+  `ledger` hook, `headless` orchestrator (tests).
+- **Orca adapter and box kit:** orchestrator over `orca-ide` (`adapters/orca/`), and standalone boxes, a
+  container image that carries a coordinator and its lanes (`adapters/orca/box/`;
+  [how it works](how-it-works.md#a-standalone-box)).
 - **Herdr adapter:** orchestrator over `hc`, persona templates, and the nested sidebar mod with a layout.
 - **Lessons:** `bosun lessons search|read|add`, each project its own store (set per project, off when
   unset); coordinators write, lanes never; `add` refuses private data. The `basic-memory` extension is the
-  first store (bosun-ero.4).
+  first store.
 - **Skills:** `/coordinator`, `/lanes` and `/ratchet` for the owner; `bosun-lanes` and `bosun-ratchet`
   for agents.
 
@@ -54,8 +61,6 @@ lists only with an issue that says why.
 - **lessons across projects:** a machine coordinator with its own store, and coordinators reading each
   other's stores. A store is already addressed by its project (`--project`).
 - **codex, pi:** Harnesses.
-- **orca:** an Orchestrator adapter. It also tests that the core really is agnostic.
-- **boxes:** a remote Workspace plus `spec.machine`; Herdr's `hc run --on` covers the transport.
 - **exec bridge:** ports implemented by any executable speaking JSON.
 
 ## Optional addons
@@ -64,7 +69,7 @@ Things a person can add to their own setup, outside bosun's default install
 ([tenets](tenets.md#the-core)).
 
 - **better-alerts** (Herdr mod from munza/herdr-mods): desktop notifications when a lane is blocked or
-  done. Needs `notify-send` and a notification daemon. Evaluated as safe (bosun-hka.5); tracked in
+  done. Needs `notify-send` and a notification daemon. Evaluated as safe; tracked in
   bosun-hka.7.
 
 ## Out (dropped from lane-control)
