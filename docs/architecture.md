@@ -933,7 +933,7 @@ commands are `bosun ratchet` (see The CLI).
   processes never lose each other's change:
   `{v: 1, phase: "on"|"draining", period: {started, end (null: until off), ended}, caps: {max_items},
   owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha},
-  merges: [{pr, item, sha, issue?, at}],
+  merges: [{pr, item, sha, issue?, checks?, paths?, at}],
   parks: [{item, pr, at}],
   syncs: [{from, sha, at}], blocked: null or {outcome: conflict|red, reason, from, at},
   reports: [{kind: "scouts-empty"} or {kind: "parked-ask", issue}], cycle: {phase, item, lane,
@@ -1062,7 +1062,7 @@ commands are `bosun ratchet` (see The CLI).
   not), titled `away: <date> (<project>)`, as a draft. Its body is a fixed intro outside the markers plus
   two generated regions: the coordinator's summary (`away-summary`, at wrap-up, at most 8000 characters,
   shortened to fit) and the merged-items list (`away-items`: `items <n>/<max>` and one line per merge with
-  its title, PR, squash commit sha and issue when known, shortened to fit a 60000-character body, keeping the newest
+  its title, PR, squash commit sha, issue when known and `shares files with #<pr>` naming the earlier items of the period that changed a file it changes (from each merge's recorded `paths`, the sorted paths the squash commit changes; a merge recorded without them never flags), shortened to fit a 60000-character body, keeping the newest
   items). Each region is wrapped in `<!-- bosun:<name> digest=<sha256> -->` and
   `<!-- /bosun:<name> -->` markers; the digest is of the exact content bosun last wrote. Every away merge
   and sync refreshes the regions under the ratchet lock: a region is rewritten only when its digest still

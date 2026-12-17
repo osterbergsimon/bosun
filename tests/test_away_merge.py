@@ -215,6 +215,7 @@ class AwayMergeTest(CliCase):
                       (self.fakebin / "gh.log").read_text())
         st = self.store.get_ratchet("orchard")
         self.assertEqual([(m["pr"], m["item"], m["sha"]) for m in st["merges"]], [(41, "faster status", tip)])
+        self.assertEqual(st["merges"][0]["paths"], sorted(out_of("diff", "--name-only", before, tip, cwd=self.repo).split()))
         self.assertEqual((st["cycle"]["phase"], st["cycle"]["last_outcome"]), ("idle", "merged"))
         closes = [dict(e.data) for e, _ in self.store.read_events()
                   if e.kind == "ratchet.cycle" and "outcome" in e.data]
