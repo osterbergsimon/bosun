@@ -114,6 +114,12 @@ class ClaudeTeamTest(unittest.TestCase):
         self.assertEqual(settings["teammateMode"], "in-process")
         self.assertEqual(settings["env"]["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"], "1")
 
+    def test_a_coordinator_in_a_branch_workspace_runs_bosuns_own_guard_and_places_nothing(self):
+        # bosun-ero.58.12 m1: a coordinator start places no spec.files, so its guard runs from bosun's copy
+        spec = ClaudeTeamHarness(TIERS).launch(req(role="coordinator"), "", "x", WS)
+        self.assertEqual(dict(spec.files), {})
+        self.assertEqual(settings_of(spec)["hooks"], guard_hooks(GUARD_SCRIPT))
+
     def test_a_remote_lane_without_a_worktree_is_refused_rather_than_unguarded(self):
         ws = Workspace(Path("/r"), "", "main", mode="none", machine="box")
         with self.assertRaises(PortError):

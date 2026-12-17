@@ -215,6 +215,8 @@ what a script file does is not seen. The lead's calls (no `agent_id`) pass untou
 project gets a team only by mapping a tier (normally `team`) to `claude-team:...`. `claude` never turns
 teams on, so its helper agents stay subagents.
 
+A `claude-team` coordinator, whose start places no files, runs its teammate guard (and any policy hook) from bosun's own copy, and is refused on a machine without a worktree; a coordinator's policy is off unless the machine config sets `policy = true` (whether coordinators should get one is the owner's open question).
+
 Both claude harnesses turn a lane's policy (see "Lane policy") into `permissions` in the same `--settings`
 JSON (docs/research/claude-permissions.md); with policy off the request carries the empty `Policy()` and
 the launch is unchanged. `write` becomes allow `Edit(<glob>)` plus `blockWritesOutsideWorkingDirectories`
@@ -225,7 +227,7 @@ the net command denies coming only from the core's policy (so an owner's `-curl 
 denies `WebFetch` and `WebSearch`; a domain list in `web` is refused at launch (a PortError), because rules
 could only allow the listed domains, never deny the rest. Each `web_deny` host denies `WebFetch(domain:x)`
 and `WebFetch(domain:*.x)`; an entry is a host name, `*.host` or a URL (`http(s)://` optional), read by
-the hook's own `entry()` for both, and any other entry (`*`, a port, a stray `)`) is refused at launch.
+the hook's own `entry()` for both, and any other entry (a host part that is not a host name: `*`, a port, a stray `)`) is refused at launch.
 `denyInsteadOfPrompting` is always on. bosun sets no `ask` and no mode: the owner's mode decides the rest,
 and a team lane is never put in dontAsk (its teammates would hang). A non-empty `web_deny` also adds the
 domain deny hook, `domain_deny_hook.py` (stdlib, `PreToolUse`, matcher `Bash|WebFetch`, the list on its

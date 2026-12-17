@@ -218,13 +218,15 @@ class ClaudeHarness:
         tokens = {"{workspace}": str(workspace.path), "{lane}": str(Path(workspace.path) / LANE_DIR / request.lane_id),
                   "{tmp}": tempfile.gettempdir() if workspace.machine is None else "/tmp"}
         scope = write_scope(request, tokens)
-        for more_files, hooks in (self.lane_hooks(request, workspace), self.policy_hooks(request, workspace),
-                                  self.scope_hooks(request, workspace, tokens["{lane}"], scope)):
+        protect = []  # placed hooks the file tools may not change
+        for guarded, (more_files, hooks) in ((False, self.lane_hooks(request, workspace)),
+                                             (True, self.policy_hooks(request, workspace)),
+                                             (True, self.scope_hooks(request, workspace, tokens["{lane}"], scope))):
             if hooks:
                 files.update(more_files)
+                if guarded:
+                    protect += [str(Path(workspace.path) / f) for f in more_files]
                 settings = {**settings, "hooks": merge_hooks(settings.get("hooks", {}), hooks)}
-        guards = {DOMAIN_HOOK.name, *([HOOK_SCRIPT.name] if scope else [])}  # placed hooks the file tools may not change
-        protect = [str(Path(workspace.path) / f) for f in files if Path(f).name in guards]
         permissions = policy_permissions(request.policy, tokens, protect)
         if permissions:
             settings = {**settings, "permissions": permissions}
