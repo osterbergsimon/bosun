@@ -22,6 +22,8 @@ from bosun.config import ConfigError, load_config  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from test_cli import CliCase, git  # noqa: E402
 from ghfake import write_gh  # noqa: E402
+from support import settings_of  # noqa: E402
+from bosun.model import AgentStatus  # noqa: E402
 import bosun_clifake  # noqa: E402,I001
 from test_ratchet import T0  # noqa: E402
 
@@ -1514,6 +1516,67 @@ class AwayMergeTest(CliCase):
         err = self.scan_refused(sha, TOKEN)
         self.assertIn(f"  a token in the commit message of {first[:12]}, line 3\n", err)
         self.assertEqual(err.count("\n  "), 1, err)
+
+
+class UnattendedLaneTest(CliCase):
+    """bosun-7qc.58: with policy off (the default), a ratchet lane and a coordinator started while the period is
+    on carry the harness setting that refuses instead of prompting; an ordinary lane and coordinator do not."""
+
+    def setUp(self):
+        super().setUp()
+        write_gh(self.fakebin)
+        patcher = mock.patch.object(ratchet, "now", lambda: T0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.init_project("--check", "true")
+
+    def settings(self, address):
+        spec = bosun_clifake.ORCH.spec(next(s.handle for s in bosun_clifake.ORCH.list()
+                                            if s.handle.address == address))
+        return settings_of(spec) if "--settings" in spec.argv else {}
+
+    def refuses(self, address):
+        return self.settings(address).get("permissions", {}).get("denyInsteadOfPrompting") is True
+
+    def test_a_ratchet_lane_and_its_restart_refuse_an_ordinary_lane_does_not(self):
+        ordinary = self.ok("lane", "open", "orchard-abc.2", "--role", "builder").split()[1]
+        self.assertFalse(self.refuses(ordinary))
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        lane = self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet").split()[1]
+        self.assertTrue(self.refuses(lane))
+        bosun_clifake.ORCH.set_status(next(s.handle for s in bosun_clifake.ORCH.list()
+                                           if s.handle.address == lane), AgentStatus.EXITED)
+        again = self.ok("lane", "restart", "abc-1").split()[1]
+        self.assertNotEqual(again, lane)
+        self.assertTrue(self.refuses(again))
+
+    def test_a_harness_that_cannot_refuse_starts_the_lane_with_a_warning(self):
+        from bosun.builtin.claude import ClaudeHarness
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        with mock.patch.object(ClaudeHarness, "unattended", None):
+            rc, out, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--ratchet")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("harness claude cannot refuse instead of prompting", err)
+        self.assertFalse(self.refuses(out.split()[1]))
+
+    def test_a_coordinator_started_while_the_period_is_on_refuses(self):
+        address = self.ok("coordinator", "start", "orchard").split()[1]
+        self.assertFalse(self.refuses(address))
+        self.ok("coordinator", "stop", "orchard")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        address = self.ok("coordinator", "start", "orchard").split()[1]
+        self.assertTrue(self.refuses(address))
+
+    def test_a_coordinator_started_while_draining_or_with_an_unreadable_period_refuses(self):
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        self.ok("ratchet", "off")  # draining: the period runs to its wrap-up
+        self.assertEqual(self.ok("ratchet", "status").split()[1:2], ["draining"])
+        address = self.ok("coordinator", "start", "orchard").split()[1]
+        self.assertTrue(self.refuses(address))
+        self.ok("coordinator", "stop", "orchard")
+        (StateStore().root / "orchard" / "ratchet.json").write_text('{"v": 999}')
+        address = self.ok("coordinator", "start", "orchard").split()[1]
+        self.assertTrue(self.refuses(address))
 
 
 class ScanTest(unittest.TestCase):

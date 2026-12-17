@@ -278,5 +278,36 @@ class WriteScopeLaunchTest(unittest.TestCase):
         self.assertEqual(len(scope_groups(spec)), 1)
 
 
+class UnattendedTest(unittest.TestCase):
+    """bosun-7qc.58: the ratchet's agents refuse instead of stopping at a permission prompt, policy on or off."""
+
+    def unattended(self, policy=Policy(), role="builder", harness=ClaudeHarness, tier="deep"):
+        with mock.patch("bosun.builtin.claude.tempfile.gettempdir", return_value="/tmp"):
+            return harness(TIERS).unattended().launch(req(policy, role, tier), "persona", "task", WS)
+
+    def test_policy_off_carries_only_deny_instead_of_prompting(self):
+        for role in ("builder", "coordinator"):
+            self.assertEqual(settings_of(self.unattended(role=role))["permissions"],
+                             {"denyInsteadOfPrompting": True}, role)
+
+    def test_with_policy_on_the_rules_stay_as_they_were(self):
+        policy = builtin("builder")
+        self.assertEqual(settings_of(self.unattended(policy))["permissions"],
+                         settings_of(launch(policy))["permissions"])
+
+    def test_the_harness_it_came_from_is_unchanged(self):
+        harness = ClaudeHarness(TIERS)
+        harness.unattended()
+        self.assertEqual(harness.launch(req(), "persona", "task", WS), launch())
+        self.assertNotIn("permissions", settings_of(launch()))
+
+    def test_a_team_lane_keeps_its_harness_and_guard(self):
+        harness = ClaudeTeamHarness(TIERS)
+        self.assertIsInstance(harness.unattended(), ClaudeTeamHarness)
+        spec = self.unattended(role="team-lead", harness=ClaudeTeamHarness, tier="team")
+        self.assertTrue(settings_of(spec)["permissions"]["denyInsteadOfPrompting"])
+        self.assertIn("claude_team_guard.py", json.dumps(settings_of(spec)["hooks"]["PreToolUse"]))
+
+
 if __name__ == "__main__":
     unittest.main()

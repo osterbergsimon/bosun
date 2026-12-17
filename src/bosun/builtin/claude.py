@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shlex
@@ -158,6 +159,14 @@ class ClaudeHarness:
         self._table = dict(tiers or {})
         self._extra = tuple(extra_args)
         self._config = Path(config).expanduser() if config else None
+        self._unattended = False
+
+    def unattended(self) -> "ClaudeHarness":
+        """Optional: a copy whose sessions refuse what would stop at a permission prompt
+        (`permissions.denyInsteadOfPrompting`), with lane policy on or off."""
+        twin = copy.copy(self)
+        twin._unattended = True
+        return twin
 
     def simplifier(self) -> str:
         """Optional (not part of the port): whether lanes get a code-simplifier agent for the pre-PR
@@ -228,6 +237,8 @@ class ClaudeHarness:
                     protect += [str(Path(workspace.path) / f) for f in more_files]
                 settings = {**settings, "hooks": merge_hooks(settings.get("hooks", {}), hooks)}
         permissions = policy_permissions(request.policy, tokens, protect)
+        if self._unattended:
+            permissions = {**permissions, "denyInsteadOfPrompting": True}
         if permissions:
             settings = {**settings, "permissions": permissions}
         if settings:
