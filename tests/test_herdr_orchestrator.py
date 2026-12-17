@@ -86,6 +86,11 @@ class Fake:
 
 
 class HerdrTest(unittest.TestCase):
+    def test_machines_are_the_ones_hc_lists(self):
+        fake = Fake(ls={"terminals": [], "machines": [{"name": "box1", "state": "connected"}, {"state": "x"}]})
+        self.assertEqual(HerdrOrchestrator(fake).machines(), ["box1"])
+        self.assertEqual(fake.calls, [["hc", "ls", "--json"]])
+
     def test_port_and_caps(self):
         o = HerdrOrchestrator(Fake())
         self.assertIsInstance(o, Orchestrator)

@@ -208,7 +208,12 @@ class DoctorTest(Guarded):
         out = io.StringIO()
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), \
                 mock.patch.object(cli.shutil, "which", side_effect=lambda p: None if p == "hc" else f"/bin/{p}"):
-            rc = cli.main(["doctor"])
+            if isinstance(module.subprocess_runner, mock.Mock):  # the test chose what Orca answers
+                rc = cli.main(["doctor"])
+            else:  # `environment list`: no machines, and never the real Orca
+                listed = OrcaResult(0, json.dumps({"ok": True, "result": {"environments": []}}))
+                with mock.patch.object(module, "subprocess_runner", return_value=listed):
+                    rc = cli.main(["doctor"])
         return rc, out.getvalue()
 
     def warnings(self, out):
@@ -248,6 +253,19 @@ class DoctorTest(Guarded):
                     _, out = self.doctor(config)
                 self.assertIn(f"environment: {shown}\n", out)
                 self.assertEqual(self.warnings(out), [])
+
+    def test_doctor_lists_the_machines_it_can_place_lanes_on_and_a_warning_for_one_that_is_down(self):
+        def runner(argv, timeout):
+            if argv[1:3] == ["environment", "list"]:
+                return OrcaResult(0, json.dumps({"ok": True, "result": {"environments": [{"name": "desk"}]}}))
+            raise PortError("orca: `orca-ide status` timed out")
+
+        with mock.patch.object(module, "subprocess_runner", side_effect=runner):
+            rc, out = self.doctor('orchestrator = "orca"\n')
+        self.assertIn("machines to place lanes on: desk\n", out)
+        [warning] = self.warnings(out)
+        self.assertIn("desk: warning: does not answer: orca: `orca-ide status` timed out", warning)
+        self.assertEqual(rc, 0, out)
 
     def test_an_environment_orca_does_not_know_is_warned_about(self):
         with mock.patch.object(module, "subprocess_runner", return_value=UNKNOWN_ENVIRONMENT):

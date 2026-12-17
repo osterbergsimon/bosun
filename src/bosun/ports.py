@@ -139,6 +139,11 @@ class Orchestrator(Protocol):
     absolute path) when that lane's turn ends. It raises PortError when the machine cannot be reached or the file cannot be
     read, and must not block indefinitely (time out and raise PortError).
 
+    Optional on an instance, for `bosun doctor`: `machines() -> [name]`: the machines it can place lanes
+    on, as `--machine` names them (PortError when it cannot list them); `machine_status(machine) ->
+    (shown, warning?)`: what it knows of one (a version), and why it is a problem (a version gap), PortError
+    when the machine does not answer. Both must not block indefinitely.
+
     Optional on an instance, for a workspace on another machine (`bosun lane open --machine`); without
     them no lane is opened there:
     `run_command(machine, argv, timeout=60.0) -> CommandResult`: run `argv` (no shell) in the home folder

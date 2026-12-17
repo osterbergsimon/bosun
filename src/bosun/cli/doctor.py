@@ -5,18 +5,20 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import threading
 import time
 
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ..config import Config, ConfigError, RoleKit
-from ..errors import ApiMismatch
+from ..errors import ApiMismatch, PortError
+from ..pipeline import machine_problem, missing_programs
 from ..registry import Registry
 from ..state import StateStore
 from . import core
-from .core import (CliError, EXIT_ERROR, EXIT_OK, ROOT, config_dir, harness_names, harnesses_in_use, load,
-                   make_registry, optional, project_trust_problem, projects_path, warn)
+from .core import (CliError, EXIT_ERROR, EXIT_OK, ROOT, build_orchestrator, config_dir, harness_names,
+                   harnesses_in_use, load, make_registry, optional, project_trust_problem, projects_path, warn)
 
 
 def _in_the_way(folder: Path) -> Path | None:
@@ -172,6 +174,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(line)
         harnesses, problems = harnesses_in_use(cfg, reg)
         print(f"harnesses in use: {', '.join(harnesses) or 'none'}")
+        for line in machine_lines(reg, cfg, harnesses):
+            print(line)
         for name, h in harnesses.items():
             if callable(get := getattr(h, "simplifier", None)):
                 print(f"code-simplifier: {get()} ({name})")
@@ -269,6 +273,53 @@ def environment_lines(reg: Registry, cfg: Config, indent: str = "") -> list[str]
         return []
     shown, problem = check(cfg.environment)
     return [f"{indent}environment: {shown}"] + ([f"{indent}  warning: {problem}"] if problem else [])
+
+
+MACHINE_TIMEOUT = 120.0  # seconds one machine gets to answer all of doctor's questions
+
+
+def machine_lines(reg: Registry, cfg: Config, harnesses: Mapping[str, Any],
+                  timeout: float = MACHINE_TIMEOUT) -> list[str]:
+    """`bosun doctor`'s lines for the machines the orchestrator can place lanes on (its optional
+    `machines()`; [] for one without): per machine whether it answers, accepts lanes from this machine
+    (`accept_lanes_from`) and has the programs a lane needs on its PATH. A machine that does not answer
+    within `timeout` is a warning line; nothing here fails doctor."""
+    if cfg.orchestrator not in reg.names("Orchestrator") or \
+            not callable(getattr(reg.factory("Orchestrator", cfg.orchestrator), "machines", None)):
+        return []
+    try:
+        orch = build_orchestrator(cfg, StateStore(), reg)
+        names = list(orch.machines())
+    except (ConfigError, PortError) as e:
+        return [f"machines: cannot list them: {getattr(e, 'reason', e)}"]
+    lines = [f"machines to place lanes on: {', '.join(names) or 'none'}"]
+    programs = list(dict.fromkeys(["bosun", "git", *(p for h in harnesses.values() for p in optional(h, "requires"))]))
+    for name in names:
+        out: list[str] = []
+        worker = threading.Thread(target=_machine_line, args=(out, orch, cfg.machine, name, programs), daemon=True)
+        worker.start()
+        worker.join(timeout)
+        lines.append(out[0] if out else f"  {name}: warning: no answer within {timeout:g} s")
+    return lines
+
+
+def _machine_line(out: list[str], orch: Any, home: str, machine: str, programs: list[str]) -> None:
+    """Adds one line for `machine` to `out`: what it runs, or why a lane cannot be placed there."""
+    try:
+        shown, note = (orch.machine_status(machine) if callable(getattr(orch, "machine_status", None))
+                       else ("answers", None))
+        problem = machine_problem(machine, None, orch, home)
+        if problem is None:
+            missing = missing_programs(orch, machine, programs)
+            problem = f"not on its PATH there: {', '.join(missing)}" if missing else None
+    except PortError as e:
+        out.append(f"  {machine}: warning: does not answer: {e.reason}")
+        return
+    problem = problem and problem.replace(f"cannot place the lane on {machine}: ", "")
+    if problem or note:
+        out.append(f"  {machine}: {shown}; warning: {problem or note}")
+    else:
+        out.append(f"  {machine}: {shown}; accepts lanes from {home}; programs on PATH: {', '.join(programs)}")
 
 
 def register(sub: argparse._SubParsersAction) -> None:

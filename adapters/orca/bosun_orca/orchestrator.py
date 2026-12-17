@@ -389,6 +389,45 @@ class OrcaOrchestrator:
 
     # -- another machine: a paired Orca environment, through its helper terminal (remote.py) ----------
 
+    def machines(self) -> list[str]:
+        """The saved Orca environments lanes can be placed on (`environment list`; not this instance's own)."""
+        out = self._ask(["environment", "list"], "environment list")
+        found = out.get("environments")
+        if not isinstance(found, list):
+            raise PortError("orca: no 'environments' list in Orca's answer")
+        names = [str(r["name"]) for r in found if isinstance(r, dict) and r.get("name")]
+        return [n for n in dict.fromkeys(names) if n not in (self._environment, "local")]
+
+    def machine_status(self, machine: str) -> tuple[str, str | None]:
+        """For `bosun doctor`: the Orca version running on `machine` (`status`), and a warning when it is not
+        this instance's own. PortError when it does not answer."""
+        theirs = self._version(machine)
+        shown = f"orca {theirs}" if theirs else "orca (version not given)"
+        try:
+            ours = self._version(self._environment)
+        except PortError:
+            ours = None
+        if theirs and ours and theirs != ours:
+            return shown, f"its Orca is {theirs} and this one is {ours}; update the older one"
+        return shown, None
+
+    def _version(self, environment: str) -> str | None:
+        version = self._run_on(environment, ["status"]).get("appVersion")
+        return str(version) if version else None
+
+    def _ask(self, argv: list[str], what: str) -> dict:
+        """A call that takes no `--environment` (`environment list`): the `result` of Orca's answer."""
+        exe = program_name(self._program)
+        res = self._runner([exe, *argv, "--json"], TIMEOUT)
+        try:
+            out = json.loads(res.stdout)
+            result = out["result"] if out.get("ok") is True else None
+        except (ValueError, AttributeError, KeyError, TypeError):
+            result = None
+        if not isinstance(result, dict):
+            raise PortError(f"orca: `{exe} {what}` gave no answer (exit {res.returncode})")
+        return result
+
     def run_command(self, machine: str, argv: list[str], timeout: float = 60.0) -> CommandResult:
         return self._remote.run_command(machine, argv, timeout)
 
