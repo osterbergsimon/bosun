@@ -213,10 +213,16 @@ git identity: yes
 
 ## A lane on your own machine
 
-The box's coordinator can place a lane on your desktop. The kit does not set that up, and a box in the
-kit's container cannot use the guide yet: it is for a native box, where Orca runs on the host. It needs the
-box paired as a client of your desktop's Orca, through an `ssh -R` tunnel that your desktop opens to the box,
-and the opt-ins on both sides. Steps, security and revoking:
+The box's coordinator can place a lane on your desktop. The default box for that is a native ssh host
+(`box native`, below), not a container. It needs the box paired as a client of your desktop's Orca, through an
+`ssh -R` tunnel that your desktop opens to the box, and the opt-ins on both sides. The kit helps in two
+places and does the rest by your hand (the pairing stays a step you do yourself):
+
+- `box desk-tunnel BOX --desk-port N` prints the desktop's systemd user unit for the tunnel; it starts nothing.
+- For a container box, `box up --desk-port N` (also `quadlet`; rootless podman 4.4 or later only, docker is
+  refused for now) lets the container reach the port the tunnel opens on the host's loopback.
+
+Steps, security and revoking:
 [a lane on your own machine](../README.md#guide-a-lane-on-your-own-machine). In this README "hub" means the
 desktop that serves Orca's web client (below); in that guide, and in Herdr's docs, your desktop is `desk`
 and the box's coordinator is the home.
