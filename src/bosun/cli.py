@@ -1847,7 +1847,8 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
     turn = 0
     while True:
         # Retries of pending remote reads: the first scan always, later ones only before the deadline.
-        event = reports.scan_reports(store, projects) or reports.scan_remote(store, projects, orchs.of, None if first else deadline)
+        event = (reports.scan_reports(store, projects)
+                 or reports.scan_remote(store, projects, orchs.of, None if first else deadline))
         first = False
         if event is None:
             remaining = None if deadline is None else deadline - time.monotonic()
