@@ -132,7 +132,8 @@ class RemoteWorktreeProvider:
                 self._run(machine, ["rm", "-rf", tmp])  # another open got there first: use its clone
             # mv into a folder that appeared just before it puts ours inside that one: take it out again.
             self._run(machine, ["rm", "-rf", f"{clone}/{PurePosixPath(tmp).name}"])
-        got = self._run(machine, ["git", "-C", str(clone), "remote", "get-url", "origin"])
+        # The URL as configured: `remote get-url` shows it after url.<x>.insteadOf rewriting.
+        got = self._run(machine, ["git", "-C", str(clone), "config", "--get", "remote.origin.url"])
         if got.returncode != 0:
             raise PortError(f"{clone} on {machine} is not a git clone; move it away or remove it")
         if got.stdout.strip() != url:

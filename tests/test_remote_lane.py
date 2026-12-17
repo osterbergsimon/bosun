@@ -38,7 +38,17 @@ from bosun import cli, reports  # noqa: E402
 from bosun_herdr import HerdrOrchestrator  # noqa: E402
 
 OPT_IN = 'accept_lanes_from = ["hub"]\n'
-TOOLS = ("sh", "git", "printenv", "test", "rm", "mv")  # what the remote's PATH gets besides the stubs
+TOOLS = ("sh", "git", "printenv", "test", "rm", "mv", "mkdir")  # what the remote's PATH gets besides the stubs
+
+
+def real_tool(name: str) -> str:
+    """The first `name` on PATH that is a binary, not a wrapper script (a wrapper `rm` execs the next `rm`
+    on PATH, which the fake machine's PATH does not have)."""
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        cand = Path(d) / name
+        if cand.is_file() and os.access(cand, os.X_OK) and cand.open("rb").read(2) != b"#!":
+            return str(cand)
+    return shutil.which(name)
 
 
 class FakeMachine:
@@ -51,7 +61,7 @@ class FakeMachine:
         self.bin.mkdir(parents=True)
         home.mkdir(parents=True, exist_ok=True)
         for t in tools:
-            (self.bin / t).symlink_to(shutil.which(t))
+            (self.bin / t).symlink_to(real_tool(t))
         for s in stubs:
             (self.bin / s).write_text("#!/bin/sh\nexit 0\n")
             (self.bin / s).chmod(0o755)
@@ -147,6 +157,15 @@ class RemoteLaneCli(CliCase):
         self.assertEqual(rc, 0, err)
         self.assertTrue(marker.exists())
         self.assertTrue((self.box1.home / ".local/share/bosun/worktrees/orchard/abc-2/README.md").exists())
+
+    def test_a_machine_with_an_insteadof_rule_reuses_its_own_clone(self):
+        origin = self.tmp / "origin.git"  # the hub's origin; the box rewrites its folder to a file:// URL
+        (self.box1.home / ".gitconfig").write_text(
+            f'[url "file://{origin.parent}/"]\n\tinsteadOf = {origin.parent}/\n')
+        rc, _, err = self.open_on_box1()  # fresh clone: its origin reads back rewritten
+        self.assertEqual(rc, 0, err)
+        rc, _, err = self.open_on_box1("orchard-abc.2")  # and is reused
+        self.assertEqual(rc, 0, err)
 
     def test_a_failed_brief_write_leaves_no_worktree_or_branch_there(self):
         def boom(machine, path, text):
@@ -593,7 +612,7 @@ class RemoteInboxFreshness(CliCase):
         cfg = self.tmp / "config" / "bosun" / "config.toml"
         cfg.write_text('machine = "hub"\n' + cfg.read_text())
         self.box1 = FakeMachine(self.tmp / "box1" / "home", stubs=("bosun", "inboxagent"),
-                                tools=TOOLS + ("mkdir", "find"))
+                                tools=TOOLS + ("find",))
         (self.box1.home / REMOTE_CONFIG_PATH).parent.mkdir(parents=True)
         (self.box1.home / REMOTE_CONFIG_PATH).write_text(OPT_IN)
         orch = bosun_clifake.ORCH
