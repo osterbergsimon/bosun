@@ -20,14 +20,16 @@ REASON = ("bosun: teammates make no git writes ({what}): no commits, branches, s
           "PRs. Hand this step to the lead: tell the lead what you changed and what it should do.")
 
 SEPARATORS = set(";&|()")
-PREFIXES = {"!", "{", "}", "if", "then", "else", "elif", "do", "while", "until"}
+PREFIXES = {"!", "{", "}", "if", "then", "else", "elif", "do", "while", "until", "builtin"}
 # a command run by one of these: check its arguments from the first word that runs something we read
 WRAPPERS = {"env", "sudo", "doas", "nice", "nohup", "timeout", "xargs", "stdbuf", "find", "watch", "flock", "time",
             "exec", "command", "parallel", "script", "su", "runuser", "setsid", "ionice", "chrt", "taskset", "strace",
-            "ltrace", "unbuffer", "busybox", "chroot", "unshare", "nsenter", "prlimit", "numactl", "fakeroot"}
-COMMAND_OPTION = {"flock", "script", "su", "runuser"}  # these run the shell string after -c or --command
+            "ltrace", "unbuffer", "busybox", "chroot", "unshare", "nsenter", "prlimit", "numactl", "fakeroot", "coproc",
+            "sg", "xvfb-run", "valgrind", "perf", "systemd-run", "firejail", "torsocks", "gdb"}
+COMMAND_OPTION = {"flock", "script", "su", "runuser", "sg"}  # these run the shell string after -c or --command
+WATCH_VALUED = {"-n", "--interval", "-q", "--equexit", "-s", "--shotsdir"}
 FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
-SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "mksh", "yash"}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "ash"}
 OTHER_SHELLS = {"fish", "csh", "tcsh", "pwsh", "powershell", "nu", "xonsh", "elvish"}  # their syntax is not read
 INTERPRETERS = {"python", "python3", "node", "perl", "ruby"}
 CODE = re.compile(r"\b(git|gh)\b.*\b(commit|push|checkout|switch|stash|rebase|reset|worktree|merge|pull|add|"
@@ -100,6 +102,8 @@ def shell(text: str, depth: int = 0) -> str | None:
             redirect = bool(set(token) & set("<>")) and "(" not in token  # <(...) runs a command
             continue
         if not token.startswith("'"):
+            if re.search(r"\$\{?IFS\b", token):
+                raise Unsure("a word split by $IFS")
             for inner in re.findall(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)?", token):
                 why = shell(inner, depth + 1)
                 if why:
@@ -138,22 +142,36 @@ def simple(words: list[str], depth: int) -> str | None:
             raise Unsure(f"{prog} -S")
         if prog == "find":  # its command follows -exec; what comes before is data such as "$dir"
             args = args[next((i + 1 for i, a in enumerate(args) if a in FIND_EXEC), len(args)):]
-        if prog == "parallel":  # what follows ::: is data
-            args = args[:next((i for i, a in enumerate(args) if a.startswith(":::")), len(args))]
-        # a `$` word is the program only where a program word can be: after options, numbers and assignments
-        at = next((i for i, a in enumerate(args) if _runs(os.path.basename(a))
-                   or (_named(a) and all(map(_leading, args[:i])))), len(args))
+        inputs: list[str] = []
+        if prog == "parallel":  # what follows ::: is data, or the commands when none comes before it
+            cut = next((i for i, a in enumerate(args) if a.startswith(":::")), len(args))
+            args, inputs = args[:cut], args[cut + 1:]
+            inputs = inputs[:next((i for i, a in enumerate(inputs) if a.startswith(":::")), len(inputs))]
+        # a `$` word or an unread shell is the program only where a program word can be: after options,
+        # numbers and assignments
+        at = next((i for i, a in enumerate(args) if _runs(os.path.basename(a)) or (
+            (_named(a) or os.path.basename(a) in OTHER_SHELLS) and all(map(_leading, args[:i])))), len(args))
         strings = []
         if prog in ("watch", "parallel"):  # they join their words and run them through sh -c
-            start = next((i for i, a in enumerate(args) if not _leading(a)), len(args))
+            start = 0
+            while start < len(args) and _leading(args[start]):
+                start += 2 if prog == "watch" and args[start] in WATCH_VALUED else 1
             strings = [" ".join(args[start:])] + (args if prog == "parallel" else [])
+            if prog == "parallel" and start >= len(args):
+                strings += inputs
         if prog in COMMAND_OPTION:
             strings = [b for a, b in zip(args, args[1:]) if re.fullmatch(r"-[a-zA-Z]*c|--(session-)?command", a)]
             strings += [a.split("=", 1)[1] for a in args if re.match(r"--(session-)?command=", a)]
+        if prog == "sg":  # sg runs its command with or without -c
+            strings += args[1:]
         for text in strings:
             if why := shell(text, depth + 1):
                 return why
-        return simple(args[at:], depth)
+        rest = args[at:]
+        if (prog in ("xargs", "parallel") and rest and os.path.basename(rest[0]) in ("git", "gh")
+                and all(a.startswith("-") for a in rest[1:])):
+            raise Unsure(f"{rest[0]} with its subcommand from {prog}'s input")
+        return simple(rest, depth)
     if prog == "git":
         return git(args)
     if prog == "gh":
@@ -190,8 +208,8 @@ def sh(prog: str, args: list[str], depth: int) -> str | None:
 
 
 def _named(word: str) -> bool:
-    """A program word named by a variable or $(...): `$x`, `"$GIT"`, `git${IFS}push`, not `$HOME/bin/tool`."""
-    return "$" in os.path.basename(word) or "$(" in word
+    """A program word named by a variable or $(...): `$x`, `"$GIT"`, but not the path `$HOME/bin/tool`."""
+    return os.path.basename(word).startswith("$") or "$(" in word
 
 
 def _leading(word: str) -> bool:
@@ -201,7 +219,7 @@ def _leading(word: str) -> bool:
 
 def _runs(prog: str) -> bool:
     """A program whose arguments this guard reads."""
-    return (prog in ("git", "gh", "eval") or prog in SHELLS | OTHER_SHELLS or prog in WRITERS or prog in WRAPPERS
+    return (prog in ("git", "gh", "eval") or prog in SHELLS or prog in WRITERS or prog in WRAPPERS
             or prog.rstrip("0123456789.") in INTERPRETERS)
 
 

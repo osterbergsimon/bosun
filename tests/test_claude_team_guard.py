@@ -155,6 +155,28 @@ DENIED = [
     "flock -oc 'git push' /tmp/l",  # m2
     "watch -n 1 git push",
     "watch -d 'cd sub && git' push",
+    # round-1 review of PR #219
+    "parallel ::: 'git push'",  # M1: commands after :::
+    "parallel -j2 ::: ls 'git push'",
+    "watch -s /tmp 'git push'",  # m1: a valued watch option
+    "git --no-pager${IFS}push",  # m2: ${IFS} splits any word
+    "nice -n1${IFS}git push",
+    "parallel git ::: push",  # m3: the subcommand from the input
+    "echo push | xargs git",
+    "ash -c 'git push'",  # m5
+    "busybox ash -c 'git push'",
+    "coproc git push",
+    "builtin exec git push",
+    "sg grp -c 'git push'",
+    "sg grp 'git push'",
+    "xvfb-run git push",
+    "valgrind git push",
+    "perf stat git push",
+    "systemd-run git push",
+    "firejail git push",
+    "torsocks git push",
+    "gdb -batch -ex run --args git push",
+    "parallel -S host 'git push'",  # n1
 ]
 
 ALLOWED = [
@@ -214,6 +236,13 @@ ALLOWED = [
     "fish script.fish",
     "timeout 30 grep -rn fish docs",
     "find . -exec echo {} \\; -exec grep -l x {} \\;",
+    # round-1 review of PR #219
+    "parallel echo ::: 'git push'",
+    "grep x f | xargs grep -l fish",  # m4: a shell name as data behind a wrapper
+    "xargs grep -w nu -r .",
+    "timeout 30 grep -rn fish",
+    "./tool-$VER --help",  # n2
+    "echo push | xargs git status",
 ]
 
 
