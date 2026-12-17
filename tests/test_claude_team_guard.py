@@ -99,6 +99,31 @@ DENIED = [
     "echo x > .git/HEAD",
     "rm -rf .git/index.lock",
     "echo \"unclosed",  # cannot be split: denied when unsure
+    # a shell string run by a wrapper (bosun-qcf.11 m1)
+    "watch -n1 'git push'",
+    "flock /tmp/l -c 'git push'",
+    "flock --command 'git push' /tmp/l",
+    "timeout 5 watch 'git commit -m x'",
+    # a shell that reads its script from stdin, or takes -- after -c (m2)
+    "echo 'git push' | sh",
+    "echo 'git push' | bash -s",
+    "bash <<< 'git push'",
+    "bash -c -- 'git push'",
+    "xargs sh",
+    "bash -o pipefail < s",
+    # a program word from a variable or $(...) (m3)
+    "$(echo git) push",
+    "x=git; $x push",
+    "\"$x\" push",
+    # round-1 review of PR #216
+    "env $x push",  # M1: a variable program behind a wrapper
+    "sudo $(echo git) push",
+    "timeout 5 \"$GIT\" push",
+    "xargs $x push",
+    "watch -n1 'git\tpush'",  # m2: a tab splits words too
+    "flock /tmp/l -c 'git\tpush'",
+    "flock /tmp/l --command='git push'",
+    "find \"$d\" -name x -exec git add {} \\;",
 ]
 
 ALLOWED = [
@@ -124,12 +149,26 @@ ALLOWED = [
     "gh pr view 12 --json state",
     "gh pr checks 12",
     "gh api repos/o/r/pulls/12",
+    "gh -R o/r pr view 1",  # bosun-qcf.11 n1
+    "gh --repo o/r pr list",
+    "gh pr list -R o/r",
     "python3 -m unittest discover -s tests",
     "grep -rn 'git push' docs",
     "echo 'git commit is the lead job'",
     "pwd && pwd > alpha.txt && cat alpha.txt",  # the research note's teammate command
     "ls .git",
     "cat .git/HEAD",
+    "watch -n1 'git status'",
+    "flock /tmp/l -c 'make test'",
+    "sh script.sh",
+    "bash -o pipefail script.sh",
+    "bash -c -- 'git status'",
+    "timeout 30 grep -rn 'git push' docs",  # m1: data words behind a wrapper are not commands
+    "find . -exec grep -l 'git push' {} +",
+    "nice echo 'git commit is the lead job'",
+    "$HOME/.local/bin/tool --help",  # m3: a path on a variable names its program
+    "\"$VENV/bin/python\" -m unittest",
+    "find \"$d\" -name '*.py'",
 ]
 
 

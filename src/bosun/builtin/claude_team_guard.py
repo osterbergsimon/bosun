@@ -23,6 +23,7 @@ SEPARATORS = set(";&|()")
 PREFIXES = {"!", "{", "}", "if", "then", "else", "elif", "do", "while", "until", "time", "exec", "command"}
 # a command run by one of these: check its arguments from the first word that runs something we read
 WRAPPERS = {"env", "sudo", "doas", "nice", "nohup", "timeout", "xargs", "stdbuf", "find", "watch", "flock"}
+FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 INTERPRETERS = {"python", "python3", "node", "perl", "ruby"}
 CODE = re.compile(r"\b(git|gh)\b.*\b(commit|push|checkout|switch|stash|rebase|reset|worktree|merge|pull|add|"
@@ -123,12 +124,23 @@ def simple(words: list[str], depth: int) -> str | None:
         words = words[1:]
     if not words:
         return None
+    if _named(words[0]):
+        raise Unsure("a program named by a variable")
     prog, args = os.path.basename(words[0].lstrip("\\")), words[1:]
     if prog in WRAPPERS:
         if prog == "env" and any(a == "-S" or a.startswith("--split-string") for a in args):
             raise Unsure(f"{prog} -S")
-        at = next((i for i, a in enumerate(args) if _runs(os.path.basename(a))), None)
-        return None if at is None else simple(args[at:], depth)
+        if prog == "find":  # its command follows -exec; what comes before is data such as "$dir"
+            args = args[next((i + 1 for i, a in enumerate(args) if a in FIND_EXEC), len(args)):]
+        at = next((i for i, a in enumerate(args) if _runs(os.path.basename(a)) or _named(a)), len(args))
+        strings = args[:at] if prog == "watch" else []  # watch runs its words through sh -c
+        if prog == "flock":  # and flock its -c string
+            strings = [b for a, b in zip(args, args[1:]) if a in ("-c", "--command")]
+            strings += [a[len("--command="):] for a in args if a.startswith("--command=")]
+        for text in strings:
+            if why := shell(text, depth + 1):
+                return why
+        return simple(args[at:], depth)
     if prog == "git":
         return git(args)
     if prog == "gh":
@@ -136,10 +148,7 @@ def simple(words: list[str], depth: int) -> str | None:
     if prog == "eval":
         return shell(" ".join(args), depth + 1)
     if prog in SHELLS:
-        at = next((i for i, a in enumerate(args) if re.fullmatch(r"-[a-z]*c[a-z]*", a)), None)
-        if at is not None and at + 1 >= len(args):
-            raise Unsure(f"{prog} -c without a script")
-        return None if at is None else shell(args[at + 1], depth + 1)
+        return sh(prog, args, depth)
     if prog.rstrip("0123456789.") in INTERPRETERS and any(CODE.search(a) for a in args):
         return f"{prog} code that runs git or gh"
     if prog in WRITERS and any(in_git_dir(a) for a in args):
@@ -147,9 +156,32 @@ def simple(words: list[str], depth: int) -> str | None:
     return None
 
 
+def sh(prog: str, args: list[str], depth: int) -> str | None:
+    """A shell runs its -c script, a script file, or what it reads from stdin (unseen: denied)."""
+    i = 0
+    while i < len(args) and args[i][:1] in "-+" and args[i] != "--":
+        if re.fullmatch(r"-[a-z]*c[a-z]*", args[i]):
+            script = args[i + 2:] if args[i + 1:i + 2] == ["--"] else args[i + 1:]
+            if not script:
+                raise Unsure(f"{prog} -c without a script")
+            return shell(script[0], depth + 1)
+        if re.fullmatch(r"-[a-z]*s[a-z]*", args[i]):
+            break
+        i += 2 if args[i] in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") else 1
+    i += i < len(args) and args[i] == "--"
+    if i >= len(args) or args[i].startswith("-"):
+        raise Unsure(f"{prog} reading its script from stdin")
+    return None  # a script file: what it does is not seen
+
+
+def _named(word: str) -> bool:
+    """A program word named by a variable or $(...): `$x`, `"$GIT"`, but not the path `$HOME/bin/tool`."""
+    return os.path.basename(word).startswith("$") or "$(" in word
+
+
 def _runs(prog: str) -> bool:
     """A program whose arguments this guard reads."""
-    return (prog in ("git", "gh", "eval") or prog in SHELLS or prog in WRITERS
+    return (prog in ("git", "gh", "eval") or prog in SHELLS or prog in WRITERS or prog in WRAPPERS
             or prog.rstrip("0123456789.") in INTERPRETERS)
 
 
@@ -172,7 +204,8 @@ def git(args: list[str]) -> str | None:
 
 
 def gh(args: list[str]) -> str | None:
-    words = [a for a in args if not a.startswith("-")] + ["", ""]
+    words = [a for i, a in enumerate(args)
+             if not a.startswith("-") and (i == 0 or args[i - 1] not in ("-R", "--repo"))] + ["", ""]
     if words[0] == "api":
         line = " ".join(args)
         method = re.search(r"(?:-X|--method)[ =]?(\w+)", line)
