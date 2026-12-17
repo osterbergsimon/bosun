@@ -21,11 +21,12 @@ from urllib.parse import quote
 
 from bosun.errors import PortError
 from bosun.fsutil import atomic_write
-from bosun.model import AgentStatus, Event, LaneHandle, LaneStatus, LaunchSpec
+from bosun.model import AgentStatus, CommandResult, Event, LaneHandle, LaneStatus, LaunchSpec
 from bosun.ports import PROMPT_FLAG
 from bosun.state import StateStore
 
 from .events import Seen, caller_lanes, diff
+from .remote import Remote
 from .setup import await_setup
 from .sidebar import Sidebar
 
@@ -234,6 +235,7 @@ class OrcaOrchestrator:
         self._sidebar = Sidebar(store, self._run, self._environment)
         self._delay = FIRST_DELAY
         self._undelivered: dict[str, str] = {}  # address -> why spawn's first message did not arrive
+        self._remote = Remote(self._run_on, None if store is None else store.root, sleep, clock, self._program)
 
     # -- Orchestrator port -------------------------------------------------
 
@@ -356,10 +358,24 @@ class OrcaOrchestrator:
     def install_persona(self, role: str, tier: str, text: str, argv: Iterable[str]) -> str | None:
         return None  # no persona_templates
 
+    # -- another machine: a paired Orca environment, through its helper terminal (remote.py) ----------
+
+    def run_command(self, machine: str, argv: list[str], timeout: float = 60.0) -> CommandResult:
+        return self._remote.run_command(machine, argv, timeout)
+
+    def read_file(self, machine: str, path: str) -> str | None:
+        return self._remote.read_file(machine, path)
+
+    def write_file(self, machine: str, path: str, text: str) -> None:
+        self._remote.write_file(machine, path, text)
+
     # -- internals ---------------------------------------------------------
 
     def _run(self, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
-        return run_orca(self._runner, argv, timeout, any_exit, self._environment, self._program)
+        return self._run_on(self._environment, argv, timeout, any_exit)
+
+    def _run_on(self, environment: str, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
+        return run_orca(self._runner, argv, timeout, any_exit, environment, self._program)
 
     def _pane_file(self, address: str) -> Path | None:
         return None if self._store is None else self._store.root / "orca" / f"pane-{quote(address, safe='')}.json"
