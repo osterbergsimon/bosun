@@ -999,13 +999,13 @@ class TickCliTest(CliCase):
         real_spawn = bosun_clifake.ORCH.spawn
         calls = []
 
-        def hang(spec):
+        def counting_spawn(spec):
             calls.append(1)
             return real_spawn(spec)
 
         with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.2), \
                 mock.patch.object(bosun_cli, "trust_problem", lambda *a, **k: time.sleep(3)), \
-                mock.patch.object(bosun_clifake.ORCH, "spawn", hang):
+                mock.patch.object(bosun_clifake.ORCH, "spawn", counting_spawn):
             began = time.monotonic()
             rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
         self.assertEqual(rc, 1, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
@@ -1013,6 +1013,23 @@ class TickCliTest(CliCase):
         self.assertIn("orchard: the tick timed out after 0.2s", err)
         self.assertEqual(calls, [])  # cut before the spawn: no terminal made
         self.assertIsNone(self.store.get_coordinator("orchard"))
+
+    def test_a_limit_passed_in_a_spawn_that_then_fails_still_cuts_the_tick(self):
+        self.ok("ratchet", "on")
+
+        def slow_failing_spawn(spec):
+            time.sleep(0.4)
+            raise PortError("spawn failed")
+
+        with mock.patch.object(ratchet, "TICK_PROJECT_TIMEOUT", 0.2), \
+                mock.patch.object(bosun_clifake.ORCH, "spawn", slow_failing_spawn), \
+                mock.patch.object(bosun_cli, "flush_owner_notices", lambda *a, **k: time.sleep(3)):
+            began = time.monotonic()
+            rc, out, err = self.run_cli("ratchet", "tick", "--digest-hour", "23:00")
+        self.assertEqual(rc, 1, f"tick -> {rc}\nstdout: {out}\nstderr: {err}")
+        self.assertLess(time.monotonic() - began, 2.5)
+        self.assertIn("orchard: the tick timed out after 0.2s", err)
+        self.ok("coordinator", "start", "orchard")  # no expiry left over to cut a start outside a tick
 
     def test_the_tick_leaves_sigalrm_unblocked_for_the_processes_a_start_runs(self):
         self.ok("ratchet", "on")

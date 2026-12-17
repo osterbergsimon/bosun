@@ -3003,16 +3003,17 @@ _tick_alarm = {"held": False, "expired": False}
 @contextlib.contextmanager
 def tick_alarm_held() -> Iterator[None]:
     """Hold the tick's time limit over a span that must not be cut (a coordinator's spawn and its record).
-    An alarm that goes off meanwhile is remembered, and _TickTimeout is raised when the span ends. The
-    signal mask stays as it is, so no child inherits a blocked SIGALRM."""
+    An alarm that goes off meanwhile is remembered, and _TickTimeout is raised when the span ends, also in
+    place of an error the span raised. The signal mask stays as it is, so no child inherits a blocked
+    SIGALRM."""
     _tick_alarm["held"] = True
     try:
         yield
     finally:
         _tick_alarm["held"] = False
-    if _tick_alarm["expired"]:
-        _tick_alarm["expired"] = False
-        raise _TickTimeout
+        if _tick_alarm["expired"]:
+            _tick_alarm["expired"] = False
+            raise _TickTimeout
 
 
 def tick_with_timeout(seconds: float, fn: Callable[[], Any]) -> Any:
