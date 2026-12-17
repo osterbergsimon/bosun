@@ -762,20 +762,16 @@ class LaneFlowTest(CliCase):
         spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
         self.assertEqual((spec.labels["bosun.tier"], spec.labels["bosun.model"]), ("standard", "opus"))
 
-    def test_model_override_with_an_unregistered_harness_is_refused(self):
-        self.init_project()
-        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--model", "codex:foo")
-        self.assertEqual(rc, 1)
-        self.assertIn("no Harness named 'codex'", err)
-        self.assertNotIn(("claim", "orchard-abc.1", "abc-1"), bosun_clifake.FakeTracker.log)
-
-    def test_model_override_with_a_model_the_harness_rejects_is_refused(self):
-        self.init_project()
-        rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--model",
-                                  "opencode:big")
-        self.assertEqual(rc, 1)
-        self.assertIn("does not name a provider/model", err)
-        self.assertNotIn(("claim", "orchard-abc.1", "abc-1"), bosun_clifake.FakeTracker.log)
+    def test_model_override_with_an_unregistered_harness_or_a_model_the_harness_rejects_is_refused(self):
+        for model, message in (("codex:foo", "no Harness named 'codex'"),
+                               ("opencode:big", "does not name a provider/model")):
+            with self.subTest(model):
+                self.setUp()
+                self.init_project()
+                rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder", "--model", model)
+                self.assertEqual(rc, 1)
+                self.assertIn(message, err)
+                self.assertNotIn(("claim", "orchard-abc.1", "abc-1"), bosun_clifake.FakeTracker.log)
 
     def test_wait_wakes_once_per_report(self):
         self.init_project()
@@ -985,36 +981,27 @@ class LaneFlowTest(CliCase):
         log = self.fakebin / "gh.log"
         return log.read_text().splitlines() if log.exists() else []
 
-    def test_status_does_not_ask_gh_again_for_a_kept_lane_with_no_pr(self):
-        self.init_project()
-        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
-        self.ok("lane", "close", "abc-1", "--outcome", "kept")
-        (self.fakebin / "gh").write_text(f"#!/bin/sh\necho \"$@\" >> '{self.fakebin}/gh.log'\necho '[]'\n")
-        self.assertEqual(self.parked(), [])
-        asked = len(self.gh_calls())
-        self.assertGreater(asked, 0)
-        cache = self.tmp / "state" / "bosun" / "pr-cache.json"
-        data = json.loads(cache.read_text())
-        for hit in data.values():
-            hit["at"] -= 120  # past the 60 s cache
-        cache.write_text(json.dumps(data))
-        self.assertEqual(self.parked(), [])
-        self.assertEqual(len(self.gh_calls()), asked)
-
-    def test_status_asks_gh_again_after_ten_minutes_for_a_kept_lane_with_no_pr(self):
-        self.init_project()
-        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
-        self.ok("lane", "close", "abc-1", "--outcome", "kept")
-        (self.fakebin / "gh").write_text(f"#!/bin/sh\necho \"$@\" >> '{self.fakebin}/gh.log'\necho '[]'\n")
-        self.assertEqual(self.parked(), [])
-        asked = len(self.gh_calls())
-        cache = self.tmp / "state" / "bosun" / "pr-cache.json"
-        data = json.loads(cache.read_text())
-        for hit in data.values():
-            hit["at"] -= 900  # a PR may have been opened since
-        cache.write_text(json.dumps(data))
-        self.assertEqual(self.parked(), [])
-        self.assertGreater(len(self.gh_calls()), asked)
+    def test_status_asks_gh_again_for_a_kept_lane_with_no_pr_only_after_ten_minutes(self):
+        for age, again in ((120, False), (900, True)):  # past the 60 s cache; a PR may have been opened since
+            with self.subTest(age=age):
+                self.setUp()
+                self.init_project()
+                self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+                self.ok("lane", "close", "abc-1", "--outcome", "kept")
+                (self.fakebin / "gh").write_text(f"#!/bin/sh\necho \"$@\" >> '{self.fakebin}/gh.log'\necho '[]'\n")
+                self.assertEqual(self.parked(), [])
+                asked = len(self.gh_calls())
+                self.assertGreater(asked, 0)
+                cache = self.tmp / "state" / "bosun" / "pr-cache.json"
+                data = json.loads(cache.read_text())
+                for hit in data.values():
+                    hit["at"] -= age
+                cache.write_text(json.dumps(data))
+                self.assertEqual(self.parked(), [])
+                if again:
+                    self.assertGreater(len(self.gh_calls()), asked)
+                else:
+                    self.assertEqual(len(self.gh_calls()), asked)
 
     def test_parked_lane_carries_its_report_path_and_pr_url(self):
         self.init_project()
@@ -1522,13 +1509,16 @@ class CoordinatorTest(CliCase):
         self.assertIn("already has a coordinator", err)  # known, so never started twice
 
     def test_model_override_on_coordinator(self):
-        self.init_project()
-        self.ok("coordinator", "start", "orchard", "--model", "claude:opus")
-        spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
-        self.assertEqual(spec.argv[1:3], ("--model", "opus"))
-        self.assertEqual(spec.labels["bosun.model"], "opus")
-        coord = json.loads((self.tmp / "state" / "bosun" / "orchard" / "coordinator.json").read_text())
-        self.assertEqual((coord.get("tier"), coord.get("model")), ("deep", "claude:opus"))
+        for extra, tier in (((), "deep"), (("--tier", "swift"), "swift")):  # the second is a none-tier coordinator
+            with self.subTest(extra):
+                self.setUp()
+                self.init_project()
+                self.ok("coordinator", "start", "orchard", *extra, "--model", "claude:opus")
+                spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
+                self.assertEqual(spec.argv[1:3], ("--model", "opus"))
+                self.assertEqual((spec.labels["bosun.tier"], spec.labels["bosun.model"]), (tier, "opus"))
+                coord = json.loads((self.tmp / "state" / "bosun" / "orchard" / "coordinator.json").read_text())
+                self.assertEqual((coord.get("tier"), coord.get("model")), (tier, "claude:opus"))
 
     def test_coordinator_carries_its_model_label(self):
         self.init_project()
@@ -1536,15 +1526,6 @@ class CoordinatorTest(CliCase):
         spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
         self.assertEqual((spec.labels["bosun.tier"], spec.labels["bosun.model"]), ("deep", "opus"))
         self.assertEqual(self.status()["projects"][0]["coordinator"]["model"], "opus")
-
-    def test_model_override_on_a_none_tier_coordinator(self):
-        self.init_project()
-        self.ok("coordinator", "start", "orchard", "--tier", "swift", "--model", "claude:opus")
-        spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
-        self.assertEqual(spec.argv[1:3], ("--model", "opus"))
-        self.assertEqual((spec.labels["bosun.tier"], spec.labels["bosun.model"]), ("swift", "opus"))
-        coord = json.loads((self.tmp / "state" / "bosun" / "orchard" / "coordinator.json").read_text())
-        self.assertEqual((coord.get("tier"), coord.get("model")), ("swift", "claude:opus"))
 
     def test_send_and_list_know_the_coordinator(self):
         self.init_project()

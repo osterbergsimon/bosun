@@ -195,13 +195,11 @@ class PlacementTest(unittest.TestCase):
     def test_refused_without_a_name_for_this_machine(self):
         self.assertRefused(self.open(home=""), "this machine has no name", "machine =")
 
-    def test_refused_without_the_remote_capability(self):
-        self.assertRefused(self.open(capabilities=CAPABILITIES - {PERSONA_TEMPLATES, REMOTE}),
-                           "box1", "no remote capability")
-
-    def test_refused_without_the_report_capability(self):
-        self.assertRefused(self.open(capabilities=CAPABILITIES - {PERSONA_TEMPLATES, REMOTE_REPORT}),
-                           "box1", "could not report", "remote_report")
+    def test_refused_without_the_remote_or_report_capability(self):
+        for missing, expected in ((REMOTE, ("box1", "no remote capability")),
+                                  (REMOTE_REPORT, ("box1", "could not report", "remote_report"))):
+            with self.subTest(missing=missing):
+                self.assertRefused(self.open(capabilities=CAPABILITIES - {PERSONA_TEMPLATES, missing}), *expected)
 
     def test_refused_when_the_orchestrator_cannot_read_the_opt_in(self):
         class NoRead(LoggedOrchestrator):

@@ -393,23 +393,19 @@ class QuadletTest(BoxCase):
         done = self.ok("quadlet", "--bind", "192.0.2.10", BOX_USER="orchard", BOX_HOME="/home/orchard")
         self.assertIn("Volume=bosun-box-home:/home/orchard:Z", done.stdout.splitlines())
 
-    def test_a_custom_port_bind_and_pairing_address_reach_the_unit(self):
-        done = self.ok("quadlet", "--bind", "192.0.2.20", "--port", "7000",
-                       "--pairing-address", "box.example.invalid")
-        for line in ("PublishPort=192.0.2.20:7000:7000",
-                     "Environment=BOX_PAIRING_ADDRESS=box.example.invalid",
-                     "Exec=box-serve --bind 0.0.0.0 --port 7000 "
-                     "--pairing-address box.example.invalid --refuse-public"):
-            self.assertIn(line, done.stdout.splitlines())
-
-    def test_the_port_bind_and_pairing_address_variables_reach_the_unit(self):
-        done = self.ok("quadlet", BOX_BIND="2001:db8::10", BOX_PORT="7000",
-                       BOX_PAIRING_ADDRESS="box.example.invalid")
-        for line in ("PublishPort=[2001:db8::10]:7000:7000",
-                     "Environment=BOX_PAIRING_ADDRESS=box.example.invalid",
-                     "Exec=box-serve --bind 0.0.0.0 --port 7000 "
-                     "--pairing-address box.example.invalid --refuse-public"):
-            self.assertIn(line, done.stdout.splitlines())
+    def test_the_port_bind_and_pairing_address_reach_the_unit(self):
+        for publish, args, env in (
+                ("PublishPort=192.0.2.20:7000:7000",
+                 ("--bind", "192.0.2.20", "--port", "7000", "--pairing-address", "box.example.invalid"), {}),
+                ("PublishPort=[2001:db8::10]:7000:7000", (),
+                 {"BOX_BIND": "2001:db8::10", "BOX_PORT": "7000", "BOX_PAIRING_ADDRESS": "box.example.invalid"})):
+            done = self.ok("quadlet", *args, **env)
+            for line in (publish,
+                         "Environment=BOX_PAIRING_ADDRESS=box.example.invalid",
+                         "Exec=box-serve --bind 0.0.0.0 --port 7000 "
+                         "--pairing-address box.example.invalid --refuse-public"):
+                with self.subTest(line=line):
+                    self.assertIn(line, done.stdout.splitlines())
 
     def test_invalid_values_are_refused_before_the_engine(self):
         cases = (

@@ -304,11 +304,16 @@ class HerdrTest(unittest.TestCase):
         self.assertEqual(f.calls, [["hc", "send", "t2", "hi"], ["hc", "get", "--json", "t2"],
                                    ["hc", "kill", "t2"], ["hc", "get", "--json", "t2"], ["hc", "rm", "t2"]])
 
-    def test_stop_removes_a_finished_lane_without_killing_it(self):
-        f = Fake()
-        f.get["t2"]["state"] = "finished"
-        HerdrOrchestrator(f).stop(LaneHandle("a", "t2"))
-        self.assertEqual([c[1] for c in f.calls], ["get", "rm"])
+    def test_stop_of_a_finished_or_gone_terminal_does_not_kill_it(self):
+        for state, calls in (("finished", ["get", "rm"]), (None, ["get"])):  # None: the terminal is gone
+            with self.subTest(state):
+                f = Fake()
+                if state:
+                    f.get["t2"]["state"] = state
+                else:
+                    del f.get["t2"]
+                HerdrOrchestrator(f).stop(LaneHandle("a", "t2"))
+                self.assertEqual([c[1] for c in f.calls], calls)
 
     def test_stop_waits_for_the_killed_terminal_to_finish_before_rm(self):
         f = Fake()
@@ -340,12 +345,6 @@ class HerdrTest(unittest.TestCase):
             f = Fake()
             HerdrOrchestrator(f).stop(LaneHandle("a", "t2"))
             self.assertEqual([c[1] for c in f.calls], ["get", "kill"])
-
-    def test_stop_of_a_terminal_that_is_gone_is_done(self):
-        f = Fake()
-        del f.get["t2"]
-        HerdrOrchestrator(f).stop(LaneHandle("a", "t2"))
-        self.assertEqual([c[1] for c in f.calls], ["get"])
 
     def test_stop_raises_when_hc_cannot_say(self):
         o = HerdrOrchestrator(lambda argv, timeout=None: HcResult(1, "", json.dumps({"error": {"message": "server down"}})))

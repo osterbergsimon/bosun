@@ -135,36 +135,29 @@ class PhaseTest(Case):
                                                      "--workspace-status", "in-progress")])
 
     def test_opened(self):
-        self.open()
-        self.assertEqual(self.sets(), [self.set_argv("--display-name", "hka-3 · builder",
-                                                     "--comment", "bosun-hka.3 · standard · opened",
-                                                     "--workspace-status", "in-progress")])
+        def open_reviewer():
+            self.ws = self.review()
 
-    def test_comment_shows_the_model_in_place_of_the_tier(self):
-        self.open(model="claude:opus")
-        self.assertEqual(self.sets(), [self.set_argv("--display-name", "hka-3 · builder",
-                                                     "--comment", "bosun-hka.3 · claude:opus · opened",
-                                                     "--workspace-status", "in-progress")])
+        for name, display, comment, setup in (
+                ("builder", "hka-3 · builder", "bosun-hka.3 · standard · opened", self.open),
+                ("the model in place of the tier", "hka-3 · builder", "bosun-hka.3 · claude:opus · opened",
+                 lambda: self.open(model="claude:opus")),
+                ("reviewer worktree", "hka-3-r1 · reviewer", "bosun-hka.3 · standard · opened", open_reviewer)):
+            with self.subTest(name):
+                self.setUp()
+                setup()
+                self.assertEqual(self.sets(), [self.set_argv("--display-name", display, "--comment", comment,
+                                                             "--workspace-status", "in-progress")])
 
-    def test_reviewer_worktree(self):
-        self.ws = self.review()
-        self.assertEqual(self.sets(), [self.set_argv("--display-name", "hka-3-r1 · reviewer",
-                                                     "--comment", "bosun-hka.3 · standard · opened",
-                                                     "--workspace-status", "in-progress")])
-
-    def test_reported_with_a_pr_is_in_review(self):
-        self.open()
-        self.report()
-        self.record("reported", {"reported": 2.0})
-        self.assertEqual(self.sync(), [self.set_argv("--comment", "bosun-hka.3 · standard · in review",
-                                                     "--workspace-status", "in-review", "--pr", "12")])
-
-    def test_reported_without_a_pr(self):
-        self.open()
-        self.report("none")
-        self.record("reported", {"reported": 2.0})
-        self.assertEqual(self.sync(), [self.set_argv("--comment", "bosun-hka.3 · standard · reported",
-                                                     "--workspace-status", "in-review")])
+    def test_reported_is_in_review_with_the_pr_when_there_is_one(self):
+        for pr, comment, extra in (("12", "in review", ("--pr", "12")), ("none", "reported", ())):
+            with self.subTest(pr=pr):
+                self.setUp()
+                self.open()
+                self.report(pr)
+                self.record("reported", {"reported": 2.0})
+                self.assertEqual(self.sync(), [self.set_argv("--comment", f"bosun-hka.3 · standard · {comment}",
+                                                             "--workspace-status", "in-review", *extra)])
 
     def test_sent_back_is_working_and_keeps_the_pr(self):
         self.open()
@@ -176,17 +169,14 @@ class PhaseTest(Case):
                                                      "--workspace-status", "in-progress")])
         self.assertEqual(self.fields()["linkedPR"], 12)
 
-    def test_merged(self):
-        self.open()
-        self.record("merged")
-        self.assertEqual(self.sync(), [self.set_argv("--comment", "bosun-hka.3 · standard · merged",
-                                                     "--workspace-status", "completed")])
-
-    def test_closed_and_kept(self):
-        self.open()
-        self.record("closed", outcome="kept")
-        self.assertEqual(self.sync(), [self.set_argv("--comment", "bosun-hka.3 · standard · closed",
-                                                     "--workspace-status", "completed")])
+    def test_merged_and_closed_are_completed(self):
+        for kind, kwargs in (("merged", {}), ("closed", {"outcome": "kept"})):
+            with self.subTest(kind):
+                self.setUp()
+                self.open()
+                self.record(kind, **kwargs)
+                self.assertEqual(self.sync(), [self.set_argv("--comment", f"bosun-hka.3 · standard · {kind}",
+                                                             "--workspace-status", "completed")])
 
     def test_nothing_new_asks_orca_nothing(self):
         self.open()
