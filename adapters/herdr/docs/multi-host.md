@@ -173,6 +173,24 @@ gives `hub`'s hc user what its ssh login on `box1` can do (`run`, `exec`, `file`
 remove `hub` from `accept_lanes_from`; to take the reach away, `hc machine rm box1` on `hub` and remove
 its key on `box1` (running terminals keep running there).
 
+## A lane on your machine, from a box
+
+The other way round: a project homed on a box (`box1`, where its coordinator and its hc core run) places a
+lane on your own machine (`desk`). **Hub** is hc's word for the machine that runs the coordinator, so here
+`box1` is the hub and `desk` its machine; elsewhere in bosun's docs "hub" can mean your desktop. Everything
+in [Lanes from another machine's coordinator](#lanes-from-another-machines-coordinator) holds with `box1` as
+`<hub>` and `desk` as `<remote>`:
+
+- on `box1`: ssh trust `box1` to `desk` (a key in `desk`'s `authorized_keys`; a separate user is safer, since
+  whoever controls the box can then run anything as that user), `hc machine add <user>@desk.example.com
+  --name desk`, `machine = "box1"` in its bosun config;
+- on `desk`: `accept_lanes_from = ["box1"]`, `bosun`, `git` and the agent CLI on the login PATH, the clone
+  trusted once, `hc` too.
+
+Not tested: whether the hc core `hc machine add` starts on `desk` for the box is the one your own desktop app
+uses (so its UI shows the lane) or a second one, and whether `hc machine add` turning on linger for that user
+is acceptable. For Orca see [its guide](../../orca/README.md#guide-a-lane-on-your-own-machine).
+
 ## A lane's workspace on another machine
 
 `bosun lane open <issue> --role builder --machine box1`, run in the coordinator's terminal on `hub`. Not
