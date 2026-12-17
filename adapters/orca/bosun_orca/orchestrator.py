@@ -15,14 +15,14 @@ import subprocess
 import time
 import unicodedata
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable
 from urllib.parse import quote
 
 from bosun.errors import PortError
 from bosun.fsutil import atomic_write
 from bosun.model import AgentStatus, CommandResult, Event, LaneHandle, LaneStatus, LaunchSpec
-from bosun.ports import PROMPT_FLAG
+from bosun.ports import PROMPT_FLAG, REMOTE, REMOTE_REPORT
 from bosun.state import StateStore
 
 from .events import Seen, caller_lanes, diff
@@ -125,6 +125,13 @@ def _command(spec: LaunchSpec) -> str:
     if spec.env:
         argv = ["env", *(f"{k}={v}" for k, v in spec.env.items()), *argv]
     return f"sh -c {_quote(shlex.join(argv))}"
+
+
+def _split(address: str) -> tuple[str | None, str]:
+    """The machine of a `<machine>/<terminal>` address (None: one of this instance's environment) and the
+    terminal handle that machine's Orca knows."""
+    machine, sep, terminal = address.partition("/")
+    return (machine, terminal) if sep else (None, address)
 
 
 def _status(terminal: dict, agent: dict | None, all_agents: bool) -> AgentStatus:
@@ -240,7 +247,9 @@ class OrcaOrchestrator:
     # -- Orchestrator port -------------------------------------------------
 
     def capabilities(self) -> frozenset[str]:
-        return frozenset()
+        """`remote`: spec.machine names a paired Orca environment, where the lane's terminal is made.
+        `remote_report`: next_event polls that environment's agents, so its lanes' turn ends reach here."""
+        return frozenset({REMOTE, REMOTE_REPORT})
 
     def spawn(self, spec: LaunchSpec) -> LaneHandle:
         """`terminal create` in the Orca worktree at spec.cwd, running `sh -c` on `env K=V... argv` (the CLI
@@ -252,9 +261,15 @@ class OrcaOrchestrator:
 
         With the `bosun.prompt_flag` label (a program that never reports it is ready, so Orca would wait on
         a `tui-idle` it may never give and never send) the task goes in argv after that flag instead, the
-        program is started from argv, and nothing is waited for or sent afterwards."""
-        if spec.machine is not None:
-            raise PortError(f"orca: starts lanes on this machine only, not on {spec.machine}")
+        program is started from argv, and nothing is waited for or sent afterwards.
+
+        With spec.machine, the name of a saved Orca environment (a paired machine), the terminal is made
+        there, in the worktree the core made at spec.cwd, and its address is `<machine>/<handle>`. A clone
+        that Orca there does not know yet is added once (`repo add`). There is no Orca setup to wait for
+        and no pane to record: both are this machine's."""
+        machine = spec.machine
+        if machine is not None and (not machine or "/" in machine):
+            raise PortError(f"orca: {machine!r} is not an Orca environment name")
         self._sidebar.sync()  # lanes that reported or merged since (see sidebar.py)
         prompt_flag = spec.labels.get(PROMPT_FLAG)
         if prompt_flag and spec.task:
@@ -262,16 +277,18 @@ class OrcaOrchestrator:
             # there) and the whole first message is one argv word the program submits as the session opens.
             spec = replace(spec, argv=(*spec.argv, prompt_flag, spec.task), task="")
         command = _command(spec)  # first: a spec it refuses waits for nothing
-        await_setup(spec.cwd, self._sleep, self._clock, self._program)
-        address = self._create(spec, command)
-        handle = LaneHandle(lane_id=spec.labels.get("bosun.lane") or spec.name, address=address)
+        if machine is None:
+            await_setup(spec.cwd, self._sleep, self._clock, self._program)
+        address = self._create(spec, command, machine)
+        handle = LaneHandle(lane_id=spec.labels.get("bosun.lane") or spec.name, address=address, machine=machine)
         if spec.task:
             try:
                 self._await_agent(handle)
                 self.send(handle, spec.task)
             except PortError as e:
                 self._undelivered[handle.address] = e.reason
-        self._record_pane(handle.address)  # last: by now Orca has had time to give the PTY its pane
+        if machine is None:
+            self._record_pane(handle.address)  # last: by now Orca has had time to give the PTY its pane
         return handle
 
     def undelivered(self, handle: LaneHandle) -> str | None:
@@ -283,12 +300,13 @@ class OrcaOrchestrator:
         """`terminal send --text=T --enter --wait-submit S`. Accepted input is sent: a turn Orca did not see
         start is no error, since sending again could give the agent the message twice. `--text=` because
         Orca reads a separate value that starts with `--` as another flag."""
+        environment, terminal = self._at(handle.address)
         before = self._row_time(handle.address)
         blocked = (f"orca: {BLOCKED}: the agent at {handle.address} shows a permission or trust menu; answer "
                    f"it in that terminal, check what arrived, then send again")
         try:
-            result = self._run(["terminal", "send", "--terminal", handle.address, f"--text={text}", "--enter",
-                                "--wait-submit", str(SUBMIT_WAIT)], any_exit=True)
+            result = self._run_on(environment, ["terminal", "send", "--terminal", terminal, f"--text={text}",
+                                                "--enter", "--wait-submit", str(SUBMIT_WAIT)], any_exit=True)
         except PortError as e:
             if isinstance(e, OrcaError) and (BLOCKED in (e.code or "") or BLOCKED in e.reason):
                 raise PortError(blocked) from None
@@ -341,16 +359,21 @@ class OrcaOrchestrator:
 
     def list(self) -> list[LaneStatus]:
         """`terminal list` joined to `agent list` on the pane: an agent's `paneKey` is its terminal's
-        `<tabId>:<leafId>`. A list Orca cut short is an error: a missing terminal reads as gone."""
+        `<tabId>:<leafId>`. A list Orca cut short is an error: a missing terminal reads as gone. Also those of
+        each machine an open lane runs on, as `<machine>/<handle>`; a machine that does not answer gives its
+        lanes as unknown, not gone."""
         self._sidebar.sync()
-        return [LaneStatus(LaneHandle("", address), status) for address, (status, _) in self._snapshot().items()]
+        lanes = [address for _, address in caller_lanes(self._store, None, self._environment)]
+        return [LaneStatus(LaneHandle("", address, _split(address)[0]), status)
+                for address, (status, _) in self._snapshot(lanes).items()]
 
     def stop(self, handle: LaneHandle) -> None:
         """`terminal close --terminal <h> --tab`. A terminal Orca no longer has counts as stopped, also
         behind a stale handle when neither its PTY nor its pane is listed any more."""
         self._sidebar.sync()  # a merged lane says so before its worktree goes
+        environment, terminal = self._at(handle.address)
         try:
-            self._run(["terminal", "close", "--terminal", handle.address, "--tab"])
+            self._run_on(environment, ["terminal", "close", "--terminal", terminal, "--tab"])
         except OrcaError as e:
             if e.code not in GONE and not (e.code == STALE and self._closed(handle.address)):
                 raise
@@ -376,6 +399,11 @@ class OrcaOrchestrator:
 
     def _run_on(self, environment: str, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
         return run_orca(self._runner, argv, timeout, any_exit, environment, self._program)
+
+    def _at(self, address: str) -> tuple[str, str]:
+        """The environment to ask about `address`, and the terminal handle there."""
+        machine, terminal = _split(address)
+        return machine or self._environment, terminal
 
     def _pane_file(self, address: str) -> Path | None:
         return None if self._store is None else self._store.root / "orca" / f"pane-{quote(address, safe='')}.json"
@@ -416,13 +444,28 @@ class OrcaOrchestrator:
         return not any(t.get("handle") == address or t.get("ptyId") == pty
                        or (t.get("tabId"), t.get("leafId")) == where for t in terminals)
 
-    def _snapshot(self) -> dict[str, tuple[AgentStatus, object]]:
-        """address -> (status, the agent row's updatedAt) of every terminal."""
-        result = self._run(["terminal", "list", "--limit", str(LIMIT)])
+    def _snapshot(self, addresses: Iterable[str] = (), local: bool = True) -> dict[str, tuple[AgentStatus, object]]:
+        """address -> (status, the agent row's updatedAt) of every terminal of this instance's environment
+        (with `local`) and of each machine one of `addresses` is on (`<machine>/<handle>`): one listing per
+        environment. A machine that does not answer gives those addresses as unknown: a lost link is not
+        proof that its lanes are gone."""
+        addresses = list(addresses)
+        out = self._listing(self._environment) if local else {}
+        for machine in sorted({m for m, _ in map(_split, addresses) if m}):
+            try:
+                out.update({f"{machine}/{h}": row for h, row in self._listing(machine).items()})
+            except PortError:
+                theirs = [a for a in addresses if a.startswith(f"{machine}/")]
+                out.update(dict.fromkeys(theirs, (AgentStatus.UNKNOWN, None)))
+        return out
+
+    def _listing(self, environment: str) -> dict[str, tuple[AgentStatus, object]]:
+        """handle -> (status, the agent row's updatedAt) of every terminal of one environment."""
+        result = self._run_on(environment, ["terminal", "list", "--limit", str(LIMIT)])
         terminals = rows(result, "terminals")
         if result.get("truncated"):
             raise PortError(f"orca: `terminal list` gave only part of the terminals (limit {LIMIT})")
-        listing = self._run(["agent", "list"])
+        listing = self._run_on(environment, ["agent", "list"])
         agents = {a["paneKey"]: a for a in rows(listing, "agents") if a.get("paneKey")}
         all_agents = not listing.get("truncated")
         out = {}
@@ -438,8 +481,9 @@ class OrcaOrchestrator:
         lanes = caller_lanes(self._store, self.caller_address(), self._environment)
         if not lanes:
             return None, None
+        addresses = [a for _, a in lanes]
         with self._seen.locked() as seen:
-            snapshot = self._snapshot()
+            snapshot = self._snapshot(addresses, local=any(_split(a)[0] is None for a in addresses))
             event = diff(seen, lanes, snapshot)
             live = [a for _, a in lanes if a in snapshot and seen.get(a, {}).get("status") != "exited"]
         working = len(live) == 1 and snapshot[live[0]][0] is AgentStatus.WORKING
@@ -447,9 +491,11 @@ class OrcaOrchestrator:
 
     def _turn_ended(self, address: str, seconds: float) -> bool:
         """Block until the agent's TUI is idle, `seconds` at most. False also when Orca could not say."""
+        environment, terminal = self._at(address)
         try:
-            result = self._run(["terminal", "wait", "--terminal", address, "--for", "tui-idle",
-                                "--timeout-ms", str(max(1, int(seconds * 1000)))], seconds + 10, any_exit=True)
+            result = self._run_on(environment, ["terminal", "wait", "--terminal", terminal, "--for", "tui-idle",
+                                                "--timeout-ms", str(max(1, int(seconds * 1000)))], seconds + 10,
+                                  any_exit=True)
         except PortError:
             return False
         wait = result.get("wait")
@@ -462,7 +508,8 @@ class OrcaOrchestrator:
             with self._seen.locked() as seen:
                 if address not in seen:
                     return None
-            return self._snapshot().get(address, (None, None))[1]
+            machine = _split(address)[0]
+            return self._snapshot([address], local=machine is None).get(address, (None, None))[1]
         except (PortError, OSError):
             return None  # never a reason not to send
 
@@ -480,37 +527,62 @@ class OrcaOrchestrator:
     def _unsure(e: PortError) -> PortError:
         return PortError(f"{e.reason}; the text may have arrived: check the terminal before sending again")
 
-    def _create(self, spec: LaunchSpec, command: str) -> str:
-        """`terminal create`, giving the new terminal's handle. When it may have made one without saying
-        which (a timeout, no handle), the terminal of this title that was not there before is taken."""
-        before = self._titled(spec)
+    def _create(self, spec: LaunchSpec, command: str, machine: str | None = None) -> str:
+        """`terminal create`, giving the new terminal's address. When it may have made one without saying
+        which (a timeout, no handle), the terminal of this title that was not there before is taken. On a
+        machine whose Orca does not know the worktree, its clone is added there and the create tried once more."""
+        environment, prefix = (machine, f"{machine}/") if machine else (self._environment, "")
+        argv = ["terminal", "create", "--worktree", f"path:{spec.cwd}", "--title", spec.name, "--command", command,
+                "--keep-open"]
+        before = self._titled(spec, environment)
         try:
-            result = self._run(["terminal", "create", "--worktree", f"path:{spec.cwd}", "--title", spec.name,
-                                "--command", command, "--keep-open"])
+            try:
+                result = self._run_on(environment, argv)
+            except OrcaError as e:
+                if machine is None or e.code not in NO_WORKTREE:
+                    raise
+                self._add_repo(machine, spec.cwd)
+                before = self._titled(spec, environment)
+                result = self._run_on(environment, argv)
             terminal = result.get("terminal")
             address = terminal.get("handle") if isinstance(terminal, dict) else None
             if address:
-                return str(address)
+                return prefix + str(address)
             failure: PortError = PortError("orca: `terminal create` gave no terminal handle")
         except PortError as e:
             if isinstance(e, OrcaError) and e.code in NO_WORKTREE:
+                if machine:
+                    raise PortError(f"{e.reason}; Orca on {machine} does not take the worktree {spec.cwd}, "
+                                    f"even with its clone added") from None
                 raise PortError(f"{e.reason}; Orca runs terminals only in worktrees it knows: set "
                                 f'`workspace = "orca-worktree"` and add the project with '
                                 f"`{self._program} repo add --path <main checkout>`") from None
             if not _unknown_outcome(e):
                 raise
             failure = e
-        after = self._titled(spec) if before is not None else None
+        after = self._titled(spec, environment) if before is not None else None
         new = sorted(set(after or ()) - set(before or ()))
         if len(new) == 1:
-            return new[0]
+            return prefix + new[0]
         left = f"these new terminals are titled {spec.name}: {', '.join(new)}" if new else "it may have left one"
-        raise PortError(f"{failure.reason}; {left}; check `{self._program} terminal list`")
+        where = f" --environment {machine}" if machine else ""
+        raise PortError(f"{failure.reason}; {left}; check `{self._program} terminal list{where}`")
 
-    def _titled(self, spec: LaunchSpec) -> set[str] | None:
+    def _add_repo(self, machine: str, worktree: Path) -> None:
+        """`repo add` on `machine` of the clone that `worktree` there is a worktree of."""
+        res = self.run_command(machine, ["git", "-C", str(worktree), "rev-parse", "--git-common-dir"])
+        if res.returncode != 0 or not res.stdout.strip():
+            raise PortError(f"orca: cannot find the clone of {worktree} on {machine}: "
+                            f"{' '.join(res.stdout.split())[:200] or f'exit {res.returncode}'}")
+        common = PurePosixPath(str(worktree)) / res.stdout.strip()
+        clone = common.parent if common.name == ".git" else common
+        self._run_on(machine, ["repo", "add", "--path", str(clone)])
+
+    def _titled(self, spec: LaunchSpec, environment: str) -> set[str] | None:
         """The handles of spec.cwd's terminals titled spec.name; None when Orca cannot list them all."""
         try:
-            result = self._run(["terminal", "list", "--worktree", f"path:{spec.cwd}", "--limit", str(LIMIT)])
+            result = self._run_on(environment, ["terminal", "list", "--worktree", f"path:{spec.cwd}",
+                                                "--limit", str(LIMIT)])
             terminals = rows(result, "terminals")
         except PortError:
             return None
@@ -537,16 +609,18 @@ class OrcaOrchestrator:
                         f"see it); nothing was sent")
 
     def _has_agent(self, handle: LaneHandle) -> bool:
-        terminals = rows(self._run(["terminal", "list", "--limit", str(LIMIT)]), "terminals")
-        pane = next((f"{t.get('tabId')}:{t.get('leafId')}" for t in terminals
-                     if t.get("handle") == handle.address), None)
+        environment, terminal = self._at(handle.address)
+        terminals = rows(self._run_on(environment, ["terminal", "list", "--limit", str(LIMIT)]), "terminals")
+        pane = next((f"{t.get('tabId')}:{t.get('leafId')}" for t in terminals if t.get("handle") == terminal), None)
         return pane is not None and any(a.get("paneKey") == pane
-                                        for a in rows(self._run(["agent", "list"]), "agents"))
+                                        for a in rows(self._run_on(environment, ["agent", "list"]), "agents"))
 
     def _wait_ready(self, handle: LaneHandle) -> None:
         """Wait until the agent's TUI is idle; a message sent to a booting agent can be dropped."""
-        result = self._run(["terminal", "wait", "--terminal", handle.address, "--for", "tui-idle",
-                            "--timeout-ms", str(int(READY_TIMEOUT * 1000))], READY_TIMEOUT + 10, any_exit=True)
+        environment, terminal = self._at(handle.address)
+        result = self._run_on(environment, ["terminal", "wait", "--terminal", terminal, "--for", "tui-idle",
+                                            "--timeout-ms", str(int(READY_TIMEOUT * 1000))], READY_TIMEOUT + 10,
+                              any_exit=True)
         wait = result.get("wait")
         wait = wait if isinstance(wait, dict) else {}
         if wait.get("satisfied") is not True:

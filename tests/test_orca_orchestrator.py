@@ -18,8 +18,8 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "adapters" / "orca")]
 
 from bosun import cli
 from bosun.errors import PortError
-from bosun.model import AgentStatus, LaneHandle, LaneRequest, LaunchSpec, Workspace
-from bosun.ports import Orchestrator
+from bosun.model import AgentStatus, CommandResult, LaneHandle, LaneRequest, LaunchSpec, Workspace
+from bosun.ports import REMOTE, REMOTE_REPORT, Orchestrator
 from bosun.registry import Registry
 from bosun.state import LaneRecord, StateStore
 from bosun_orca import OrcaOrchestrator, OrcaResult, register, subprocess_runner
@@ -137,7 +137,7 @@ class PortTest(Guarded):
         self.assertIn("orca", cli.adapter_registry().names("Orchestrator"))
         o = OrcaOrchestrator(Fake())
         self.assertIsInstance(o, Orchestrator)
-        self.assertEqual(o.capabilities(), frozenset())
+        self.assertEqual(o.capabilities(), frozenset({REMOTE, REMOTE_REPORT}))
         self.assertIsNone(o.install_persona("builder", "standard", "text", ["claude"]))
 
     def test_program_prefers_orca_server_then_orca_ide_and_never_the_screen_reader(self):
@@ -556,10 +556,11 @@ class SpawnTest(Guarded):
             with self.assertRaisesRegex(PortError, "no terminal handle"):
                 orchestrator(fake).spawn(spec())
 
-    def test_a_lane_on_another_machine_is_refused(self):
+    def test_a_machine_name_orca_cannot_have_is_refused(self):
         fake = running()
-        with self.assertRaisesRegex(PortError, "this machine only"):
-            orchestrator(fake).spawn(spec(machine="vps"))
+        for machine in ("", "desk/term_1"):
+            with self.assertRaisesRegex(PortError, "not an Orca environment name"):
+                orchestrator(fake).spawn(spec(machine=machine))
         self.assertEqual(fake.calls, [])
 
     def test_a_failed_first_message_keeps_the_handle(self):
@@ -1097,3 +1098,144 @@ class SubprocessTest(Guarded):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+DESK = ["--environment", "desk", "--json"]
+WT = "/home/me/.local/share/bosun/worktrees/orchard/hka-3"  # the worktree the core made on desk
+CLONE = "/home/me/.local/share/bosun/clones/orchard"
+
+
+class Environments:
+    """One Fake per `--environment`; `down` environments raise as a runner that times out does."""
+
+    def __init__(self, **fakes):
+        self.fakes, self.calls, self.down = fakes, [], set()
+
+    def __call__(self, argv, timeout):
+        self.calls.append(list(argv))
+        environment = argv[argv.index("--environment") + 1]
+        if environment in self.down:
+            raise PortError(f"orca: `orca-ide {argv[1]} {argv[2]}` timed out")
+        return self.fakes[environment](argv, timeout)
+
+    def on(self, environment):
+        return [c for c in self.calls if c[-3:] == ["--environment", environment, "--json"]]
+
+
+class RemoteLaneTest(Guarded):
+    """A lane whose spec names a machine: a paired Orca environment, `desk`, from a box whose own is local."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = StateStore(tmp.name)
+        env = mock.patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "term_c"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.desk, self.local = running(), Fake([terminal(1)], [agent(1, "working")])
+        self.fakes = Environments(local=self.local, desk=self.desk)
+        self.now, self.slept = 0.0, []
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+    def orca(self):
+        return OrcaOrchestrator(self.fakes, sleep=self.sleep, store=self.store, clock=lambda: self.now)
+
+    def lane(self, n, machine="desk"):
+        lane = f"hka-{n}"
+        address = f"{machine}/term_{n}" if machine else f"term_{n}"
+        request = LaneRequest("orchard", lane, "builder", "standard", lane, parent=LaneHandle("c", "term_c"),
+                              machine=machine)
+        self.store.write_lane(LaneRecord(request, Workspace(Path(WT), lane, "main", machine=machine),
+                                         LaneHandle(lane, address, machine), "started"))
+
+    def test_spawn_makes_the_terminal_there_and_sends_the_task(self):
+        handle = self.orca().spawn(spec(machine="desk", cwd=Path(WT)))
+        self.assertEqual(handle, LaneHandle("hka-3", "desk/term_9", "desk"))
+        command = command_of(self.desk)
+        on = lambda call: [*call[:-3], *DESK]
+        self.assertEqual(self.fakes.calls, [
+            ["orca-ide", "terminal", "list", "--worktree", f"path:{WT}", "--limit", "10000", *DESK],
+            on(create_call(command, cwd=WT)), on(WAIT), on(TERMINALS), on(AGENTS), on(send_call(TASK))])
+        self.assertFalse((self.store.root / "orca").exists() and any((self.store.root / "orca").glob("pane-*")),
+                         "no pane file: stop's stale-handle check is this machine's")
+
+    def test_spawn_adds_the_clone_once_when_orca_there_does_not_know_the_worktree(self):
+        self.desk.answers[("terminal", "create")] = [failed("selector_not_found"), created()]
+        self.desk.answers[("repo", "add")] = ok({"repo": {"path": CLONE}})
+        o = self.orca()
+        with mock.patch.object(o, "run_command", return_value=CommandResult(0, f"{CLONE}/.git\n")) as run:
+            handle = o.spawn(spec(machine="desk", cwd=Path(WT)))
+        self.assertEqual(handle.address, "desk/term_9")
+        run.assert_called_once_with("desk", ["git", "-C", WT, "rev-parse", "--git-common-dir"])
+        self.assertIn(["orca-ide", "repo", "add", "--path", CLONE, *DESK], self.fakes.calls)
+        self.assertEqual(len(self.desk.made("create")), 2)
+
+    def test_a_worktree_orca_there_still_does_not_take_is_an_error(self):
+        self.desk.answers[("terminal", "create")] = failed("selector_not_found")
+        self.desk.answers[("repo", "add")] = ok({})
+        o = self.orca()
+        with mock.patch.object(o, "run_command", return_value=CommandResult(0, f"{CLONE}/.git\n")), \
+                self.assertRaisesRegex(PortError, "Orca on desk does not take the worktree"):
+            o.spawn(spec(machine="desk", cwd=Path(WT)))
+        self.assertEqual(len(self.desk.made("create")), 2, "tried once more, not again and again")
+        with mock.patch.object(o, "run_command", return_value=CommandResult(128, "fatal: not a git repository")), \
+                self.assertRaisesRegex(PortError, "cannot find the clone of .* on desk: fatal"):
+            o.spawn(spec(machine="desk", cwd=Path(WT)))
+
+    def test_send_and_stop_go_to_the_terminal_there(self):
+        handle = LaneHandle("hka-3", "desk/term_9", "desk")
+        self.orca().send(handle, "hi")
+        self.orca().stop(handle)
+        self.assertEqual(self.fakes.calls, [[*send_call("hi")[:-3], *DESK],
+                                            ["orca-ide", "terminal", "close", "--terminal", "term_9", "--tab", *DESK]])
+        self.desk.answers[("terminal", "close")] = failed("terminal_not_found")
+        self.orca().stop(handle)  # gone there: stopped
+
+    def test_list_gives_the_terminals_there_by_machine(self):
+        self.lane(9)
+        got = {s.handle.address: (s.handle.machine, s.status) for s in self.orca().list()}
+        self.assertEqual(got, {"term_1": (None, AgentStatus.WORKING), "desk/term_9": ("desk", AgentStatus.DONE)})
+
+    def test_list_gives_the_lanes_of_a_machine_that_does_not_answer_as_unknown(self):
+        self.lane(9)
+        self.fakes.down.add("desk")
+        got = {s.handle.address: s.status for s in self.orca().list()}
+        self.assertEqual(got, {"term_1": AgentStatus.WORKING, "desk/term_9": AgentStatus.UNKNOWN})
+
+    def test_next_event_reports_a_lane_there(self):
+        self.lane(9)
+        self.desk.answers[("agent", "list")] = agents(agent(9, "working"))
+        self.assertIsNone(self.orca().next_event(0))
+        self.desk.answers[("agent", "list")] = agents(agent(9, "done"))
+        event = self.orca().next_event(0)
+        self.assertEqual((event.kind, event.lane_id, dict(event.data)), ("lane.reported", "hka-9",
+                                                                        {"address": "desk/term_9"}))
+        self.assertEqual(self.fakes.on("local"), [], "only the environments the lanes are on are asked")
+
+    def test_next_event_waits_on_the_only_lane_there(self):
+        self.lane(9)
+        self.desk.answers[("agent", "list")] = agents(agent(9, "working"))
+        self.orca().next_event(5)
+        waits = self.desk.made("wait")
+        self.assertTrue(waits)
+        self.assertEqual(waits[0][:5], ["orca-ide", "terminal", "wait", "--terminal", "term_9"])
+
+    def test_a_machine_that_does_not_answer_gives_no_exited(self):
+        self.lane(9)
+        self.lane(1, machine=None)
+        self.desk.answers[("agent", "list")] = agents(agent(9, "working"))
+        self.assertIsNone(self.orca().next_event(0))
+        self.fakes.down.add("desk")
+        self.assertIsNone(self.orca().next_event(0))
+        self.local.answers[("agent", "list")] = agents(agent(1, "done"))
+        self.assertEqual(self.orca().next_event(0).lane_id, "hka-1", "the other lanes still report")
+        self.assertIsNone(self.orca().next_event(0))
+        self.fakes.down.discard("desk")
+        self.desk.answers[("agent", "list")] = agents(agent(9, "done"))
+        self.assertEqual(self.orca().next_event(0).kind, "lane.reported")
+        self.desk.answers[("terminal", "list")] = listing()
+        self.assertEqual(self.orca().next_event(0).kind, "lane.exited", "gone from a machine that answers")

@@ -84,12 +84,15 @@ class Remote:
 
     def write_file(self, machine: str, path: str, text: str) -> None:
         """Write `text` to `path` there (absolute, or from the home folder), making its folders: the
-        content goes gzip+base64 in the script, which is unpacked beside the target and moved into place."""
+        content goes gzip+base64 in the script, which is unpacked beside the target and moved into place.
+        A directory there is refused: `mv` would put the file inside it and succeed."""
         _no_nul(machine, path)
         data = base64.b64encode(gzip.compress(text.encode())).decode()
         target = shlex.quote(path)
-        script = (f'cd "$HOME" && mkdir -p -- "$(dirname -- {target})" && printf %s \'{data}\' | base64 -d | gunzip '
-                  f'> {target}.bosun-tmp && mv -f -- {target}.bosun-tmp {target}')
+        script = (f'cd "$HOME" && {{ [ ! -d {target} ] || {{ echo is a directory; exit 1; }}; }} && '
+                  f'mkdir -p -- "$(dirname -- {target})" && {{ printf %s \'{data}\' | base64 -d | gunzip '
+                  f'> {target}.bosun-tmp && mv -f -- {target}.bosun-tmp {target} || '
+                  f'{{ s=$?; rm -f -- {target}.bosun-tmp; exit $s; }}; }}')
         code, out = self._call(machine, script, FILE_TIMEOUT)
         if code != 0:
             raise PortError(f"orca: cannot write {path} on {machine}: {_why(out)}")

@@ -27,7 +27,8 @@ def caller_lanes(store: StateStore | None, caller: str | None,
 
     Only lanes of `environment` (the one this adapter instance drives): a terminal handle belongs to the
     server that issued it, so another environment's lanes are not this server's to report on. A lane
-    recorded before the field was on the adapter's default, `local`."""
+    recorded before the field was on the adapter's default, `local`. A lane on another machine (a paired
+    environment, its address `<machine>/<handle>`) is one of them: it was opened from here."""
     if store is None or not store.root.is_dir():
         return []
     out = []
@@ -38,7 +39,7 @@ def caller_lanes(store: StateStore | None, caller: str | None,
         coordinates = coordinator is not None and coordinator.get("address") == caller
         for rec in store.list_lanes(folder.name):
             parent = rec.request.parent
-            if rec.phase == "closed" or rec.handle is None or rec.handle.machine is not None:
+            if rec.phase == "closed" or rec.handle is None:
                 continue
             if (rec.environment or "local") != environment:
                 continue

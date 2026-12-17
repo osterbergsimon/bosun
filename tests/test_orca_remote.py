@@ -290,6 +290,26 @@ class RemoteTest(unittest.TestCase):
         self.orch.run_command("desk", ["true"])
         self.assertEqual(list(self.fake.folder.iterdir()), [])
 
+    def test_a_write_onto_a_directory_is_refused(self):
+        """bosun-bt7.4.5 m1: `mv` into an existing directory (or a link to one) exits 0 having put the file inside."""
+        (self.home / "adir").mkdir(parents=True)
+        (self.home / "alink").symlink_to(self.home / "adir")
+        for name in ("adir", "alink"):
+            with self.subTest(name=name), self.assertRaisesRegex(PortError, "is a directory"):
+                self.orch.write_file("desk", name, "hello")
+        self.assertEqual(list((self.home / "adir").iterdir()), [])
+
+    def test_a_failed_unpack_leaves_no_temporary_file(self):
+        """bosun-bt7.4.5 n1: an unpack that fails part-way removes its `<target>.bosun-tmp`."""
+        stubs = self.tmp / "stubs"
+        stubs.mkdir()
+        (stubs / "gunzip").write_text("#!/bin/sh\nprintf partial\nexit 1\n")
+        (stubs / "gunzip").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}), \
+                self.assertRaisesRegex(PortError, "cannot write"):
+            self.orch.write_file("desk", "f.txt", "hello")
+        self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".local"])
+
     def test_a_new_helper_gets_its_own_time_to_start(self):
         """m3: the core's 15 s steps must still get a helper whose shell takes longer than that to start."""
         self.fake.drop = 3  # about 15 s of pings go unanswered
