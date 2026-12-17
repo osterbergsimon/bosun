@@ -217,8 +217,7 @@ For a machine where you cannot install Orca. Three hosts:
 
 Orca's web client holds **one server per origin** (scheme, host and port), and adding another replaces it.
 So give each box its own local port on the laptop, and one tab. Each box takes two forwards: the page, from
-the hub's Orca, and the box's server, through the hub. `box tunnel` prints them; it needs no engine and
-changes nothing:
+the hub's Orca, and the box's server, through the hub. `box tunnel` prints them (no engine, no changes):
 
 ```sh
 ./box tunnel orchard.example.com 18001     # the box's address as the hub reaches it, and the page's local port
@@ -228,12 +227,12 @@ changes nothing:
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18001:127.0.0.1:6768 -L 127.0.0.1:19001:orchard.example.com:6768 hub
 ```
 
-1. Run that line on the laptop (it is plain ssh; the laptop needs no copy of this kit) and leave it running.
+1. Run that line on the laptop (plain ssh; no copy of this kit needed) and leave it running.
 2. On the box's host, make a link that points at the second forward:
    `./box shell orca-server pair --address 127.0.0.1:19001` (without the kit's container, `orca-server pair
    --address 127.0.0.1:19001`). **The link is a password**: do not save or send it.
 3. Open `http://localhost:18001/web-index.html` and paste the link.
-4. For the next box take the next port, `./box tunnel demo.example.com 18002`, and open a second tab.
+4. For the next box take the next port (`./box tunnel demo.example.com 18002`) and open a second tab.
 
 - The second port is the first plus 1000. `--hub user@host` names the hub (default `hub`), `--port` the
   box's port and `--hub-port` the hub's Orca port (both 6768 by default). If another program on the hub
@@ -261,8 +260,8 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18001:127.0.0.1:6768 -L 127.0.0.
 ### When the hub and a box run different Orca versions
 
 The web client is the **hub's** Orca; the box runs the version in `versions.env`, or the one you built it
-with. Orca compares protocol versions, not app versions, so they need not match: the kit's default Orca speaks protocol 3
-and accepts 2 or newer on both sides. When a pair is too far apart, the web client refuses it:
+with. Orca compares protocol versions, not app versions, so they need not match: the kit's default Orca
+speaks protocol 3 and accepts 2 or newer on both sides. A pair too far apart is refused:
 
 | It says | Do |
 |---|---|
@@ -272,10 +271,10 @@ and accepts 2 or newer on both sides. When a pair is too far apart, the web clie
 For a box already added, it says that the client or the server is too old, with both protocol numbers.
 **This is read from the kit's default Orca's code; two different versions have not been run together.**
 
-**How far this has been tried.** With the kit's default Orca: a web client served on one local port drove a server on
-another, also through `ssh -L`, and two origins kept their own servers. **Not run:** the page served by a
-desktop Orca's own port, the two forwards above together through a hub, and `pair --address` with a port.
-Those three are read from Orca's code.
+**How far this has been tried.** With the kit's default Orca: a web client served on one local port drove a
+server on another, also through `ssh -L`, and two origins kept their own servers. **Not run, read from
+Orca's code:** the page served by a desktop Orca's own port, the two forwards above together through a hub,
+and `pair --address` with a port.
 
 ## Report a problem
 
