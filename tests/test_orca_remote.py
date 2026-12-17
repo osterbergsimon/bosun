@@ -36,7 +36,14 @@ def failed(code):
 
 class FakeOrca:
     """`repo list`, `terminal create/read/send/close` of a paired Orca, with an output line buffer per
-    terminal. `hang`: what is typed is echoed and never run. `page`: lines one read gives at most."""
+    terminal. `hang`: what is typed is echoed and never run (`hang_after`: once that many lines more have
+    run). `page`: lines one read gives at most. A line over 4095 bytes is refused: a pty in canonical mode
+    keeps no more, and a shell with no line editor (dash) is left waiting for the rest. Output starts with
+    the escape bash (5.1+) as /bin/sh prints after a typed line; `tty` is text a program writes straight to
+    the terminal, inside the output."""
+
+    LINE_MAX = 4095
+    PASTE_OFF = "\x1b[?2004l\r"
 
     def __init__(self, home: Path, page: int = 2000) -> None:
         self.home, self.page = home, page
@@ -46,6 +53,8 @@ class FakeOrca:
         self.calls: list[list[str]] = []
         self.sent: list[str] = []
         self.hang = False
+        self.hang_after: int | None = None
+        self.tty = ""
         self.drop = 0  # lines typed before the shell is up: echoed, then lost
         self.repos = [{"id": "r1", "displayName": "bosun", "path": str(self.folder), "kind": "folder"}]
         self.running = 0
@@ -88,6 +97,7 @@ class FakeOrca:
         if args[:2] == ["terminal", "send"]:
             assert "--enter" in args
             text = next(a[len("--text="):] for a in args if a.startswith("--text="))
+            assert len(text.encode()) <= self.LINE_MAX, f"a typed line of {len(text.encode())} bytes"
             with self.mutex:
                 self.sent.append(text)
             lines[-1] += text  # the echo, on the prompt line
@@ -95,6 +105,8 @@ class FakeOrca:
             if self.drop:
                 self.drop -= 1
                 return ok({"send": {"handle": handle, "accepted": True}})
+            if self.hang_after is not None:
+                self.hang, self.hang_after = self.hang_after <= 0, self.hang_after - 1
             if not self.hang:
                 self._run(lines, text)
             return ok({"send": {"handle": handle, "accepted": True}})
@@ -110,7 +122,11 @@ class FakeOrca:
         with self.mutex:
             self.running -= 1
         lines.pop()
-        lines.extend(out.decode().split("\n"))
+        out = out.decode().split("\n")
+        if self.tty:
+            out.insert(1, self.tty)
+        out[0] = self.PASTE_OFF + out[0]
+        lines.extend(out)
         lines[-1] = "$ " + lines[-1]
 
 
@@ -177,6 +193,7 @@ class RemoteTest(unittest.TestCase):
         self.assertGreater(len(self.fake.sent), 3, "the content went in more than one line")
         self.assertTrue(all(len(s) < 20000 for s in self.fake.sent))
         self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".local", "a dir"], "no temporary file is left")
+        self.assertEqual(list(self.fake.folder.iterdir()), [])
 
     def test_relative_paths_are_from_home_and_a_missing_file_is_none(self):
         self.orch.write_file("desk", ".config/bosun/config.toml", "machine = 'desk'\n")
@@ -235,6 +252,63 @@ class RemoteTest(unittest.TestCase):
     def test_no_folder_workspace_says_how_to_add_it(self):
         self.fake.repos = []
         with self.assertRaisesRegex(PortError, r"repo add --path <its absolute path> --kind folder --environment desk"):
+            self.orch.run_command("desk", ["true"])
+
+    def test_every_typed_line_fits_a_terminal_line(self):
+        """M1: a line over 4095 bytes is cut by the pty, and dash waits for the rest."""
+        long_argv = ["printf", "%s", "x" * 30000]
+        self.assertEqual(self.orch.run_command("desk", long_argv).stdout, "x" * 30000)
+        text = os.urandom(30000).hex()
+        self.orch.write_file("desk", "brief.md", text)
+        self.assertEqual(self.orch.read_file("desk", "brief.md"), text)
+        self.assertEqual(self.orch.read_file("desk", "/" + "a/" * 2500 + "x"), None)
+        self.assertTrue(all(len(line.encode()) <= 4000 for line in self.fake.sent))
+
+    def test_markers_are_found_after_an_escape_on_their_line(self):
+        """m1: bash as /bin/sh puts `ESC[?2004l CR` before the first line of output (the fake always does)."""
+        self.assertEqual(self.orch.run_command("desk", ["echo", "hi"]).stdout, "hi\n")
+
+    def test_a_spooled_write_cut_short_leaves_nothing_others_can_read(self):
+        """m2: content on its way is kept where only the user can read it, and is removed when a step fails."""
+        self.orch.run_command("desk", ["true"])
+        text = os.urandom(20000).hex()
+        self.fake.hang_after = 2
+        with self.assertRaisesRegex(PortError, "it was closed"):
+            self.orch.write_file("desk", "brief.md", text)
+        left = [p for p in self.home.rglob("*") if p.is_file()]
+        self.assertTrue(left, "the part sent is left behind, for the next helper to clear")
+        for p in left:
+            self.assertEqual(p.stat().st_mode & 0o077, 0, p)
+        self.fake.hang, self.fake.hang_after = False, None
+        with self.assertRaisesRegex(PortError, "cannot write"):
+            (self.home / "file").write_text("")
+            self.orch.write_file("desk", "file/x", text)  # its folder cannot be made
+        self.assertEqual([p.name for p in self.fake.folder.iterdir()], [left[0].name])
+        old = time.time() - 7200
+        os.utime(left[0], (old, old))
+        self.fake.terminals.clear()  # the next helper clears what was left over an hour ago
+        self.orch.run_command("desk", ["true"])
+        self.assertEqual(list(self.fake.folder.iterdir()), [])
+
+    def test_a_new_helper_gets_its_own_time_to_start(self):
+        """m3: the core's 15 s steps must still get a helper whose shell takes longer than that to start."""
+        self.fake.drop = 3  # about 15 s of pings go unanswered
+        self.assertEqual(self.orch.run_command("desk", ["echo", "late"], timeout=15).stdout, "late\n")
+
+    def test_a_nul_is_refused_not_dropped(self):
+        """m4: a shell drops NUL from a command substitution, so the word would arrive changed."""
+        for call in (lambda: self.orch.run_command("desk", ["printf", "[%s]", "a\x00b"]),
+                     lambda: self.orch.read_file("desk", "a\x00b"),
+                     lambda: self.orch.write_file("desk", "a\x00b", "x")):
+            with self.assertRaisesRegex(PortError, "NUL"):
+                call()
+        self.assertEqual(self.fake.sent, [])
+
+    def test_text_written_to_the_terminal_is_named(self):
+        """m5: a prompt on /dev/tty lands between the markers; say so, and git is told not to ask."""
+        self.assertEqual(self.orch.run_command("desk", ["sh", "-c", "echo $GIT_TERMINAL_PROMPT"]).stdout, "0\n")
+        self.fake.tty = "Password: "
+        with self.assertRaisesRegex(PortError, "written to the terminal"):
             self.orch.run_command("desk", ["true"])
 
     def test_two_calls_at_once_take_turns_on_one_helper(self):

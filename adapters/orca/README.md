@@ -393,20 +393,27 @@ Orca has no command that runs a program or reads a file there, so each machine g
   --environment <machine>`. Without it each call fails and says so.
 - **A call** reads the cursor (`terminal read --limit 1`), types one line with `terminal send --enter`, then reads
   with `--cursor` every 0.25 s, paging while the answer is `limited`, until the end marker. The line runs
-  the script (`cd "$HOME" && exec <argv>`) as `sh -c`, with stdin from `/dev/null`; the output, stderr
-  included, and the exit code come back gzip+base64 between two markers that carry a random nonce. The
-  typed line holds only base64 and fixed text, so argv and file content never meet a line editor, and its
-  echo never holds a marker: `printf '%s-%s'` joins them only in the output. The helper needs `sh`, `gzip`,
-  `gunzip` and `base64` there.
+  the script as `sh -c`, with stdin from `/dev/null`; the output, stderr included, and the exit code come
+  back gzip+base64 between two markers that carry a random nonce (a marker is found at the end of its
+  line: bash as `/bin/sh` prints an escape before it). The typed line holds only base64 and fixed text, so
+  argv and file content never meet a line editor, and its echo never holds a marker: `printf '%s-%s'` joins
+  them only in the output. The helper needs `sh`, `gzip`, `gunzip`, `base64` and `find` there.
+- **Line length.** A pty keeps at most 4095 bytes of a typed line, and a shell without a line editor (dash)
+  then waits for the rest, so a line stays under 4000 bytes. A longer script goes first, in parts, to a
+  spool file `~/.local/share/bosun/.bosun-spool-<random>` (mode 600), which is run and removed. One a timed-out
+  call leaves is removed by the next new helper once it is an hour old.
 - **One at a time.** A lock per machine (`<state dir>/orca/.exec-<machine>.json.lock`) makes calls take turns.
-- **A timeout** (run_command's, at most 600 s; 120 s for a whole file read or write) closes the helper with
-  `terminal close --tab`, which ends what it ran; the next call makes a new one. A recorded helper Orca no
-  longer has, or whose shell exited, is replaced the same way. A new helper is pinged every 5 s, for 60 s
-  at most, until its shell answers.
-- **Files.** `write_file` sends the content gzip+base64 to a temporary file in lines of 12000 characters, then
-  unpacks it beside the target and moves it into place, making the folders. `read_file` gives None when
-  there is no such file. Paths are absolute or from the home folder. Text must be UTF-8.
-- **run_command** gives stdout and stderr together, as stdout. A program not found gives 127.
+  The wait for it is not part of a call's timeout: a call can wait for the one ahead of it (600 s at most).
+- **A timeout** (run_command's, at most 600 s; 120 s for a file read or write) starts once the helper
+  answers. It closes the helper with `terminal close --tab`, which ends what it ran; the next call makes a
+  new one. A recorded helper Orca no longer has, or whose shell exited, is replaced the same way. A new
+  helper is pinged every 5 s, for 60 s at most besides the call's own timeout, until its shell answers.
+- **Files.** `write_file` sends the content gzip+base64 in the script, which unpacks it beside the target and
+  moves it into place, making the folders. `read_file` gives None when there is no such file. Paths are
+  absolute or from the home folder. Text must be UTF-8.
+- **run_command** gives stdout and stderr together, as stdout. A program not found gives 127. It runs with
+  `GIT_TERMINAL_PROMPT=0`, so git fails instead of asking. A program that writes to the terminal itself (a
+  password or host-key prompt) breaks the answer, which then says so. A NUL in argv or a path is refused.
 
 ## Workspaces: `orca-worktree`
 
