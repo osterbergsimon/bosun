@@ -819,7 +819,9 @@ usage problem is one line on stderr and exit 1, never a traceback (`BOSUN_DEBUG=
   identified by what `lane.reported` carries, its parsed `## Result` lines: the record keeps their sha256
   (`report_digest`; the file's bytes when it has no result), and a newer file whose result is unchanged
   and that answers no message since the last taken report is not delivered again, however its prose
-  outside `## Result` is rewritten or its mtime moves (opening another lane on the issue does neither).
+  outside `## Result` is rewritten or its mtime moves (opening another lane on the issue does neither);
+  its mtime still becomes the record's `times.reported`, so later scans pass over it and status counts it
+  as the report taken.
   A report whose `## Result` changed (a corrected head, say), or one written after a `lane send` (newer
   than it), is new and is delivered. Between scans it takes
   `Orchestrator.next_event` for this project's open lanes; events of a coordinator are dropped. When the
