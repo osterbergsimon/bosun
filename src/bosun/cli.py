@@ -126,6 +126,16 @@ def resolve_project(name: str | None, cwd: Path | None = None) -> tuple[str, Pat
     raise CliError("no bosun project here; pass --project, or run `bosun project init` in the repo")
 
 
+def chosen_projects(name: str | None) -> list[str]:
+    """The project named, else the one here, else every registered project."""
+    if name:
+        return [resolve_project(name)[0]]
+    try:
+        return [resolve_project(None)[0]]
+    except CliError:
+        return sorted(read_projects())
+
+
 def default_base(repo: Path) -> str:
     ref = _git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], repo)
     if ref and "/" in ref:
@@ -477,6 +487,11 @@ def warn(text: str) -> None:
     print(f"bosun: warning: {text}", file=sys.stderr)
 
 
+def error_text(e: Exception) -> str:
+    """A PortError's reason, else the exception's text."""
+    return e.reason if isinstance(e, PortError) else str(e)
+
+
 def to_json(obj: Any) -> Any:
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
         out = {f.name: to_json(getattr(obj, f.name)) for f in dataclasses.fields(obj)}
@@ -673,7 +688,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     print(f"    lessons error: {stores[lessons]} names the same store; each project needs "
                           "its own")
                     ok = False
-                stores.setdefault(lessons, n) if lessons else None
+                if lessons:
+                    stores.setdefault(lessons, n)
                 if lessons and reg is not None and lessons.partition(":")[0] not in reg.names("Lessons"):
                     print(f"    lessons error: no Lessons store named {lessons.partition(':')[0]!r} "
                           f"(registered: {', '.join(reg.names('Lessons')) or 'none'})")
@@ -838,9 +854,10 @@ def cmd_project_list(args: argparse.Namespace) -> int:
         rows.append({"name": n, "repo": str(repo), "key": key or None})
     if args.json:
         print_json(rows)
-    elif not rows:
+        return EXIT_OK
+    if not rows:
         print("no bosun projects yet; run `bosun project init --key KEY` in a repo")
-    for r in rows if not args.json else ():
+    for r in rows:
         print(f"{r['name']}  {r['key'] or '-'}  {r['repo']}")
     return EXIT_OK
 
@@ -858,6 +875,10 @@ def live_status(orch: Any) -> dict[str, AgentStatus]:
 
 def coordinator_id(project: str) -> str:
     return f"{project}-coord"
+
+
+def coordinator_handle(coord: Mapping[str, Any]) -> LaneHandle:
+    return LaneHandle(coord["lane_id"], coord["address"], coord.get("machine"))
 
 
 def cmd_coordinator_start(args: argparse.Namespace) -> int:
@@ -982,7 +1003,7 @@ def send_to(project: str, repo: Path, store: StateStore, rec: LaneRecord | None,
         inbox = inbox_dir(ws.path, rec.request.lane_id) if ws is not None else None
         machine = ws.machine if ws is not None else None
     else:
-        handle = LaneHandle(coord["lane_id"], coord["address"], coord.get("machine"))
+        handle = coordinator_handle(coord)
         delivery, target = coord.get("delivery", "terminal"), f"coordinator {coord['lane_id']}"
         inbox, machine = inbox_dir(repo, coord["lane_id"]), None  # the coordinator works in the main checkout
     sender = message_sender(project, store, orch) if delivery == "inbox" else ""
@@ -1055,7 +1076,7 @@ def cmd_coordinator_stop(args: argparse.Namespace) -> int:
     orch = Orchestrators(store).of(rec)  # the one it was started on, and its environment
     hooks = [create(reg, "Hook", h, ctx) for h in cfg.hooks]
     try:
-        orch.stop(LaneHandle(rec["lane_id"], rec["address"], rec.get("machine")))
+        orch.stop(coordinator_handle(rec))
     except PortError as e:
         warn(f"stop {rec['address']}: {e.reason} (forgetting it anyway)")
     store.put_coordinator(name, None)
@@ -1089,7 +1110,7 @@ def caller_handle(project: str, store: StateStore, orch: Any) -> LaneHandle | No
     known: list[LaneHandle] = []
     coord = store.get_coordinator(project)
     if coord is not None:
-        known.append(LaneHandle(coord["lane_id"], coord["address"], coord.get("machine")))
+        known.append(coordinator_handle(coord))
     known += [r.handle for r in store.list_lanes(project) if r.handle is not None and r.phase != "closed"]
     lane = os.environ.get("BOSUN_LANE")
     if lane:
@@ -1226,7 +1247,31 @@ def add_kit_line(brief: str, report: Path, line: str) -> str:
     return brief.rstrip("\n") + f"\n\n{line}\n"
 
 
-class BriefPlacer:
+class _WorkspaceAround:
+    """A Workspace provider around another (`inner`), which does the work; a subclass adds to create."""
+
+    inner: Any
+
+    def requires(self) -> list[str]:
+        return optional(self.inner, "requires")
+
+    def remove(self, workspace: Workspace, force: bool = False) -> None:
+        self.inner.remove(workspace, force=force)
+
+    def list(self) -> list[Workspace]:
+        return self.inner.list()
+
+    def undo_create(self, ws: Workspace, failed: str) -> None:
+        """Remove a workspace this create made before `failed` raised: the pipeline never sees a workspace
+        whose create raised, so it cannot undo it."""
+        if ws.created:
+            try:
+                self.inner.remove(ws, force=False)
+            except Exception as e:  # noqa: BLE001 - the first failure is the one to report
+                warn(f"could not remove the workspace {ws.path} after {failed} failed: {e}")
+
+
+class BriefPlacer(_WorkspaceAround):
     """A Workspace provider around another: after create, writes the lane's brief (report path filled
     in, and the role's skills and tools line when config sets one) to <workspace>/.bosun/lanes/<lane>/brief.md,
     with the report template beside it.
@@ -1235,9 +1280,6 @@ class BriefPlacer:
 
     def __init__(self, inner: Any, brief_text: str | None, orchestrator: Any = None, kit: str = ""):
         self.inner, self.brief_text, self.orchestrator, self.kit = inner, brief_text, orchestrator, kit
-
-    def requires(self) -> list[str]:
-        return optional(self.inner, "requires")
 
     def create(self, request: LaneRequest) -> Workspace:
         ws = self.inner.create(request)
@@ -1264,23 +1306,12 @@ class BriefPlacer:
             except OSError as e:
                 raise PortError(f"could not write the brief into {ws.path}: {e}") from None
         except Exception:
-            # The pipeline never sees a workspace whose create raised, so it cannot undo it: do it here.
-            if ws.created:
-                try:
-                    self.inner.remove(ws, force=False)
-                except Exception as e:  # noqa: BLE001 - the brief's failure is the one to report
-                    warn(f"could not remove the workspace {ws.path} after the brief failed: {e}")
+            self.undo_create(ws, "the brief")
             raise
         return ws
 
-    def remove(self, workspace: Workspace, force: bool = False) -> None:
-        self.inner.remove(workspace, force=force)
 
-    def list(self) -> list[Workspace]:
-        return self.inner.list()
-
-
-class PushScanPlacer:
+class PushScanPlacer(_WorkspaceAround):
     """A Workspace provider around another, for a ratchet lane: after create, every push from the lane's
     worktree first runs `bosun ratchet push-scan`, through a pre-push hook set for that worktree only
     (scan.install_push_scan). A push that would publish a secret, private data or (in a public repo) a
@@ -1288,9 +1319,6 @@ class PushScanPlacer:
 
     def __init__(self, inner: Any, project: str):
         self.inner, self.project = inner, project
-
-    def requires(self) -> list[str]:
-        return optional(self.inner, "requires")
 
     def create(self, request: LaneRequest) -> Workspace:
         ws = self.inner.create(request)
@@ -1303,19 +1331,9 @@ class PushScanPlacer:
             except (away.AwayError, OSError) as e:
                 raise PortError(f"could not set up the push scan in {ws.path}: {e}") from None
         except Exception:
-            if ws.created:  # as BriefPlacer: the pipeline cannot undo a create that raised
-                try:
-                    self.inner.remove(ws, force=False)
-                except Exception as e:  # noqa: BLE001 - the scan's failure is the one to report
-                    warn(f"could not remove the workspace {ws.path} after the push scan failed: {e}")
+            self.undo_create(ws, "the push scan")
             raise
         return ws
-
-    def remove(self, workspace: Workspace, force: bool = False) -> None:
-        self.inner.remove(workspace, force=force)
-
-    def list(self) -> list[Workspace]:
-        return self.inner.list()
 
 
 def push_scan_command(project: str) -> list[str]:
@@ -1536,11 +1554,9 @@ def cmd_lane_close(args: argparse.Namespace) -> int:
                         force=args.force)
     if args.json:
         print_json(result)
-    elif result.ok:
-        print(f"{args.lane} closed ({args.outcome}" + (", workspace removed)" if result.workspace_removed else ")"))
     else:
-        print(f"{args.lane} not closed ({args.outcome}"
-              + (", workspace removed)" if result.workspace_removed else ")"))
+        verb = "closed" if result.ok else "not closed"
+        print(f"{args.lane} {verb} ({args.outcome}" + (", workspace removed)" if result.workspace_removed else ")"))
     for err in result.errors:
         print(f"bosun: {args.lane}: {err}", file=sys.stderr)
     return EXIT_OK if result.ok else EXIT_ERROR
@@ -1563,8 +1579,8 @@ def check_problems(rollup: Any) -> list[str]:
     return bad
 
 
-def merge_refusal(pr: Mapping[str, Any], head: str) -> str | None:
-    """Why this PR may not be merged at `head`, as one line, or None when it may."""
+def head_refusal(pr: Mapping[str, Any], head: str) -> str | None:
+    """Why this PR may not be merged at `head` whatever its checks: not open, a draft, or its head moved."""
     n, actual = pr.get("number"), str(pr.get("headRefOid") or "")
     if str(pr.get("state", "")).upper() != "OPEN":
         return f"PR #{n} is {str(pr.get('state', '')).lower()}, not open"
@@ -1572,6 +1588,15 @@ def merge_refusal(pr: Mapping[str, Any], head: str) -> str | None:
         return f"PR #{n} is a draft"
     if actual != head:
         return f"head moved, review the new commit: PR #{n} is at {actual[:12]}, you passed {head[:12]}"
+    return None
+
+
+def merge_refusal(pr: Mapping[str, Any], head: str) -> str | None:
+    """Why this PR may not be merged at `head`, as one line, or None when it may."""
+    refusal = head_refusal(pr, head)
+    if refusal:
+        return refusal
+    n = pr.get("number")
     bad = check_problems(pr.get("statusCheckRollup"))
     if bad:
         return f"PR #{n} checks not green: {', '.join(bad)}"
@@ -1671,15 +1696,11 @@ def cmd_lane_merge(args: argparse.Namespace) -> int:
 
 def away_refusal(pr: Mapping[str, Any], head: str, branch: str) -> str | None:
     """Why a ratchet lane's PR may not merge into `branch` at `head`, or None. CI is not asked."""
-    n, actual = pr.get("number"), str(pr.get("headRefOid") or "")
-    if str(pr.get("state", "")).upper() != "OPEN":
-        return f"PR #{n} is {str(pr.get('state', '')).lower()}, not open"
-    if pr.get("isDraft"):
-        return f"PR #{n} is a draft"
-    if actual != head:
-        return f"head moved, review the new commit: PR #{n} is at {actual[:12]}, you passed {head[:12]}"
+    refusal = head_refusal(pr, head)
+    if refusal:
+        return refusal
     if pr.get("baseRefName") != branch:
-        return f"PR #{n} targets {pr.get('baseRefName')}, not the away branch {branch}"
+        return f"PR #{pr.get('number')} targets {pr.get('baseRefName')}, not the away branch {branch}"
     return None
 
 
@@ -1747,13 +1768,7 @@ def coordinator_json(repo: Path, coord: Mapping[str, Any], live: Mapping[str, Ag
 
 def cmd_lane_list(args: argparse.Namespace) -> int:
     projects = read_projects()
-    if args.project:
-        names = [resolve_project(args.project)[0]]
-    else:
-        try:
-            names = [resolve_project(None)[0]]
-        except CliError:
-            names = sorted(projects)
+    names = chosen_projects(args.project)
     store = StateStore()
     orchs = Orchestrators(store)  # each lane's live status from the orchestrator it runs on
     rows = []
@@ -1813,13 +1828,7 @@ def format_event(e: Event) -> str:
 
 
 def cmd_lane_wait(args: argparse.Namespace) -> int:
-    if args.project:
-        projects = [resolve_project(args.project)[0]]
-    else:
-        try:
-            projects = [resolve_project(None)[0]]
-        except CliError:
-            projects = sorted(read_projects())
+    projects = chosen_projects(args.project)
     store = StateStore()
     orchs = Orchestrators(store)
     configured = [project_runtime(p, orchs) for p in projects] or [(orchs.machine().orchestrator, "")]
@@ -1831,16 +1840,17 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
     def failed(key: tuple[str, str], e: Exception) -> None:
         if key not in broken:
             broken.add(key)
-            warn(f"orchestrator {shown(key) or '(none)'}: {e.reason if isinstance(e, PortError) else e}; "
+            warn(f"orchestrator {shown(key) or '(none)'}: {error_text(e)}; "
                  "waiting on the others")
 
     errors: list[Exception] = []
-    for key in dict.fromkeys(configured):
+    unique = list(dict.fromkeys(configured))
+    for key in unique:
         try:
             orchs.get(*key)
         except (ConfigError, ApiMismatch) as e:
             errors.append(e)
-    if len(errors) == len(dict.fromkeys(configured)):
+    if len(errors) == len(unique):
         raise errors[0]  # none can be built: the wait fails now, as before
     deadline = None if args.timeout is None else time.monotonic() + max(0.0, args.timeout)
     first = True
@@ -1962,8 +1972,9 @@ class PrLookup:
                     or (settled and ((hit.get("pr") or {}).get("state") in ("merged", "closed")
                                      or (hit.get("pr") is None and age <= SETTLED_NO_PR_SECONDS)))):
             return hit.get("pr")
+        stale = hit.get("pr") if hit else None
         if self.gh_missing or self.spent >= GH_BUDGET_SECONDS:
-            return hit.get("pr") if hit else None
+            return stale
         started = time.monotonic()
         try:
             p = subprocess.run(
@@ -1971,11 +1982,11 @@ class PrLookup:
                  "--json", "number,state,statusCheckRollup,isDraft,url"],
                 cwd=repo, capture_output=True, text=True, timeout=max(1.0, GH_BUDGET_SECONDS - self.spent))
             items = json.loads(p.stdout) if p.returncode == 0 else None
-            pr = pr_of(items[0]) if items else None
             if items is None:
-                return hit.get("pr") if hit else None
+                return stale
+            pr = pr_of(items[0]) if items else None
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
-            return hit.get("pr") if hit else None
+            return stale
         finally:
             self.spent += time.monotonic() - started
         self.cache[key] = {"at": time.time(), "pr": pr}
@@ -2210,8 +2221,6 @@ def cmd_status(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-# -- argument parsing ---------------------------------------------------------------------------------
-
 # -- lessons -------------------------------------------------------------------------------------
 
 def lessons_off_error(name: str) -> CliError:
@@ -2241,9 +2250,15 @@ def shared_store(name: str, repo: Path, cfg: Config) -> Any | None:
     return _store_from(cfg.shared_lessons, name, repo, cfg)
 
 
-def _no_shared() -> CliError:
-    return CliError('no shared lessons store is configured '
-                    '(set shared_lessons = "<store>:<where>" in the machine config)')
+def chosen_store(shared: bool, name: str, repo: Path, cfg: Config) -> Any:
+    """The shared lessons store (`--shared`; CliError when none is configured), else the project's own."""
+    if not shared:
+        return lessons_store(name, repo, cfg)
+    store = shared_store(name, repo, cfg)
+    if store is None:
+        raise CliError('no shared lessons store is configured '
+                       '(set shared_lessons = "<store>:<where>" in the machine config)')
+    return store
 
 
 def lane_caller(project: str, cfg: Config, store: StateStore) -> str | None:
@@ -2314,18 +2329,10 @@ def cmd_lessons_search(args: argparse.Namespace) -> int:
 
 def cmd_lessons_read(args: argparse.Namespace) -> int:
     name, repo = resolve_project(args.project)
-    cfg = load(repo)
-    if args.shared:
-        store = shared_store(name, repo, cfg)
-        if store is None:
-            raise _no_shared()
-        lesson = store.read(args.id)
-        if lesson is None:
-            raise CliError(f"no lesson {args.id!r} in the shared lessons store")
-    else:
-        lesson = lessons_store(name, repo, cfg).read(args.id)
-        if lesson is None:
-            raise CliError(f"no lesson {args.id!r} in {name}'s lessons store")
+    lesson = chosen_store(args.shared, name, repo, load(repo)).read(args.id)
+    if lesson is None:
+        where = "the shared lessons store" if args.shared else f"{name}'s lessons store"
+        raise CliError(f"no lesson {args.id!r} in {where}")
     print(f"# {lesson.title}\n\n{lesson.body.strip()}")
     return EXIT_OK
 
@@ -2333,12 +2340,7 @@ def cmd_lessons_read(args: argparse.Namespace) -> int:
 def cmd_lessons_add(args: argparse.Namespace) -> int:
     name, repo = resolve_project(None)  # only the caller's own project: no --project (other stores are read only)
     cfg = load(repo)
-    if args.shared:
-        store = shared_store(name, repo, cfg)
-        if store is None:
-            raise _no_shared()
-    else:
-        store = lessons_store(name, repo, cfg)
+    store = chosen_store(args.shared, name, repo, cfg)
     why = lane_caller(name, cfg, StateStore())
     if why:
         raise CliError(f"not written: lanes never write lessons ({why}). Put the lesson in your report; "
@@ -2608,7 +2610,7 @@ def cmd_ratchet_cycle(args: argparse.Namespace) -> int:
                 try:
                     issue = store.read_lane(name, lane).request.issue
                 except (FileNotFoundError, ValueError, OSError):
-                    issue = None
+                    pass
             new, data = ratchet.close(st, at, args.close, args.sha, args.pr, args.findings, issue=issue)
             if args.ask is not None:
                 new = ratchet.record_report(new, at, "parked-ask", args.ask)
@@ -2675,8 +2677,7 @@ def cmd_ratchet_drained(args: argparse.Namespace) -> int:
 
     def change(st: dict[str, Any], at: Any) -> Any:
         ratchet.may_drain(st)
-        g = st["git"]
-        pr = g["pr"]
+        pr = st["git"]["pr"]
         if shutil.which("gh") is None:
             raise CliError("gh is not installed; cannot ready the summary PR")
         ratchet_summary._update_summary_body(name, repo, st, summary=summary, strict=True)
@@ -2692,20 +2693,26 @@ def cmd_ratchet_drained(args: argparse.Namespace) -> int:
         raise CliError(f"{name}: the wrap-up notice on PR #{st['git']['pr']} could not be posted; "
                        "still draining with its PR ready, the tick retries it (`bosun ratchet drained` retries too)")
 
-    def finish(st: dict[str, Any], at: Any) -> Any:
-        ratchet.may_drain(st)
-        g = st["git"]
-        pr = g["pr"]
-        data = {"project": name, "branch": g["branch"], "integration": g["integration"], "pr": pr,
-                "merged": len(st["merges"]), "items": [m["item"] for m in st["merges"]],
-                "started": st["period"]["started"]}
-        return DELETE, data, [("ratchet.drained", data)]
-
-    data = settled(store, hooks, name, finish)
+    data = settled(store, hooks, name, finish_drained(name))
     if "nothing to sync" not in synced_line:
         print(synced_line)
     print(f"{name}: drained; {data['merged']} item(s); {ready_line(repo, data)}")
     return EXIT_OK
+
+
+def finish_drained(name: str) -> Callable[[dict[str, Any], Any], Any]:
+    """The `settled` change that ends a drained period: deletes the ratchet and gives its
+    `ratchet.drained` event data."""
+
+    def finish(st: dict[str, Any], at: Any) -> Any:
+        ratchet.may_drain(st)
+        g = st["git"]
+        data = {"project": name, "branch": g["branch"], "integration": g["integration"], "pr": g["pr"],
+                "merged": len(st["merges"]), "items": [m["item"] for m in st["merges"]],
+                "started": st["period"]["started"]}
+        return DELETE, data, [("ratchet.drained", data)]
+
+    return finish
 
 
 def ready_line(repo: Path, data: Mapping[str, Any]) -> str:
@@ -2721,8 +2728,14 @@ def ready_line(repo: Path, data: Mapping[str, Any]) -> str:
         return f"PR #{pr} ({branch} into {base}) ready for the owner; head, CI and mergeability unread ({out})"
     rollup = view.get("statusCheckRollup")
     bad = check_problems(rollup)
-    ci = ("CI not run" if not rollup else "CI green" if not bad
-          else ("CI pending: " if all(b.endswith("(pending)") for b in bad) else "CI not green: ") + ", ".join(bad))
+    if not rollup:
+        ci = "CI not run"
+    elif not bad:
+        ci = "CI green"
+    elif all(b.endswith("(pending)") for b in bad):
+        ci = "CI pending: " + ", ".join(bad)
+    else:
+        ci = "CI not green: " + ", ".join(bad)
     mergeable = {"MERGEABLE": "mergeable", "CONFLICTING": "conflicting"}.get(
         str(view.get("mergeable") or "").upper(), "mergeable unknown")
     if str(view.get("mergeStateStatus") or "").upper() == "BEHIND":
@@ -2778,12 +2791,7 @@ def cmd_ratchet_land(args: argparse.Namespace) -> int:
 
 def cmd_ratchet_status(args: argparse.Namespace) -> int:
     store = StateStore()
-    try:
-        names = [resolve_project(args.project)[0]]
-    except CliError:
-        if args.project:
-            raise
-        names = sorted(read_projects())
+    names = chosen_projects(args.project)
     rows, bad = [], False
     for name in names:
         try:
@@ -2803,9 +2811,10 @@ def cmd_ratchet_status(args: argparse.Namespace) -> int:
             rows.append({"project": name, "phase": "unreadable", "error": str(e)})
     if args.json:
         print(json.dumps(rows, indent=2))
-    elif not rows:
+        return EXIT_ERROR if bad else EXIT_OK
+    if not rows:
         print("no bosun projects yet")
-    for r in rows if not args.json else []:
+    for r in rows:
         if r["phase"] == "off":
             print(f"{r['project']}: off")
         elif r["phase"] == "unreadable":
@@ -2826,7 +2835,7 @@ def coordinator_state(coord: Mapping[str, Any] | None, orchs: Orchestrators) -> 
     try:
         listed = {s.handle.address: s.status for s in orchs.of(coord).list()}
     except (ConfigError, ApiMismatch, PortError) as e:
-        return "unreachable", f"the orchestrator could not be asked ({e.reason if isinstance(e, PortError) else e})"
+        return "unreachable", f"the orchestrator could not be asked ({error_text(e)})"
     status = listed.get(coord.get("address"))
     if status is None:
         return "gone", f"coordinator {coord['lane_id']} at {coord.get('address')} is not listed"
@@ -2878,17 +2887,8 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
         # `drained` got the PR ready and recorded its notice, but posting it failed: retry here, then finish.
         if not flush_owner_notices(name, repo, store):
             return False
-
-        def finish(st: dict[str, Any], at: Any) -> Any:
-            ratchet.may_drain(st)
-            g = st["git"]
-            data = {"project": name, "branch": g["branch"], "integration": g["integration"], "pr": g["pr"],
-                    "merged": len(st["merges"]), "items": [m["item"] for m in st["merges"]],
-                    "started": st["period"]["started"]}
-            return DELETE, data, [("ratchet.drained", data)]
-
         try:
-            data = settled(store, hooks, name, finish)
+            data = settled(store, hooks, name, finish_drained(name))
         except CliError as e:
             warn(str(e))  # it names the project already
             return False
@@ -2954,8 +2954,8 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
                 update_owner_state(store, name, lambda st, at: ratchet.tick_owner_coord_failed(st, at, "start-failed"))
             ok = ok and delivered
         except (CliError, ConfigError, ApiMismatch, PortError) as e:
-            warn(f"{name}: could not start the coordinator: {e.reason if isinstance(e, PortError) else e}")
-            record("start", False, f"{why}; start failed: {e.reason if isinstance(e, PortError) else e}")
+            warn(f"{name}: could not start the coordinator: {error_text(e)}")
+            record("start", False, f"{why}; start failed: {error_text(e)}")
             update_owner_state(store, name, lambda st, at: ratchet.tick_owner_coord_failed(st, at, "start-failed"))
             ok = False
     elif "nudge" in due or "deadline" in due:
@@ -3019,11 +3019,8 @@ def cmd_ratchet_tick(args: argparse.Namespace) -> int:
     except ratchet.RatchetError as e:
         raise CliError(str(e)) from None
     store = StateStore()
-    if args.project:
-        names = [resolve_project(args.project)[0]]
-    else:
-        names = sorted(read_projects())
     projects = read_projects()
+    names = [resolve_project(args.project)[0]] if args.project else sorted(projects)
     orchs = Orchestrators(store)
     limit = ratchet.TICK_PROJECT_TIMEOUT
     ok = True
@@ -3045,10 +3042,12 @@ def cmd_ratchet_tick(args: argparse.Namespace) -> int:
             emit(store, hooks, "ratchet.tick", None, project=name, action="timeout", ok=False, reason=reason)
             ok = False
         except (CliError, ConfigError, ApiMismatch, PortError, OSError) as e:
-            warn(f"{name}: {e.reason if isinstance(e, PortError) else e}")
+            warn(f"{name}: {error_text(e)}")
             ok = False
     return EXIT_OK if ok else EXIT_ERROR
 
+
+# -- argument parsing ---------------------------------------------------------------------------------
 
 def add_send_wait(p: argparse.ArgumentParser) -> None:
     group = p.add_mutually_exclusive_group()
