@@ -374,6 +374,21 @@ class RatchetCliTest(CliCase):
         self.assertEqual(path.read_text(), json.dumps({"v": 9}))
         self.assertIsNone(self.status()["projects"][0]["ratchet"])
 
+    def test_a_falsy_json_value_is_unreadable_not_off(self):
+        path = self.store.root / "orchard" / "ratchet.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for text in ("{}", "null", "[]", "false", '""', "0"):
+            with self.subTest(text=text):
+                path.write_text(text)
+                rc, out, _ = self.run_cli("ratchet", "status")
+                self.assertEqual(rc, 1)
+                self.assertIn("orchard: unreadable:", out)
+                self.assertIn("unreadable", self.refused("ratchet", "on"))
+                self.assertIn("unreadable", self.refused("ratchet", "off"))
+                self.assertEqual(path.read_text(), text)
+                self.assertFalse(cli.tick_project("orchard", Path("."), self.store, mock.Mock()))
+                self.assertIn("unreadable", self.refused("ratchet", "land", "--pr", "50", "--head", "a" * 40))
+
     def test_the_end_time_drains_on_the_next_read(self):
         self.ok("ratchet", "on", "--until", "23:00")
         self.clock = T0 + timedelta(hours=1)

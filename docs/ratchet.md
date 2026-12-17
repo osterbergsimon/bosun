@@ -265,11 +265,9 @@ The notice labels in the table above (`orchestrator unreachable`, `coordinator b
 **`bosun ratchet status` says `unreadable`.** `bosun ratchet status --project <project>` prints
 `<project>: unreadable: ...` and exits 1 when
 `~/.local/state/bosun/<project>/ratchet.json` is not valid JSON or holds a JSON value of the wrong
-shape that the commands treat as present. Then nothing starts, the tick does nothing and exits 1,
+shape (including a falsy one: `null`, `false`, `[]`, `""`, `{}` or `0`). Only a missing file means off. Then nothing starts, the tick does nothing and exits 1,
 `on` refuses to overwrite it, and `land` refuses. It holds the record of what was merged: inspect and
-fix or restore the file rather than deleting it. A file holding a falsy JSON value (`null`, `false`,
-`[]`, `""`, `{}` or `0`) is not reported as unreadable: `status` shows `off`, the tick does nothing, and
-`on` treats it as a fresh period and overwrites it.
+fix or restore the file rather than deleting it.
 
 **A sync is blocked.** `bosun ratchet status` shows `sync conflict: no new cycle` or
 `sync red: no new cycle`; the summary PR gets a sync-blocked notice on the next tick, not immediately
