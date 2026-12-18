@@ -160,7 +160,7 @@ class OrcaWorktreeProvider:
         parent = self._parent(request)
         result = self._orca(["worktree", "create", "--repo", f"path:{self._repo}", "--name", branch,
                              "--branch", branch, "--base-branch", start, "--setup", "run",
-                             *(["--parent-worktree", f"id:{parent}"] if parent else ["--no-parent"])],
+                             "--parent-worktree", parent],
                             CREATE_TIMEOUT)
         if result.get("warning"):  # e.g. Orca could not write or start the setup
             warn(f"Orca: {result['warning']}")
@@ -196,17 +196,21 @@ class OrcaWorktreeProvider:
         if result.get("removed") is not True:
             raise PortError(f"orca: `worktree rm` did not confirm that {path} was removed")
 
-    def _parent(self, request: LaneRequest) -> str | None:
-        """The Orca worktree of the starter's terminal (the coordinator's), if Orca knows it. Only
-        nesting in Orca's sidebar depends on it, so no failure here stops a lane."""
+    def _parent(self, request: LaneRequest) -> str:
+        """Selector of the Orca worktree the lane nests under: the starter's terminal's (the coordinator's),
+        if Orca knows it, else the project's main checkout, where the coordinator runs. Orca looks it up in
+        the lane's own environment, as it does `--repo`. Only nesting in Orca's sidebar depends on it, so
+        no failure here stops a lane."""
+        main = f"path:{self._repo}"
         if request.parent is None:
-            return None
+            return main
         try:
             terminals = rows(self._orca(["terminal", "list", "--limit", str(LIMIT)]), "terminals")
         except PortError:
-            return None
-        return next((str(t["worktreeId"]) for t in terminals
-                     if t.get("handle") == request.parent.address and t.get("worktreeId")), None)
+            return main
+        found = next((str(t["worktreeId"]) for t in terminals
+                      if t.get("handle") == request.parent.address and t.get("worktreeId")), None)
+        return f"id:{found}" if found else main
 
     def _branches(self) -> set[str]:
         return set(self._git("for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads").split())
