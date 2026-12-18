@@ -103,7 +103,7 @@ variable. Defaults keep the first setup as it is:
 |---|---|---|
 | `BOX_PORT` | `6768` | the TCP port the server serves on and the host publishes |
 | `BOX_BIND` | none | the host address the port is published on, or the address `native` serves on; `up` and `quadlet` need it |
-| `BOX_PAIRING_ADDRESS` | `BOX_BIND` | the address your desktop dials; required when the bind address is `0.0.0.0` or `::` |
+| `BOX_PAIRING_ADDRESS` | `BOX_BIND` | the address your desktop dials; required when the bind address is `0.0.0.0` or `::`. For `native` it may be `HOST:PORT` (`[IPv6]:PORT`): what the desktop dials through a forward |
 
 For example, `BOX_BIND=192.0.2.20 BOX_PORT=7000 BOX_PAIRING_ADDRESS=box.example.internal ./box up`
 publishes port 7000 on `192.0.2.20` and pairs at `box.example.internal:7000`. `--bind`, `--port` and
@@ -640,9 +640,19 @@ kept when you have one.
 `box pair`, `box status` and `box shell` work on a native install too, as the box's user: they find it by
 `<data-dir>/bosun` and run the installed programs (`<bin-dir>` first on PATH) in place of `exec` into a
 container. A container of the same `--name` wins. `pair` uses the address in the unit's `--pairing-address`
-(`BOX_PAIRING_ADDRESS` overrides it), and says what to run by hand when it finds none. `status` and `pair`
+(`BOX_PAIRING_ADDRESS` or `pair --address HOST[:PORT]` overrides it), and says what to pass when it finds none. `status` and `pair`
 say so when the unit is not running; start it with `systemctl --user start <name>`. `up`, `logins`,
 `project`, `trust`, `down` and `rm` stay container-only.
+
+**Pairing through a forward.** When the desktop reaches the box only through a forward, for example its own
+`127.0.0.1:35029` forwarded to the box's `--port`, store that address:
+`box native DIR --bind <bind-address> --pairing-address 127.0.0.1:35029`. The unit advertises it and a plain
+`box pair` makes the link for it. `native` warns when the unit would advertise a loopback address without a
+port, which a desktop on another machine cannot dial, and `pair` says so when its link dials a loopback
+address. Orca keeps one unused link and hands it out again whatever address it was made for, so a `pair`
+for another address than the last one replaces it (`--rotate`): no link for the old address is left to
+use. Links already used keep working. A container box's `pair --address` does the same. Tested against a fake
+server; that `serve --pairing-address` takes `HOST:PORT` is read from Orca's code.
 
 **Node.** Orca runs the Node inside its server tarball, never yours. The host's Node is for your projects;
 `native` installs the bundle's only when the host has none, and says how yours compares. To check by hand:
@@ -658,8 +668,8 @@ Settings for your endpoint and CA: the `env` block of `~/.claude/settings.json`,
 `NAME=value` in `<config-dir>/bosun-box.env`, which the unit reads (then restart it). Add your CA to the
 host's store (`sudo cp ca.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust`); if Claude Code
 still refuses it, set `NODE_EXTRA_CA_CERTS=/etc/pki/tls/certs/ca-bundle.crt` there. Then
-`gh auth login --hostname ...`, `gh auth setup-git --hostname ...`, your git identity, `orca-server pair
---address <pairing-address>`, and the steps of "A first lane" in bosun's `adapters/orca/README.md` (the
+`gh auth login --hostname ...`, `gh auth setup-git --hostname ...`, your git identity, `box pair`, and the steps of
+"A first lane" in bosun's `adapters/orca/README.md` (the
 bundle holds it: `<data-dir>/bosun/adapters/orca/README.md` after `native`,
 `/opt/bosun/adapters/orca/README.md` inside the container).
 

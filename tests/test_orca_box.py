@@ -546,7 +546,20 @@ class PairTest(BoxCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(LINK, os.read(leader, 4096).decode())
         (call,) = self.calls("exec")
-        self.assertIn('orca-server pair --address "$BOX_PAIRING_ADDRESS"', call[-1])
+        self.assertEqual(call[-1], "box-pair")  # no address: the box's own
+        self.assertIn("want=${1:-$BOX_PAIRING_ADDRESS}", call[-2])
+        self.assertIn('exec orca-server "$@"', call[-2])
+
+    def test_pair_takes_another_address_for_the_box(self):
+        leader, follower = pty.openpty()
+        self.addCleanup(os.close, leader)
+        done = run([str(self.tools / "bash"), str(SCRIPT), "pair", "--address", "[2001:db8::7]:35029"], stdout=follower,
+                   stderr=subprocess.PIPE, env={**self.env, "FAKE_STATE": "running"},
+                   stdin=subprocess.DEVNULL, timeout=30, text=True)
+        os.close(follower)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (call,) = self.calls("exec")
+        self.assertEqual(call[-2:], ["box-pair", "[2001:db8::7]:35029"])
 
     def test_pair_refuses_to_write_the_link_to_a_file_or_pipe(self):
         done = self.box("pair", state="running")
@@ -652,7 +665,8 @@ class PairWebTest(BoxCase):
         for args in (("--web", "0"), ("--web", "x"), ("--web", "64536"), ("--web", "18001", "--address", "192.0.2.10"),
                      ("--web", "18001", "--address", "bad host:80"), ("--web", "18001", "--address", "::1:80"),
                      ("--web", "18001", "--address", "192.0.2.10:0"), ("--web", "18001", "--hub", "-oProxyCommand=id"),
-                     ("--address", "127.0.0.1:19001"), ("--hub", "hub"), ("--port", "7000")):
+                     ("--address", "bad host"), ("--address", "192.0.2.10:0"), ("--address", "[::1]"),
+                     ("--hub", "hub"), ("--port", "7000")):
             with self.subTest(args):
                 done = self.box("pair", *args, state="running")
                 self.assertEqual(done.returncode, 2, done.stderr)
@@ -880,15 +894,54 @@ class NativeCommandsTest(BoxCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("systemctl --user start bosun-box", done.stdout)
 
-    def test_pair_uses_the_units_pairing_address(self):
+    def pair(self, *args, **env):
+        """`box pair ...` with stdout on a terminal: (result, what the terminal got)."""
         leader, follower = pty.openpty()
         self.addCleanup(os.close, leader)
-        done = run([str(self.tools / "bash"), str(SCRIPT), "pair"], stdout=follower, stderr=subprocess.PIPE,
-                   env=self.env, stdin=subprocess.DEVNULL, timeout=30, text=True)
+        done = run([str(self.tools / "bash"), str(SCRIPT), "pair", *args], stdout=follower, stderr=subprocess.PIPE,
+                   env={**self.env, **env}, stdin=subprocess.DEVNULL, timeout=30, text=True)
         os.close(follower)
+        return done, os.read(leader, 4096).decode()
+
+    def pair_calls(self):
+        return [line.split(" addr=")[0] for line in self.log_text().splitlines() if line.startswith("orca-server pair --")]
+
+    def test_pair_uses_the_units_pairing_address(self):
+        done, out = self.pair()
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn(LINK, os.read(leader, 4096).decode())
+        self.assertIn(LINK, out)
         self.assertIn("pair --address 198.51.100.7 addr=198.51.100.7", self.log_text())
+
+    def test_pair_uses_a_stored_forward_and_says_it_is_loopback(self):
+        self.unit.write_text(self.UNIT.replace("198.51.100.7", "127.0.0.1:35029"))
+        done, out = self.pair()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(LINK, out)
+        self.assertEqual(self.pair_calls(), ["orca-server pair --address 127.0.0.1:35029"])
+        self.assertIn("loopback", done.stderr)
+        self.assertNotIn("SECRET", done.stderr)
+
+    def test_another_address_replaces_the_unused_link_and_the_next_plain_pair_does_too(self):
+        for args in (("--address", "127.0.0.1:35029"), ("--address", "127.0.0.1:35029"), (), ()):
+            done, out = self.pair(*args)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(LINK, out)
+        self.assertEqual(self.pair_calls(), [
+            "orca-server pair --address 127.0.0.1:35029 --rotate",
+            "orca-server pair --address 127.0.0.1:35029 --rotate",  # the server may have restarted since
+            "orca-server pair --address 198.51.100.7 --rotate",  # the unused link was for 127.0.0.1:35029
+            "orca-server pair --address 198.51.100.7"])
+
+    def test_box_pairing_address_asks_for_another_address(self):
+        done, _ = self.pair(BOX_PAIRING_ADDRESS="box.example.invalid:7000")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.pair_calls(), ["orca-server pair --address box.example.invalid:7000 --rotate"])
+
+    def test_pair_with_an_address_needs_none_in_the_unit(self):
+        self.unit.write_text("[Service]\n")
+        done, _ = self.pair("--address", "192.0.2.10:7000")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.pair_calls(), ["orca-server pair --address 192.0.2.10:7000 --rotate"])
 
     def test_pair_without_a_known_address_says_what_to_run(self):
         self.unit.write_text("[Service]\n")
@@ -899,7 +952,7 @@ class NativeCommandsTest(BoxCase):
         os.close(follower)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("native install", done.stderr)
-        self.assertIn("orca-server pair --address", done.stderr)
+        self.assertIn("pass --address HOST:PORT", done.stderr)
 
     def test_pair_of_a_stopped_unit_says_it_is_native(self):
         done = self.box("pair", FAKE_UNIT="down")
@@ -1497,11 +1550,37 @@ class NativeTest(BundleCase):
                       "--pairing-address box.example.invalid --refuse-public", unit)
         self.assertIn("port 7001", done.stdout)
 
+    def test_a_pairing_address_with_a_port_is_stored_for_a_forward(self):
+        for address in ("127.0.0.1:35029", "[2001:db8::7]:35029", "box.example.invalid:7000"):
+            with self.subTest(address):
+                done = self.native("--bind", "192.0.2.10", "--pairing-address", address)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                unit = (self.home / ".config" / "systemd" / "user" / "bosun-box.service").read_text()
+                self.assertIn(f"--port 6768 --pairing-address {address} --refuse-public", unit)
+                self.assertEqual("forwarded to this host's port 6768" in done.stderr, address.startswith("127."))
+                self.assertNotIn("cannot dial", done.stderr)
+
+    def test_a_loopback_pairing_address_without_a_port_is_called_out(self):
+        for args in (("--bind", "127.0.0.1"), ("--bind", "192.0.2.10", "--pairing-address", "localhost")):
+            with self.subTest(args):
+                done = self.native(*args)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn("cannot dial it", done.stderr)
+                self.assertIn("--pairing-address HOST:PORT", done.stderr)
+        self.assertNotIn("loopback", self.native("--bind", "192.0.2.10").stderr)
+
+    def test_a_pairing_address_needs_the_unit_that_stores_it(self):
+        done = self.native("--pairing-address", "127.0.0.1:35029")
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("--bind", done.stderr)
+
     def test_an_invalid_port_or_address_is_refused_before_installing(self):
         for args, env, word in (
                 (("--bind", "192.0.2.10"), {"BOX_PORT": "0"}, "port"),
                 ((), {"BOX_BIND": "not-an-address"}, "bind"),
-                (("--bind", "192.0.2.10"), {"BOX_PAIRING_ADDRESS": "bad host"}, "pairing")):
+                (("--bind", "192.0.2.10"), {"BOX_PAIRING_ADDRESS": "bad host"}, "pairing"),
+                (("--bind", "192.0.2.10", "--pairing-address", "box.example.invalid:0"), {}, "pairing"),
+                (("--bind", "192.0.2.10", "--pairing-address", "[::1]"), {}, "pairing")):
             with self.subTest(env=env):
                 done = self.native(*args, **env)
                 self.assertEqual(done.returncode, 2, done.stderr)
