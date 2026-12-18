@@ -59,8 +59,8 @@ when it asks the owner), `bosun lane close <lane> --outcome kept`, and note item
   - The fix is parked, for whatever reason (needs code or a check script, not clean after two rounds, past its deadline
     with no answer, its own merge refused): park the fix item, record the blocked one again, and park it.
   - Recording it again refused (draining, cap): close its lane `--outcome kept`, note it on its issue and in `handover`, list it in the summary.
-- **Unclean merge:** the builder merges the away branch in; review the new commit. **A denied path:** a fix round
-  takes it out, else park. **The away branch moved:** merge again. Else: fix what it names or park.
+- **Unclean merge:** the builder merges the away branch in; review anew. **Denied path:** a fix round takes it out, else
+  park. **Away branch moved, CI pending** (`away_ci`): merge again; red CI: a failed check. Else: fix it or park.
 
 ## Stop and wrap up
 

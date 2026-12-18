@@ -22,7 +22,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from . import ratchet, ratchet_summary
 from .pipeline import close_lane, record_merged
@@ -444,10 +444,92 @@ def check_item(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], l
     return not ran.failed, "\n".join([said, *([ran.failed] if ran.failed else []), ran.line()])
 
 
+CiKey = tuple[str, ...]  # a check, as away_ci matches it: ("check", workflow, name) or ("status", context)
+
+
+def _ci_key(c: Mapping[str, Any]) -> CiKey:
+    if c.get("context") and not c.get("name"):
+        return ("status", str(c["context"]))
+    return ("check", str(c.get("workflowName") or ""), str(c.get("name") or "check"))
+
+
+def _ci_shown(key: CiKey) -> str:
+    return " / ".join(k for k in key[1:] if k)
+
+
+def _gh_json(repo: Path, path: str, key: str) -> list[Mapping[str, Any]]:
+    """`gh api repos/{owner}/{repo}/<path>`'s list under `key`; [] when gh cannot read it."""
+    try:
+        p = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/{path}"], cwd=repo, capture_output=True,
+                           text=True, timeout=60)
+        data = json.loads(p.stdout) if p.returncode == 0 else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        data = {}
+    got = data.get(key) if isinstance(data, dict) else None
+    return [c for c in got if isinstance(c, dict)] if isinstance(got, list) else []
+
+
+def baseline_ci(repo: Path, sha: str) -> dict[CiKey, bool]:
+    """Every CI check gh reads on commit `sha` (its check runs, each with its Actions workflow's name, and its
+    commit statuses), mapped to whether it is red: completed as failure or timed out, or a status failure or
+    error. Cancelled, stale, pending and the like are not red, and what gh cannot read is absent, so `delta`
+    never passes a red it cannot prove was already there: an Actions check whose workflow gh cannot name too
+    (its runs unread, or past the first 100), since it can neither be shown missing nor match by name alone."""
+    workflows = {r.get("check_suite_id"): r.get("name") for r in
+                 _gh_json(repo, f"actions/runs?head_sha={sha}&per_page=100", "workflow_runs")}
+    out: dict[CiKey, bool] = {}
+    for c in _gh_json(repo, f"commits/{sha}/check-runs?per_page=100", "check_runs"):
+        suite = c.get("check_suite") if isinstance(c.get("check_suite"), dict) else {}
+        app = c.get("app") if isinstance(c.get("app"), dict) else {}
+        workflow = workflows.get(suite.get("id"))
+        if app.get("slug") == "github-actions" and not workflow:
+            continue
+        key = _ci_key({"name": c.get("name"), "workflowName": workflow})
+        out[key] = (str(c.get("status") or "").upper() == "COMPLETED"
+                    and str(c.get("conclusion") or "").upper() in ("FAILURE", "TIMED_OUT"))
+    for c in _gh_json(repo, f"commits/{sha}/status", "statuses"):
+        out[_ci_key({"context": c.get("context")})] = str(c.get("state") or "").upper() in ("FAILURE", "ERROR")
+    return out
+
+
+def ci_refusal(mode: str, rollup: Any, baseline: Callable[[], Mapping[CiKey, bool]]) -> str | None:
+    """Why `away_ci = <mode>` refuses an item PR's CI (`rollup`, gh's statusCheckRollup), or None. `baseline()`:
+    the away tip's checks, each mapped to whether it is red (`baseline_ci`) (docs/ratchet.md, Checks)."""
+    from .cli.lane import check_problems
+
+    if mode == "none":
+        return None
+    if not rollup:
+        return (f"away_ci = {mode} needs CI on the item PR, and it has none (docs/ratchet.md, \"CI that costs "
+                "less\": branches-ignore away/** turns item CI off)")
+    pending, red = [], {}
+    for c in rollup:
+        for bad in check_problems([c]):
+            if bad.endswith(" (pending)"):
+                pending.append(bad)
+            else:
+                red[_ci_key(c)] = bad
+    if pending:
+        return f"away_ci = {mode}: CI pending: {', '.join(pending)}; merge again once it has finished"
+    base = baseline()
+    seen = {_ci_key(c) for c in rollup}
+    missing = [_ci_shown(k) for k in base if k not in seen]
+    if missing:
+        return (f"away_ci = {mode}: CI on the away tip runs checks the item PR lacks: {', '.join(missing)}; "
+                "merge again once they have run")
+    if mode == "delta":
+        red = {key: bad for key, bad in red.items() if not base.get(key)}
+    if not red:
+        return None
+    said = "CI red on the item and not on the away tip" if mode == "delta" else "CI not green"
+    return f"away_ci = {mode}: {said}: {', '.join(red.values())}"
+
+
 def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneRecord) -> int:
     """A ratchet lane: squash its reviewed head onto the away branch as one commit, gated on the project's
     own checks run on that very commit, record it under the project's ratchet lock and close the item PR
-    with a note naming the commit (GitHub does not see it as merged). GitHub CI is shown only."""
+    with a note naming the commit (GitHub does not see it as merged). GitHub CI gates it as the project's
+    `away_ci` says (none: shown only)."""
     from . import scan  # here: scan imports this module
     from .cli.core import (EXIT_ERROR, EXIT_OK, CliError, build_ports, lane_config, load, print_json, project_hooks,
                            run_tool, shown)
@@ -549,6 +631,14 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         found = git(repo, "log", "--first-parent", "-F", f"--grep={made}", "--format=%H", "-1", tip,
                     "--not", st["git"]["start_sha"])
         pushed = found == tip
+        # The item PR's CI, as `away_ci` says; a run that died after its push, its squash commit at the tip,
+        # passed it before pushing. Below a later commit, the refusal below says the commit is on the branch.
+        why = None if pushed else ci_refusal(cfg.away_ci, pr.get("statusCheckRollup"),
+                                             lambda: baseline_ci(repo, tip))
+        if why and found:
+            raise AwayError(why)
+        if why:
+            raise CliError(f"{lane}: {why}; nothing merged")
         trial = Trial(repo, tip, args.head, "\n\n".join(
             [f"away: {item}", made, *(m for _, m in reversed(carried))]), squash=True, pushed=pushed)
     except AwayError as e:
