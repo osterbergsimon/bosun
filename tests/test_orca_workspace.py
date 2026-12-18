@@ -137,7 +137,8 @@ class CreateTest(Case):
                                        base="main", created=True))
         self.assertEqual(self.orca.commands("worktree", "create"),
                          [["worktree", "create", "--repo", f"path:{self.repo}", "--name", name, "--branch", name,
-                           "--base-branch", "origin/main", "--setup", "run", "--no-parent"]])
+                           "--base-branch", "origin/main", "--setup", "run",
+                           "--parent-worktree", f"path:{self.repo}"]])
         self.assertEqual(git(ws.path, "rev-parse", "HEAD"), self.first)
         self.assertEqual(git(ws.path, "status", "--porcelain"), "")
         self.assertEqual(self.orca.timeouts[-1], 600.0)
@@ -158,11 +159,13 @@ class CreateTest(Case):
         (call,) = self.orca.commands("worktree", "create")
         self.assertEqual(call[-2:], ["--parent-worktree", f"id:repo-1::{self.repo}"])
 
-    def test_no_parent_when_orca_does_not_know_the_starter(self):
+    def test_main_checkout_is_the_parent_when_orca_does_not_know_the_starter(self):
         for lane, fail in (("hka-3", {}), ("hka-4", {("terminal", "list"): ("runtime_timeout", "slow")})):
             self.orca.fail = fail
             self.provider.create(request(lane, parent=LaneHandle("orchard-coord", "term_gone")))
-            self.assertEqual(self.orca.commands("worktree", "create")[-1][-1], "--no-parent")
+            call = self.orca.commands("worktree", "create")[-1]
+            self.assertEqual(call[-2:], ["--parent-worktree", f"path:{self.repo}"])
+            self.assertNotIn("--no-parent", call)
 
     def test_scout_gets_the_main_checkout(self):
         ws = self.provider.create(request(role="scout", workspace="none"))
