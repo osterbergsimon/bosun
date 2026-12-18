@@ -13,8 +13,9 @@ edits the project's files.
 2. For each issue it writes a brief and opens a **lane**: one worker agent with one issue, one branch, one
    worktree and one PR. The lane builds, proves the change, opens the PR and writes a report. It never
    merges.
-3. The coordinator checks the diff and reruns the checks. A fresh **reviewer** lane, which did not write
-   the change, reviews the exact commit; a change to docs or tests only may skip this when checks pass.
+3. The coordinator checks the diff and reruns the fast checks; CI runs the full suite. A fresh **reviewer**
+   lane, which did not write the change, reviews the exact commit; a change to docs or tests only may skip this
+   when checks pass.
 4. The coordinator merges on your yes, or on a **standing yes**: an approval you gave once, in your own
    words, for cases like this one.
 5. While you are away, the **ratchet** (only when you turn it on) keeps improving the product on an

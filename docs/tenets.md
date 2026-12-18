@@ -14,7 +14,7 @@ improving the product on an `away/<date>` branch while the owner is away, is par
 1. The coordinator picks or files an issue, writes a brief and opens a lane: one issue, one branch, one
    worktree, one PR.
 2. The lane builds, proves the change, pushes, opens the PR and writes a report. It never merges.
-3. The coordinator checks the diff and reruns the checks. It does not trust the lane's numbers.
+3. The coordinator checks the diff and reruns the fast checks; CI runs the full suite. It does not trust the lane's numbers.
 4. A fresh reviewer, which did not write the change and never sees the lane's report, reviews the exact
    commit. Every code change gets one; docs or tests only may skip it when checks pass. A change to what a
    user sees also gets a design reviewer.
