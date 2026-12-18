@@ -54,7 +54,8 @@ under Findings in your report.
 ## Stop points
 
 Push to <branch> once these pass: <each check, by command>. <When some checks run only in CI: the
-local checks that run before the push, and that the lane is done only when CI passes.>
+local checks that run before the push, and that the lane is done only when CI passes. A ratchet brief says
+"done when the checks pass locally and the ready PR is open; do not wait for CI".>
 
 Stop and report before any of these: a force-push, a merge, a version bump or release, a message to a
 person, a change to CI or infrastructure, a new dependency, deleting data. Also stop after two failed
