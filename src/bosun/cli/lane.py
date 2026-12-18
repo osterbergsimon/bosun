@@ -31,10 +31,14 @@ from .core import (CliError, EXIT_DEFERRED, EXIT_ERROR, EXIT_OK, LANE_ROLES, Orc
 
 
 def derive_lane_id(issue: str, key: str, role: str, taken: set[str]) -> str:
-    """bosun-hka.3 -> hka-3 (the part after the tracker prefix); 42 -> <key>-42. A taken id gets
-    -r1, -r2 ... for a review role and -2, -3 ... otherwise."""
+    """bosun-hka.3 -> hka-3 (the part after the tracker prefix); bosun-556 -> bosun-556 (all digits after
+    it: the whole id); 42 -> <key>-42. A taken id gets -r1, -r2 ... for a review role and -2, -3 ...
+    otherwise."""
     head, sep, rest = issue.partition("-")
-    raw = rest if sep and rest else f"{key or 'lane'}-{issue}"
+    if sep and rest.isascii() and rest.isdigit():
+        raw = issue
+    else:
+        raw = rest if sep and rest else f"{key or 'lane'}-{issue}"
     base = re.sub(r"[^A-Za-z0-9]+", "-", raw).strip("-").lower() or f"{(key or 'lane').lower()}-1"
     if base not in taken:
         return base
