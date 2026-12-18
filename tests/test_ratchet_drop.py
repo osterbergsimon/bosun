@@ -55,9 +55,9 @@ class DropTest(CliCase):
         self.ok("lane", "merge", lane, "--head", head)
         return self.away_tip()
 
-    def period(self, *files, max_items="3"):
+    def period(self, *files, max_items="3", **project):
         """A period with one merged item per mapping in `files`: their squash shas."""
-        self.project()
+        self.project(**project)
         self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", max_items)
         return [self.item(n, f) for n, f in enumerate(files, 1)]
 
@@ -83,6 +83,13 @@ class DropTest(CliCase):
         return err
 
     # -- during a period
+    def test_drop_runs_away_checks_and_records_the_profile(self):
+        red = "python3 -c 'import sys; sys.exit(1)'"
+        self.period({"one.txt": "1\n"}, checks=("true", red), away_checks=("true",))
+        out = self.ok("ratchet", "drop", "41")
+        self.assertIn("reverted as", out)
+        self.assertEqual([c["profile"] for c in self.st()["merges"][0]["dropped"]["checks"]], ["away_checks"])
+
     def test_drop_reverts_the_item_records_it_frees_a_slot_and_reopens_its_issue(self):
         first, second = self.period({"one.txt": "1\n"}, {"two.txt": "2\n"}, max_items="2")
         self.assertIn("--max-items 2 reached", ratchet.why_no_new_cycle(self.st()))
