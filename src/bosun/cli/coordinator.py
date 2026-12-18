@@ -19,10 +19,10 @@ from ..model import AgentStatus, LaneHandle, LaneRequest, TIERS, Workspace
 from ..pipeline import (Ports, SendResult, delivery_of, inbox_dir, make_inbox, message_header, model_label,
                         send_message, undelivered)
 from ..state import LaneRecord, StateStore
-from .core import (CliError, EXIT_ERROR, EXIT_OK, Orchestrators, _git, add_send_wait, build_ports, can_refuse,
-                   context, coordinator_id, create, default_base, emit, lane_policy, load, make_registry,
-                   persona_loader, persona_meta, print_json, project_ctx, shown, tick_alarm_held, trust_problem,
-                   unattended, warn)
+from .core import (CliError, EXIT_ERROR, EXIT_OK, ROOT, Orchestrators, _git, add_send_wait, build_ports, can_refuse,
+                   context, coordinator_id, create, default_base, emit, lane_caller, lane_policy, load,
+                   make_registry, persona_loader, persona_meta, print_json, project_ctx, shown, tick_alarm_held,
+                   trust_problem, unattended, warn)
 
 
 def coordinator_handle(coord: Mapping[str, Any]) -> LaneHandle:
@@ -96,7 +96,10 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
                                      "started_at": time.time(), "delivery": delivery,
                                      "orchestrator": cfg.orchestrator, "environment": cfg.environment,
                                      "unattended": period if refusing else None})
+    adopted = adopt_lanes(store, name, orchs)
     emit(store, ports.hooks, "coordinator.started", lane_id, project=name, address=handle.address)
+    if adopted:
+        print(f"lanes now reporting to {lane_id}: {', '.join(adopted)}", file=sys.stderr)
     problem = undelivered(orch, handle)
     if problem:
         warn(f"the first message did not reach {lane_id} at {handle.address} ({problem}); it is recorded, "
@@ -107,6 +110,93 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
                     "undelivered": problem})
     else:
         print(f"{lane_id} {handle.address}")
+    return EXIT_OK
+
+
+def adopt_lanes(store: StateStore, project: str, orchs: Orchestrators) -> list[str]:
+    """Make the project's coordinator the parent of every open lane on its orchestrator whose parent is
+    gone: none (opened by the owner, or by a coordinator bosun did not recognise), or a terminal that is
+    neither the coordinator nor an open lane of the project (the coordinator's previous one). A lane opened
+    by another open lane keeps that parent. Gives the lane ids changed."""
+    coord = store.get_coordinator(project)
+    if coord is None:
+        return []
+    parent = coordinator_handle(coord)
+    lanes = [r for r in store.list_lanes(project)
+             if r.phase != "closed" and r.handle is not None and orchs.name_of(r) == orchs.name_of(coord)]
+    alive = {parent.address} | {r.handle.address for r in lanes}
+
+    def adopt(rec: LaneRecord) -> LaneRecord | None:
+        now = rec.request.parent
+        if rec.phase == "closed" or (now is not None and now.address in alive):
+            return None
+        return dataclasses.replace(rec, request=dataclasses.replace(rec.request, parent=parent))
+
+    changed = []
+    for r in lanes:
+        try:
+            if store.update_lane(project, r.request.lane_id, adopt)[1]:
+                changed.append(r.request.lane_id)
+        except FileNotFoundError:
+            continue  # removed meanwhile
+    return changed
+
+
+def cmd_coordinator_attach(args: argparse.Namespace) -> int:
+    """Make the session this command runs in the project's coordinator: the record points at the calling
+    terminal, and the open lanes whose parent is gone report to it (adopt_lanes). Explicit by design: bosun
+    never takes a caller for the coordinator because it looks like one."""
+    name, repo, store = project_ctx(args)
+    cfg = load(repo)
+    why = lane_caller(name, cfg, store)
+    if why:
+        raise CliError(f"refused: {why}; a lane is never the coordinator")
+    try:
+        period = shown(store, name) is not None
+    except CliError:
+        period = True
+    if period:
+        raise CliError(f"{name}'s ratchet is on, draining or unreadable: its coordinator is the one bosun starts "
+                       f"unattended (`bosun coordinator start {name}`, or the tick), never an attached session")
+    orchs = Orchestrators(store)
+    with store.coordinator_lock(name):
+        old = store.get_coordinator(name)
+        if old is not None and orchs.name_of(old) != cfg.orchestrator:
+            raise CliError(f"{name}'s coordinator runs on orchestrator {orchs.name_of(old)}, the project is now on "
+                           f"{cfg.orchestrator}: `bosun coordinator stop {name}` first")
+        orch = orchs.of(old) if old is not None else orchs.get(cfg.orchestrator, cfg.environment)
+        get = getattr(orch, "caller_address", None)
+        address = get() if callable(get) else None
+        if not address:
+            raise CliError(f"this shell is in no terminal orchestrator {cfg.orchestrator} knows: run it from the "
+                           "session that is to be the coordinator")
+        if old is not None and old.get("address") != address:
+            status = orchs.live(old).get(old.get("address"))
+            if status is not None and status is not AgentStatus.EXITED:
+                raise CliError(f"{name}'s coordinator {old['lane_id']} at {old['address']} is still {status.value}; "
+                               f"close that terminal (or `bosun coordinator stop {name}`) first")
+        tier = (old or {}).get("tier") or args.tier or persona_meta("coordinator").get("default_tier") or "deep"
+        model = (old or {}).get("model")
+        ports = build_ports(name, repo, cfg, store, tier, model=model)
+        # bosun did not launch this session: no inbox hook it can vouch for (typed messages reach any
+        # session), and not on the harness's unattended() copy.
+        fresh = {"orchestrator": cfg.orchestrator, "environment": cfg.environment, "started_at": time.time()}
+        record = {**(old or fresh), "lane_id": coordinator_id(name), "address": address, "machine": None,
+                  "tier": tier, "model": model, "delivery": "terminal",
+                  "unattended": False if can_refuse(ports.harness) else None}
+        store.put_coordinator(name, record)
+        adopted = adopt_lanes(store, name, orchs)
+    emit(store, ports.hooks, "coordinator.started", record["lane_id"], project=name, address=address,
+         attached=True, previous=(old or {}).get("address"), adopted=adopted)
+    if args.json:
+        print_json({"project": name, "lane_id": record["lane_id"], "address": address,
+                    "previous": (old or {}).get("address"), "adopted": adopted})
+        return EXIT_OK
+    print(f"{record['lane_id']} {address}")
+    if adopted:
+        print(f"lanes now reporting to {record['lane_id']}: {', '.join(adopted)}")
+    if old is None:
+        print(f"this session is {name}'s coordinator now: follow {ROOT / 'personas' / 'coordinator.md'}")
     return EXIT_OK
 
 
@@ -258,7 +348,7 @@ def caller_handle(project: str, store: StateStore, orch: Any) -> LaneHandle | No
 
 
 def register(sub: argparse._SubParsersAction) -> None:
-    coord = sub.add_parser("coordinator", help="start, stop or message a project's coordinator").add_subparsers(
+    coord = sub.add_parser("coordinator", help="start, attach, stop or message a project's coordinator").add_subparsers(
         dest="sub", required=True, metavar="SUBCOMMAND")
     p = coord.add_parser("start", help="start the project's coordinator")
     p.add_argument("project")
@@ -268,6 +358,12 @@ def register(sub: argparse._SubParsersAction) -> None:
                         "(the tier is still recorded)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_coordinator_start)
+    p = coord.add_parser("attach", help="make the session this runs in the project's coordinator (after a resume "
+                         "in a new terminal); its lanes with a gone parent report to it")
+    p.add_argument("project")
+    p.add_argument("--tier", choices=TIERS, help="the tier to record when no coordinator is recorded")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_coordinator_attach)
     p = coord.add_parser("stop", help="stop the project's coordinator and forget it")
     p.add_argument("project")
     p.set_defaults(fn=cmd_coordinator_stop)

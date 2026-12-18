@@ -18,6 +18,7 @@ import bosun_clifake  # noqa: E402
 from bosun import cli, reports, scan  # noqa: E402
 from bosun.config import load_config  # noqa: E402
 from bosun.model import AgentStatus, Issue, Policy  # noqa: E402
+from bosun.state import StateStore  # noqa: E402
 
 PR_URL = "https://github.com/example/orchard/pull/41"
 GH_JSON = json.dumps([{"number": 41, "state": "OPEN", "isDraft": False, "url": PR_URL,
@@ -1512,7 +1513,7 @@ class CoordinatorTest(CliCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
             cli.main(["coordinator", "--help"])
-        for name in ("start", "stop", "send"):
+        for name in ("start", "attach", "stop", "send"):
             self.assertRegex(out.getvalue(), rf"(?m)^\s+{name}\s+\S")
 
     def test_start_refuse_parent_stop(self):
@@ -1602,6 +1603,111 @@ class CoordinatorTest(CliCase):
         rc, _, err = self.run_cli("coordinator", "send", "orchard", "hello")
         self.assertEqual(rc, 1)
         self.assertIn("no coordinator recorded", err)
+
+
+class CoordinatorAttachTest(CliCase):
+    """bosun-c36: a coordinator session resumed in a new terminal takes its record back explicitly
+    (`coordinator attach`), and the project's lanes with a gone parent report to it again."""
+
+    def caller(self, address):
+        patcher = mock.patch.object(type(bosun_clifake.ORCH), "caller_address", create=True,
+                                    new=lambda self: address)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def coord(self):
+        return json.loads((self.tmp / "state" / "bosun" / "orchard" / "coordinator.json").read_text())
+
+    def parents(self):
+        return {r.request.lane_id: r.request.parent and r.request.parent.address
+                for r in StateStore().list_lanes("orchard")}
+
+    def start_with_a_lane(self):
+        self.init_project()
+        self.ok("coordinator", "start", "orchard")
+        old = bosun_clifake.ORCH.list()[0].handle
+        self.caller(old.address)
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        self.assertEqual(self.parents(), {"abc-1": old.address})
+        return old
+
+    def test_a_resumed_coordinator_attaches_and_its_lanes_follow(self):
+        old = self.start_with_a_lane()
+        bosun_clifake.ORCH.set_status(old, AgentStatus.EXITED)  # the crash; the session resumes elsewhere
+        self.caller("term_new")
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder")
+        self.assertEqual(rc, 0)
+        self.assertIn(f"orchard's coordinator is recorded at {old.address} and this caller is not it", err)
+        self.assertIn("bosun coordinator attach orchard", err)
+        self.assertEqual(self.parents(), {"abc-1": old.address, "abc-2": None})
+
+        out = self.ok("coordinator", "attach", "orchard")
+        self.assertEqual(out.splitlines(), ["orchard-coord term_new",
+                                            "lanes now reporting to orchard-coord: abc-1, abc-2"])
+        coord = self.coord()
+        self.assertEqual((coord["address"], coord["delivery"], coord["tier"]), ("term_new", "terminal", "deep"))
+        self.assertEqual(self.parents(), {"abc-1": "term_new", "abc-2": "term_new"})
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.3", "--role", "builder")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(self.parents()["abc-3"], "term_new")
+        lanes = {r["lane_id"]: r["parent"] for r in self.status()["projects"][0]["lanes"]}
+        self.assertEqual(set(lanes.values()), {"orchard-coord"})
+        self.assertEqual(self.ok("coordinator", "attach", "orchard").splitlines(), ["orchard-coord term_new"])
+
+    def test_the_owners_shell_never_becomes_the_coordinator_by_itself(self):
+        old = self.start_with_a_lane()
+        self.caller("term_owner")
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder")
+        self.assertIn("this caller is not it", err)
+        self.assertEqual(self.coord()["address"], old.address)
+        self.assertEqual(self.parents(), {"abc-1": old.address, "abc-2": None})
+        rc, _, err = self.run_cli("coordinator", "attach", "orchard")  # the old one is still working
+        self.assertEqual(rc, 1)
+        self.assertIn(f"orchard-coord at {old.address} is still working", err)
+        self.assertEqual(self.coord()["address"], old.address)
+
+    def test_attach_refusals(self):
+        old = self.start_with_a_lane()
+        bosun_clifake.ORCH.set_status(old, AgentStatus.EXITED)
+        lane = StateStore().read_lane("orchard", "abc-1")
+        self.caller(lane.handle.address)
+        rc, _, err = self.run_cli("coordinator", "attach", "orchard")
+        self.assertEqual(rc, 1)
+        self.assertIn("this terminal is lane abc-1", err)
+        self.caller(None)
+        rc, _, err = self.run_cli("coordinator", "attach", "orchard")
+        self.assertEqual(rc, 1)
+        self.assertIn("in no terminal orchestrator", err)
+        self.caller("term_new")
+        with mock.patch("bosun.cli.coordinator.shown", return_value={"phase": "on"}):
+            rc, _, err = self.run_cli("coordinator", "attach", "orchard")
+        self.assertEqual(rc, 1)
+        self.assertIn("ratchet is on, draining or unreadable", err)
+        self.assertEqual(self.coord()["address"], old.address)
+
+    def test_attach_with_none_recorded_adopts_the_session(self):
+        self.init_project()
+        self.caller("term_owner")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")  # the owner's, before any coordinator
+        lane = StateStore().read_lane("orchard", "abc-1")
+        self.caller(lane.handle.address)
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder")  # opened by a lane: keeps that parent
+        self.caller("term_me")
+        out = self.ok("coordinator", "attach", "orchard", "--tier", "standard").splitlines()
+        self.assertEqual(out[:2], ["orchard-coord term_me", "lanes now reporting to orchard-coord: abc-1"])
+        self.assertIn("personas/coordinator.md", out[2])
+        self.assertEqual(self.parents(), {"abc-1": "term_me", "abc-2": lane.handle.address})
+        self.assertEqual((self.coord()["tier"], self.coord()["lane_id"]), ("standard", "orchard-coord"))
+
+    def test_a_new_coordinator_adopts_the_lanes_of_the_one_before(self):
+        old = self.start_with_a_lane()
+        self.caller(None)
+        self.ok("coordinator", "stop", "orchard")
+        _, err = self.run_cli("coordinator", "start", "orchard")[1:]
+        new = self.coord()["address"]
+        self.assertNotEqual(new, old.address)
+        self.assertIn("lanes now reporting to orchard-coord: abc-1", err)
+        self.assertEqual(self.parents(), {"abc-1": new})
 
 
 class HarnessPerTierTest(CliCase):

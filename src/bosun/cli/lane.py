@@ -115,6 +115,10 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
                        f"{cfg.orchestrator}: restart the coordinator (`bosun coordinator stop {name}`, then "
                        f"`bosun coordinator start {name}`), or set the project's orchestrator back to {on}")
     parent = caller_handle(name, store, ports.orchestrator)
+    if coord is not None and parent is None:
+        warn(f"{name}'s coordinator is recorded at {coord.get('address')} and this caller is not it, so lane "
+             f"{lane_id} gets no parent. If this session is the coordinator (resumed in a new terminal), run "
+             f"`bosun coordinator attach {name}`: its record and this lane follow it")
     trust = trust_problem(ports.harness, repo)
     if trust:
         warn(trust)
