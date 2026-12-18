@@ -79,8 +79,9 @@ elif argv[:1] == ["api"]:
             if arg == "-f" and i + 1 < len(argv) and argv[i + 1].startswith("body="):
                 (b / "pr-body.txt").write_text(argv[i + 1][len("body="):])
         print("{}")
-    elif "/commits/" in argv[1]:  # a commit's CI: commit-check-runs.json, commit-status.json (absent: "[]")
-        name = "commit-check-runs.json" if "/check-runs" in argv[1] else "commit-status.json"
+    elif "/commits/" in argv[1] or "/actions/runs" in argv[1]:  # a commit's CI (absent: "[]")
+        name = ("commit-check-runs.json" if "/check-runs" in argv[1] else "commit-status.json"
+                if "/status" in argv[1] else "actions-runs.json")
         print((b / name).read_text() if (b / name).exists() else "[]")
     else:
         print("[]")

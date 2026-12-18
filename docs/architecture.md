@@ -1061,8 +1061,9 @@ commands are `bosun ratchet` (see The CLI).
   refused, as for an away merge. Files written before this (no `syncs` or `blocked`) read as empty.
 - **Away merge** (`bosun lane merge <lane> --head <sha>` for a lane opened with `--ratchet`). The gate is
   the project's own local checks, and GitHub CI only as the project's `away_ci` says (default `none`; see
-  Checks): CI belongs to the integration branch and always gates the summary PR, which lands on the owner's yes. A local red the item did not cause is fixed by a later item on the
-  away branch (bosun-7qc.7). One refusal line and exit 1, nothing merged (or, on a rerun of an item already
+  Checks): CI belongs to the integration branch and always gates the summary PR, which lands on the owner's
+  yes. A local red the item did not cause is fixed by a later item on the away branch (bosun-7qc.7). One
+  refusal line and exit 1, nothing merged (or, on a rerun of an item already
   pushed, `<sha12> is already on <branch> but not recorded; run the merge again or take it out of <branch>`:
   its scan, a check or the gate under the lock refused it), unless: the ratchet is on or
   draining (the running item still lands) with this lane's away branch; `--max-items` is not reached (a
@@ -1180,12 +1181,15 @@ commands are `bosun ratchet` (see The CLI).
   what an item's away merge and a drop run instead of `checks`; every sync and the summary PR's CI keep the
   full `checks`, and each recorded check result carries `profile` (`away_checks` or `checks`). `checks` unset: every away merge is refused, saying to set it.
   `away_ci` (project only; `none`, `delta` or `full`, default `none`) gates an item's away merge on its PR's CI
-  (gh's `statusCheckRollup`), before bosun's own checks, which still run: `none` shows it only; `full` refuses
-  a check pending or not green (success, skipped and neutral are green); `delta` refuses a pending check, and a
-  red one unless the same check name is red (completed, not green) on the away tip's commit, read with
-  `gh api repos/{owner}/{repo}/commits/<tip>/check-runs` and `.../status` (unreadable or pending: not red).
-  Both refuse a PR with no CI, naming the docs/ratchet.md CI-cost section. A rerun that finds its squash commit
-  already pushed does not gate again. The summary PR's CI still gates `land`.
+  (gh's `statusCheckRollup`), before bosun's own checks, which still run: `none` shows it only; `full` and
+  `delta` refuse a pending check, a PR with no CI (naming the docs/ratchet.md CI-cost section) and a check
+  the away tip's commit runs that the PR lacks; `full` refuses any check not green (success, skipped and
+  neutral are green); `delta` refuses a red one unless the same check is red on the away tip. A check is its
+  Actions workflow's name and its name (a status: its context); red on the tip is a check run completed as
+  failure or timed out, or a status failure or error, read with `gh api repos/{owner}/{repo}/commits/<tip>/`
+  `check-runs` and `status` and `actions/runs?head_sha=<tip>` (for the workflow names); what gh cannot read
+  is absent. A rerun that finds its squash commit already pushed does not gate again. The summary PR's CI
+  still gates `land`.
   The list comes from the main checkout, so an item cannot change it, but each check runs in the merged
   tree: the item's own test files, check scripts and modules. An item that weakens or deletes tests, or
   shadows what a check runs, can make the checks pass. The review lane and the owner's `deny_paths` are

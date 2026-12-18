@@ -444,31 +444,52 @@ def check_item(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], l
     return not ran.failed, "\n".join([said, *([ran.failed] if ran.failed else []), ran.line()])
 
 
-def _check_name(c: Mapping[str, Any]) -> str:
-    return c.get("name") or c.get("context") or "check"
+CiKey = tuple[str, ...]  # a check, as away_ci matches it: ("check", workflow, name) or ("status", context)
 
 
-def baseline_red(repo: Path, sha: str) -> set[str]:
-    """The names of the CI checks gh reads red (completed, not green) on commit `sha`: its check runs and its
-    commit statuses. What gh cannot read, and what is pending, is not red (so `delta` never passes it)."""
-    from .cli.lane import check_problems
-
-    rollup: list[Any] = []
-    for path, key in (("check-runs?per_page=100", "check_runs"), ("status", "statuses")):
-        try:
-            p = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/commits/{sha}/{path}"], cwd=repo,
-                               capture_output=True, text=True, timeout=60)
-            data = json.loads(p.stdout) if p.returncode == 0 else {}
-        except (OSError, subprocess.SubprocessError, ValueError):
-            data = {}
-        got = data.get(key) if isinstance(data, dict) else None
-        rollup += [c for c in got if isinstance(c, dict)] if isinstance(got, list) else []
-    return {_check_name(c) for c in rollup if any(not b.endswith(" (pending)") for b in check_problems([c]))}
+def _ci_key(c: Mapping[str, Any]) -> CiKey:
+    if c.get("context") and not c.get("name"):
+        return ("status", str(c["context"]))
+    return ("check", str(c.get("workflowName") or ""), str(c.get("name") or "check"))
 
 
-def ci_refusal(mode: str, rollup: Any, baseline: Callable[[], set[str]]) -> str | None:
+def _ci_shown(key: CiKey) -> str:
+    return " / ".join(k for k in key[1:] if k)
+
+
+def _gh_json(repo: Path, path: str, key: str) -> list[Mapping[str, Any]]:
+    """`gh api repos/{owner}/{repo}/<path>`'s list under `key`; [] when gh cannot read it."""
+    try:
+        p = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/{path}"], cwd=repo, capture_output=True,
+                           text=True, timeout=60)
+        data = json.loads(p.stdout) if p.returncode == 0 else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        data = {}
+    got = data.get(key) if isinstance(data, dict) else None
+    return [c for c in got if isinstance(c, dict)] if isinstance(got, list) else []
+
+
+def baseline_ci(repo: Path, sha: str) -> dict[CiKey, bool]:
+    """Every CI check gh reads on commit `sha` (its check runs, each with its Actions workflow's name, and its
+    commit statuses), mapped to whether it is red: completed as failure or timed out, or a status failure or
+    error. Cancelled, stale, pending and the like are not red, and what gh cannot read is absent, so `delta`
+    never passes a red it cannot prove was already there."""
+    workflows = {r.get("check_suite_id"): r.get("name") for r in
+                 _gh_json(repo, f"actions/runs?head_sha={sha}&per_page=100", "workflow_runs")}
+    out: dict[CiKey, bool] = {}
+    for c in _gh_json(repo, f"commits/{sha}/check-runs?per_page=100", "check_runs"):
+        suite = c.get("check_suite") if isinstance(c.get("check_suite"), dict) else {}
+        key = _ci_key({"name": c.get("name"), "workflowName": workflows.get(suite.get("id"))})
+        out[key] = (str(c.get("status") or "").upper() == "COMPLETED"
+                    and str(c.get("conclusion") or "").upper() in ("FAILURE", "TIMED_OUT"))
+    for c in _gh_json(repo, f"commits/{sha}/status", "statuses"):
+        out[_ci_key({"context": c.get("context")})] = str(c.get("state") or "").upper() in ("FAILURE", "ERROR")
+    return out
+
+
+def ci_refusal(mode: str, rollup: Any, baseline: Callable[[], Mapping[CiKey, bool]]) -> str | None:
     """Why `away_ci = <mode>` refuses an item PR's CI (`rollup`, gh's statusCheckRollup), or None. `baseline()`:
-    the names of the checks red on the away tip, read only for `delta` (docs/ratchet.md, Checks)."""
+    the away tip's checks, each mapped to whether it is red (`baseline_ci`) (docs/ratchet.md, Checks)."""
     from .cli.lane import check_problems
 
     if mode == "none":
@@ -482,12 +503,17 @@ def ci_refusal(mode: str, rollup: Any, baseline: Callable[[], set[str]]) -> str 
             if bad.endswith(" (pending)"):
                 pending.append(bad)
             else:
-                red[_check_name(c)] = bad
+                red[_ci_key(c)] = bad
     if pending:
         return f"away_ci = {mode}: CI pending: {', '.join(pending)}; merge again once it has finished"
-    if red and mode == "delta":
-        old = baseline()
-        red = {name: bad for name, bad in red.items() if name not in old}
+    base = baseline()
+    seen = {_ci_key(c) for c in rollup}
+    missing = [_ci_shown(k) for k in base if k not in seen]
+    if missing:
+        return (f"away_ci = {mode}: CI on the away tip runs checks the item PR lacks: {', '.join(missing)}; "
+                "merge again once they have run")
+    if mode == "delta":
+        red = {key: bad for key, bad in red.items() if not base.get(key)}
     if not red:
         return None
     said = "CI red on the item and not on the away tip" if mode == "delta" else "CI not green"
@@ -602,7 +628,7 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         pushed = found == tip
         # The item PR's CI, as `away_ci` says; a run that died after its push passed it before pushing.
         why = None if pushed else ci_refusal(cfg.away_ci, pr.get("statusCheckRollup"),
-                                             lambda: baseline_red(repo, tip))
+                                             lambda: baseline_ci(repo, tip))
         if why:
             raise CliError(f"{lane}: {why}; nothing merged")
         trial = Trial(repo, tip, args.head, "\n\n".join(

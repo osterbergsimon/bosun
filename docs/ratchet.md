@@ -76,12 +76,16 @@ below for what each covers and what none does).
   `away_ci = "none" | "delta" | "full"` (default `none`) says what CI on an item's PR must show before its away
   merge, on top of the checks above, which still gate every merge. `none`: CI is shown only. `full`: every
   check on the PR head is green (skipped and neutral count). `delta`: a red check passes only when gh reads
-  the same check (by name) red on the away branch's tip too (the last item merged, or the commit the period was
-  cut from); a tip it cannot read, or a check pending or green there, counts as green, so delta never passes a
-  red it cannot prove was already there. Under `full` and `delta`, pending CI and a PR with no CI at all refuse
-  the merge (`nothing merged`; the coordinator merges again later, a builder still does not wait for CI); with
-  `branches-ignore: ['away/**']` (below) item PRs get no CI, so set `none`. CI is hard to fix from the ratchet,
-  so `full` can park items for a red the item did not cause; `delta` is for a project whose CI is sometimes red.
+  the same check (same workflow and name, or same status context) red on the away branch's tip too (the last
+  item merged, or the commit the period was cut from). Only failed or timed-out (a status: failure or error)
+  counts as red there; a tip it cannot read, or a check cancelled, stale, pending or green there, counts as
+  green, so delta never passes a red it cannot prove was already there. Under `full` and `delta`, pending CI,
+  a PR with no CI at all, and a check the away tip runs that the PR lacks (a slow workflow not yet started, a
+  renamed or deleted job) refuse the merge (`nothing merged`; the coordinator merges again later, a builder
+  still does not wait for CI). A rerun whose squash commit is already pushed skips this gate: it passed it
+  before the push. With `branches-ignore: ['away/**']` (below) item PRs get no CI, so set `none`. CI is hard
+  to fix from the ratchet, so `full` can park items for a red the item did not cause; `delta` is for a project
+  whose CI is sometimes red.
 - **`bosun ratchet on` checks these for you.** It only checks and prints; it changes nothing. It refuses
   (exit 1, no state written) without `--until` (a new period needs an end, even if that is `none`), when the project names no
   `checks` or when Claude Code has not trusted the checkout (`bosun doctor` shows the same `UNTRUSTED`
