@@ -37,6 +37,44 @@ answering a folder-trust prompt is the owner's.
 - Anything else (another program or the orchestrator `MISSING`, `gh`, `UNTRUSTED`, a problem with another
   project): tell the owner, and carry on. Repeat at the handover what concerns this repo.
 
+### What this machine needs by hand
+
+Each of these is the owner's to install or sign in to. Name what is missing, and carry on without it unless
+a step needs it.
+
+- **The agent program**, the default harness: `command -v claude`. The owner runs it and signs in (`/login`
+  inside it). Lanes start it from a shell, so check it in a new login shell too (`type -a claude`).
+- **`gh`**: `gh auth status` must pass. Lanes push branches and open and merge pull requests with it; sign in
+  with `gh auth login`.
+- **The orchestrator**: the program lanes run in. Its machine setup is in its own README under `adapters/`
+  (one folder each): what to install, what must be running, and any registration of the repo. `bosun doctor`
+  names what is missing. With no `orchestrator` set, bosun picks the first one whose program is on PATH; to
+  choose one, the owner sets `orchestrator = "<name>"` in `~/.config/bosun/config.toml`.
+- **The machine file**, `~/.config/bosun/config.toml`, only for what is not the default: the orchestrator
+  choice above, or the lessons extension below. bosun does not write it.
+- **Lessons**, only for a project whose `.bosun/project.toml` sets `lessons`. In the machine file, load the
+  extension, with the path of bosun's clone (`<their folder>` from step 1):
+
+  ```toml
+  [extensions]
+  basic-memory = { module = "bosun_basic_memory", path = "<their folder>/extensions/basic-memory" }
+  ```
+
+  It runs `uvx basic-memory@1.0.0`, so `uvx` must be on PATH (`uvx --version`; install
+  [uv](https://docs.astral.sh/uv/) if not). Create each project's Basic Memory project once, with the name
+  the project file gives:
+
+  ```sh
+  uvx basic-memory@1.0.0 project add <name> <folder>
+  ```
+
+  Check the Python it picks: the first `uvx basic-memory@1.0.0 --help` may download and build it. On
+  2026-12-18 `onnxruntime`, one of its dependencies, had no wheel for Python 3.15, so the install failed; a
+  uv-managed Python 3.14 pinned in `~/.config/uv/.python-version` worked. If that happens here, install it
+  (`uv python install 3.14`) and pin it (`echo 3.14 > ~/.config/uv/.python-version`), and tell the owner. A
+  check, not a rule: drop the pin once `onnxruntime` has a wheel for the default Python.
+  `bosun doctor` shows each project's lessons setting.
+
 ## 2. Register the repo
 
 Work in the repo's main checkout, not a linked worktree: `bosun` registers the folder you give it. The
@@ -95,6 +133,14 @@ it drops comments and every key but `key`, `tiers` and `checks` (such as `lesson
 `checks_timeout`), drops the old checks unless you pass them again, and resets `tiers` to the defaults unless
 you pass `--tiers`. If the checks should change, show the owner the new `checks` line and, on their yes, edit
 that line only. Use `--force` only when they ask for a fresh file, after telling them what it would drop.
+
+### The orchestrator's repo registration
+
+Some orchestrators need the repo registered with them once, before the first lane. bosun never does it. Find
+out from the orchestrator's README under `adapters/` whether this one does; if it does, put the command the
+README gives to the owner, with `<main>`, and run it on their yes (it writes the orchestrator's own list on
+this machine). That README's first-lane steps also say what to run in `<main>` before a lane, such as
+accepting the agent's folder trust.
 
 ## 3. Hand over
 
