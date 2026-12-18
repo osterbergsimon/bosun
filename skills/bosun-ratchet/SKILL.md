@@ -35,7 +35,7 @@ A message starting `bosun ratchet tick` is the watchdog: you were idle with work
 2. **Build** (`--phase build --item "<title>"`): `bd search`, one issue, then `bosun lane open <issue> --role <builder
    role> --tier <tier> --ratchet --brief <file>`. Team lanes are never ratchet lanes. The brief quotes focus and deny paths, and says: a ready PR (not a
    draft) into the away branch; done when the project's checks, by command, pass locally; CI is shown, not required: do not wait for it.
-3. **Review** (`--phase review --pr <n>`): `bosun ratchet checks <builder lane> --head <sha>` (red: fix round), then every item, docs and tests too, gets a fresh reviewer of the exact commit, given that log to read, not rerun.
+3. **Review** (`--phase review --pr <n>`): `bosun ratchet checks <builder lane> --head <sha>` (red: fix round), then every item, docs and tests too, gets a fresh reviewer of the exact commit, given that log: it reruns only checks the log does not cover (full `checks`, AGENTS.md's).
    A fix round: `--phase build`, findings to the builder, review again. Not clean after two rounds: park it. Any merge refusal after both review rounds are used parks the item.
 4. **Merge.** `git fetch origin`, then `git diff --name-only origin/<away branch>...<reviewed sha>`. If a test file or
    a check script is in it, first end the item's title so: `--phase review --item "<title> [changes tests or
