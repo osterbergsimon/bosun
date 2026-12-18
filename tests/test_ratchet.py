@@ -98,9 +98,22 @@ class MachineTest(unittest.TestCase):
         self.assertEqual(ratchet.parse_until("23:15", T0), datetime(2026, 12, 11, 23, 15, tzinfo=TZ))
         self.assertEqual(ratchet.parse_until("2026-12-12T08:00:00+01:00", T0),
                          datetime(2026, 12, 12, 8, 0, tzinfo=TZ))
-        for bad in ("25:00", "tomorrow", "2026-12-01T00:00:00+01:00"):
+        for bad in ("25:00", "tomorrow", "2026-12-01T00:00:00+01:00", "0d", "3x", "d", "99999999w", "9999999999999999999d"):
             with self.assertRaises(RatchetError):
                 ratchet.parse_until(bad, T0)
+
+    def test_until_takes_a_relative_duration_or_none(self):
+        self.assertEqual(ratchet.parse_until("12h", T0), T0 + timedelta(hours=12))
+        self.assertEqual(ratchet.parse_until("3d", T0), T0 + timedelta(days=3))
+        self.assertEqual(ratchet.parse_until("2W", T0), T0 + timedelta(weeks=2))
+        self.assertIsNone(ratchet.parse_until("none", T0))
+
+    def test_max_items_takes_a_count_or_none(self):
+        self.assertEqual(ratchet.parse_max_items("4"), 4)
+        self.assertIsNone(ratchet.parse_max_items("none"))
+        for bad in ("0", "-1", "many"):
+            with self.assertRaises(RatchetError):
+                ratchet.parse_max_items(bad)
 
     def test_end_time_drains_on_the_first_read_after_it(self):
         st = fresh(end=T0 + timedelta(hours=1))
@@ -195,6 +208,9 @@ class MachineTest(unittest.TestCase):
     def test_continue_changes_only_what_is_given(self):
         st = ratchet.change_caps(fresh(max_items=1), T0, "keep", 5, None, None)
         self.assertEqual((st["caps"]["max_items"], st["period"]["end"]), (5, None))
+        kept = ratchet.change_caps(st, T0, "keep", "keep", "f", None)
+        self.assertEqual(kept["caps"]["max_items"], 5)
+        self.assertIsNone(ratchet.change_caps(st, T0, "keep", None, None, None)["caps"]["max_items"])
         with self.assertRaisesRegex(RatchetError, "draining"):
             ratchet.change_caps(ratchet.drain(st, T0), T0, "keep", 6, None, None)
 
@@ -330,8 +346,28 @@ class RatchetCliTest(CliCase):
     def test_on_without_until_is_refused_and_changes_nothing(self):
         err = self.refused("ratchet", "on")
         self.assertIn("needs --until", err)
+        self.assertIn("3d", err)
+        self.assertIn("none", err)
         self.assertEqual(self.store.get_ratchet("orchard"), {})
         self.assertEqual(self.remote_branch("away/2026-12-11"), "")
+
+    def test_on_takes_a_duration_and_continue_switches_end_and_cap_both_ways(self):
+        self.ok("ratchet", "on", "--until", "3d", "--max-items", "2")
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual(st["period"]["end"], ratchet.stamp(T0 + timedelta(days=3)))
+        self.ok("ratchet", "on", "--continue", "--until", "none", "--max-items", "none")
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual((st["period"]["end"], st["caps"]["max_items"]), (None, None))
+        self.assertIn("items 0/- · until off", self.ok("ratchet", "status"))
+        self.ok("ratchet", "on", "--continue", "--until", "2w")
+        self.assertIsNotNone(self.store.get_ratchet("orchard")["period"]["end"])
+        self.assertIsNone(self.store.get_ratchet("orchard")["caps"]["max_items"])
+        self.assertIn("--max-items", self.refused("ratchet", "on", "--continue", "--max-items", "lots"))
+
+    def test_on_until_none_starts_a_period_with_no_end(self):
+        self.ok("ratchet", "on", "--until", "none")
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual((st["phase"], st["period"]["end"], st["caps"]["max_items"]), ("on", None, None))
 
     def test_on_continue_needs_no_until_and_keeps_the_end(self):
         self.ok("ratchet", "on", "--until", "2027-12-31T23:00")

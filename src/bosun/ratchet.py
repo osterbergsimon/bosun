@@ -57,8 +57,23 @@ def _time_of_day(text: str, flag: str) -> tuple[int, int] | None:
     return hour, minute
 
 
-def parse_until(text: str, at: datetime) -> datetime:
-    """`HH:MM` (the next such local time after `at`) or an ISO 8601 time (local when it has no offset)."""
+NO_LIMIT = "none"  # `--until none`, `--max-items none`: the explicit "no end", "no cap"
+_UNIT = {"m": timedelta(minutes=1), "h": timedelta(hours=1), "d": timedelta(days=1), "w": timedelta(weeks=1)}
+
+
+def parse_until(text: str, at: datetime) -> datetime | None:
+    """`none` (no end: until `ratchet off`), a relative duration (`90m`, `12h`, `3d`, `2w`), `HH:MM` (the
+    next such local time after `at`) or an ISO 8601 time (local when it has no offset)."""
+    if text.strip().lower() == NO_LIMIT:
+        return None
+    rel = re.fullmatch(r"(\d+)([mhdw])", text.strip().lower())
+    if rel:
+        if int(rel.group(1)) < 1:
+            raise RatchetError(f"--until {text!r}: a duration is 1 or more")
+        try:
+            return at + int(rel.group(1)) * _UNIT[rel.group(2)]
+        except (OverflowError, ValueError):
+            raise RatchetError(f"--until {text!r}: too far ahead") from None
     hm = _time_of_day(text, "--until")
     if hm is not None:
         end = at.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0)
@@ -66,7 +81,8 @@ def parse_until(text: str, at: datetime) -> datetime:
     try:
         end = datetime.fromisoformat(text.strip())
     except ValueError:
-        raise RatchetError(f"--until {text!r}: give HH:MM or an ISO 8601 time") from None
+        raise RatchetError(f"--until {text!r}: give a duration (12h, 3d, 2w), HH:MM, an ISO 8601 time or "
+                           f"{NO_LIMIT}") from None
     end = end if end.tzinfo else end.astimezone()
     if end <= at:
         raise RatchetError(f"--until {text!r} is not in the future")
@@ -160,16 +176,30 @@ def start(at: datetime, integration: str, start_sha: str, end: datetime | None, 
     }
 
 
-def change_caps(state: Mapping[str, Any], at: datetime, end: datetime | None | str, max_items: int | None,
+def parse_max_items(text: str) -> int | None:
+    """`--max-items`: a count of 1 or more, or `none` for no cap (None)."""
+    if text.strip().lower() == NO_LIMIT:
+        return None
+    try:
+        n = int(text)
+    except ValueError:
+        raise RatchetError(f"--max-items {text!r}: give a number of 1 or more, or {NO_LIMIT}") from None
+    if n < 1:
+        raise RatchetError("--max-items must be 1 or more")
+    return n
+
+
+def change_caps(state: Mapping[str, Any], at: datetime, end: datetime | None | str, max_items: int | None | str,
                 focus: str | None, deny_paths: tuple[str, ...] | None) -> dict[str, Any]:
-    """`on --continue`: change what is given, keep the rest. `end` "keep" leaves it as it is."""
+    """`on --continue`: change what is given, keep the rest. `end` and `max_items` "keep" leave them as
+    they are; None removes the end or the cap."""
     if state["phase"] != "on":
         raise RatchetError("the ratchet is draining; wrap it up with `bosun ratchet drained` before a new period")
     new = {**state, "period": dict(state["period"]), "caps": dict(state["caps"]), "owner": dict(state["owner"])}
     if end != "keep":
         new["period"]["end"] = None if end is None else stamp(end)  # type: ignore[arg-type]
-    if max_items is not None:
-        if max_items < 1:
+    if max_items != "keep":
+        if max_items is not None and max_items < 1:  # type: ignore[operator]
             raise RatchetError("--max-items must be 1 or more")
         new["caps"]["max_items"] = max_items
     if focus is not None:
