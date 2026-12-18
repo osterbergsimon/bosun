@@ -620,7 +620,10 @@ Orca chooses where its worktrees go (its own settings), not bosun's worktree roo
 | list | `worktree list --repo path:<repo>`, keeping the worktrees bosun made |
 
 - **Parent.** A lane is nested under the Orca worktree of its starter's terminal; with no starter, or one
-  Orca does not know, it gets `--no-parent`.
+  Orca does not know, under the project's main checkout (`--parent-worktree path:<repo>`, where the
+  coordinator runs). `--no-parent` is never passed. Orca looks the parent up in the lane's own
+  environment, like `--repo`, so no `--parent-environment` is needed: this provider makes lanes only
+  where the repo is.
 - **Checked, not trusted.** Orca may reuse or suffix a taken branch name. Unless the new worktree has
   exactly the lane's branch, cut from `origin/<base>` (a review: the commit), it is removed again and the
   open fails.
