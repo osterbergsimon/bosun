@@ -387,8 +387,7 @@ class OrcaOrchestrator:
 
     def stop(self, handle: LaneHandle) -> None:
         """`terminal close --terminal <h> --tab`. A terminal Orca no longer has counts as stopped, also
-        behind a stale handle when a whole list shows nothing of it: not the handle, nor (when recorded) its
-        PTY or pane (bosun-6q8: with no record, the handle alone). One whose handle Orca
+        behind a stale handle when neither its PTY nor its pane is listed any more. One whose handle Orca
         reissued (the PTY spawn recorded is listed under another) is closed by its new handle."""
         self._sidebar.sync()  # a merged lane says so before its worktree goes
         environment, terminal = self._at(handle.address)
@@ -501,23 +500,24 @@ class OrcaOrchestrator:
 
     def _closed(self, address: str) -> bool:
         """Whether a whole `terminal list` shows nothing of the terminal behind this stale handle: not the
-        handle, and, when spawn recorded them, not its PTY (kept when Orca reissues a handle) nor its pane
-        (kept when the PTY is replaced). False when that cannot be told: the list failed or is cut short."""
-        environment, terminal = self._at(address)
-        pty, where = None, None
+        handle, not its PTY (kept when Orca reissues a handle), not its pane (kept when the PTY is replaced).
+        False when that cannot be told, and with no recorded pane: `_moved` then cannot find a terminal Orca
+        reissued under a new handle, so the handle alone proves nothing."""
         path = self._pane_file(address)
+        if path is None:
+            return False
+        environment, terminal = self._at(address)
         try:
-            if path is not None and path.exists():
-                pane = json.loads(path.read_text())
-                pty, where = pane["ptyId"], (pane["tabId"], pane["leafId"])
+            pane = json.loads(path.read_text())
+            pty, where = pane["ptyId"], (pane["tabId"], pane["leafId"])
             result = self._run_on(environment, ["terminal", "list", "--limit", str(LIMIT)])
             terminals = rows(result, "terminals")
         except (PortError, OSError, ValueError, KeyError, TypeError):
             return False
         if result.get("truncated"):
             return False
-        return not any(t.get("handle") == terminal or (pty is not None and t.get("ptyId") == pty)
-                       or (where is not None and (t.get("tabId"), t.get("leafId")) == where) for t in terminals)
+        return not any(t.get("handle") == terminal or t.get("ptyId") == pty
+                       or (t.get("tabId"), t.get("leafId")) == where for t in terminals)
 
     def _coordinators(self) -> list[str]:
         """The recorded address of each project's coordinator on this instance's environment (not on a machine)."""
