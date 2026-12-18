@@ -19,6 +19,7 @@ from bosun.model import Lesson
 API = {"Lessons": 2}
 
 PIN = "basic-memory@1.0.0"
+PROBE_TIMEOUT = 120.0  # seconds `check` waits: an installed package answers at once
 TIMEOUT = 900.0  # seconds: a first run downloads the package and its search models
 FOLDER = "lessons"
 PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -56,6 +57,17 @@ class BasicMemoryLessons:
             except json.JSONDecodeError:
                 raise PortError(f"basic-memory: {verb} printed no JSON") from None
         return None, _error(r.stderr, verb, r.returncode)
+
+    def check(self) -> None:
+        """A cheap search, for `bosun doctor`: PortError with the first error line when the store does not run."""
+        keep, self.timeout = self.timeout, min(self.timeout, PROBE_TIMEOUT)
+        try:
+            self.search("bosun", 1)
+        except PortError as e:
+            line = next((l.strip() for l in e.reason.splitlines() if l.strip()), "no output")
+            raise PortError(line) from None
+        finally:
+            self.timeout = keep
 
     def _folder(self) -> str:
         """The lessons folder as `search --path` and `read` must spell it: they take a first part that

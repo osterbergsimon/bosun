@@ -45,6 +45,16 @@ class FakeTracker:
     def comment(self, issue_id, text):
         pass
 
+    unreadable = None  # why `check` fails; None: it reads
+    backup = None  # what `backup_problem` says; None: backed up
+
+    def check(self):
+        if self.unreadable:
+            raise PortError(self.unreadable)
+
+    def backup_problem(self):
+        return self.backup
+
     prefix = None  # the database's issue prefix; None: no database yet
 
     def issue_prefix(self):
@@ -233,6 +243,7 @@ def reset(issues):
     FakeTracker.issues = {i.id: i for i in issues}
     FakeTracker.log = []
     FakeTracker.prefix = None
+    FakeTracker.unreadable = FakeTracker.backup = None
 
 
 def register(registry):

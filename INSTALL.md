@@ -48,8 +48,9 @@ a step needs it.
   with `gh auth login`.
 - **The orchestrator**: the program lanes run in. Its machine setup is in its own README under `adapters/`
   (one folder each): what to install, what must be running, and any registration of the repo. `bosun doctor`
-  names what is missing. With no `orchestrator` set, bosun picks the first one whose program is on PATH; to
-  choose one, the owner sets `orchestrator = "<name>"` in `~/.config/bosun/config.toml`.
+  names what is missing. With no `orchestrator` set, bosun picks the first one whose program is on PATH.
+  Where one orchestrator has two programs on PATH, its README says which one wins and how to force the other.
+  To choose an orchestrator, the owner sets `orchestrator = "<name>"` in `~/.config/bosun/config.toml`.
 - **The machine file**, `~/.config/bosun/config.toml`, only for what is not the default: the orchestrator
   choice above, or the lessons extension below. bosun does not write it.
 - **Lessons**, only for a project whose `.bosun/project.toml` sets `lessons`. In the machine file, load the
@@ -63,7 +64,8 @@ a step needs it.
   It runs `uvx basic-memory@1.0.0`, so `uvx` must be on PATH (`uvx --version`; install
   [uv](https://docs.astral.sh/uv/) if not). Create each project's Basic Memory project once. `<name>` is the
   part after `basic-memory:` in the project's `lessons` setting: `lessons = "basic-memory:orchard-lessons"`
-  gives `orchard-lessons`. `<folder>` is the project's own folder, where its Basic Memory notes are kept:
+  gives `orchard-lessons`. `<folder>` is a folder for that project's Basic Memory notes, not the repo; its
+  notes go in a `lessons/` folder inside it:
 
   ```sh
   uvx basic-memory@1.0.0 project add <name> <folder>
@@ -121,8 +123,9 @@ ask to register it. Put to the owner:
 
 - repo: `<main>`, and the key the file has
 - checks: the file's `checks`, word for word. bosun will run these commands on this machine.
-- writes: this machine's project list in bosun's config folder, and a `.bosun/lanes/` line in `.gitignore`
-  if it is missing. `.bosun/project.toml` is kept as it is.
+- writes: this machine's project list in bosun's config folder, a `.bosun/lanes/` line in `.gitignore` if it
+  is missing, and, if the beads database holds no issues yet, its issue prefix set to the key's lowercase
+  form. `.bosun/project.toml` is kept as it is.
 
 On their yes:
 
@@ -142,8 +145,8 @@ Some orchestrators need the repo registered with them once, before the first lan
 out from the orchestrator's README under `adapters/` whether this one does; if it does, put the command the
 README gives to the owner, with `<main>`, and run it on their yes (it writes the orchestrator's own list on
 this machine). The orchestrator's CLI differs between a box and a desktop install: use the program this
-machine has, and the README's setting for choosing between them, if it sets one, wins. That README's first-lane steps also say what to run in `<main>` before a lane, such as
-accepting the agent's folder trust.
+machine has, and the README's setting for choosing between them, if it sets one, wins. That README's
+first-lane steps also say what to run in `<main>` before a lane, such as accepting the agent's folder trust.
 
 ## 3. Hand over
 
