@@ -63,12 +63,14 @@ class AwayMergeTest(CliCase):
         self.store = StateStore()
 
     # -- setup helpers
-    def project(self, checks=(GREEN_UNLESS_RED,), timeout=None):
+    def project(self, checks=(GREEN_UNLESS_RED,), timeout=None, away_checks=None):
         self.ok("project", "init", "--key", "ORC")
         toml = self.repo / ".bosun" / "project.toml"
         extra = ""
         if checks is not None:
             extra += "checks = [" + ", ".join(json.dumps(c) for c in checks) + "]\n"
+        if away_checks is not None:
+            extra += "away_checks = [" + ", ".join(json.dumps(c) for c in away_checks) + "]\n"
         if timeout is not None:
             extra += f"checks_timeout = {timeout}\n"
         toml.write_text(toml.read_text() + extra)
@@ -149,8 +151,8 @@ class AwayMergeTest(CliCase):
         out = self.ok("lane", "merge", "abc-1", "--head", sha, "--json")
         data = json.loads(out)
         log = str(self.store.root / "orchard" / "checks" / "abc-1.log")
-        want = [{"command": "true", "result": "pass", "log": log},
-                {"command": "python3 -c pass", "result": "pass", "log": log}]
+        want = [{"command": "true", "result": "pass", "log": log, "profile": "checks"},
+                {"command": "python3 -c pass", "result": "pass", "log": log, "profile": "checks"}]
         for c in data["checks"]:
             self.assertIsInstance(c.pop("seconds"), float)
         self.assertEqual(data["checks"], want)
@@ -160,7 +162,7 @@ class AwayMergeTest(CliCase):
         closes = [d for d in self.events("ratchet.cycle") if d.get("outcome") == "merged"]
         self.assertEqual([{k: v for k, v in c.items() if k != "seconds"} for c in closes[0]["checks"]], want)
         body = ratchet_summary.summary_body("orchard", self.store.get_ratchet("orchard"))
-        self.assertRegex(body, r"checks: `true` pass \d+s, `python3 -c pass` pass \d+s")
+        self.assertRegex(body, r"checks \(`checks`\): `true` pass \d+s, `python3 -c pass` pass \d+s")
 
     def test_a_red_merge_and_a_red_sync_name_every_check_that_ran(self):
         red = "python3 -c 'import sys; sys.exit(1)'"
@@ -182,6 +184,25 @@ class AwayMergeTest(CliCase):
         self.assertRegex(err, re.escape("checks: `true` pass ") + r"\d+s, " + re.escape(f"`{red}` fail ") + r"\d+s")
         self.assertRegex(self.store.get_ratchet("orchard")["blocked"]["reason"], r"checks: `true` pass \d+s")
 
+    def test_away_checks_gate_the_item_merge_and_the_sync_keeps_the_full_checks(self):
+        red = "python3 -c 'import sys; sys.exit(1)'"
+        self.project(checks=("true", red), away_checks=("true",))
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertRegex(out, r"checks: `true` pass \d+s; log ")
+        self.assertIn("; profile away_checks", out)
+        merge = self.store.get_ratchet("orchard")["merges"][0]
+        self.assertEqual([c["profile"] for c in merge["checks"]], ["away_checks"])
+        self.assertEqual([c["command"] for c in merge["checks"]], ["true"])
+        body = ratchet_summary.summary_body("orchard", self.store.get_ratchet("orchard"))
+        self.assertRegex(body, r"checks \(`away_checks`\): `true` pass \d+s")
+        self.main_moves()
+        rc, _, err = self.run_cli("ratchet", "sync")
+        self.assertEqual(rc, 1)
+        self.assertRegex(err, re.escape("checks: `true` pass ") + r"\d+s, " + re.escape(f"`{red}` fail ") + r"\d+s")
+        self.assertNotIn("profile away_checks", err)
+
     def test_the_merge_line_names_the_checks(self):
         self.project(checks=("true",))
         sha = self.ratchet_lane("--max-items", "3")
@@ -196,8 +217,8 @@ class AwayMergeTest(CliCase):
         self.main_moves()
         out = self.ok("ratchet", "sync")
         log = str(self.store.root / "orchard" / "checks" / "sync.log")
-        self.assertRegex(out, r"checks: `true` pass \d+s; log " + re.escape(log))
-        want = [{"command": "true", "result": "pass", "log": log}]
+        self.assertRegex(out, r"checks: `true` pass \d+s; log " + re.escape(log) + "; profile checks")
+        want = [{"command": "true", "result": "pass", "log": log, "profile": "checks"}]
         strip = lambda cs: [{k: v for k, v in c.items() if k != "seconds"} for c in cs]
         self.assertEqual(strip(self.store.get_ratchet("orchard")["syncs"][0]["checks"]), want)
         self.assertEqual(strip(self.events("ratchet.sync")[-1]["checks"]), want)

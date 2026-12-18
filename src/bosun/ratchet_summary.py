@@ -92,7 +92,9 @@ def _item_line(m: Mapping[str, Any], shares: Sequence[Any] = (), after: Sequence
     ran = m.get("checks")
     checks = ", ".join(f"{_code(c.get('command', ''))} {c.get('result')}{_took(c)}"
                        for c in (ran if isinstance(ran, list) else ()) if isinstance(c, Mapping))
-    extra += f"; checks: {checks}" if checks else ""
+    profile = next((c.get("profile") for c in (ran if isinstance(ran, list) else ()) if isinstance(c, Mapping)), None)
+    label = f" ({_code(str(profile))})" if profile else ""
+    extra += f"; checks{label}: {checks}" if checks else ""
     drop = m.get("dropped")
     if isinstance(drop, Mapping):
         tail = f" dropped: reverted as `{str(drop.get('revert', ''))[:12]}`"

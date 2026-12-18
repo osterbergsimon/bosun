@@ -128,20 +128,29 @@ class CheckRun:
     results: tuple[dict[str, Any], ...]
 
     def line(self) -> str:
-        """`checks: `a` pass, `b` pass; log <path>`: each check with its result, and where the log is."""
-        return f"checks: {_ran(self.results)}; log {self.results[0]['log']}"
+        """`checks: `a` pass, `b` pass; log <path>[; profile away_checks]`: each check with its result, where
+        the log is, and (for an item merge or a drop) which list gated it."""
+        profile = self.results[0].get("profile")
+        return f"checks: {_ran(self.results)}; log {self.results[0]['log']}" + (f"; profile {profile}" if profile else "")
 
 
-def run_checks(checks: Sequence[Sequence[str]], cwd: Path, timeout: float, log: Path) -> CheckRun:
+def gate_profile(cfg: Any) -> tuple[str, Sequence[Sequence[str]]]:
+    """What gates an item's away merge and a drop: (`away_checks`, its list) when the project names one,
+    else (`checks`, `checks`). A sync always runs `checks`."""
+    return ("away_checks", cfg.away_checks) if cfg.away_checks else ("checks", cfg.checks)
+
+
+def run_checks(checks: Sequence[Sequence[str]], cwd: Path, timeout: float, log: Path, profile: str = "") -> CheckRun:
     """Run each check in `cwd`, in order, without a shell; stop at the first that fails. Everything
-    they print goes to `log`."""
+    they print goes to `log`. `profile` (which list this is) is recorded on each result when given."""
     log.parent.mkdir(parents=True, exist_ok=True)
     results: list[dict[str, Any]] = []
     started = 0.0
 
     def done(line: str, result: str, why: str | None = None) -> CheckRun | None:
         results.append({"command": line, "result": result, "log": str(log),
-                        "seconds": round(time.monotonic() - started, 1)})
+                        "seconds": round(time.monotonic() - started, 1),
+                        **({"profile": profile} if profile else {})})
         if not why:
             return None
         return CheckRun(f"check `{line}` {why}; log {log}; checks: {_ran(results)}", tuple(results))
@@ -316,7 +325,7 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
         raise CliError(f"{name}: {e}") from None
     try:
         log = store.root / name / "checks" / "sync.log"
-        ran = run_checks(cfg.checks, trial.path, cfg.checks_timeout, log)
+        ran = run_checks(cfg.checks, trial.path, cfg.checks_timeout, log, "checks")
         if ran.failed:
             return block(main, "red", ran.failed)
         new = record(main, trial.merge, trial.tip, ran.results)
@@ -478,7 +487,8 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         if hits:
             raise CliError(f"{lane}: {scan_refusal(hits, nothing)}")
         log = store.root / project / "checks" / f"{lane}.log"
-        ran = run_checks(cfg.checks, trial.path, cfg.checks_timeout, log)
+        profile, gating = gate_profile(cfg)
+        ran = run_checks(gating, trial.path, cfg.checks_timeout, log, profile)
         if ran.failed:
             raise CliError(f"{lane}: {ran.failed}; {nothing} ({ci})")
 
@@ -621,7 +631,8 @@ def drop_item(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], it
             except AwayError as e:  # a conflict too
                 raise CliError(f"{name}: {e}; nothing changed") from None
             try:
-                ran = run_checks(cfg.checks, trial.path, cfg.checks_timeout, store.root / name / "checks" / "drop.log")
+                profile, gating = gate_profile(cfg)
+                ran = run_checks(gating, trial.path, cfg.checks_timeout, store.root / name / "checks" / "drop.log", profile)
                 if ran.failed:
                     raise CliError(f"{name}: {ran.failed}; nothing pushed")
                 record(trial.merge, trial.tip, ran.results)
