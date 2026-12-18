@@ -45,6 +45,17 @@ class FakeTracker:
     def comment(self, issue_id, text):
         pass
 
+    prefix = None  # the database's issue prefix; None: no database yet
+
+    def issue_prefix(self):
+        return self.prefix
+
+    def set_issue_prefix(self, prefix):
+        if self.issues:
+            return False
+        FakeTracker.prefix = prefix
+        return True
+
 
 class FakeAgentHarness:
     """Launches `fakeagent <model>` for the tiers mapped to fakeagent:<model>."""
@@ -221,6 +232,7 @@ def reset(issues):
     FORGETFUL.update({"forgetful-a": HeadlessOrchestrator(), "forgetful-b": HeadlessOrchestrator()})
     FakeTracker.issues = {i.id: i for i in issues}
     FakeTracker.log = []
+    FakeTracker.prefix = None
 
 
 def register(registry):

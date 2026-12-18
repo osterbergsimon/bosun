@@ -557,6 +557,37 @@ class ProjectTest(CliCase):
                          'key = "ORC"\ntiers = { swift = "none", standard = "claude:sonnet", '
                          'deep = "claude:opus", top = "claude:opus", team = "none" }\n')
 
+    def test_init_sets_the_prefix_of_an_empty_database(self):
+        bosun_clifake.FakeTracker.issues = {}
+        bosun_clifake.FakeTracker.prefix = "orchard"
+        rc, _, err = self.run_cli("project", "init", "--key", "ORC")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(bosun_clifake.FakeTracker.prefix, "orc")
+
+    def test_init_without_a_database_says_nothing(self):
+        rc, _, err = self.run_cli("project", "init", "--key", "ORC")
+        self.assertEqual((rc, err, bosun_clifake.FakeTracker.prefix), (0, "", None))
+
+    def test_init_warns_and_keeps_a_database_with_issues(self):
+        bosun_clifake.FakeTracker.prefix = "orchard"
+        rc, _, err = self.run_cli("project", "init", "--key", "ORC")
+        self.assertEqual(rc, 0)
+        self.assertIn("'orchard', not the project key 'orc'", err)
+        self.assertIn("bd rename-prefix orc-", err)
+        self.assertEqual(bosun_clifake.FakeTracker.prefix, "orchard")
+
+    def test_init_quiet_when_the_prefix_matches(self):
+        bosun_clifake.FakeTracker.prefix = "orc"
+        self.assertEqual(self.run_cli("project", "init", "--key", "ORC")[2], "")
+
+    def test_doctor_warns_when_the_prefix_differs(self):
+        self.ok("project", "init", "--key", "ORC")
+        _, out, _ = self.run_cli("doctor")
+        self.assertNotIn("issue prefix", out)
+        bosun_clifake.FakeTracker.prefix = "orchard"
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("warning: the tracker's issue prefix is 'orchard', not the project key 'orc'", out)
+
     def test_init_outside_a_repo_is_one_line(self):
         rc, _, err = self.run_cli("project", "init", str(self.tmp), "--key", "ORC", cwd=self.tmp)
         self.assertEqual(rc, 1)

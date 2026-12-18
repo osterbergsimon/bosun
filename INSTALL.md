@@ -111,7 +111,9 @@ what to run there, in this order. Leave out what does not apply.
      Never `bd init` here: it would start an empty one. `bd bootstrap --dry-run` shows what it will do:
      "create fresh database" means it found no issues to fetch, so they push them first (`bd dolt push`, on
      the machine that has them).
-   - no `<main>/.beads`: `bd init`. It adds its own files (agent instructions and hooks among them) and
+   - no `<main>/.beads`: `bd init --prefix <key>`, with the project's key in lowercase (`ORC` gives
+     `orc-12`): the key is the issue prefix, and `bosun doctor` warns when they differ (rename with
+     `bd rename-prefix <key>-`). It adds its own files (agent instructions and hooks among them) and
      commits them, with anything already staged, but does not push. Nothing should be staged.
 3. If `git status --short` shows these files changed, the commit, limited to the two:
    ```sh

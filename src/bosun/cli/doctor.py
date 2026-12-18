@@ -17,6 +17,7 @@ from ..pipeline import machine_problem, missing_programs
 from ..registry import Registry
 from ..state import StateStore
 from . import core
+from .project import prefix_check
 from .core import (CliError, EXIT_ERROR, EXIT_OK, ROOT, build_orchestrator, config_dir, harness_names,
                    harnesses_in_use, load, make_registry, optional, project_trust_problem, projects_path, warn)
 
@@ -208,6 +209,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 if pcfg is not None:
                     for line in missing_checks(pcfg.checks, repo):
                         print(f"    warning: check `{line}` is not found on PATH; the away merge would fail it")
+                if pcfg is not None and repo.is_dir() and (problem := prefix_check(n, repo, pcfg)):
+                    print(f"    warning: {problem}")
                 if pcfg is not None and reg is not None and cfg is not None:
                     ok &= doctor_project_orchestrator(reg, cfg, pcfg, repo, orch_requires)
             except ConfigError as e:
