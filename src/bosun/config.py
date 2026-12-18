@@ -178,9 +178,15 @@ def _reuse_checks(data: Mapping[str, Any], path: Path) -> bool:
 
 def missing_checks(checks: tuple[tuple[str, ...], ...], repo: Path) -> list[str]:
     """The checks (as command lines) whose first word is not found: on PATH, or, when it holds a `/`, as
-    a file relative to `repo`. A warning's input, never a gate."""
-    return [shlex.join(argv) for argv in checks
-            if not ((repo / argv[0]).is_file() if "/" in argv[0] else shutil.which(argv[0]))]
+    an executable file relative to `repo`. Best-effort: it looks at the repo folder as it is now, not at
+    the trial checkout of the integration branch that the away merge runs the check in. A warning's input,
+    never a gate."""
+    def found(word: str) -> bool:
+        if "/" not in word:
+            return shutil.which(word) is not None
+        path = repo / word
+        return path.is_file() and os.access(path, os.X_OK)
+    return [shlex.join(argv) for argv in checks if not found(argv[0])]
 
 
 def _checks_timeout(data: Mapping[str, Any], path: Path) -> float:
