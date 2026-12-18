@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 
 from ..config import Config, ConfigError, RoleKit, missing_checks
 from ..errors import ApiMismatch, PortError
+from ..model import TIERS
 from ..pipeline import machine_problem, missing_programs
 from ..registry import Registry
 from ..state import StateStore
@@ -221,6 +222,20 @@ def cmd_install(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def tier_sources(reg: Registry, cfg: Config) -> str:
+    """Each tier's mapping and where it comes from: the machine file, the project, or the harness default."""
+    try:
+        defaults = core.default_tiers(reg, cfg, lenient=True)
+    except ConfigError:
+        defaults = {}
+    out = []
+    for tier in TIERS:
+        src = ("machine" if tier in cfg.machine_tiers else
+               "project" if tier in cfg.tiers else "default")
+        out.append(f"{tier}={cfg.tiers.get(tier) or defaults.get(tier, 'none')} ({src})")
+    return "  ".join(out)
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     path = config_dir() / "config.toml"
     print(f"config: {path}" + ("" if path.exists() else " (missing: using defaults)"))
@@ -285,6 +300,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 elif lessons and first and reg is not None and (problem := lessons_problem(lessons, n, repo, pcfg)):
                     print(f"    lessons error: the store does not run: {problem}")
                     ok = False
+                if pcfg is not None and reg is not None and cfg is not None:
+                    print(f"    tiers: {tier_sources(reg, pcfg)}")
                 if pcfg is not None:
                     for line in missing_checks(pcfg.checks + (pcfg.away_checks or ()), repo):
                         print(f"    warning: check `{line}` is not found on PATH; the away merge would fail it")

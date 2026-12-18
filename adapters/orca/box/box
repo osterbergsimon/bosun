@@ -18,8 +18,9 @@ usage: box [--engine podman|docker] [--name NAME] <command>
                           with internet: collect everything an air-gapped host needs into DIR
   bundle DIR --from SRC   the same from files you downloaded into SRC; fetches nothing itself
   bundle --list-urls      the name and address of each file --from needs
-  native DIR [--bind ADDR] [--pairing-address HOST] [--port 6768]
-                          install from a bundle without a container; --bind writes a systemd user unit
+  native DIR [--bind ADDR] [--pairing-address HOST[:PORT]] [--port 6768]
+                          install from a bundle without a container; --bind writes a systemd user unit, which
+                          stores the pairing address (HOST:PORT: what the desktop dials, e.g. through a forward)
   up/quadlet ... [--desk-port N]
                           rootless podman only: pasta forwards the box's 127.0.0.1:N to the host's 127.0.0.1:N,
                           where the desktop's `ssh -R` (see desk-tunnel) lands, so a lane in the box reaches the desktop
@@ -32,7 +33,9 @@ usage: box [--engine podman|docker] [--name NAME] <command>
                           `native` install): printed, or with --install written; starts nothing
   logins [--git-name N] [--git-email E] [--gh-host HOST] [--skip-claude]
                           set git's identity and sign gh and claude in
-  pair                    print a pairing link for your desktop Orca (a password: terminal only)
+  pair [--address HOST[:PORT]]
+                          print a pairing link for your desktop Orca (a password: terminal only); --address
+                          for another address than the box's own, which replaces the unused link
   pair --web LOCAL_PORT [--address HOST:PORT] [--hub HOST] [--hub-port 6768] [--port 6768]
                           the same as a link for the hub's Orca web client on LOCAL_PORT, and its `ssh -L` line;
                           --address is what the browser dials for the box (default 127.0.0.1:LOCAL_PORT+1000)
@@ -107,6 +110,27 @@ is_ipv6() {
     else
         [ "$groups" -eq 8 ]
     fi
+}
+
+# split_endpoint HOST[:PORT]: sets ep_host (an IPv6 address without its []) and ep_port (maybe empty).
+split_endpoint() {
+    ep_host=$1 ep_port=""
+    case $1 in
+        \[*\]:*) ep_port=${1##*:}; ep_host=${1%:*}; ep_host=${ep_host:1:-1}; is_ipv6 "$ep_host" || return 1 ;;
+        *:*:*) is_ipv6 "$1" || return 1 ;;
+        *:*) ep_port=${1##*:}; ep_host=${1%:*}; is_ipv4 "$ep_host" || is_hostname "$ep_host" || return 1 ;;
+        *) is_ipv4 "$1" || is_hostname "$1" || return 1 ;;
+    esac
+    [ -z "$ep_port" ] || { [[ $ep_port =~ ^[0-9]{1,5}$ ]] && ((10#$ep_port >= 1 && 10#$ep_port <= 65535)); }
+}
+
+# Only this host dials it, unless something forwards it.
+is_loopback() {
+    case $1 in
+        localhost|::1) return 0 ;;
+        127.*) is_ipv4 "$1" ;;
+        *) return 1 ;;
+    esac
 }
 
 is_hostname() {
@@ -261,8 +285,12 @@ port=$((10#$port))
 if [ -n "$bind" ] && ! is_ipv4 "$bind" && ! is_ipv6 "$bind"; then
     bad "--bind/BOX_BIND must be an IPv4 or IPv6 address (IPv6 without brackets)"
 fi
-if [ -n "$pairing" ] && ! is_ipv4 "$pairing" && ! is_ipv6 "$pairing" && ! is_hostname "$pairing"; then
-    bad "--pairing-address/BOX_PAIRING_ADDRESS must be an IPv4 or IPv6 address, or a host name"
+if [ -n "$pairing" ]; then
+    split_endpoint "$pairing" \
+        || bad "--pairing-address/BOX_PAIRING_ADDRESS must be an IPv4 or IPv6 address, or a host name, with :PORT for native ([IPv6]:PORT)"
+    case $cmd in
+        up|quadlet) [ -z "$ep_port" ] || bad "--pairing-address/BOX_PAIRING_ADDRESS takes no :PORT for $cmd: the box's port is --port" ;;
+    esac
 fi
 if [ -n "$desk_port" ]; then
     check_port --desk-port "$desk_port"
@@ -293,7 +321,9 @@ case $cmd in
                 *) is_ipv4 "$address_host" || is_hostname "$address_host" ;;
             esac || bad "--address is HOST:PORT, the box's server as the browser reaches it (an IPv6 address in [])"
         else
-            case " ${used[*]-} " in *" --address "*|*" --hub"*|*" --port "*) bad "--address, --hub, --hub-port and --port go with --web" ;; esac
+            case " ${used[*]-} " in *" --hub"*|*" --port "*) bad "--hub, --hub-port and --port go with --web" ;; esac
+            [ -z "$address" ] || split_endpoint "$address" \
+                || bad "--address is HOST or HOST:PORT, what your desktop dials for the box (an IPv6 address in [] with a port)"
         fi ;;
     up|quadlet|native)
         [ -n "$bind" ] || [ "$cmd" = native ] || bad "$cmd needs --bind ADDR (or BOX_BIND): the host address the box's port is published on"
@@ -302,7 +332,9 @@ case $cmd in
                 0.0.0.0|::) bad "--bind $bind needs --pairing-address (or BOX_PAIRING_ADDRESS): the address your desktop dials" ;;
             esac
             pairing=$bind
-        fi ;;
+        fi
+        [ "$cmd" != native ] || [ -n "$bind" ] || case " ${used[*]-} " in *" --pairing-address "*)
+            bad "native keeps --pairing-address in the unit that --bind writes: give --bind too" ;; esac ;;
     project)
         src=${args[0]}
         case $src in
@@ -524,10 +556,10 @@ state() {
     fi
 }
 
-# The address a native install's unit hands `serve.sh --pairing-address`; BOX_PAIRING_ADDRESS wins.
+# The address a native install's unit hands `serve.sh --pairing-address`; BOX_PAIRING_ADDRESS wins, but not with `unit`.
 native_pairing_address() {
     local unit=$config/systemd/user/$name.service line
-    if [ -n "$pairing" ]; then printf '%s' "$pairing"; return; fi
+    if [ -n "$pairing" ] && [ "${1-}" != unit ]; then printf '%s' "$pairing"; return; fi
     [ -r "$unit" ] || return 1
     line=$(grep -m1 -- ' --pairing-address ' "$unit") || return 1
     line=${line#* --pairing-address }
@@ -578,6 +610,23 @@ else
     inside() { "$engine" exec "$name" "$@"; }
     interactive() { "$engine" exec -it "$name" "$@"; }
 fi
+
+# pair_offer [ADDRESS]: the server's pairing link for ADDRESS, by default the address it serves. Its unused link is
+# reused, whatever address it was made for, so a new one replaces it (--rotate) unless this address, the served
+# one and the last one offered (kept in the box's home) are all the same.
+pair_offer() {
+    local script='want=${1:-$BOX_PAIRING_ADDRESS} dir=${XDG_STATE_HOME:-$HOME/.local/state}/bosun-box
+last=$(cat "$dir/offered" 2>/dev/null) || last=$BOX_PAIRING_ADDRESS
+set -- pair --address "$want"
+if [ "$want" != "$BOX_PAIRING_ADDRESS" ] || [ "$last" != "$want" ]; then set -- "$@" --rotate; fi
+{ mkdir -p "$dir" && printf "%s\n" "$want" > "$dir/offered"; } || true
+if command -v orca-server >/dev/null 2>&1; then exec orca-server "$@"; else exec orca-ide "$@"; fi'
+    if [ -n "$native_mode" ]; then
+        PATH="$bin:$PATH" BOX_PAIRING_ADDRESS=$served sh -c "$script" box-pair "$@"
+    else
+        inside sh -c "$script" box-pair "$@"
+    fi
+}
 
 build() {
     local identity_args=(--build-arg "BOX_USER=$box_user" --build-arg "BOX_GROUP=$box_group"
@@ -734,12 +783,20 @@ logins)
 pair)
     need_running
     [ -t 1 ] || die "pair prints a password, so it only writes to a terminal (over ssh: \`ssh -t\`)"
-    if [ -n "$native_mode" ] && [ -z "$(native_pairing_address)" ]; then
-        die "this is a native install and its pairing address is not known (no --pairing-address in $config/systemd/user/$name.service);" \
-            "set BOX_PAIRING_ADDRESS, or run \`orca-server pair --address HOST:PORT\` yourself"
+    if [ -n "$native_mode" ]; then
+        served=$(native_pairing_address unit) || served=""
+        if [ -z "$web" ]; then
+            address=${address:-${pairing:-$served}}  # BOX_PAIRING_ADDRESS asks for that address
+            [ -n "$address" ] ||
+                die "this is a native install and its pairing address is not known (no --pairing-address in $config/systemd/user/$name.service);" \
+                    "pass --address HOST:PORT, or install again with \`box native DIR --bind ADDR --pairing-address HOST:PORT\`"
+        fi
     fi
     if [ -z "$web" ]; then
-        inside sh -c 'if command -v orca-server >/dev/null 2>&1; then exec orca-server pair --address "$BOX_PAIRING_ADDRESS"; else exec orca-ide pair --address "$BOX_PAIRING_ADDRESS"; fi'
+        if split_endpoint "$address" && is_loopback "$ep_host"; then
+            echo "box: the link dials $address, a loopback address: only from this host, or through a forward to it" >&2
+        fi
+        pair_offer ${address:+"$address"}
         echo >&2
         echo "Paste the link into your desktop Orca: Settings, Remote Orca Servers, Add Server." >&2
     else
@@ -753,14 +810,15 @@ pair)
         if [ -n "$listen" ]; then
             target=$(inside printenv BOX_PAIRING_ADDRESS) || true
             is_ipv4 "$target" || is_ipv6 "$target" || is_hostname "$target" \
-                || die "the box's BOX_PAIRING_ADDRESS is not an address or host name"
+                || die "the box's BOX_PAIRING_ADDRESS is not an address or host name without a port; for a HOST:PORT" \
+                    "(a forward's) give --address HOST:PORT that the browser reaches directly"
             ! is_ipv6 "$target" || target="[$target]"
             tunnel_line=$(ssh_line "$web" "$listen" "$address_port" "$target")
         else
             tunnel_line=$(ssh_line "$web")
         fi
         # The box has no web client: the link opens the hub's, which reads the box's link after the `#`.
-        if ! offer=$(inside sh -c 'if command -v orca-server >/dev/null 2>&1; then exec orca-server pair --address "$1"; else exec orca-ide pair --address "$1"; fi' box-pair "$address" 2>&1) ||
+        if ! offer=$(pair_offer "$address" 2>&1) ||
             [[ $offer != *orca://* ]]; then
             printf '%s\n' "$offer" | redact >&2
             die "the box made no pairing link"
