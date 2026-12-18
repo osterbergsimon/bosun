@@ -851,7 +851,8 @@ tests and the rest of bosun use.
 
 - **Project:** `--project`, else the registered project whose main checkout holds the current directory
   (a lane's worktree counts as its project's).
-- **Lane id:** the issue id without its tracker prefix (`bosun-hka.3` → `hka-3`), or `<key>-<issue>` when
+- **Lane id:** the issue id without its tracker prefix (`bosun-hka.3` → `hka-3`), but whole when what
+  follows the prefix is all digits (`bosun-556` → `bosun-556`, `BSN-3` → `bsn-3`), or `<key>-<issue>` when
   the id has no prefix. A taken id gets `-r1`, `-r2`… for a review role and `-2`, `-3`… otherwise.
 - **Tier:** `--tier`, else the persona's `default_tier`.
 - **Parent:** the lane calling the CLI: `$BOSUN_LANE` (a lane id) when set, else the orchestrator's
