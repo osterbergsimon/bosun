@@ -10,6 +10,15 @@ Build each ratchet scout lane's brief from this file (`SKILL.md`, step 1). The b
 - asks the scout to dig deep and be imaginative, past the obvious: gaps users hit using it as a user would,
   missing tests, docs that lie, rough edges, how similar tools do it, what merged and parked items left undone.
 
+## The shortlist
+
+From an ordinary pass, build the top ready candidate and note the rest (title, likely files, one line each, best
+first) in `handover` under the away branch as the shortlist; never an exploratory pass's ideas.
+
+A cycle may build the top item without a scout while its likely files miss this period's merged paths and open
+lanes. Check it as a fresh pick (issue, `bd search`, not parked) and drop it from the list when you start it. Scout
+again when the list is empty, a sync took in commits, or 3 items were built since the last scout.
+
 ## The exploratory pass
 
 When a pass finds nothing worth doing: `--phase idle`, this step once more, `--tier` one up (none there: the
