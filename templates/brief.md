@@ -54,8 +54,8 @@ under Findings in your report.
 ## Stop points
 
 Push to <branch> once these pass: <each check, by command>. <When some checks run only in CI: the
-local checks that run before the push, and that the lane is done only when CI passes. A ratchet lane: done is the
-coordinator's "checks passed locally and the ready PR open; do not wait for CI".>
+local checks that run before the push, and that the lane is done only when CI passes. A ratchet brief says
+"done when the checks pass locally and the ready PR is open; do not wait for CI".>
 
 Stop and report before any of these: a force-push, a merge, a version bump or release, a message to a
 person, a change to CI or infrastructure, a new dependency, deleting data. Also stop after two failed
@@ -81,6 +81,6 @@ When you stop, for any reason, write your report to <report path> in the shape o
   you leave under Notes as `outside:`.
 - A question is a report with `status: blocked` and the question under `## Questions for the owner`. The
   answer comes back to you as a message; then carry on and report again.
-- Waiting on CI is not a question: keep watching it. (A ratchet brief says not to wait; delete this line there.)
+- Waiting on CI is not a question: keep watching it.
 - Send no progress messages.
 ```

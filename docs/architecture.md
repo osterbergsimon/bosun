@@ -957,8 +957,8 @@ commands are `bosun ratchet` (see The CLI).
   lazy end without writing it. A period at a cap (`--max-items` merges recorded, not counting dropped ones) stays
   `on` but starts nothing new and may be `drained` without `off`; `on --continue --max-items` with a
   higher cap, or `--max-items none` (no cap), resumes it.
-- **Cycle:** `idle → scout → build → review → merge → idle`, plus `idle → build` (an owner-picked item, or the top of the scout's shortlist, reused until it is empty, a sync took in commits or 3 items were built),
-  `review → build` (a fix round; at most two review rounds, then park) and any phase → `idle` (the lane
+- **Cycle:** `idle → scout → build → review → merge → idle`, plus `idle → build` (an owner-picked item, or the top of the scout's
+  shortlist, see `scout.md`), `review → build` (a fix round; at most two review rounds, then park) and any phase → `idle` (the lane
   was dropped). A scout, or a build not after its own review, is a new lane: refused while draining or at
   a cap, and (checked by `cycle` on origin before it writes) while the away
   branch lacks commits of the integration branch: run `sync` first, unless a sync block is recorded for the integration head as it is now (that sync was just tried and failed:

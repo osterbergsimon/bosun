@@ -38,9 +38,9 @@ project as a user would and look for gaps users hit, missing tests, docs that sa
 do, rough edges and how similar tools do it, and to rank first the improvements independent of what the
 period already merged and of open lanes. When it finds nothing, a second, exploratory scout one tier up
 looks wider. Only what fits one lane, is inside the focus and adds no new feature is built; bigger ideas
-are filed (deferred) and listed in the summary. An ordinary pass's other ready candidates are kept as a shortlist: the next
-cycle builds the top one that still holds without a scout, and scouts again when the list is empty, a sync took in
-commits, or after every 3 items. Every item still gets a fresh reviewer, the scans and the away-merge checks.
+are filed (deferred) and listed in the summary. An ordinary pass's other ready candidates are kept as a
+shortlist: the next cycle builds the top one that still holds without a scout, and scouts again when the list is empty,
+a sync took in commits, or after 3 items. Every item still gets a fresh reviewer, the scans and the away-merge checks.
 
 Its title, PRs and branches are public before you land them: the secret and private-name scans run on
 every push a ratchet lane makes, at an away merge and on the wrap-up summary (see "Scans refuse items"
@@ -78,9 +78,9 @@ below for what each covers and what none does).
   machine that stays on, not on a machine that sleeps or shuts down. That box needs a model endpoint
   the agent program can reach and a Git host where `git` and `gh` are signed in. See
   [how-it-works.md](how-it-works.md#a-standalone-box).
-- **CI that costs less (optional, yours to change).** Only the summary PR's CI gates anything, but a workflow that runs on
-  every `pull_request` also runs on each item PR into `away/*` and on every push to the summary PR. Two settings in your
-  workflow stop that; no agent edits `.github/workflows`:
+- **CI that costs less (optional, yours to change).** Only the summary PR's CI gates anything, but a workflow that
+  runs on every `pull_request` also runs on each item PR into `away/*` and on every push to the summary PR. Two
+  settings in your workflow stop that; no agent edits `.github/workflows`:
 
   ```yaml
   on:
