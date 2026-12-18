@@ -131,13 +131,18 @@ is_loopback() {
     case $host in
         localhost) return 0 ;;
         127.*) is_ipv4 "$host" ;;
-        ::ffff:127.*) is_ipv4 "${host#::ffff:}" ;;
-        *:*) is_ipv6 "$host" && [[ $host != *.* ]] && is_loopback6 "$host" ;;
+        *:*) is_ipv6 "$host" || return 1
+            if [[ $host == *.* ]]; then  # a dotted tail is two groups: 127.0.0.1 is 7f00:1
+                local tail=${host##*:} o
+                IFS=. read -ra o <<< "$tail"
+                host=${host%"$tail"}$(printf '%x:%x' $((10#${o[0]} * 256 + 10#${o[1]})) $((10#${o[2]} * 256 + 10#${o[3]})))
+            fi
+            is_loopback6 "$host" ;;
         *) return 1 ;;
     esac
 }
 
-# is_loopback6 ADDR: ::1 and ::ffff:7f00:0/104 (the mapped 127.0.0.0/8), in any spelling without a dotted tail.
+# is_loopback6 ADDR: ::1 and ::ffff:7f00:0/104 (the mapped 127.0.0.0/8), in any spelling but a dotted tail.
 is_loopback6() {
     local addr=$1 left right g=() i
     if [[ $addr == *::* ]]; then
@@ -666,7 +671,8 @@ last=$(cat "$dir/offered" 2>/dev/null) || last=$BOX_PAIRING_ADDRESS
 set -- pair --address "$want"
 if [ "$want" != "$BOX_PAIRING_ADDRESS" ] || [ "$last" != "$want" ]; then set -- "$@" --rotate; fi
 # Until a pair has worked the unused link is unknown (it may be changed, or the pair interrupted), so the next one rotates.
-mkdir -p "$dir" 2>/dev/null; printf "unknown\n" > "$dir/offered" 2>/dev/null || rm -f "$dir/offered"
+# No record means "the served address" to the next pair, so a record that cannot be written refuses the pair.
+mkdir -p "$dir" 2>/dev/null; printf "unknown\n" > "$dir/offered" 2>/dev/null || { rm -f "$dir/offered" 2>/dev/null; echo "box: cannot write $dir/offered, so the address offered could not be recorded; no link made" >&2; exit 1; }
 if command -v orca-server >/dev/null 2>&1; then orca-server "$@"; else orca-ide "$@"; fi || exit
 printf "%s\n" "$want" > "$dir/offered" || echo "box: could not record the address offered" >&2'
     if [ -n "$native_mode" ]; then

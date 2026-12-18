@@ -654,7 +654,7 @@ port, which a desktop on another machine cannot dial, and `pair` says so when it
 address. Orca keeps one unused link and hands it out again whatever address it was made for, so a `pair`
 for another address than the last one replaces it (`--rotate`): no link for the old address is left to
 use. Links already used keep working. A `pair` that fails leaves the last-offered address unknown, so the next one
-replaces the link. A container box's `pair --address` does the same. Tested against a fake
+replaces the link. A `pair` that cannot write that record refuses, with an error, and makes no link. A container box's `pair --address` does the same. Tested against a fake
 server; that `serve --pairing-address` takes `HOST:PORT` is read from Orca's code.
 
 **Node.** Orca runs the Node inside its server tarball, never yours. The host's Node is for your projects;
