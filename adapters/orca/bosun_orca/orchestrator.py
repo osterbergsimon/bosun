@@ -477,14 +477,13 @@ class OrcaOrchestrator:
     def _moved(self, address: str) -> str | None:
         """The address of the terminal that now has the PTY spawn recorded for `address`, when Orca listed it
         under another handle (a reloaded window); None when none was recorded or that cannot be told."""
-        path = self._pane_file(address)
-        if path is None:
+        pty = self._recorded_pty(address)
+        if pty is None:
             return None
         environment, terminal = self._at(address)
         try:
-            pty = json.loads(path.read_text())["ptyId"]
             terminals = rows(self._run_on(environment, ["terminal", "list", "--limit", str(LIMIT)]), "terminals")
-        except (PortError, OSError, ValueError, KeyError, TypeError):
+        except PortError:
             return None
         new = next((str(t["handle"]) for t in terminals
                     if t.get("ptyId") == pty and t.get("handle") and t["handle"] != terminal), None)

@@ -545,8 +545,10 @@ read-only to bosun) and OpenCode's program status (OSC 7501). What Orca can and 
 `terminal_not_found` and `terminal_gone` count as stopped.
 
 Orca answers `terminal_handle_stale` both for a closed tab and for a terminal that runs on under a new handle
-(a reloaded window reissues handles). So bosun then looks at `terminal list` for what `spawn` recorded, and
-counts the terminal stopped only when a whole list shows none of: the handle, the `ptyId` (kept when a handle
+(a reloaded window reissues handles). So bosun then looks at `terminal list` for what `spawn` recorded. A
+terminal listed under another handle with the recorded `ptyId` is that one: `stop` closes it by its new handle,
+and `send` types to it there (Orca refused the old handle, so nothing was typed twice). Otherwise it counts the
+terminal stopped only when a whole list shows none of: the handle, the `ptyId` (kept when a handle
 is reissued), the `tabId` and `leafId` pane (kept when the PTY is replaced, as a restart may). It stays a
 `PortError` when one of them is listed, the list fails or is cut short, or nothing was recorded: a lane opened
 by an earlier bosun, or a pane Orca could not tell at spawn. Which fields survive is read from Orca 1.4.308's
