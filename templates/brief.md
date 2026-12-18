@@ -53,7 +53,7 @@ under Findings in your report.
 
 ## Stop points
 
-Push to <branch> once these pass: <the targeted tests, by command, inside the cap; CI runs the full suite once, so name
+Push to <branch> once these pass: <the targeted tests, by command, inside the test limit this brief gives for local runs; CI runs the full suite once, so name
 no local full run unless CI skips it>. <The lane is done only when CI passes. A ratchet brief says
 "done when the checks pass locally and the ready PR is open; do not wait for CI".>
 
