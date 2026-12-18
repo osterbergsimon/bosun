@@ -349,6 +349,18 @@ class RatchetCliTest(CliCase):
         self.assertEqual(self.remote_branch("away/2026-12-11"), "")
         self.assertEqual([c for c in self.gh_log() if c.startswith("pr create")], [])
 
+    def test_on_warns_about_a_check_not_on_path_and_still_starts(self):
+        toml = self.repo / ".bosun" / "project.toml"
+        toml.write_text(toml.read_text().replace('checks = ["true"]', 'checks = ["true", "no-such-tool-556 --x", "./nope.sh"]'))
+        self.assertIn("no-such-tool-556", toml.read_text())
+        self.beat(1)
+        rc, _, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("check `no-such-tool-556 --x` is not found on PATH", err)
+        self.assertIn("check `./nope.sh` is not found on PATH", err)
+        self.assertNotIn("check `true`", err)
+        self.assertNotEqual(self.store.get_ratchet("orchard"), {})
+
     def claude_json(self, trusted):
         home = Path(os.environ["HOME"])
         home.mkdir(parents=True, exist_ok=True)
