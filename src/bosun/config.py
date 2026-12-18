@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -148,6 +149,13 @@ def _checks(data: Mapping[str, Any], path: Path) -> tuple[tuple[str, ...], ...]:
         except ValueError as e:
             raise ConfigError(f"{path}: checks: {line!r}: {e}") from None
     return tuple(out)
+
+
+def missing_checks(checks: tuple[tuple[str, ...], ...], repo: Path) -> list[str]:
+    """The checks (as command lines) whose first word is not found: on PATH, or, when it holds a `/`, as
+    a file relative to `repo`. A warning's input, never a gate."""
+    return [shlex.join(argv) for argv in checks
+            if not ((repo / argv[0]).is_file() if "/" in argv[0] else shutil.which(argv[0]))]
 
 
 def _checks_timeout(data: Mapping[str, Any], path: Path) -> float:

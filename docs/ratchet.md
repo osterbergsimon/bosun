@@ -60,7 +60,8 @@ below for what each covers and what none does).
   line). It warns, and still starts, when no
   `bosun ratchet tick` ran on this machine in the last 30 minutes (each tick writes a heartbeat time,
   `ratchet-tick.heartbeat` in the state folder, even with every ratchet off) or when `gh auth status`
-  fails. `on --continue` does not repeat the checks.
+  fails, or when the first word of a check is not found on PATH (`bosun doctor` names those too).
+  `on --continue` does not repeat the checks.
 - **A repo that can take per-worktree hooks.** The first ratchet lane turns on
   `extensions.worktreeConfig` in the repo's shared git config and leaves it on (it changes nothing for
   your other checkouts); this is how its push scan is set for its worktree only. A repo whose shared
