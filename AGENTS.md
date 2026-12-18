@@ -22,9 +22,9 @@ Change the contract in the same commit as the code that needs it.
 
 ## Where things live
 
-- **Issues:** beads. `.beads` is a gitignored symlink to `~/code/bosun-beads/.beads` (a separate repo,
-  so beads churn stays out of this history). Never commit `.beads`. Backup: `cd ~/code/bosun-beads &&
-  git push && bd dolt push`.
+- **Issues:** beads. `.beads` is a gitignored symlink to the beads repo on this machine (a separate repo,
+  so beads churn stays out of this history). Never commit `.beads`. Backup, from the repo root:
+  `cd "$(dirname "$(readlink -f .beads)")" && git push && bd dolt push`.
 - **Knowledge:** Basic Memory project `bosun` (private): design rationale, research notes, decisions and
   their why. Search it before re-researching something:
   `uvx basic-memory@1.0.0 tool search --project bosun "<query>"`; record with `tool write --project bosun`.
@@ -108,8 +108,8 @@ Two repos and one database to push, in this order:
 
 ```bash
 python3 -m unittest discover -s tests               # quality gate
-git pull --rebase && git push                       # ~/code/bosun
-cd ~/code/bosun-beads && git push && bd dolt push   # issues and bd memories
+git pull --rebase && git push                       # this repo
+cd "$(dirname "$(readlink -f .beads)")" && git push && bd dolt push   # issues and bd memories
 ```
 
 Record design decisions made in the session in Basic Memory (`--project bosun`) before you stop.
