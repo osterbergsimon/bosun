@@ -8,7 +8,7 @@ disable-model-invocation: true
 # /coordinator
 
 The owner wants the coordinator of the project in the arguments. You start it or talk to it with `bosun`;
-you do not become it, and you do none of its work.
+you do not become it, and you do none of its work, unless the owner asks for this session (step 7).
 
 1. **Which project.** `bosun project list`. With no project in the arguments, take the one whose repo you
    are in, else ask. A repo that is not listed is not set up: read `INSTALL.md` in the bosun checkout and
@@ -32,7 +32,13 @@ you do not become it, and you do none of its work.
    EOF
    )"
    ```
-7. **Report** in one or two lines: started or already running, and where.
+7. **Here, only when the owner asks** for this session to be the coordinator (it is one resumed in a new
+   terminal, or they want this one adopted): `bosun coordinator attach <project>`, never in place of step 3
+   on your own. It refuses while the recorded one is live. Then you are it: follow the persona file it
+   names, if it names one, and the lanes it lists report to you.
+   Tell the owner: turning the ratchet on later closes this session and starts the ratchet's own,
+   which refuses prompts; it can be attached again after the period.
+8. **Report** in one or two lines: started, attached or already running, and where.
 
 - A warning or error from `bosun` goes to the owner as printed, with what it asks of them. A folder-trust
   prompt is theirs to answer; `bosun doctor` shows what is wrong.
