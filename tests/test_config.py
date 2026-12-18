@@ -230,6 +230,16 @@ class ProjectMergeTest(ConfigCase):
         c = self.load(project='tiers = { swift = "none", deep = "claude:opus", team = "claude-team:opus+sonnet" }')
         self.assertEqual(c.tiers, {"swift": "none", "deep": "claude:opus", "team": "claude-team:opus+sonnet"})
 
+    def test_machine_tiers_win_over_the_project(self):
+        c = self.load(machine=MACHINE + '\n[tiers]\ndeep = "claude:opus"\nstandard = "claude:sonnet"\n',
+                      project='tiers = { deep = "opencode:demo/big", top = "claude:opus" }')
+        self.assertEqual(c.tiers, {"deep": "claude:opus", "standard": "claude:sonnet", "top": "claude:opus"})
+        self.assertEqual(c.machine_tiers, {"deep": "claude:opus", "standard": "claude:sonnet"})
+
+    def test_machine_tiers_checked(self):
+        with self.assertRaisesRegex(ConfigError, "unknown tier 'huge'"):
+            self.load(machine=MACHINE + '\n[tiers]\nhuge = "none"\n')
+
     def test_bad_tier_name_and_value(self):
         with self.assertRaisesRegex(ConfigError, "unknown tier 'huge'"):
             self.load(project='tiers = { huge = "none" }')

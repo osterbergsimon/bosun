@@ -522,6 +522,8 @@ hooks = ["ledger"]
 shared_lessons = "basic-memory:lessons"  # one shared store, beside each project's own (see "Lessons"); unset: none
 machine = "box1"                      # this machine's name, as the machines it places lanes on know it; unset by default
 accept_lanes_from = ["hub"]           # remote homes whose coordinators may place lanes here; default [] (none)
+# [tiers] table: tiers this machine runs differently, e.g. deep = "claude:opus" when it has no opencode;
+#   they win over every project's own `tiers` (the committed project.toml stays as it is)
 send_timeout = 30                     # seconds an inbox lane has to take a `lane send` before it is typed (0-3600)
 max_lanes = 40                        # machine-wide lane cap across every registered project; unset: off
 policy = false                        # lanes carry their role's policy only when true (claude harnesses read it)
@@ -675,7 +677,10 @@ and `hooks = ["ledger"]`. A machine file that does not set `gates` or `hooks` ge
 key (a `[gate.<name>]` table alone does not set `gates`); an explicit `gates = []` or `hooks = []` turns
 them off, and `bosun doctor` marks each `(default)` or `(set)`. With no `workspace` configured, with or without a machine file, it is the
 first the orchestrator's `workspaces()` names (Orca: `orca-worktree`), else `git-worktree`. A project's tiers are every tier `none`, then the default harness's
-`default_tiers()`, then the project's own `tiers`; each tier may name a different harness (above, `deep`
+`default_tiers()`, then the project's own `tiers`, then the machine file's `[tiers]` table (checked as a
+project's is; it wins over every project's, so a machine without a harness a project names puts those tiers
+elsewhere without editing the committed `project.toml`; `bosun doctor` prints per project `tiers:` with each
+tier's mapping and `(machine)`, `(project)` or `(default)`); each tier may name a different harness (above, `deep`
 runs on the `opencode` harness). A default harness that is not registered, or whose `default_tiers()` is invalid, fails the commands that need
 tier defaults (`lane open`, `coordinator start`, `project init`); `status`, `install`, `lane close`, `coordinator stop`
 warn and go on with no defaults, and `doctor` reports it.
@@ -1245,7 +1250,7 @@ commands are `bosun ratchet` (see The CLI).
   - **Daily digest on the summary PR.** On the first tick at or after `--digest-hour` local time (default
     `08:00`) each local day, the tick queues and posts one fixed-wording comment on the period's draft summary
     PR. Its text is `bosun ratchet digest: last 24h: N merged, N parked, N syncs, N nudges sent, N starts
-    sent; phase <phase> (cycle <phase>); next deadline <time>; items <n>/<max>; PR #<n>; at <time>.` All
+    sent; checks took Ns; phase <phase> (cycle <phase>); next deadline <time>; items <n>/<max>; PR #<n>; at <time>.` All
     values come from bosun's own fields: merges, parks and syncs whose recorded `at` lies in the last 24 hours;
     tick actions (`nudge` and `deadline` counted as nudges, `start` as starts) in `tick.actions` in the last 24
     hours; the cycle phase; the earliest of the running cycle's deadline and the period's end (`none` when

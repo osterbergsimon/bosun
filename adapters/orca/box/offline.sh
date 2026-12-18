@@ -416,8 +416,15 @@ UNIT
 Installed. Wrote $unit. Next:
   systemctl --user daemon-reload && systemctl --user enable $name && systemctl --user restart $name
   sudo loginctl enable-linger $(id -un)      so it runs without you logged in, and after a reboot
-  open port $port if this host runs firewalld, then set up sign-in (guide: Air-gapped) and \`orca-server pair\`
+  open port $port if this host runs firewalld, then set up sign-in (guide: Air-gapped) and \`$0 pair\`
 NEXT
+        split_endpoint "$pairing" || true
+        if is_loopback "$ep_host" && [ -z "$ep_port" ]; then
+            echo "box: the unit advertises $pairing, a loopback address: a desktop on another machine cannot dial it." \
+                "Install again with --pairing-address HOST:PORT, a LAN or VPN address or what a forward on the desktop dials" >&2
+        elif is_loopback "$ep_host"; then
+            echo "box: the unit advertises $pairing, a loopback address: the desktop dials it, forwarded to this host's port $port" >&2
+        fi
     else
         echo "Installed. Pass --bind ADDR to also write the systemd user unit."
     fi

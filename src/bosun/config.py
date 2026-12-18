@@ -35,7 +35,7 @@ LIST_FIELDS = ("gates", "wrappers", "hooks")
 DEFAULTED_LISTS = ("gates", "hooks")  # machine keys a machine file without them still gets the default of
 MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wrappers", "hooks", "lessons",
                 "shared_lessons", "extensions", "gate", "machine", "accept_lanes_from", "roles", "send_timeout",
-                "environment", "max_lanes", "policy"}
+                "environment", "max_lanes", "policy", "tiers"}
 # Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
 REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
 PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "away_checks", "checks_timeout", "environment"}
@@ -86,7 +86,8 @@ class Config:
     gate_options: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # without `required`
     required_gates: frozenset[str] = frozenset()
     project_key: str = ""
-    tiers: Mapping[str, str] = field(default_factory=dict)  # tier -> "harness:model" or "none"
+    tiers: Mapping[str, str] = field(default_factory=dict)  # tier -> "harness:model" or "none"; the machine's wins
+    machine_tiers: Mapping[str, str] = field(default_factory=dict)  # the machine file's `tiers` (already in `tiers`)
     machine: str = ""  # this machine's name, as the machines it places lanes on know it; "" = unnamed
     accept_lanes_from: tuple[str, ...] = ()  # remote homes whose lanes may be placed here (opt-in)
     roles: Mapping[str, RoleKit] = field(default_factory=dict)  # lane role -> its skills and tools
@@ -494,6 +495,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             raise ConfigError(f'{mpath}: shared_lessons = {shared_lessons!r} must be "<store>:<where>"')
         shared_lessons = f"{kind}:{target}"
     project_key, tiers = "", {}
+    machine_tiers = check_tiers(mdata.get("tiers", {}), mpath)
     checks: tuple[tuple[str, ...], ...] = ()
     away_checks: tuple[tuple[str, ...], ...] | None = None
     checks_timeout = CHECKS_TIMEOUT
@@ -547,7 +549,8 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         gates=tuple(lists["gates"]), wrappers=tuple(lists["wrappers"]), hooks=tuple(lists["hooks"]),
         lessons=lessons, shared_lessons=shared_lessons, extensions=_extensions(mdata, mpath),
         gate_options={k: dict(v) for k, v in gate_tables.items()},
-        required_gates=frozenset(required), project_key=project_key, tiers=dict(tiers),
+        required_gates=frozenset(required), project_key=project_key,
+        tiers={**tiers, **machine_tiers}, machine_tiers=dict(machine_tiers),
         roles={r: RoleKit(tuple(spec.get("skills", ())), tuple(spec.get("tools", ())))
                for r, spec in roles.items() if spec.get("skills") or spec.get("tools")},
         policies={r: _policy_from_state(state) for r, state in policy_states.items()},

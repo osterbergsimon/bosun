@@ -371,15 +371,19 @@ class TickMachineTest(unittest.TestCase):
         st, _ = ratchet.close(st, T0, "parked", findings="private /home/owner/x")
         st, _ = ratchet.synced(st, T0, "a" * 40, "b" * 40)
         st = ratchet.tick_record(st, T0, ["start", "nudge", "deadline"], [], {})
+        st["merges"][0]["checks"] = [{"command": "a", "result": "pass", "seconds": 40.5}, {"command": "b"}]
+        st["syncs"][0]["checks"] = [{"command": "a", "result": "pass", "seconds": 20}]
         old = ratchet.stamp(T0 - timedelta(hours=25))
         st = {**st,
-              "merges": [*st["merges"], {"pr": 1, "item": "old", "sha": "1111111", "at": old}],
+              "merges": [*st["merges"], {"pr": 1, "item": "old", "sha": "1111111", "at": old,
+                                       "checks": [{"command": "a", "result": "pass", "seconds": 999}]}],
               "parks": [*st["parks"], {"item": "old parked", "pr": None, "at": old}],
               "syncs": [*st["syncs"], {"from": "a" * 40, "sha": "c" * 40, "at": old}]}
         st["tick"]["actions"] = [{"kind": "start", "at": old}, *st["tick"]["actions"]]
         at = datetime(2026, 12, 12, 8, 0, tzinfo=TZ)
         text = ratchet.tick_digest_text(st, at)
         self.assertIn("1 merged, 1 parked, 1 syncs, 2 nudges sent, 1 starts sent", text)
+        self.assertIn("checks took 60s;", text)
         self.assertIn("phase on (cycle idle)", text)
         self.assertIn(f"next deadline {ratchet.stamp(end)}", text)
         self.assertIn("items 2/-", text)
