@@ -65,6 +65,11 @@ TOOLS = ("bash", "sh", "env", "sed", "git", "dirname", "basename", "tr", "cat", 
          "gettext")  # gettext: Fedora's command_not_found_handle (run by `bash -l`) recurses without it
 
 
+# Only a hang bound, never what a test proves: a script that ends takes seconds, and one that runs while other
+# suites load the machine took over 30s. It grows with the load at start so a busy machine does not fail a test.
+TIMEOUT = 120 * max(1, round(os.getloadavg()[0] / (os.cpu_count() or 1)))
+
+
 def tool_path(name, path=None):
     """Where `name` is on `path`, preferring a real binary to a script: a shell wrapper first on PATH (an rm guard
     that runs the next rm on PATH) breaks once linked into a PATH of its own."""
@@ -80,9 +85,10 @@ def tool_path(name, path=None):
     return found[0] if found else None
 
 
-def run(argv, *, timeout=30, capture_output=False, **kw):
+def run(argv, *, timeout=None, capture_output=False, **kw):
     """subprocess.run in a session of its own, and on a timeout the whole session is killed, not only its leader:
     a runaway (a login shell's command-not-found handler that recurses) must not outlive its test."""
+    timeout = TIMEOUT if timeout is None else timeout
     if capture_output:
         kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     with subprocess.Popen(argv, start_new_session=True, **kw) as proc:
@@ -122,7 +128,7 @@ class BoxCase(unittest.TestCase):
 
     def box(self, *args, state="missing", **env):
         return run([str(self.tools / "bash"), str(SCRIPT), *args], text=True, capture_output=True,
-                              env={**self.env, "FAKE_STATE": state, **env}, stdin=subprocess.DEVNULL, timeout=30)
+                              env={**self.env, "FAKE_STATE": state, **env}, stdin=subprocess.DEVNULL, timeout=TIMEOUT)
 
     def ok(self, *args, **kw):
         done = self.box(*args, **kw)
@@ -541,7 +547,7 @@ class PairTest(BoxCase):
         self.addCleanup(os.close, leader)
         done = run([str(self.tools / "bash"), str(SCRIPT), "pair"], stdout=follower,
                               stderr=subprocess.PIPE, env={**self.env, "FAKE_STATE": "running"},
-                              stdin=subprocess.DEVNULL, timeout=30, text=True)
+                              stdin=subprocess.DEVNULL, timeout=TIMEOUT, text=True)
         os.close(follower)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(LINK, os.read(leader, 4096).decode())
@@ -555,7 +561,7 @@ class PairTest(BoxCase):
         self.addCleanup(os.close, leader)
         done = run([str(self.tools / "bash"), str(SCRIPT), "pair", "--address", "[2001:db8::7]:35029"], stdout=follower,
                    stderr=subprocess.PIPE, env={**self.env, "FAKE_STATE": "running"},
-                   stdin=subprocess.DEVNULL, timeout=30, text=True)
+                   stdin=subprocess.DEVNULL, timeout=TIMEOUT, text=True)
         os.close(follower)
         self.assertEqual(done.returncode, 0, done.stderr)
         (call,) = self.calls("exec")
@@ -575,7 +581,7 @@ class PairWebTest(BoxCase):
         self.addCleanup(os.close, leader)
         done = run([str(self.tools / "bash"), str(SCRIPT), "pair", "--web", *args], stdout=follower,
                               stderr=subprocess.PIPE, env={**self.env, "FAKE_STATE": "running", **env},
-                              stdin=subprocess.DEVNULL, timeout=30, text=True)
+                              stdin=subprocess.DEVNULL, timeout=TIMEOUT, text=True)
         os.close(follower)
         out = b""
         try:
@@ -922,6 +928,19 @@ class NativeCommandsTest(BoxCase):
         self.assertEqual(self.pair_calls()[-1], "orca-server pair --address 198.51.100.7 --rotate")
         self.assertEqual(offered.read_text().strip(), "198.51.100.7")
 
+    def test_a_pair_that_cannot_record_the_offered_address_is_refused(self):
+        state = self.home / ".local" / "state"
+        state.mkdir(parents=True)
+        state.chmod(0o500)  # the state dir cannot be written
+        self.addCleanup(state.chmod, 0o700)
+        if os.access(state, os.W_OK):
+            self.skipTest("this user writes to a read-only folder")
+        done, out = self.pair("--address", "127.0.0.1:35029")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("could not be recorded", done.stderr)
+        self.assertEqual(self.pair_calls(), [])  # no server asked for a link
+        self.assertNotIn("pairing", out)
+
     def test_an_interrupted_pair_leaves_the_offered_address_unknown(self):
         done, _ = self.pair()
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -935,6 +954,9 @@ class NativeCommandsTest(BoxCase):
                                   ("[0::1]:35029", True), ("[::0:1]:35029", True), ("[0::0:1]:35029", True),
                                   ("[::ffff:7f00:1]:35029", True), ("[::ffff:7f12:3456]:35029", True),
                                   ("[::ffff:8000:1]:35029", False), ("[1::1]:35029", False), ("[::ffff:127.0.0.1]:35029", True), ("127.0.0.2:35029", True),
+                                  ("[0:0:0:0:0:ffff:127.0.0.1]:35029", True), ("[0::ffff:127.0.0.1]:35029", True),
+                                  ("[::ffff:0:127.0.0.1]:35029", False), ("[::127.0.0.1]:35029", False),
+                                  ("[::ffff:127.1.2.3]:35029", True), ("[::ffff:128.0.0.1]:35029", False),
                                   ("127.example.com:35029", False), ("[::10]:35029", False),
                                   ("[::ffff:128.0.0.1]:35029", False), ("[::2]:35029", False)):
             with self.subTest(address):
@@ -962,7 +984,7 @@ class NativeCommandsTest(BoxCase):
         leader, follower = pty.openpty()
         self.addCleanup(os.close, leader)
         done = run([str(self.tools / "bash"), str(SCRIPT), "pair", *args], stdout=follower, stderr=subprocess.PIPE,
-                   env={**self.env, **env}, stdin=subprocess.DEVNULL, timeout=30, text=True)
+                   env={**self.env, **env}, stdin=subprocess.DEVNULL, timeout=TIMEOUT, text=True)
         os.close(follower)
         try:
             return done, os.read(leader, 4096).decode()
@@ -1014,7 +1036,7 @@ class NativeCommandsTest(BoxCase):
         leader, follower = pty.openpty()
         self.addCleanup(os.close, leader)
         done = run([str(self.tools / "bash"), str(SCRIPT), "pair"], stdout=follower, stderr=subprocess.PIPE,
-                   env=self.env, stdin=subprocess.DEVNULL, timeout=30, text=True)
+                   env=self.env, stdin=subprocess.DEVNULL, timeout=TIMEOUT, text=True)
         os.close(follower)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("native install", done.stderr)
@@ -1132,7 +1154,7 @@ class ServeTest(BoxCase):
                   'echo "Listening on ws://0.0.0.0:6768"\n')
         self.fake("bosun", f'#!/bin/sh\necho "$*" >> "{self.tmp}/bosun-calls"\n')
         return run([str(self.tools / "bash"), str(BOX / "serve.sh"), "--bind", "0.0.0.0"],
-                              env=self.env, capture_output=True, text=True, timeout=30)
+                              env=self.env, capture_output=True, text=True, timeout=TIMEOUT)
 
     def test_the_servers_output_carries_no_pairing_link(self):
         done = self.serve("orca-server")
@@ -1823,7 +1845,7 @@ class DefaultsTest(BundleCase):
     def run_kit(self, script, *args, **env):
         return run([str(self.tools / "bash"), str(script), *args], text=True,
                               capture_output=True, env={**self.env, **env},
-                              stdin=subprocess.DEVNULL, timeout=30)
+                              stdin=subprocess.DEVNULL, timeout=TIMEOUT)
 
     def test_one_default_file_feeds_list_urls_build_args_and_manifest(self):
         kit = self.changed_kit()
@@ -1958,7 +1980,7 @@ class LoginShellTest(BoxCase):
         # `box native` runs `bash -lc`: the host's /etc/profile then runs on this PATH. Fedora's PackageKit
         # command_not_found_handle calls gettext, and without gettext here that call recursed, forking without end.
         done = run([str(self.tools / "bash"), "-lc", "true"], env=self.env, stdin=subprocess.DEVNULL,
-                   capture_output=True, text=True, timeout=10)
+                   capture_output=True, text=True, timeout=TIMEOUT)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
 
 
@@ -2204,7 +2226,7 @@ class IdentityBuildTest(unittest.TestCase):
         base.update(env)
         self.log.unlink(missing_ok=True)
         done = run([shutil.which("bash"), "-c", identity_run(text)], env=base,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=TIMEOUT)
         calls = self.log.read_text().splitlines() if self.log.exists() else []
         return done, calls
 
