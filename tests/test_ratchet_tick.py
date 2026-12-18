@@ -128,7 +128,7 @@ class TickMachineTest(unittest.TestCase):
         self.assertEqual(ratchet.tick_pending(st, [], None, T0), [])
         same = ratchet.change_caps(st, T0, "keep", 3, None, None)  # another cap does not void it
         self.assertEqual(ratchet.tick_pending(same, [], None, T0), [])
-        new = ratchet.change_caps(st, T0, "keep", None, "new focus", None)
+        new = ratchet.change_caps(st, T0, "keep", "keep", "new focus", None)
         self.assertEqual(ratchet.tick_pending(new, [], None, T0), ["the cycle is idle: start the next one"])
 
     def test_empty_scouts_stop_counting_once_the_integration_branch_moves(self):
