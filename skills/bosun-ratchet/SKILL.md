@@ -17,7 +17,7 @@ one whose likely files an open lane changes. Each new cycle needs `bosun ratchet
 integration branch (checked, no item); a conflict or red check never drops either side, and cycles go on unsynced. Run
 `bosun ratchet cycle --phase <phase>` before opening a step's lane, again with `--lane <id>` once open. A `<title>`: a
 few plain words of your own, no quotes, backticks, backslashes or `$`.
-Wait: `bosun lane wait --timeout <seconds left to the cycle's deadline>` (set when the scout or build lane starts, `--budget-min`, default 240; it covers its reviews and fix rounds); past it, ask (`bosun lane send`) and wait once more with `--timeout 600`; nothing settled: park.
+Wait: `bosun lane wait --timeout <seconds left to the cycle's deadline>` (set when the scout or build lane starts, `--budget-min`, default 240; it covers its reviews and fix rounds); past it, ask (`bosun lane send`) and wait once more with `--timeout 600`; nothing settled: park. After a merge or park, sync and start the next cycle this turn (unless draining or at a cap), not at the next tick.
 
 **Nobody waits for the owner while the ratchet is on.** This overrides each persona line that waits for, asks or tells
 the owner; asks go in the summary. A `blocked` report or a lane's question: answer it from the brief, Decided or
@@ -31,10 +31,10 @@ A message starting `bosun ratchet tick` is the watchdog: you were idle with work
 1. **Scout** (`--phase scout`): read `handover`, file an issue, open a `scout` lane, its brief built from `scout.md`
    beside this file. Check the pick is new (`bd search`, the away branch's code). Close lane (`--outcome abandoned`) and
    issue. Nothing worth doing, what to build and file, and both passes empty: `scout.md`. Never build unattended what it
-   files, and never wrap up for empty scouts.
+   files, and never wrap up for empty scouts. A shortlist's top item (`scout.md`) skips the scout: `--phase build`.
 2. **Build** (`--phase build --item "<title>"`): `bd search`, one issue, then `bosun lane open <issue> --role <builder
    role> --tier <tier> --ratchet --brief <file>`. Team lanes are never ratchet lanes. The brief quotes focus and deny paths, and says: a ready PR (not a
-   draft) into the away branch; done when the project's checks, by command, pass locally; CI is shown, not required.
+   draft) into the away branch; done when the project's checks, by command, pass locally; CI is shown, not required: do not wait for it.
 3. **Review** (`--phase review --pr <n>`): every item, docs and tests too, gets a fresh reviewer of the exact commit.
    First `bosun ratchet checks <builder lane> --head <sha>`; its output and log path go in the reviewer's brief,
    which says to read that log, not to run the checks again. Red: a fix round, no reviewer.
