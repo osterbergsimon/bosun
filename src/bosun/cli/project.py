@@ -9,12 +9,13 @@ import re
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from ..config import ConfigError, _checks, check_tiers, load_config
+from ..config import Config, ConfigError, _checks, check_tiers, load_config
 from ..model import TIERS
-from ..state import check_name
+from ..errors import ApiMismatch, PortError
+from ..state import StateStore, check_name
 from . import core
-from .core import (CliError, EXIT_OK, _git, default_tiers, load, make_registry, print_json, projects_path,
-                   write_projects)
+from .core import (CliError, EXIT_OK, _git, context, create, default_tiers, load, make_registry, print_json,
+                   projects_path, warn, write_projects)
 
 
 def parse_tiers(items: Sequence[str] | None, defaults: Mapping[str, str]) -> dict[str, str]:
@@ -48,6 +49,29 @@ def toml_str(value: str) -> str:
     return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
+def prefix_check(name: str, repo: Path, cfg: Config, fix: bool = False) -> str | None:
+    """Does the tracker's issue prefix equal the project key, lowercased? None when it does, or when
+    there is nothing to say: no key, a tracker without the optional `issue_prefix`, or no database yet.
+    Otherwise one line saying how they differ, and the command that renames. With `fix` a database that
+    holds no issues takes the key's prefix (the optional `set_issue_prefix`) and the answer is None."""
+    if not cfg.project_key:
+        return None
+    want = cfg.project_key.lower()
+    try:
+        reg = make_registry(cfg)
+        tracker = create(reg, "Tracker", cfg.tracker or "beads", context(name, repo, cfg, StateStore(), reg, True))
+        get, put = getattr(tracker, "issue_prefix", None), getattr(tracker, "set_issue_prefix", None)
+        have = get() if callable(get) else None
+        if have is None or have == want:
+            return None
+        if fix and callable(put) and put(want):
+            return None
+    except (ConfigError, ApiMismatch, PortError) as e:
+        return f"cannot read the tracker's issue prefix: {getattr(e, 'reason', e)}"
+    return (f"the tracker's issue prefix is {have!r}, not the project key {want!r}; "
+            f"to rename it: bd rename-prefix {want}-")
+
+
 def cmd_project_init(args: argparse.Namespace) -> int:
     start = Path(args.repo or ".").expanduser().resolve()
     top = _git(["rev-parse", "--show-toplevel"], start) if start.is_dir() else None
@@ -79,7 +103,9 @@ def cmd_project_init(args: argparse.Namespace) -> int:
             text += f"checks = [{', '.join(map(toml_str, checks))}]\n"
         toml.write_text(text, encoding="utf-8")
         print(f"bosun: wrote {toml}")
-    load_config(repo)  # validate what is there now
+    cfg = load_config(repo)  # validate what is there now
+    if (problem := prefix_check(name, repo, cfg, fix=True)) is not None:
+        warn(problem)
 
     gitignore = repo / ".gitignore"
     lines = gitignore.read_text().splitlines() if gitignore.exists() else []
