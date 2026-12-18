@@ -602,6 +602,44 @@ class AwayMergeTest(CliCase):
         self.assertIn("CI not green: test (failure), test (failure), test (failure))",
                       self.ok("lane", "merge", "abc-1", "--head", sha))
 
+    def test_away_ci_an_actions_check_on_the_tip_with_no_workflow_read_is_neither_missing_nor_matched(self):
+        self.project(away_ci="delta")
+        sha = self.ratchet_lane()
+        actions = {"app": {"slug": "github-actions"}, "check_suite": {"id": 7}}
+        self.baseline(runs=[{**self.ci("unit"), **actions}, {**self.ci("lint", "SUCCESS"), **actions}])
+        tip = self.away_tip()  # no actions-runs.json: gh reads no workflow runs ("[]")
+        self.assertEqual(away.baseline_ci(self.repo, tip), {})
+        green = [{**self.ci("unit", "SUCCESS"), "workflowName": "CI"}]
+        red = [{**self.ci("unit"), "workflowName": "CI"}]
+        for mode in ("full", "delta"):
+            with self.subTest(mode=mode):
+                self.assertIsNone(away.ci_refusal(mode, green, lambda: away.baseline_ci(self.repo, tip)))
+                self.assertIn("unit (failure)", away.ci_refusal(mode, red, lambda: away.baseline_ci(self.repo, tip)))
+        self.set_pr(sha, statusCheckRollup=red)
+        self.assertIn("away_ci = delta: CI red on the item and not on the away tip: unit (failure); nothing merged",
+                      self.refused("abc-1", sha))
+        self.set_pr(sha, statusCheckRollup=green)
+        self.assertIn("checks passed; CI green)", self.ok("lane", "merge", "abc-1", "--head", sha))
+
+    def test_away_ci_refusing_a_rerun_whose_squash_is_below_a_later_commit_says_it_is_on_the_branch(self):
+        self.project(away_ci="full")
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        with mock.patch.object(StateStore, "put_ratchet", side_effect=Killed), self.assertRaises(Killed):
+            self.run_cli("lane", "merge", "abc-1", "--head", sha)
+        pushed = self.away_tip()
+        git("fetch", "-q", "origin", cwd=self.repo)
+        git("checkout", "-q", "--detach", f"origin/{BRANCH}", cwd=self.repo)
+        git("commit", "-q", "--allow-empty", "-m", "by hand", cwd=self.repo)
+        git("push", "-q", "--no-verify", "origin", f"HEAD:refs/heads/{BRANCH}", cwd=self.repo)
+        git("checkout", "-q", "main", cwd=self.repo)
+        self.set_pr(sha, statusCheckRollup=[self.ci("unit")])
+        err = self.refused("abc-1", sha)
+        self.assertIn(f"abc-1: away_ci = full: CI not green: unit (failure); its squash commit {pushed[:12]} is "
+                      f"already on {BRANCH} but not recorded, below a later commit", err)
+        self.assertNotIn("nothing merged", err)
+        self.assert_untouched()
+
     def test_away_ci_delta_refuses_pending_without_reading_the_tip(self):
         self.project(away_ci="delta")
         sha = self.ratchet_lane()

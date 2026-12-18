@@ -559,7 +559,7 @@ checks = ["python3 -m unittest discover -s tests"]  # the local checks an away m
 away_checks = ["python3 -m unittest discover -s tests -p 'test_a*.py'"]  # optional, lighter: item merges and drop use it, syncs keep `checks`
 checks_timeout = 1800                 # seconds per check
 reuse_checks = false                  # default; true: an away merge may take a matching `bosun ratchet checks` pass (see "The ratchet")
-away_ci = "none"                      # default; "delta": no item-PR check red that the away tip is not, "full": all green (see "The ratchet")
+away_ci = "none"                      # default; "delta": item-PR CI adds no red, "full": all green (see "The ratchet")
 
 [roles.frontend-builder]
 skills = ["-ui-ux-pro-max"]           # all +/-: edits the machine's list; plain names replace it
@@ -1181,16 +1181,17 @@ commands are `bosun ratchet` (see The CLI).
   `checks_timeout` (seconds per check, default 1800). An optional `away_checks` (same form, never empty) is
   what an item's away merge and a drop run instead of `checks`; every sync and the summary PR's CI keep the
   full `checks`, and each recorded check result carries `profile` (`away_checks` or `checks`). `checks` unset: every away merge is refused, saying to set it.
-  `away_ci` (project only; `none`, `delta` or `full`, default `none`) gates an item's away merge on its PR's CI
-  (gh's `statusCheckRollup`), before bosun's own checks, which still run: `none` shows it only; `full` and
-  `delta` refuse a pending check, a PR with no CI (naming the docs/ratchet.md CI-cost section) and a check
-  the away tip's commit runs that the PR lacks; `full` refuses any check not green (success, skipped and
-  neutral are green); `delta` refuses a red one unless the same check is red on the away tip. A check is its
-  Actions workflow's name and its name (a status: its context); red on the tip is a check run completed as
-  failure or timed out, or a status failure or error, read with `gh api repos/{owner}/{repo}/commits/<tip>/`
-  `check-runs` and `status` and `actions/runs?head_sha=<tip>` (for the workflow names); what gh cannot read
-  is absent. A rerun that finds its squash commit already pushed does not gate again. The summary PR's CI
-  still gates `land`.
+  `away_ci` (project only; `none`, `delta` or `full`, default `none`) gates an item's away merge on its PR's
+  CI (gh's `statusCheckRollup`), before bosun's own checks, which still run: `none` shows it only; `full` and
+  `delta` refuse a pending check, a PR with no CI (naming the docs/ratchet.md CI-cost section) and a check the
+  away tip's commit runs that the PR lacks; `full` refuses any check not green (success, skipped and neutral
+  are green); `delta` refuses a red one unless the same check is red on the away tip. A check is its Actions
+  workflow's name and its name (a status: its context); red on the tip is a check run completed as failure or
+  timed out, or a status failure or error, read with `gh api repos/{owner}/{repo}/commits/<tip>/check-runs`,
+  `.../status` and `actions/runs?head_sha=<tip>` (for the workflow names); what gh cannot read is absent, and
+  so is an Actions check whose workflow it cannot name (that never matches an item check by name alone). A
+  rerun that finds its squash commit already pushed at the tip does not gate again. The summary PR's CI still
+  gates `land`.
   The list comes from the main checkout, so an item cannot change it, but each check runs in the merged
   tree: the item's own test files, check scripts and modules. An item that weakens or deletes tests, or
   shadows what a check runs, can make the checks pass. The review lane and the owner's `deny_paths` are

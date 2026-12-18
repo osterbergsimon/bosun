@@ -473,13 +473,18 @@ def baseline_ci(repo: Path, sha: str) -> dict[CiKey, bool]:
     """Every CI check gh reads on commit `sha` (its check runs, each with its Actions workflow's name, and its
     commit statuses), mapped to whether it is red: completed as failure or timed out, or a status failure or
     error. Cancelled, stale, pending and the like are not red, and what gh cannot read is absent, so `delta`
-    never passes a red it cannot prove was already there."""
+    never passes a red it cannot prove was already there: an Actions check whose workflow gh cannot name too
+    (its runs unread, or past the first 100), since it can neither be shown missing nor match by name alone."""
     workflows = {r.get("check_suite_id"): r.get("name") for r in
                  _gh_json(repo, f"actions/runs?head_sha={sha}&per_page=100", "workflow_runs")}
     out: dict[CiKey, bool] = {}
     for c in _gh_json(repo, f"commits/{sha}/check-runs?per_page=100", "check_runs"):
         suite = c.get("check_suite") if isinstance(c.get("check_suite"), dict) else {}
-        key = _ci_key({"name": c.get("name"), "workflowName": workflows.get(suite.get("id"))})
+        app = c.get("app") if isinstance(c.get("app"), dict) else {}
+        workflow = workflows.get(suite.get("id"))
+        if app.get("slug") == "github-actions" and not workflow:
+            continue
+        key = _ci_key({"name": c.get("name"), "workflowName": workflow})
         out[key] = (str(c.get("status") or "").upper() == "COMPLETED"
                     and str(c.get("conclusion") or "").upper() in ("FAILURE", "TIMED_OUT"))
     for c in _gh_json(repo, f"commits/{sha}/status", "statuses"):
@@ -626,9 +631,12 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         found = git(repo, "log", "--first-parent", "-F", f"--grep={made}", "--format=%H", "-1", tip,
                     "--not", st["git"]["start_sha"])
         pushed = found == tip
-        # The item PR's CI, as `away_ci` says; a run that died after its push passed it before pushing.
+        # The item PR's CI, as `away_ci` says; a run that died after its push, its squash commit at the tip,
+        # passed it before pushing. Below a later commit, the refusal below says the commit is on the branch.
         why = None if pushed else ci_refusal(cfg.away_ci, pr.get("statusCheckRollup"),
                                              lambda: baseline_ci(repo, tip))
+        if why and found:
+            raise AwayError(why)
         if why:
             raise CliError(f"{lane}: {why}; nothing merged")
         trial = Trial(repo, tip, args.head, "\n\n".join(
