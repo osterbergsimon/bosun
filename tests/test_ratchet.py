@@ -861,6 +861,25 @@ class QueueCliTest(CliCase):
         self.assertIn("cannot read the owner's queue (bd list failed)", err)
         self.assertEqual(self.phase(), "scout")
 
+    def test_an_unreadable_queue_is_recorded_once_and_the_summary_says_so(self):
+        def broken(tracker):
+            raise PortError("bd list failed")
+        patcher = mock.patch.object(bosun_clifake.FakeTracker, "queue", broken, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        self.assertIsNone(self.store.get_ratchet("orchard").get("queue_unreadable"))
+        _, _, err = self.run_cli("ratchet", "cycle", "--phase", "scout")
+        self.assertIn("cannot read the owner's queue (bd list failed)", err)
+        first = self.store.get_ratchet("orchard")["queue_unreadable"]
+        self.assertTrue(first["at"])
+        _, _, again = self.run_cli("ratchet", "cycle", "--phase", "scout")
+        self.assertNotIn("cannot read the owner's queue", again)  # warned once per period
+        self.assertEqual(self.store.get_ratchet("orchard")["queue_unreadable"], first)
+        body = ratchet_summary.summary_body("orchard", self.store.get_ratchet("orchard"), held=[])
+        self.assertIn("Held back for the owner", body)
+        self.assertIn(f"could not be read at {first['at']}", body)
+
     def test_a_queued_epic_or_decision_is_shown_and_holds_nothing(self):
         self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
         self.queueing(ready=["orchard-abc.5"], waiting=["orchard-abc.4"])  # before the fake's claim drops the type

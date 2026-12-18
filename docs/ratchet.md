@@ -22,7 +22,8 @@ It never:
   runs at a time, and it takes a free lane slot.
   Work that waits on you does not hold it: a queued item whose lane has reported, or that carries the
   `waiting` label, holds nothing and is listed in the summary PR under "Held back for the owner". A queue it
-  cannot read warns instead of holding the period.
+  cannot read warns (once a period) instead of holding the period, and the summary PR says under "Held
+  back for the owner" that it could not be read.
 
 Its title, PRs and branches are public before you land them: the secret and private-name scans run on
 every push a ratchet lane makes, at an away merge and on the wrap-up summary (see "Scans refuse items"
@@ -227,7 +228,8 @@ The same state recorded again posts nothing more.
 project per day on the summary PR. It covers the last 24 hours from bosun's own fields: items merged and
 parked, syncs, nudges and starts sent, the cycle phase, and the next deadline. It is fixed wording only,
 never agent-written text, and at most one is recorded per day before posting; a failed post stays pending
-and is retried later that day without a second digest. A missing digest means the tick or `gh` is not
+and is retried later that day without a second digest. After an outage only the newest unposted digest
+posts, not one per missed day. A missing digest means the tick or `gh` is not
 working.
 
 A failed comment stays pending and is retried on a later tick.
