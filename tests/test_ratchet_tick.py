@@ -590,6 +590,31 @@ class TickCliTest(CliCase):
         coord = self.store.get_coordinator("orchard")
         self.assertEqual((coord["address"], coord.get("attached"), coord["unattended"]), ("h2", None, True))
 
+    def test_an_attached_session_listed_without_a_status_waits_for_its_turn_to_end(self):
+        """bosun-3yx m1: an attached terminal the orchestrator lists, but with an unknown status (mid-turn, as
+        far as bosun knows), is never closed for the restart; once it reads idle it is."""
+        from bosun.model import LaneHandle, LaneStatus
+        self.ok("coordinator", "start", "orchard")
+        bosun_clifake.ORCH.set_status(self.coord_handle(), AgentStatus.EXITED)
+        with mock.patch.object(type(bosun_clifake.ORCH), "caller_address", create=True, new=lambda o: "term_new"):
+            self.ok("coordinator", "attach", "orchard")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        real = bosun_clifake.ORCH.list
+        status = [AgentStatus.UNKNOWN]
+        listed = lambda: [*real(), LaneStatus(LaneHandle("", "term_new"), status[0])]  # noqa: E731
+        closed = []
+        with mock.patch.object(bosun_clifake.ORCH, "list", side_effect=listed), \
+                mock.patch.object(bosun_clifake.ORCH, "stop", side_effect=lambda h: closed.append(h.address)):
+            _, err = self.tick(rc=1)
+            self.assertEqual(closed, [])
+            self.assertIn("at term_new is listed but its status is unknown", err)
+            self.assertEqual(self.store.get_coordinator("orchard")["address"], "term_new")
+            status[0] = AgentStatus.IDLE
+            self.later(15)
+            out, _ = self.tick()
+        self.assertEqual(closed, ["term_new"])
+        self.assertIn("was started without the ratchet's no-prompt setting; starting it", out)
+
     def test_a_coordinator_on_a_harness_that_cannot_refuse_is_not_restarted_for_it(self):
         from bosun.builtin.claude import ClaudeHarness
         self.ok("ratchet", "on", "--until", "2027-12-31T23:00")

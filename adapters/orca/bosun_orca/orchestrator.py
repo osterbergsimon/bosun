@@ -317,6 +317,9 @@ class OrcaOrchestrator:
         except PortError as e:
             if isinstance(e, OrcaError) and (BLOCKED in (e.code or "") or BLOCKED in e.reason):
                 raise PortError(blocked) from None
+            moved = self._moved(handle.address) if isinstance(e, OrcaError) and e.code == STALE else None
+            if moved is not None:  # refused, so nothing was typed: send it to the new handle
+                return self.send(replace(handle, address=moved), text)
             if not _unknown_outcome(e):
                 raise
             raise self._unsure(e) from None
@@ -384,12 +387,16 @@ class OrcaOrchestrator:
 
     def stop(self, handle: LaneHandle) -> None:
         """`terminal close --terminal <h> --tab`. A terminal Orca no longer has counts as stopped, also
-        behind a stale handle when neither its PTY nor its pane is listed any more."""
+        behind a stale handle when neither its PTY nor its pane is listed any more. One whose handle Orca
+        reissued (the PTY spawn recorded is listed under another) is closed by its new handle."""
         self._sidebar.sync()  # a merged lane says so before its worktree goes
         environment, terminal = self._at(handle.address)
         try:
             self._run_on(environment, ["terminal", "close", "--terminal", terminal, "--tab"])
         except OrcaError as e:
+            moved = self._moved(handle.address) if e.code == STALE else None
+            if moved is not None:
+                return self.stop(replace(handle, address=moved))
             if e.code not in GONE and not (e.code == STALE and self._closed(handle.address)):
                 raise
 
@@ -466,6 +473,22 @@ class OrcaOrchestrator:
             atomic_write(path, json.dumps(pane) + "\n")
         except (PortError, OSError):
             pass  # `stop` then keeps a stale handle as an error
+
+    def _moved(self, address: str) -> str | None:
+        """The address of the terminal that now has the PTY spawn recorded for `address`, when Orca listed it
+        under another handle (a reloaded window); None when none was recorded or that cannot be told."""
+        pty = self._recorded_pty(address)
+        if pty is None:
+            return None
+        environment, terminal = self._at(address)
+        try:
+            terminals = rows(self._run_on(environment, ["terminal", "list", "--limit", str(LIMIT)]), "terminals")
+        except PortError:
+            return None
+        new = next((str(t["handle"]) for t in terminals
+                    if t.get("ptyId") == pty and t.get("handle") and t["handle"] != terminal), None)
+        machine = _split(address)[0]
+        return None if new is None else f"{machine}/{new}" if machine else new
 
     def _closed(self, address: str) -> bool:
         """Whether a whole `terminal list` shows nothing of the terminal behind this stale handle: not the
