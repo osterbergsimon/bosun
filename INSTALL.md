@@ -61,8 +61,9 @@ a step needs it.
   ```
 
   It runs `uvx basic-memory@1.0.0`, so `uvx` must be on PATH (`uvx --version`; install
-  [uv](https://docs.astral.sh/uv/) if not). Create each project's Basic Memory project once, with the name
-  the project file gives:
+  [uv](https://docs.astral.sh/uv/) if not). Create each project's Basic Memory project once. `<name>` is the
+  part after `basic-memory:` in the project's `lessons` setting: `lessons = "basic-memory:orchard-lessons"`
+  gives `orchard-lessons`. `<folder>` is the project's own folder, where its Basic Memory notes are kept:
 
   ```sh
   uvx basic-memory@1.0.0 project add <name> <folder>
@@ -103,8 +104,9 @@ Put one list to the owner and ask for a yes:
 - name: the repo folder's name (`--name` if another project has it)
 - checks: each command, and where you found it. With none, say that the ratchet (unattended improvement)
   merges nothing
-- writes: `.bosun/project.toml`, a `.bosun/lanes/` line in `.gitignore`, and this machine's project list in
-  bosun's config folder
+- writes: `.bosun/project.toml`, a `.bosun/lanes/` line in `.gitignore`, this machine's project list in
+  bosun's config folder, and, if the beads database holds no issues yet, its issue prefix set to the key's
+  lowercase form
 
 On their yes, with one `--check` for each command:
 
@@ -139,7 +141,8 @@ that line only. Use `--force` only when they ask for a fresh file, after telling
 Some orchestrators need the repo registered with them once, before the first lane. bosun never does it. Find
 out from the orchestrator's README under `adapters/` whether this one does; if it does, put the command the
 README gives to the owner, with `<main>`, and run it on their yes (it writes the orchestrator's own list on
-this machine). That README's first-lane steps also say what to run in `<main>` before a lane, such as
+this machine). The orchestrator's CLI differs between a box and a desktop install: use the program this
+machine has, and the README's setting for choosing between them, if it sets one, wins. That README's first-lane steps also say what to run in `<main>` before a lane, such as
 accepting the agent's folder trust.
 
 ## 3. Hand over
