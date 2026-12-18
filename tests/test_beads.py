@@ -221,5 +221,25 @@ class BeadsTest(unittest.TestCase):
             self.tracker(Fake("not json")).ready()
 
 
+class DoctorProbeTest(unittest.TestCase):
+    def test_check_reads_one_issue(self):
+        fake = Fake("[]")
+        BeadsTracker("/r", fake).check()
+        self.assertEqual(fake.calls[0][0][1:], ("--json", "list", "--limit", "1"))
+
+    def test_check_gives_the_first_error_line(self):
+        err = "Error: no beads database found\nHint: run 'bd init'\n"
+        with self.assertRaises(PortError) as cm:
+            BeadsTracker("/r", Fake("", 1, err)).check()
+        self.assertEqual(cm.exception.reason, "bd list failed (1): Error: no beads database found")
+
+    def test_no_dolt_remote_is_a_backup_problem(self):
+        self.assertIn("no backup remote", BeadsTracker("/r", Fake("[]")).backup_problem())
+
+    def test_a_dolt_remote_is_no_problem_and_a_failing_bd_says_nothing(self):
+        self.assertIsNone(BeadsTracker("/r", Fake('[{"name": "origin", "url": "x"}]')).backup_problem())
+        self.assertIsNone(BeadsTracker("/r", Fake("", 1, "boom")).backup_problem())
+
+
 if __name__ == "__main__":
     unittest.main()

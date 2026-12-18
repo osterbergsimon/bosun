@@ -427,6 +427,14 @@ class OrcaOrchestrator:
 
     # -- internals ---------------------------------------------------------
 
+    def repo_problem(self, repo: Path) -> str | None:
+        """For `bosun doctor`: why Orca cannot show `repo`, with the command that adds it; None when it can."""
+        try:
+            self._run(["repo", "show", "--repo", f"path:{repo}"])
+        except OrcaError as e:
+            return f"{e.reason}; if Orca does not have this project yet, add it with `{self._program} repo add --path {repo}`"
+        return None
+
     def _run(self, argv: list[str], timeout: float = TIMEOUT, any_exit: bool = False) -> dict:
         return self._run_on(self._environment, argv, timeout, any_exit)
 

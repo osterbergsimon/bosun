@@ -19,6 +19,7 @@ from ..model import AgentStatus, LaneHandle, LaneRequest, TIERS, Workspace
 from ..pipeline import (Ports, SendResult, delivery_of, inbox_dir, make_inbox, message_header, model_label,
                         send_message, undelivered)
 from ..state import LaneRecord, StateStore
+from .doctor import tracker_problem
 from .core import (CliError, EXIT_ERROR, EXIT_OK, ROOT, Orchestrators, _git, add_send_wait, build_ports, can_refuse,
                    context, coordinator_id, create, default_base, emit, lane_caller, lane_policy, load,
                    make_registry, persona_loader, persona_meta, print_json, project_ctx, shown, tick_alarm_held,
@@ -91,6 +92,8 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
     trust = trust_problem(ports.harness, repo)
     if trust:
         warn(trust)
+    if (unreadable := tracker_problem(name, repo, cfg)):
+        warn(f"the tracker of {name} cannot be read, so the coordinator cannot read its issues: {unreadable}")
     delivery = delivery_of(ports.harness, request, ws)
     if delivery == "inbox":  # before the program starts, so its reader finds the folder
         try:

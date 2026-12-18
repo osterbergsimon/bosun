@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import subprocess
 import threading
 import time
 
@@ -17,9 +18,82 @@ from ..pipeline import machine_problem, missing_programs
 from ..registry import Registry
 from ..state import StateStore
 from . import core
+from .lessons import _store_from
 from .project import prefix_check
-from .core import (CliError, EXIT_ERROR, EXIT_OK, ROOT, build_orchestrator, config_dir, harness_names,
-                   harnesses_in_use, load, make_registry, optional, project_trust_problem, projects_path, warn)
+from .core import (CliError, EXIT_ERROR, EXIT_OK, ROOT, build_orchestrator, config_dir, context, create, default_base,
+                   _git, harness_names, harnesses_in_use, load, make_registry, optional, project_trust_problem,
+                   projects_path, warn)
+
+STORE_FIX = "; load its extension in {config} (see {readme})"
+GH_TIMEOUT = 20  # seconds `gh auth status` gets
+
+
+def no_store(name: str, reg: Registry, config: Path) -> str:
+    """The error for a lessons setting naming a store nothing registered, with where to fix it."""
+    return (f"no Lessons store named {name!r} (registered: {', '.join(reg.names('Lessons')) or 'none'})"
+            + STORE_FIX.format(config=config, readme=ROOT / "extensions" / "basic-memory" / "README.md"))
+
+
+def lessons_problem(setting: str, name: str, repo: Path, cfg: Config) -> str | None:
+    """Why the store `setting` names does not run here (its optional `check()`: first error line), else None."""
+    try:
+        check = getattr(_store_from(setting, name, repo, cfg), "check", None)
+        if callable(check):
+            check()
+    except (ConfigError, ApiMismatch, PortError) as e:
+        return next((l.strip() for l in str(getattr(e, "reason", e)).splitlines() if l.strip()), "no output")
+    return None
+
+
+def tracker_problem(name: str, repo: Path, cfg: Config, reg: Registry | None = None, backup: bool = False) -> str | None:
+    """Why the project's tracker cannot be read (its optional `check()`), else None. With `backup`, instead
+    why its issues are not backed up (its optional `backup_problem()`)."""
+    try:
+        reg = reg or make_registry(cfg)
+        tracker = create(reg, "Tracker", cfg.tracker or "beads", context(name, repo, cfg, StateStore(), reg, True))
+        ask = getattr(tracker, "backup_problem" if backup else "check", None)
+        return (ask() or None) if callable(ask) else None
+    except (ConfigError, ApiMismatch, PortError) as e:
+        return getattr(e, "reason", None) or str(e)
+
+
+def git_problems(repo: Path) -> list[str]:
+    """One line for each thing wrong with the repo's git setup that lanes and `lane merge` rely on."""
+    if _git(["remote", "get-url", "origin"], repo) is None:
+        return ["no origin remote: lanes branch from and push to origin (git remote add origin <url>)"]
+    problems = []
+    if _git(["symbolic-ref", "refs/remotes/origin/HEAD"], repo) is None:
+        problems.append("origin/HEAD is unset, so bosun uses main as the base (git remote set-head origin -a)")
+    base = default_base(repo)
+    if (repo / ".bosun" / "project.toml").exists() and \
+            _git(["cat-file", "-e", f"origin/{base}:.bosun/project.toml"], repo) is None:
+        problems.append(f".bosun/project.toml is not on origin/{base}: lanes never see it (commit and push it)")
+    return problems
+
+
+def gh_problem() -> str | None:
+    """Why `gh` cannot merge here (installed but not signed in), None when it can or is not installed
+    (the program list says so)."""
+    if not shutil.which("gh"):
+        return None
+    try:
+        r = subprocess.run(["gh", "auth", "status"], capture_output=True, text=True, timeout=GH_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return "`gh auth status` did not answer; `bosun lane merge` needs gh signed in (gh auth login)"
+    return None if r.returncode == 0 else "gh is not signed in; `bosun lane merge` needs it (gh auth login)"
+
+
+def doctor_project_ready(name: str, repo: Path, cfg: Config, reg: Registry | None) -> bool:
+    """`doctor`'s lines for a project's tracker and git setup; False: the tracker cannot be read."""
+    ok = True
+    if (problem := tracker_problem(name, repo, cfg, reg)):
+        print(f"    tracker error: cannot read it: {problem}")
+        ok = False
+    elif why := tracker_problem(name, repo, cfg, reg, backup=True):
+        print(f"    warning: {why}")
+    for line in git_problems(repo):
+        print(f"    warning: {line}")
+    return ok
 
 
 def _in_the_way(folder: Path) -> Path | None:
@@ -168,8 +242,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         reg = make_registry(cfg)
         print(f"shared lessons: {cfg.shared_lessons or 'off'}")
         if cfg.shared_lessons and cfg.shared_lessons.partition(":")[0] not in reg.names("Lessons"):
-            print(f"shared lessons error: no Lessons store named {cfg.shared_lessons.partition(':')[0]!r} "
-                  f"(registered: {', '.join(reg.names('Lessons')) or 'none'})")
+            print(f"shared lessons error: {no_store(cfg.shared_lessons.partition(':')[0], reg, path)}")
+            ok = False
+        elif cfg.shared_lessons and (problem := lessons_problem(cfg.shared_lessons, "", ROOT, cfg)):
+            print(f"shared lessons error: the store does not run: {problem}")
             ok = False
         orch_requires += orchestrator_check(reg, cfg, path)
         for line in environment_lines(reg, cfg):
@@ -203,8 +279,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 if lessons:
                     stores.setdefault(lessons, n)
                 if lessons and reg is not None and lessons.partition(":")[0] not in reg.names("Lessons"):
-                    print(f"    lessons error: no Lessons store named {lessons.partition(':')[0]!r} "
-                          f"(registered: {', '.join(reg.names('Lessons')) or 'none'})")
+                    print(f"    lessons error: {no_store(lessons.partition(':')[0], reg, path)}")
+                    ok = False
+                elif lessons and reg is not None and (problem := lessons_problem(lessons, n, repo, pcfg)):
+                    print(f"    lessons error: the store does not run: {problem}")
                     ok = False
                 if pcfg is not None:
                     for line in missing_checks(pcfg.checks, repo):
@@ -213,6 +291,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     print(f"    warning: {problem}")
                 if pcfg is not None and reg is not None and cfg is not None:
                     ok &= doctor_project_orchestrator(reg, cfg, pcfg, repo, orch_requires)
+                if pcfg is not None and repo.is_dir():
+                    ok &= doctor_project_ready(n, repo, pcfg, reg)
             except ConfigError as e:
                 print(f"    lessons error: {e}")
                 ok = False
@@ -233,6 +313,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         where = shutil.which(tool)
         print(f"  {tool:6s} {where or ('MISSING' if needed else 'missing (optional)')}")
         ok &= bool(where) or not needed
+    if problem := gh_problem():
+        print(f"  warning: {problem}")
     return EXIT_OK if ok else EXIT_ERROR
 
 
@@ -253,6 +335,15 @@ def doctor_project_orchestrator(reg: Registry, machine: Config, cfg: Config, rep
                       f"(registered: {', '.join(reg.names(port)) or 'none'})")
                 ok = False
         requires += orchestrator_check(reg, cfg, repo / ".bosun" / "project.toml", "    ")
+    if cfg.orchestrator in reg.names("Orchestrator") and repo.is_dir():
+        try:
+            ask = getattr(build_orchestrator(cfg, StateStore(), reg), "repo_problem", None)
+            problem = ask(repo) if callable(ask) else None
+        except (ConfigError, PortError) as e:
+            problem = f"cannot ask the orchestrator about this repo: {getattr(e, 'reason', e)}"
+        if problem:
+            print(f"    orchestrator error: {problem}")
+            ok = False
     return ok
 
 

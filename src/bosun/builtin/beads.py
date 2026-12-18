@@ -76,6 +76,23 @@ class BeadsTracker:
         except ValueError:
             raise PortError(f"bd {args[0]}: output is not JSON: {_summary(out)}") from None
 
+    def check(self) -> None:
+        """`bd list --limit 1`: PortError with bd's first error line when the database cannot be read."""
+        code, out, err = self._run((self._bd, "--json", "list", "--limit", "1"), self._repo)
+        if code != 0:
+            line = next((l.strip() for l in (err or out).splitlines() if l.strip()), "no output")
+            raise PortError(f"bd list failed ({code}): {_summary(line)}")
+
+    def backup_problem(self) -> str | None:
+        """No Dolt remote: `bd dolt push` has nowhere to go. None when there is one or bd cannot say."""
+        try:
+            remotes = self._json("dolt", "remote", "list")
+        except PortError:
+            return None
+        if remotes:
+            return None
+        return "the tracker has no backup remote, so `bd dolt push` does nothing; add one: bd dolt remote add <name> <url>"
+
     # -- Tracker port ------------------------------------------------------
     def ready(self) -> list[Issue]:
         data = self._json("ready", "--limit", "0")
