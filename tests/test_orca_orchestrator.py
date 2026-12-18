@@ -993,7 +993,7 @@ class StopTest(Guarded):
             OrcaOrchestrator(Fake(close=failed(code))).stop(LaneHandle("a", "term_1"))
 
     def test_other_failures_raise(self):
-        for code in ("terminal_handle_stale", "terminal_stop_live", "terminal_tab_pinned", "runtime_unavailable"):
+        for code in ("terminal_stop_live", "terminal_tab_pinned", "runtime_unavailable"):
             with self.assertRaisesRegex(PortError, f"{code}: why"):
                 OrcaOrchestrator(Fake(close=failed(code, "why"))).stop(LaneHandle("a", "term_1"))
 
@@ -1075,9 +1075,14 @@ class StaleStopTest(Guarded):
         self.fake.answers[("terminal", "list")] = failed("runtime_unavailable")
         self.refused(handle)
 
-    def test_a_terminal_with_no_recorded_pane_is_not_stopped(self):
+    def test_a_terminal_with_no_recorded_pane_is_stopped_when_its_handle_is_not_listed(self):
+        """bosun-6q8: opened before bosun recorded panes, or the record lost: a whole list without the handle."""
         self.stale()
-        self.refused(LaneHandle("a", "term_9"))  # opened before bosun recorded panes
+        self.orca().stop(LaneHandle("a", "term_9"))
+
+    def test_a_terminal_with_no_recorded_pane_is_not_stopped_while_its_handle_is_listed(self):
+        self.stale(terminal(9))
+        self.refused(LaneHandle("a", "term_9"))
 
     def test_a_pane_orca_could_not_tell_is_not_recorded(self):
         orphan = {**terminal(9), "tabId": "pty:pty-9", "leafId": "pty:pty-9", "orphaned": True}
@@ -1089,13 +1094,13 @@ class StaleStopTest(Guarded):
                 self.fake.answers[("terminal", "list")] = [listing(), answer]
                 handle = self.opened(task="")
                 self.assertEqual(handle.address, "term_9")
-                self.stale()
+                self.stale(terminal(9))
                 self.refused(handle)
 
     def test_a_record_that_cannot_be_written_does_not_fail_the_spawn(self):
         (self.store.root / "orca").write_text("a file where the folder goes")
         handle = self.opened()
-        self.stale()
+        self.stale(terminal(9))
         self.refused(handle)
 
 

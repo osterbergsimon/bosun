@@ -816,6 +816,16 @@ class LaneFlowTest(CliCase):
         self.assertIn("not closed", out)
         self.assertIn("tracker close: bd down", err)
 
+    def test_a_close_whose_record_closed_never_says_not_closed(self):  # bosun-6q8
+        self.init_project()
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        with mock.patch.object(bosun_clifake.ORCH.__class__, "stop", side_effect=cli.PortError("orca: stale")):
+            rc, out, err = self.run_cli("lane", "close", "abc-1", "--outcome", "kept")
+        self.assertIn("abc-1 closed (kept)", out)
+        self.assertNotIn("not closed", out)
+        self.assertIn("stop: orca: stale", err)
+        self.assertEqual(self.status()["projects"][0]["lanes"], [])  # the record closed
+
     def test_the_ledger_line_says_what_ran_the_lane(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
