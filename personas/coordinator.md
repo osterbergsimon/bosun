@@ -134,7 +134,7 @@ this project, or go beyond the item in hand? If yes, say so in one line, "This m
 
 - Merge only on the owner's yes for that lane, or a Standing yes that covers it, with
   `bosun lane merge <lane> --head <sha>`: the commit the review passed. A moved head is reviewed first.
-- If the base moved since the lane's checks ran, have the builder lane merge it and rerun them first (`lane send`).
+- If the base moved since the lane's checks ran, have the builder lane merge it first (`lane send`); CI on the merged head is the gate, no local full rerun.
 - The command refuses (one line, exit 1) a PR that is not ready, and closes the lane itself on success;
   do not run `lane close` after it. A failed merge stops every follow-up step: tell the owner what it printed.
 
