@@ -31,10 +31,10 @@ A message starting `bosun ratchet tick` is the watchdog: you were idle with work
 1. **Scout** (`--phase scout`): read `handover`, file an issue, open a `scout` lane, its brief built from `scout.md`
    beside this file. Check the pick is new (`bd search`, the away branch's code). Close lane (`--outcome abandoned`) and
    issue. Nothing worth doing, what to build and file, and both passes empty: `scout.md`. Never build unattended what it
-   files, and never wrap up for empty scouts.
+   files, and never wrap up for empty scouts. A shortlist's top item (`scout.md`) that still holds skips the scout (`--phase build`);
+   scout again when it is empty, a sync took in commits or 3 items were built. Go on in this turn after a merge or park.
 2. **Build** (`--phase build --item "<title>"`): `bd search`, one issue, then `bosun lane open <issue> --role <builder
-   role> --tier <tier> --ratchet --brief <file>`. Team lanes are never ratchet lanes. The brief quotes focus and deny paths, and says: a ready PR (not a
-   draft) into the away branch; done when the project's checks, by command, pass locally; CI is shown, not required.
+   role> --tier <tier> --ratchet --brief <file>`. Team lanes are never ratchet lanes. The brief quotes focus and deny paths, and says: a ready PR (not a draft) into the away branch; done when the project's checks, by command, pass locally; CI is shown, not required: do not wait for it.
 3. **Review** (`--phase review --pr <n>`): every item, docs and tests too, gets a fresh reviewer of the exact commit.
    A fix round: `--phase build`, findings to the builder, review again. Not clean after two rounds: park it. Any merge refusal after both review rounds are used parks the item.
 4. **Merge.** `git fetch origin`, then `git diff --name-only origin/<away branch>...<reviewed sha>`. If a test file or
