@@ -590,6 +590,15 @@ class ProjectTest(CliCase):
         _, out, _ = self.run_cli("doctor")
         self.assertIn("warning: the tracker's issue prefix is 'orchard', not the project key 'orc'", out)
 
+    def test_doctor_shows_where_each_tier_comes_from(self):
+        self.ok("project", "init", "--key", "ORC")
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("tiers: swift=none (project)", out)
+        config = self.tmp / "config" / "bosun" / "config.toml"
+        config.write_text(config.read_text(encoding="utf-8") + '\n[tiers]\ndeep = "claude:sonnet"\n', encoding="utf-8")
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("standard=claude:sonnet (project)  deep=claude:sonnet (machine)  top=claude:opus (project)", out)
+
     def test_init_outside_a_repo_is_one_line(self):
         rc, _, err = self.run_cli("project", "init", str(self.tmp), "--key", "ORC", cwd=self.tmp)
         self.assertEqual(rc, 1)

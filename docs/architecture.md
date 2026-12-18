@@ -522,6 +522,8 @@ hooks = ["ledger"]
 shared_lessons = "basic-memory:lessons"  # one shared store, beside each project's own (see "Lessons"); unset: none
 machine = "box1"                      # this machine's name, as the machines it places lanes on know it; unset by default
 accept_lanes_from = ["hub"]           # remote homes whose coordinators may place lanes here; default [] (none)
+# [tiers] table: tiers this machine runs differently, e.g. deep = "claude:opus" when it has no opencode;
+#   they win over every project's own `tiers` (the committed project.toml stays as it is)
 send_timeout = 30                     # seconds an inbox lane has to take a `lane send` before it is typed (0-3600)
 max_lanes = 40                        # machine-wide lane cap across every registered project; unset: off
 policy = false                        # lanes carry their role's policy only when true (claude harnesses read it)
@@ -674,7 +676,10 @@ and `hooks = ["ledger"]`. A machine file that does not set `gates` or `hooks` ge
 key (a `[gate.<name>]` table alone does not set `gates`); an explicit `gates = []` or `hooks = []` turns
 them off, and `bosun doctor` marks each `(default)` or `(set)`. With no `workspace` configured, with or without a machine file, it is the
 first the orchestrator's `workspaces()` names (Orca: `orca-worktree`), else `git-worktree`. A project's tiers are every tier `none`, then the default harness's
-`default_tiers()`, then the project's own `tiers`; each tier may name a different harness (above, `deep`
+`default_tiers()`, then the project's own `tiers`, then the machine file's `[tiers]` table (checked as a
+project's is; it wins over every project's, so a machine without a harness a project names puts those tiers
+elsewhere without editing the committed `project.toml`; `bosun doctor` prints per project `tiers:` with each
+tier's mapping and `(machine)`, `(project)` or `(default)`); each tier may name a different harness (above, `deep`
 runs on the `opencode` harness). A default harness that is not registered, or whose `default_tiers()` is invalid, fails the commands that need
 tier defaults (`lane open`, `coordinator start`, `project init`); `status`, `install`, `lane close`, `coordinator stop`
 warn and go on with no defaults, and `doctor` reports it.
