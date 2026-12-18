@@ -670,7 +670,9 @@ With no machine file at all, bosun uses the first installed orchestrator adapter
 with all its programs on PATH and does not set `never_default` (Herdr declares `hc`, the Orca adapter
 `orca-server` or `orca-ide`; where both are there Herdr is first by name; with none
 to pick bosun stops with a hint; the core names none), `harness = "claude"` (the built-in default harness), `gates = ["clean-checkout", "lane-cap"]`
-and `hooks = ["ledger"]`. With no `workspace` configured, with or without a machine file, it is the
+and `hooks = ["ledger"]`. A machine file that does not set `gates` or `hooks` gets the default for that
+key (a `[gate.<name>]` table alone does not set `gates`); an explicit `gates = []` or `hooks = []` turns
+them off, and `bosun doctor` marks each `(default)` or `(set)`. With no `workspace` configured, with or without a machine file, it is the
 first the orchestrator's `workspaces()` names (Orca: `orca-worktree`), else `git-worktree`. A project's tiers are every tier `none`, then the default harness's
 `default_tiers()`, then the project's own `tiers`; each tier may name a different harness (above, `deep`
 runs on the `opencode` harness). A default harness that is not registered, or whose `default_tiers()` is invalid, fails the commands that need

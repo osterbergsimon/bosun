@@ -161,8 +161,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"orchestrator: {cfg.orchestrator or 'MISSING (install an orchestrator adapter whose program is on PATH, or set it)'}")
         ok &= bool(cfg.orchestrator)
         print(f"harness: {cfg.harness}   tracker: {cfg.tracker}   workspace: {cfg.workspace}")
-        print(f"gates: {', '.join(cfg.gates) or 'none'}   wrappers: {', '.join(cfg.wrappers) or 'none'}"
-              f"   hooks: {', '.join(cfg.hooks) or 'none'}")
+        def shown(key: str) -> str:
+            return f"{', '.join(getattr(cfg, key)) or 'none'} ({'default' if key in cfg.defaulted else 'set'})"
+        print(f"gates: {shown('gates')}   wrappers: {', '.join(cfg.wrappers) or 'none'}   hooks: {shown('hooks')}")
         reg = make_registry(cfg)
         print(f"shared lessons: {cfg.shared_lessons or 'off'}")
         if cfg.shared_lessons and cfg.shared_lessons.partition(":")[0] not in reg.names("Lessons"):
