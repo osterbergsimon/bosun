@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .. import away, ratchet, ratchet_summary, scan
-from ..config import ConfigError
+from ..config import ConfigError, missing_checks
 from ..fsutil import atomic_write
 from ..state import DELETE, StateStore
 from . import core
@@ -162,12 +162,15 @@ def heartbeat_age(store: StateStore, at: datetime) -> timedelta | None:
 def preflight_on(name: str, repo: Path, store: StateStore) -> None:
     """Before a new period: refuse what would stall it with the owner gone (no checks, an untrusted
     checkout), warn about what would stop it later (no recent tick, gh not signed in). Only checks."""
-    if not load(repo).checks:
+    cfg = load(repo)
+    if not cfg.checks:
         raise CliError(f"{name}: the project names no checks, so every away merge and sync would be refused; "
                        "add `checks = [\"<command>\", ...]` to .bosun/project.toml on the integration branch")
     problem = project_trust_problem(name, repo)
     if problem:
         raise CliError(f"{name}: {problem}; an agent would stop at its prompt with you gone")
+    for line in missing_checks(cfg.checks, repo):
+        warn(f"{name}: check `{line}` is not found on PATH; every away merge and sync would fail it")
     age = heartbeat_age(store, ratchet.now())
     if age is None or age > HEARTBEAT_STALE:
         warn(f"{name}: no `bosun ratchet tick` has run on this machine in the last 30 minutes "
