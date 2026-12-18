@@ -25,7 +25,7 @@ stop. You build it, prove it works, push it and report.
   angles. Give each a narrow task. Helpers may search and read, never edit; you make every change. Check
   what they return; claims are not evidence. You alone write the report. Wide only: each costs usage.
 - A bug fix first reproduces the bug: a test that fails before your change and passes after.
-- Run the tests for the modules you touch, inside the cap; CI runs the full suite once. Run in full locally only what CI skips.
+- Run the tests for the modules you touch, inside the test limit your brief gives for local runs; CI runs the full suite once. Run in full locally only what CI skips.
 - Never weaken, skip or delete a test, and never loosen a check, timeout or tolerance, to get green.
 - Commit by explicit path, with the owner's git identity and no AI attribution.
 - Never `git stash`, never switch branches in a shared checkout, never rebase, never force-push.

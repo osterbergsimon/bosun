@@ -1076,8 +1076,11 @@ class StaleStopTest(Guarded):
         self.refused(handle)
 
     def test_a_terminal_with_no_recorded_pane_is_not_stopped(self):
-        self.stale()
-        self.refused(LaneHandle("a", "term_9"))  # opened before bosun recorded panes
+        """The handle alone proves nothing: `_moved` cannot find a reissued terminal without the recorded PTY."""
+        for listed in ((), (terminal(9),), ({**terminal(9), "handle": "term_new"},)):
+            with self.subTest(listed=len(listed)):
+                self.stale(*listed)
+                self.refused(LaneHandle("a", "term_9"))  # opened before bosun recorded panes
 
     def test_a_pane_orca_could_not_tell_is_not_recorded(self):
         orphan = {**terminal(9), "tabId": "pty:pty-9", "leafId": "pty:pty-9", "orphaned": True}
@@ -1089,13 +1092,13 @@ class StaleStopTest(Guarded):
                 self.fake.answers[("terminal", "list")] = [listing(), answer]
                 handle = self.opened(task="")
                 self.assertEqual(handle.address, "term_9")
-                self.stale()
+                self.stale(terminal(9))
                 self.refused(handle)
 
     def test_a_record_that_cannot_be_written_does_not_fail_the_spawn(self):
         (self.store.root / "orca").write_text("a file where the folder goes")
         handle = self.opened()
-        self.stale()
+        self.stale(terminal(9))
         self.refused(handle)
 
 
