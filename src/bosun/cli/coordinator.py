@@ -40,6 +40,17 @@ def recorded_status(coord: Mapping[str, Any], listed: Mapping[str, AgentStatus])
     return status
 
 
+def unseen_gone_hint(name: str, coord: Mapping[str, Any], listed: Mapping[str, AgentStatus]) -> str:
+    """For a refusal: how to replace an attached coordinator the orchestrator does not list, once the owner
+    knows its session is gone; "" for any other."""
+    if not coord.get("attached") or coord.get("address") in listed:
+        return ""
+    tier = f" --tier {coord['tier']}" if coord.get("tier") else ""
+    return (f". It is an attached session the orchestrator does not list. If it is gone: `bosun coordinator stop "
+            f"{name}`, then `bosun coordinator attach {name}{tier}` in the session that is to be it, or "
+            f"`bosun coordinator start {name}{tier}` (stop forgets its tier and model)")
+
+
 def cmd_coordinator_start(args: argparse.Namespace) -> int:
     name, repo, store = project_ctx(args)
     cfg = load(repo)
@@ -65,10 +76,12 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
                        ports: Ports, orch: Any, orchs: Orchestrators) -> int:
     old = store.get_coordinator(name)
     if old is not None:
-        status = recorded_status(old, orchs.live(old))
+        listed = orchs.live(old)
+        status = recorded_status(old, listed)
         if status is not None and status is not AgentStatus.EXITED:
             raise CliError(f"{name} already has a coordinator ({old['lane_id']} at {old['address']}, "
-                           f"{status.value}); `bosun coordinator stop {name}` first")
+                           f"{status.value}); `bosun coordinator stop {name}` first"
+                           + unseen_gone_hint(name, old, listed))
     try:
         period = shown(store, name) is not None
     except CliError:  # an unreadable ratchet.json: start it as the ratchet's, the side that never waits
@@ -192,7 +205,8 @@ def cmd_coordinator_attach(args: argparse.Namespace) -> int:
             status = recorded_status(old, listed)
             if status is not None and status is not AgentStatus.EXITED:
                 raise CliError(f"{name}'s coordinator {old['lane_id']} at {old['address']} is still {status.value}; "
-                               f"close that terminal, or `bosun coordinator stop {name}` first")
+                               f"close that terminal, or `bosun coordinator stop {name}` first"
+                               + unseen_gone_hint(name, old, listed))
         tier = (old or {}).get("tier") or args.tier or persona_meta("coordinator").get("default_tier") or "deep"
         model = (old or {}).get("model")
         ports = build_ports(name, repo, cfg, store, tier, model=model)
