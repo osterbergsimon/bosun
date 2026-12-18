@@ -207,7 +207,8 @@ class DoctorTest(Guarded):
         env = {"HOME": str(root), "XDG_CONFIG_HOME": str(root / "config"), "XDG_STATE_HOME": str(root / "state")}
         out = io.StringIO()
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), \
-                mock.patch.object(cli.shutil, "which", side_effect=lambda p: None if p == "hc" else f"/bin/{p}"):
+                mock.patch.object(cli.shutil, "which", side_effect=lambda p: None if p == "hc" else f"/bin/{p}"), \
+                mock.patch("bosun.cli.doctor.gh_problem", return_value=None):  # never the real gh
             if isinstance(module.subprocess_runner, mock.Mock):  # the test chose what Orca answers
                 rc = cli.main(["doctor"])
             else:  # `environment list`: no machines, and never the real Orca
@@ -287,6 +288,19 @@ class EnvironmentTest(Guarded):
     def check(self, runner, environment="box"):
         with mock.patch.object(module, "subprocess_runner", runner):
             return OrcaOrchestrator.check_environment(environment)
+
+    def test_repo_problem_names_the_repo_add_command_when_orca_does_not_know_it(self):
+        orch = OrcaOrchestrator(lambda argv, timeout: failed("repo_not_found", "no such repo"),
+                                sleep=lambda s: None)
+        problem = orch.repo_problem(Path("/w/orchard"))
+        self.assertIn("no such repo", problem)
+        self.assertIn("repo add --path /w/orchard", problem)
+
+    def test_repo_problem_is_none_when_orca_knows_the_repo(self):
+        fake = Fake()
+        fake.answers[("repo", "show")] = ok({"repo": {"id": "r"}})
+        self.assertIsNone(OrcaOrchestrator(fake, sleep=lambda s: None).repo_problem(Path("/w/orchard")))
+        self.assertIn("path:/w/orchard", fake.calls[0])
 
     def test_a_custom_environment_is_passed_through(self):
         fake = running()

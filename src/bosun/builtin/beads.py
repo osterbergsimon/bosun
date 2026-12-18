@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import functools
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,15 +16,19 @@ LANE_LABEL = "lane:"
 QUEUE_LABEL = "queued"
 UNCLOSED = "open,in_progress,blocked,deferred"  # `bd list --status open` alone leaves deferred issues out
 
+PROBE_TIMEOUT = 30.0  # seconds the doctor probes (`check`, `backup_problem`) get
+
 # runner(argv, cwd) -> (returncode, stdout, stderr)
 Runner = Callable[[Sequence[str], Path], "tuple[int, str, str]"]
 
 
-def _subprocess_runner(argv: Sequence[str], cwd: Path) -> tuple[int, str, str]:
+def _subprocess_runner(argv: Sequence[str], cwd: Path, timeout: float | None = None) -> tuple[int, str, str]:
     try:
-        p = subprocess.run(list(argv), cwd=cwd, capture_output=True, text=True, check=False)
+        p = subprocess.run(list(argv), cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
     except FileNotFoundError:
         return 127, "", f"{argv[0]}: command not found"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timed out after {timeout:g} s"
     return p.returncode, p.stdout, p.stderr
 
 
@@ -60,6 +65,7 @@ class BeadsTracker:
     def __init__(self, repo: str | Path = ".", runner: Runner | None = None, bd: str = "bd") -> None:
         self._repo = Path(repo)
         self._run = runner or _subprocess_runner
+        self._probe = runner or functools.partial(_subprocess_runner, timeout=PROBE_TIMEOUT)
         self._bd = bd
 
     def _call(self, *args: str) -> str:
@@ -75,6 +81,24 @@ class BeadsTracker:
             return json.loads(out)
         except ValueError:
             raise PortError(f"bd {args[0]}: output is not JSON: {_summary(out)}") from None
+
+    def check(self) -> None:
+        """`bd list --limit 1`: PortError with bd's first error line when the database cannot be read."""
+        code, out, err = self._probe((self._bd, "--json", "list", "--limit", "1"), self._repo)
+        if code != 0:
+            line = next((l.strip() for l in (err or out).splitlines() if l.strip()), "no output")
+            raise PortError(f"bd list failed ({code}): {_summary(line)}")
+
+    def backup_problem(self) -> str | None:
+        """No Dolt remote: `bd dolt push` has nowhere to go. None when there is one or bd cannot say."""
+        code, out, _ = self._probe((self._bd, "--json", "dolt", "remote", "list"), self._repo)
+        try:
+            remotes = json.loads(out) if code == 0 else True
+        except ValueError:
+            return None
+        if remotes:
+            return None
+        return "the tracker has no backup remote, so `bd dolt push` does nothing; add one: bd dolt remote add <name> <url>"
 
     # -- Tracker port ------------------------------------------------------
     def ready(self) -> list[Issue]:

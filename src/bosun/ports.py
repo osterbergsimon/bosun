@@ -57,7 +57,12 @@ class Tracker(Protocol):
     `set_issue_prefix(prefix) -> bool`: makes `prefix` the database's prefix and returns True, or returns
     False and changes nothing when the tracker will not (a database that already holds issues). The core
     uses them to make the project key the prefix (`bosun project init`, `bosun doctor`); a tracker without
-    them is left alone."""
+    them is left alone.
+
+    Optional, for `bosun doctor` and `coordinator start`: `check()` is a cheap, time-bounded read that
+    raises PortError (first error line) when the tracker cannot be read here; `backup_problem() -> str |
+    None` says why its issues are not backed up off this machine (no remote), None when they are or it
+    cannot tell. A tracker without them is not checked."""
 
     def ready(self) -> list[Issue]: ...
     def get(self, issue_id: str) -> Issue: ...
@@ -162,7 +167,11 @@ class Orchestrator(Protocol):
     in time, a machine it cannot reach and output it can give only in part raise PortError.
     `write_file(machine, path, text)`: write a file there (an absolute path, or one from the home folder),
     making its folders; PortError when it cannot. It must not block indefinitely (time out and raise
-    PortError)."""
+    PortError).
+
+    Optional on an instance, for `bosun doctor`: `repo_problem(repo) -> str | None`: why the orchestrator
+    does not know the project's repo (with the command that adds it), None when it does. PortError when it
+    cannot ask; it must not block indefinitely."""
 
     def capabilities(self) -> frozenset[str]: ...
     def spawn(self, spec: LaunchSpec) -> LaneHandle: ...
@@ -182,7 +191,10 @@ class Hook(Protocol):
 class Lessons(Protocol):
     """One project's lessons store, built from that project's `lessons` setting. `search` gives at most
     `limit` matching notes (a body may be an excerpt), `read` one note whole (None: no such note),
-    `record` stores a new note and gives its id (PortError when one with that title exists)."""
+    `record` stores a new note and gives its id (PortError when one with that title exists).
+
+    Optional, for `bosun doctor`: `check()` is a cheap, time-bounded probe that raises PortError (first
+    error line) when the store does not run here. A store without it is not probed."""
     def search(self, query: str, limit: int = 5) -> list[Lesson]: ...
     def read(self, lesson_id: str) -> Lesson | None: ...
     def record(self, lesson: Lesson) -> str: ...
