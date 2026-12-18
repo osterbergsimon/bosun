@@ -20,11 +20,11 @@ few plain words of your own, no quotes, backticks, backslashes or `$`.
 Wait: `bosun lane wait --timeout <seconds left to the cycle's deadline>` (set when the scout or build lane starts, `--budget-min`, default 240; it covers its reviews and fix rounds); past it, ask (`bosun lane send`) and wait once more with `--timeout 600`; nothing settled: park.
 
 **Nobody waits for the owner while the ratchet is on.** This overrides each persona line that waits for, asks or tells
-the owner; asks go in the summary. A `blocked` report or a lane's question: answer it from the brief, Decided lines or
-Standing yes (`bosun lane send`), else park with `--ask <issue>`. A lane at a harness prompt or login: close it
-`--outcome kept`, park. An exited lane: `bosun lane restart <lane>` once, then park. A gate that defers or denies `lane
-open`: `--phase idle`; the tick starts the next cycle. `drained` refused by a sync block: run it again when the tick
-says; the owner has the notice. Other refusals: draining or at the cap, wrap up; else `--phase idle`; never work round.
+the owner; asks go in the summary. A `blocked` report or a lane's question: answer it from the brief, Decided or
+Standing yes (`bosun lane send`), else park with `--ask <issue>`. At a harness prompt or login: close it `--outcome
+kept`, park. Exited: `bosun lane restart <lane>` once, then park. A gate that defers or denies `lane open`: keep the
+cycle and item (no `--phase idle`); open again next tick; past its deadline: park. `drained` refused by a sync block:
+run it again when the tick says. Other refusals: draining or at the cap, wrap up; else `--phase idle`; never work round.
 
 A message starting `bosun ratchet tick` is the watchdog: you were idle with work pending, past a deadline, or restarted. Run `bosun ratchet status` and `bosun lane list`, take what it names, and carry on with the cycle. It repeats on a 45/90/180-minute backoff while the cause stays.
 

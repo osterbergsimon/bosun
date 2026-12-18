@@ -281,7 +281,8 @@ def synced(state: Mapping[str, Any], at: datetime, integration_sha: str, sha: st
         syncs.append({"from": integration_sha, "sha": sha, "at": stamp(at)})
         if checks:
             data["checks"] = syncs[-1]["checks"] = [dict(c) for c in checks]
-    return {**state, "syncs": syncs, "blocked": None}, data
+    # `met`: the integration sha the away branch now has, merged in or already there (the empty-scouts hold).
+    return {**state, "syncs": syncs, "blocked": None, "git": {**state["git"], "met": integration_sha}}, data
 
 
 def sync_blocked(state: Mapping[str, Any], at: datetime, outcome: str, reason: str,
@@ -565,7 +566,8 @@ def tick_pending(state: Mapping[str, Any], open_lane_ids: Iterable[str], hold: s
         lanes = [x for x in (c.get("lane"), c.get("reviewer")) if x]
         if not any(x in open_ids for x in lanes):
             out.append(f"the cycle is at {c['phase']} ({c.get('item') or 'no item yet'}) but "
-                       + (f"its lane {' or '.join(lanes)} is not open" if lanes else "no lane is recorded"))
+                       + (f"its lane {' or '.join(lanes)} is not open" if lanes
+                          else "no lane is recorded: open it again (a gate deferred it, or it never opened)"))
     return out
 
 
@@ -910,9 +912,9 @@ SCOUTS_EMPTY_HOLD_HOURS = 24  # an empty scouting stops counting after this long
 def scouts_empty_holds(state: Mapping[str, Any], at: datetime, integration_tip: str | None = None) -> bool:
     """Whether a `scouts-empty` report still holds back the next scout: it is under 24 hours old, no sync
     that took in commits came after it, and the integration branch has not moved: `integration_tip` (None:
-    unknown) is the sha the away branch last met, the recorded block's, else the last sync's, else the
-    start's. An entry without a readable time (a file from before) holds nothing."""
-    if integration_tip and integration_tip != last_integration(state):
+    unknown) is not the sha the away branch last met (`last_integration`). An entry without a readable time (a file from before) holds nothing."""
+    known = last_integration(state)
+    if integration_tip and known and integration_tip != known:
         return False
     syncs = [t for x in state.get("syncs", []) if isinstance(x, Mapping) for t in [_time_or_none(x.get("at"))]]
     for r in reports_of(state):
@@ -925,13 +927,14 @@ def scouts_empty_holds(state: Mapping[str, Any], at: datetime, integration_tip: 
 
 
 def last_integration(state: Mapping[str, Any]) -> str | None:
-    """The integration branch's sha the away branch last met: a recorded sync block's, else the last sync
-    that took commits in, else the period's start."""
+    """The integration branch's sha the away branch last met: a recorded sync block's, else `git.met` (set
+    at `on` to the start commit's parent, moved by every sync, merged or current). None in a file from
+    before: the empty-scouts hold then ends by a sync or by time alone."""
     blocked = state.get("blocked")
     if isinstance(blocked, Mapping) and blocked.get("from"):
         return blocked["from"]
-    syncs = [x for x in state.get("syncs", []) if isinstance(x, Mapping) and x.get("from")]
-    return syncs[-1]["from"] if syncs else state["git"].get("start_sha") or None
+    met = state["git"].get("met")
+    return met if isinstance(met, str) and met else None
 
 
 def _time_or_none(value: Any) -> datetime | None:

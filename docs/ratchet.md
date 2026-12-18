@@ -26,8 +26,8 @@ It never:
 - waits for you. Each point that would wait has a default: a lane's question is answered from its brief,
   the issue's decisions or your standing yes, else its item is parked with the question for the summary
   (`--ask`); a lane stuck at a prompt or login is closed kept and its item parked; a lane that exited is
-  restarted once, then parked; after a gate defers a lane the cycle goes idle and the next tick starts the
-  next one; a blocked sync does not stop cycles, and a wrap-up it refuses is run again at the next tick
+  restarted once, then parked; a lane a gate defers keeps its cycle and item, is opened again at the next
+  tick and is parked once the cycle's deadline passes; a blocked sync does not stop cycles, and a wrap-up it refuses is run again at the next tick
   (you get the notice); and scouts that come up empty never wrap the period up: a fresh scout runs once
   a sync takes in new commits, the integration branch moves, or after 24 hours.
 

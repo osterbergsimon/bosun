@@ -281,15 +281,16 @@ class RatchetSkillsTest(unittest.TestCase):
         text = self.flat("bosun-ratchet")
         rule = text.split("**Nobody waits for the owner while the ratchet is on.**")[1].split("1. **Scout**")[0]
         self.assertIn("This overrides each persona line that waits for, asks or tells the owner", rule)
-        self.assertRegex(rule, r"A `blocked` report or a lane's question: answer it from the brief, Decided lines or "
+        self.assertRegex(rule, r"A `blocked` report or a lane's question: answer it from the brief, Decided or "
                                r"Standing yes \(`bosun lane send`\), else park with `--ask <issue>`")
-        self.assertRegex(rule, r"A lane at a harness prompt or login: close it `--outcome kept`, park")
-        self.assertRegex(rule, r"An exited lane: `bosun lane restart <lane>` once, then park")
-        # m1: a deferral is no count to keep; the idle cycle's next tick starts the next one.
-        self.assertRegex(rule, r"A gate that defers or denies `lane open`: `--phase idle`; the tick starts the next cycle")
+        self.assertRegex(rule, r"At a harness prompt or login: close it `--outcome kept`, park")
+        self.assertRegex(rule, r"Exited: `bosun lane restart <lane>` once, then park")
+        # Review M2 (round 3): a deferred open keeps its cycle and item; the tick nudges it; its deadline parks it.
+        self.assertRegex(rule, r"A gate that defers or denies `lane open`: keep the cycle and item \(no `--phase "
+                               r"idle`\); open again next tick; past its deadline: park")
         self.assertNotIn("third in a row", text)
         # m2: a wrap-up a sync block refuses is retried, never waited on.
-        self.assertRegex(rule, r"`drained` refused by a sync block: run it again when the tick says; the owner has the notice")
+        self.assertRegex(rule, r"`drained` refused by a sync block: run it again when the tick says")
         self.assertRegex(text, r"Other refusals: draining or at the cap, wrap up; else `--phase idle`; never work round")
         self.assertIn("cycles go on unsynced", text)
         self.assertIn("never wrap up for empty scouts", text)

@@ -284,10 +284,10 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
             new, data = ratchet.sync_blocked(st, at, outcome, reason, main)
             return new, new, [("ratchet.sync", {"project": name, **data})]
         settled(store, hooks, name, change)
-        held = ("still draining, the summary PR not made ready" if wrap_up
-                else "no new cycle until a sync lands")
-        raise CliError(f"{name}: sync refused, nothing pushed: {reason}; {held}. "
-                       "Tell the owner; never resolve it by dropping either side")
+        held = ("still draining, the summary PR not made ready: run `bosun ratchet drained` again when the tick "
+                "says" if wrap_up else "cycles go on, unsynced")
+        raise CliError(f"{name}: sync refused, nothing pushed: {reason}; {held}; "
+                       "the owner has the notice; never resolve it by dropping either side")
 
     try:
         tip = away_tip(repo, branch)

@@ -791,6 +791,9 @@ class AwayMergeTest(CliCase):
         err = self.sync_refused()
         self.assertIn("sync refused, nothing pushed: check", err)
         self.assertIn("failed (exit 1)", err)
+        # bosun-7qc.59 review m2: the refusal gives the no-wait default, never "tell the owner".
+        self.assertIn("cycles go on, unsynced; the owner has the notice; never resolve it by dropping either side", err)
+        self.assertNotIn("Tell the owner", err)
         st = self.store.get_ratchet("orchard")
         self.assertEqual((st["blocked"]["outcome"], st["blocked"]["from"]), ("red", main))
         self.assertEqual(self.events("ratchet.sync")[-1]["outcome"], "red")

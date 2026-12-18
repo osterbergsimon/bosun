@@ -956,7 +956,7 @@ commands are `bosun ratchet` (see The CLI).
   exclusive `flock` on `.ratchet.json.lock` beside it (`StateStore.update_ratchet`), so two bosun
   processes never lose each other's change:
   `{v: 1, phase: "on"|"draining", period: {started, end (null: until off), ended}, caps: {max_items},
-  owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha},
+  owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha, met},
   merges: [{pr, item, sha, issue?, checks?, paths?, at, dropped?: {revert, at, checks?}}],
   parks: [{item, pr, at}],
   syncs: [{from, sha, at}], blocked: null or {outcome: conflict|red, reason, from, at},
@@ -976,8 +976,9 @@ commands are `bosun ratchet` (see The CLI).
   `reports` holds only the coordinator-only state kind and, for a parked item, its bosun issue id: never
   agent-written text. A file from before it reads as an empty list. A `scouts-empty` report holds the next scout
   back only until a sync took in commits after its `at`, the integration branch's tip on origin differs from the
-  sha the away branch last met (the recorded block's `from`, else the last sync's, else `start_sha`; the tick
-  fetches it only while the report holds, and an unreadable tip leaves the hold to time), or 24 hours; it never
+  sha the away branch last met (the recorded block's `from`, else `git.met`: set at `on` to the start commit's
+  parent and moved by every sync, merged or already current; none in an older file; the tick fetches the tip
+  only while the report holds, and an unreadable tip or `met` leaves the hold to time), or 24 hours; it never
   drains or wraps up the period (an entry without `at`, from an older file, holds nothing).
   Times are ISO 8601 with offset. A file that is not JSON, has another `v` or another shape is unreadable: it starts
   nothing, `status` says so, and `on` never overwrites it (it holds the record of what was merged).
@@ -1215,7 +1216,8 @@ commands are `bosun ratchet` (see The CLI).
   holding it back, and no `scouts-empty` report still holding, as under `reports` above;
   `on --continue --focus` with a new focus drops that report; with a sync block recorded the line says to run
   `sync` again first), and a running cycle none of whose
-  lanes is open (a running lane at work is not pending, draining or not). Backoff per kind (`start`,
+  lanes is open (a running lane at work is not pending, draining or not; one with no lane recorded, as after a
+  gate deferred `lane open`, says to open it again, and its deadline parks it in the end). Backoff per kind (`start`,
   `nudge`, `deadline`, `blocked`, `unknown`, `unreachable`): 45, then 90, then 180 minutes between
   repeats. Each record keeps what it is `about` (the pending lines' hash, the deadline); the backoff starts
   again from 45 only when that changes or goes (a start's when the coordinator is seen alive), never

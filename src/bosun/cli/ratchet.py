@@ -213,6 +213,10 @@ def cmd_ratchet_on(args: argparse.Namespace) -> int:
             st = ratchet.start(at, integration, "", end, args.max_items, args.focus or "", deny or ())
             sha = ratchet_summary.cut_away_branch(repo, integration, st["git"]["branch"], at)
             st["git"]["start_sha"] = sha
+            try:  # the integration sha it was cut from (the empty-scouts hold); unreadable: time alone
+                st["git"]["met"] = away.git(repo, "rev-parse", f"{sha}^")
+            except away.AwayError:
+                st["git"]["met"] = None
             pr, why = ratchet_summary.open_summary_pr(name, repo, st)
             if pr is None:
                 warn(f"no draft summary PR yet ({why}); the next sync, away merge or `bosun ratchet drained` opens it")
