@@ -637,6 +637,13 @@ login shell's PATH for `<bin-dir>` and warns when it is missing. It runs nothing
 nothing: run the `systemctl` and `loginctl` lines it prints. Your own `node`, `bd`, `gh` or `claude` is
 kept when you have one.
 
+`box pair`, `box status` and `box shell` work on a native install too, as the box's user: they find it by
+`<data-dir>/bosun` and run the installed programs (`<bin-dir>` first on PATH) in place of `exec` into a
+container. A container of the same `--name` wins. `pair` uses the address in the unit's `--pairing-address`
+(`BOX_PAIRING_ADDRESS` overrides it), and says what to run by hand when it finds none. `status` and `pair`
+say so when the unit is not running; start it with `systemctl --user start <name>`. `up`, `logins`,
+`project`, `trust`, `down` and `rm` stay container-only.
+
 **Node.** Orca runs the Node inside its server tarball, never yours. The host's Node is for your projects;
 `native` installs the bundle's only when the host has none, and says how yours compares. To check by hand:
 
