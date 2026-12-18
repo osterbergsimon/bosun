@@ -599,6 +599,14 @@ class ProjectTest(CliCase):
         _, out, _ = self.run_cli("doctor")
         self.assertIn("standard=claude:sonnet (project)  deep=claude:sonnet (machine)  top=claude:opus (project)", out)
 
+    def test_doctor_marks_a_tier_the_project_does_not_set_as_default(self):
+        self.ok("project", "init", "--key", "ORC")
+        toml = self.repo / ".bosun" / "project.toml"
+        toml.write_text('key = "ORC"\ntiers = { swift = "none" }\n', encoding="utf-8")
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("tiers: swift=none (project)  standard=claude:sonnet (default)", out)
+        self.assertIn("deep=claude:opus (default)", out)
+
     def test_init_outside_a_repo_is_one_line(self):
         rc, _, err = self.run_cli("project", "init", str(self.tmp), "--key", "ORC", cwd=self.tmp)
         self.assertEqual(rc, 1)
