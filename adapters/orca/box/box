@@ -132,9 +132,28 @@ is_loopback() {
         localhost) return 0 ;;
         127.*) is_ipv4 "$host" ;;
         ::ffff:127.*) is_ipv4 "${host#::ffff:}" ;;
-        *:*) is_ipv6 "$host" && [[ $host =~ ^((0{1,4}:){1,7}:?|::)0{0,3}1$ ]] ;;
+        *:*) is_ipv6 "$host" && [[ $host != *.* ]] && is_loopback6 "$host" ;;
         *) return 1 ;;
     esac
+}
+
+# is_loopback6 ADDR: ::1 and ::ffff:7f00:0/104 (the mapped 127.0.0.0/8), in any spelling without a dotted tail.
+is_loopback6() {
+    local addr=$1 left right g=() i
+    if [[ $addr == *::* ]]; then
+        left=${addr%%::*} right=${addr#*::}
+        local l=() r=()
+        IFS=: read -ra l <<< "$left"
+        IFS=: read -ra r <<< "$right"
+        g=(${l[@]+"${l[@]}"})
+        for ((i = ${#l[@]} + ${#r[@]}; i < 8; i++)); do g+=(0); done
+        g+=(${r[@]+"${r[@]}"})
+    else
+        IFS=: read -ra g <<< "$addr"
+    fi
+    for ((i = 0; i < 5; i++)); do ((16#${g[i]} == 0)) || return 1; done
+    if ((16#${g[5]} == 0 && 16#${g[6]} == 0 && 16#${g[7]} == 1)); then return 0; fi
+    ((16#${g[5]} == 65535 && 16#${g[6]} >> 8 == 127))
 }
 
 is_hostname() {
@@ -646,9 +665,9 @@ pair_offer() {
 last=$(cat "$dir/offered" 2>/dev/null) || last=$BOX_PAIRING_ADDRESS
 set -- pair --address "$want"
 if [ "$want" != "$BOX_PAIRING_ADDRESS" ] || [ "$last" != "$want" ]; then set -- "$@" --rotate; fi
-# A pair that failed may have changed the unused link, so the next one starts from "unknown" and rotates.
-mkdir -p "$dir" 2>/dev/null; rm -f "$dir/offered"
-if command -v orca-server >/dev/null 2>&1; then orca-server "$@"; else orca-ide "$@"; fi || { printf "unknown\n" > "$dir/offered" 2>/dev/null; exit 1; }
+# Until a pair has worked the unused link is unknown (it may be changed, or the pair interrupted), so the next one rotates.
+mkdir -p "$dir" 2>/dev/null; printf "unknown\n" > "$dir/offered" 2>/dev/null || rm -f "$dir/offered"
+if command -v orca-server >/dev/null 2>&1; then orca-server "$@"; else orca-ide "$@"; fi || exit
 printf "%s\n" "$want" > "$dir/offered" || echo "box: could not record the address offered" >&2'
     if [ -n "$native_mode" ]; then
         native_env

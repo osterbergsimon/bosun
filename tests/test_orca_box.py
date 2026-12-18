@@ -842,7 +842,7 @@ NATIVE_SERVER = f"""#!/bin/sh
 echo "orca-server $* addr=$BOX_PAIRING_ADDRESS path=${{PATH%%:*}}" >> "$FAKE_LOG"
 case $* in
     "pair devices") echo "device d1  laptop  {LINK}" ;;
-    "pair --address"*) [ -z "$FAKE_PAIR_FAIL" ] || exit 1; echo "{LINK}" ;;
+    "pair --address"*) [ -z "$FAKE_PAIR_FAIL" ] || exit 1; [ -z "$FAKE_PAIR_KILL" ] || kill -9 $PPID; echo "{LINK}" ;;
     status) echo "server up" ;;
 esac
 """
@@ -909,12 +909,12 @@ class NativeCommandsTest(BoxCase):
             self.assertIn("--engine is podman or docker", done.stderr)
             self.assertNotIn("hi", done.stdout)
 
-    def test_a_failed_pair_leaves_no_record_of_an_offered_address(self):
+    def test_a_failed_pair_leaves_the_offered_address_unknown(self):
         offered = self.home / ".local" / "state" / "bosun-box" / "offered"
         done, _ = self.pair("--address", "127.0.0.1:35029")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(offered.read_text().strip(), "127.0.0.1:35029")
-        done, _ = self.pair("--address", "192.0.2.10:7000", FAKE_PAIR_FAIL="1")
+        done, _ = self.pair("--address", "198.51.100.7", FAKE_PAIR_FAIL="1")  # the address the next pair uses
         self.assertNotEqual(done.returncode, 0)
         self.assertNotEqual(offered.read_text().strip(), "127.0.0.1:35029")
         done, _ = self.pair()  # what the failed pair left is unknown, so the plain one replaces it
@@ -922,9 +922,19 @@ class NativeCommandsTest(BoxCase):
         self.assertEqual(self.pair_calls()[-1], "orca-server pair --address 198.51.100.7 --rotate")
         self.assertEqual(offered.read_text().strip(), "198.51.100.7")
 
+    def test_an_interrupted_pair_leaves_the_offered_address_unknown(self):
+        done, _ = self.pair()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done, _ = self.pair(FAKE_PAIR_KILL="1")  # the pair is killed outright
+        self.assertNotEqual(done.returncode, 0)
+        done, _ = self.pair()
+        self.assertEqual(self.pair_calls()[-1], "orca-server pair --address 198.51.100.7 --rotate")
+
     def test_loopback_forms_are_called_out(self):
         for address, loopback in (("LOCALHOST:35029", True), ("localhost.:35029", True), ("[0:0:0:0:0:0:0:1]:35029", True),
-                                  ("[0::1]:35029", True), ("[::ffff:127.0.0.1]:35029", True), ("127.0.0.2:35029", True),
+                                  ("[0::1]:35029", True), ("[::0:1]:35029", True), ("[0::0:1]:35029", True),
+                                  ("[::ffff:7f00:1]:35029", True), ("[::ffff:7f12:3456]:35029", True),
+                                  ("[::ffff:8000:1]:35029", False), ("[1::1]:35029", False), ("[::ffff:127.0.0.1]:35029", True), ("127.0.0.2:35029", True),
                                   ("127.example.com:35029", False), ("[::10]:35029", False),
                                   ("[::ffff:128.0.0.1]:35029", False), ("[::2]:35029", False)):
             with self.subTest(address):
