@@ -180,12 +180,15 @@ def preflight_on(name: str, repo: Path, store: StateStore) -> None:
 
 def cmd_ratchet_on(args: argparse.Namespace) -> int:
     name, repo, store, hooks = ratchet_project(args)
-    if args.max_items is not None and args.max_items < 1:
-        raise CliError("--max-items must be 1 or more")
+    try:
+        cap: int | None | str = "keep" if args.max_items is None else ratchet.parse_max_items(args.max_items)
+    except ratchet.RatchetError as e:
+        raise CliError(f"{name}: {e}") from None
     if not args.continue_:
         if not args.until:
-            raise CliError(f"{name}: a new period needs --until HH:MM (or an ISO 8601 time): without an end it "
-                           "would run until someone turns it off; `on --continue` keeps a running period's end")
+            raise CliError(f"{name}: a new period needs --until: a duration (12h, 3d, 2w), HH:MM, an ISO 8601 "
+                           "time, or `none` to run until `ratchet off`; an end is a choice, not a default. "
+                           "`on --continue` keeps a running period's end")
         preflight_on(name, repo, store)
     deny = None if args.deny_paths is None else tuple(p.strip() for p in args.deny_paths.split(",") if p.strip())
     events: list[dict[str, Any]] = []
@@ -203,14 +206,14 @@ def cmd_ratchet_on(args: argparse.Namespace) -> int:
                     raise CliError(f"the ratchet is already {st['phase']} for {name} on {st['git']['branch']}; "
                                    "change its caps with `on --continue`")
                 st, _ = ratchet.settle(st, at)
-                new = ratchet.change_caps(st, at, end if args.until else "keep", args.max_items,
+                new = ratchet.change_caps(st, at, end if args.until else "keep", cap,
                                           args.focus, deny)
                 events.append({"continued": True})
                 return new, new
             if args.continue_:
                 raise CliError(f"the ratchet is off for {name}; nothing to continue")
             integration = default_base(repo)
-            st = ratchet.start(at, integration, "", end, args.max_items, args.focus or "", deny or ())
+            st = ratchet.start(at, integration, "", end, None if cap == "keep" else cap, args.focus or "", deny or ())
             sha = ratchet_summary.cut_away_branch(repo, integration, st["git"]["branch"], at)
             st["git"]["start_sha"] = sha
             try:  # the integration sha it was cut from (the empty-scouts hold); unreadable: time alone
@@ -565,8 +568,10 @@ def register(sub: argparse._SubParsersAction) -> argparse._SubParsersAction:
     rat = sub.add_parser("ratchet", help="unattended improvement on an away/<date> branch").add_subparsers(
         dest="sub", required=True, metavar="SUBCOMMAND")
     p = rat.add_parser("on", help="start a period: cut away/<date> and open its draft summary PR (the owner)")
-    p.add_argument("--until", help="when no new cycle starts: HH:MM or ISO 8601 (required for a new period; --continue keeps the running end)")
-    p.add_argument("--max-items", type=int, help="no new cycle after this many merges")
+    p.add_argument("--until", help="when no new cycle starts: 12h, 3d, 2w, HH:MM, ISO 8601, or none for no end "
+                   "(required for a new period; --continue keeps the running end)")
+    p.add_argument("--max-items", help="no new cycle after this many merges; none for no cap (left out: none for a "
+                   "new period, kept by --continue)")
     p.add_argument("--focus", help="what to prefer (text for the scout)")
     p.add_argument("--deny-paths", help="comma-separated globs no item may touch")
     p.add_argument("--continue", dest="continue_", action="store_true",
