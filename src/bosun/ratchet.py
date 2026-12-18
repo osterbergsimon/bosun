@@ -70,7 +70,10 @@ def parse_until(text: str, at: datetime) -> datetime | None:
     if rel:
         if int(rel.group(1)) < 1:
             raise RatchetError(f"--until {text!r}: a duration is 1 or more")
-        return at + int(rel.group(1)) * _UNIT[rel.group(2)]
+        try:
+            return at + int(rel.group(1)) * _UNIT[rel.group(2)]
+        except (OverflowError, ValueError):
+            raise RatchetError(f"--until {text!r}: too far ahead") from None
     hm = _time_of_day(text, "--until")
     if hm is not None:
         end = at.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0)

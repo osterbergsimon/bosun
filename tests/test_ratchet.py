@@ -98,7 +98,7 @@ class MachineTest(unittest.TestCase):
         self.assertEqual(ratchet.parse_until("23:15", T0), datetime(2026, 12, 11, 23, 15, tzinfo=TZ))
         self.assertEqual(ratchet.parse_until("2026-12-12T08:00:00+01:00", T0),
                          datetime(2026, 12, 12, 8, 0, tzinfo=TZ))
-        for bad in ("25:00", "tomorrow", "2026-12-01T00:00:00+01:00", "0d", "3x", "d"):
+        for bad in ("25:00", "tomorrow", "2026-12-01T00:00:00+01:00", "0d", "3x", "d", "99999999w", "9999999999999999999d"):
             with self.assertRaises(RatchetError):
                 ratchet.parse_until(bad, T0)
 
