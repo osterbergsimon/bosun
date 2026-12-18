@@ -55,7 +55,7 @@ below for what each covers and what none does).
   <path>` (also `checks` in `--json`, the merge's entry in the ratchet state and cycle event, and the
   summary PR's item line).
 - **`bosun ratchet on` checks these for you.** It only checks and prints; it changes nothing. It refuses
-  (exit 1, no state written) without `--until` (a new period needs an end), when the project names no
+  (exit 1, no state written) without `--until` (a new period needs an end, even if that is `none`), when the project names no
   `checks` or when Claude Code has not trusted the checkout (`bosun doctor` shows the same `UNTRUSTED`
   line). It warns, and still starts, when no
   `bosun ratchet tick` ran on this machine in the last 30 minutes (each tick writes a heartbeat time,
@@ -82,12 +82,12 @@ four caps and asks you to confirm them before running `bosun ratchet on`. Nothin
 
 | Cap | What it does | Left out |
 |---|---|---|
-| `--until <time>` | no new item after this time: `HH:MM` (the next such local time) or ISO 8601, such as `2027-01-05T09:00` | required for a new period; `--continue` keeps the running end |
-| `--max-items <n>` | at most `n` merges; must be 1 or more | no cap |
+| `--until <end>` | no new item after this: a duration from now (`12h`, `3d`, `2w`; also `m`), `HH:MM` (the next such local time), ISO 8601 such as `2027-01-05T09:00`, or `none` for no end (runs until `ratchet off`) | required for a new period; `--continue` keeps the running end |
+| `--max-items <n>` | at most `n` merges; 1 or more, or `none` for no cap | no cap for a new period; `--continue` keeps the running cap |
 | `--focus <text>` | what the scout should prefer | none |
 | `--deny-paths <globs>` | comma-separated globs no item may touch | none |
 
-For a three-week run, give `--until` a date and time after your return, and choose `--max-items` if
+For a three-week run, give `--until 3w` (or a date and time after your return); for one with no end, `--until none`, and choose `--max-items` if
 you want a ceiling on what you must review. Deny paths are your guard on files no unattended item
 should change; consider at least your CI configuration (for example `.github/workflows`),
 `.bosun/project.toml`, check scripts, release configuration and secrets. A glob uses fnmatch: `*` also
@@ -100,7 +100,9 @@ shows the project whose checkout you are in, or every registered project when ru
 line shows the phase, branch, PR, items, end and cycle.
 
 Caps can change while it runs with `bosun ratchet on --project <project> --continue` plus only the caps
-to change; what is left out stays. Raising `--max-items` after a period reached its cap resumes it.
+to change; what is left out stays. `--until none` and `--max-items none` remove the end and the cap; a duration or
+a count sets them again. Raising `--max-items` after a period reached its cap resumes it. With no end,
+status says `until off`, and only `ratchet off` (or the cap) stops new cycles.
 
 ## Install the tick timer
 
