@@ -548,7 +548,7 @@ class PairTest(BoxCase):
         (call,) = self.calls("exec")
         self.assertEqual(call[-1], "box-pair")  # no address: the box's own
         self.assertIn("want=${1:-$BOX_PAIRING_ADDRESS}", call[-2])
-        self.assertIn('exec orca-server "$@"', call[-2])
+        self.assertIn('then orca-server "$@"', call[-2])
 
     def test_pair_takes_another_address_for_the_box(self):
         leader, follower = pty.openpty()
@@ -842,7 +842,7 @@ NATIVE_SERVER = f"""#!/bin/sh
 echo "orca-server $* addr=$BOX_PAIRING_ADDRESS path=${{PATH%%:*}}" >> "$FAKE_LOG"
 case $* in
     "pair devices") echo "device d1  laptop  {LINK}" ;;
-    "pair --address"*) echo "{LINK}" ;;
+    "pair --address"*) [ -z "$FAKE_PAIR_FAIL" ] || exit 1; echo "{LINK}" ;;
     status) echo "server up" ;;
 esac
 """
@@ -879,6 +879,59 @@ class NativeCommandsTest(BoxCase):
         self.assertIn("198.51.100.7", done.stdout)
         self.assertEqual(self.calls("exec"), [])
 
+    def test_shell_and_pair_see_the_units_environment(self):
+        (self.home / ".config" / "bosun-box.env").write_text(
+            "# a comment\n; another\nNODE_EXTRA_CA_CERTS=/ca/internal.pem\nMODEL_URL = \"https://m.example.invalid\"\n"
+            "QUOTED='single'\nEMPTY=\"\"\nnot a setting\nDISABLE_AUTOUPDATER=0\n$(touch PWNED)\n")
+        done = self.ok("shell", "sh", "-c",
+                       'echo "$NODE_EXTRA_CA_CERTS|$MODEL_URL|$QUOTED|[$EMPTY]|$DISABLE_AUTOUPDATER|$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"')
+        self.assertEqual(done.stdout.strip(), "/ca/internal.pem|https://m.example.invalid|single|[]|0|1")
+        self.assertFalse((self.tmp / "PWNED").exists())
+        self.assertFalse((self.home / "PWNED").exists())
+        self.assertNotIn("internal.pem", done.stderr)
+
+    def test_the_server_for_pair_gets_the_units_environment_too(self):
+        (self.home / ".config" / "bosun-box.env").write_text("SEEN_BY_SERVER=yes\n")
+        self.local.joinpath("orca-server").write_text(NATIVE_SERVER.replace(
+            "addr=", "seen=$SEEN_BY_SERVER addr="))
+        done, _ = self.pair()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("seen=yes addr=198.51.100.7", self.log_text())
+
+    def test_without_the_file_the_commands_still_run(self):
+        done = self.ok("shell", "sh", "-c", 'echo "$DISABLE_AUTOUPDATER"')
+        self.assertEqual(done.stdout.strip(), "1")
+
+    def test_a_bad_engine_is_refused_in_native_mode_too(self):
+        for args in (("--engine", "bogus", "shell", "echo", "hi"), ("--engine", "bogus", "status")):
+            done = self.box(*args)
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn("--engine is podman or docker", done.stderr)
+            self.assertNotIn("hi", done.stdout)
+
+    def test_a_failed_pair_leaves_no_record_of_an_offered_address(self):
+        offered = self.home / ".local" / "state" / "bosun-box" / "offered"
+        done, _ = self.pair("--address", "127.0.0.1:35029")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(offered.read_text().strip(), "127.0.0.1:35029")
+        done, _ = self.pair("--address", "192.0.2.10:7000", FAKE_PAIR_FAIL="1")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotEqual(offered.read_text().strip(), "127.0.0.1:35029")
+        done, _ = self.pair()  # what the failed pair left is unknown, so the plain one replaces it
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.pair_calls()[-1], "orca-server pair --address 198.51.100.7 --rotate")
+        self.assertEqual(offered.read_text().strip(), "198.51.100.7")
+
+    def test_loopback_forms_are_called_out(self):
+        for address, loopback in (("LOCALHOST:35029", True), ("localhost.:35029", True), ("[0:0:0:0:0:0:0:1]:35029", True),
+                                  ("[0::1]:35029", True), ("[::ffff:127.0.0.1]:35029", True), ("127.0.0.2:35029", True),
+                                  ("127.example.com:35029", False), ("[::10]:35029", False),
+                                  ("[::ffff:128.0.0.1]:35029", False), ("[::2]:35029", False)):
+            with self.subTest(address):
+                done, _ = self.pair("--address", address)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual("loopback" in done.stderr, loopback, done.stderr)
+
     def test_status_reports_the_install_and_asks_its_server(self):
         done = self.ok("status")
         out = done.stdout + done.stderr
@@ -901,7 +954,10 @@ class NativeCommandsTest(BoxCase):
         done = run([str(self.tools / "bash"), str(SCRIPT), "pair", *args], stdout=follower, stderr=subprocess.PIPE,
                    env={**self.env, **env}, stdin=subprocess.DEVNULL, timeout=30, text=True)
         os.close(follower)
-        return done, os.read(leader, 4096).decode()
+        try:
+            return done, os.read(leader, 4096).decode()
+        except OSError:  # the terminal got nothing and closed
+            return done, ""
 
     def pair_calls(self):
         return [line.split(" addr=")[0] for line in self.log_text().splitlines() if line.startswith("orca-server pair --")]
@@ -1580,7 +1636,10 @@ class NativeTest(BundleCase):
                 ((), {"BOX_BIND": "not-an-address"}, "bind"),
                 (("--bind", "192.0.2.10"), {"BOX_PAIRING_ADDRESS": "bad host"}, "pairing"),
                 (("--bind", "192.0.2.10", "--pairing-address", "box.example.invalid:0"), {}, "pairing"),
-                (("--bind", "192.0.2.10", "--pairing-address", "[::1]"), {}, "pairing")):
+                (("--bind", "192.0.2.10", "--pairing-address", "[::1]"), {}, "pairing"),
+                (("--bind", "192.0.2.10", "--pairing-address", "192.0.2.10:"), {}, "pairing"),
+                (("--bind", "192.0.2.10", "--pairing-address", "[2001:db8::7]:"), {}, "pairing"),
+                (("--bind", "192.0.2.10", "--pairing-address", "box.example.invalid:"), {}, "pairing")):
             with self.subTest(env=env):
                 done = self.native(*args, **env)
                 self.assertEqual(done.returncode, 2, done.stderr)
