@@ -10,7 +10,8 @@ and what to do when you come back. The rules are in [architecture.md](architectu
 It runs cycles on one `away/<YYYY-MM-DD>` branch cut from the integration branch. A cycle scouts for
 one improvement, builds it in a lane, has a fresh reviewer check the exact commit, and merges it into
 the away branch with the project's own local checks. Between cycles it merges the integration branch
-into the away branch. CI on the Git host is not required for an item; CI gates only the summary PR.
+into the away branch. CI on the Git host gates an item only as the project's `away_ci` says (default `none`:
+not required); the summary PR's CI always gates landing.
 
 It never:
 
@@ -72,6 +73,15 @@ below for what each covers and what none does).
   matches the tree, not the commit, so it suits only checks that depend on files alone (not on the commit's
   message or history).
   A sync, a drop and the summary PR's CI always run their own.
+  `away_ci = "none" | "delta" | "full"` (default `none`) says what CI on an item's PR must show before its away
+  merge, on top of the checks above, which still gate every merge. `none`: CI is shown only. `full`: every
+  check on the PR head is green (skipped and neutral count). `delta`: a red check passes only when gh reads
+  the same check (by name) red on the away branch's tip too (the last item merged, or the commit the period was
+  cut from); a tip it cannot read, or a check pending or green there, counts as green, so delta never passes a
+  red it cannot prove was already there. Under `full` and `delta`, pending CI and a PR with no CI at all refuse
+  the merge (`nothing merged`; the coordinator merges again later, a builder still does not wait for CI); with
+  `branches-ignore: ['away/**']` (below) item PRs get no CI, so set `none`. CI is hard to fix from the ratchet,
+  so `full` can park items for a red the item did not cause; `delta` is for a project whose CI is sometimes red.
 - **`bosun ratchet on` checks these for you.** It only checks and prints; it changes nothing. It refuses
   (exit 1, no state written) without `--until` (a new period needs an end, even if that is `none`), when the project names no
   `checks` or when Claude Code has not trusted the checkout (`bosun doctor` shows the same `UNTRUSTED`
@@ -90,7 +100,7 @@ below for what each covers and what none does).
   machine that stays on, not on a machine that sleeps or shuts down. That box needs a model endpoint
   the agent program can reach and a Git host where `git` and `gh` are signed in. See
   [how-it-works.md](how-it-works.md#a-standalone-box).
-- **CI that costs less (optional, yours to change).** Only the summary PR's CI gates anything, but a workflow that
+- **CI that costs less (optional, yours to change).** With `away_ci = "none"` only the summary PR's CI gates anything, but a workflow that
   runs on every `pull_request` also runs on each item PR into `away/*` and on every push to the summary PR. Two
   settings in your workflow stop that; no agent edits `.github/workflows`:
 
@@ -104,7 +114,7 @@ below for what each covers and what none does).
   ```
 
   Trade-off: a failure only CI can catch (another OS or matrix entry) shows at the summary PR, not per item; you fix it
-  with `drop`.
+  with `drop`. It also refuses every item merge under `away_ci = "full"` or `"delta"`.
 - **A repo that allows merge commits.** `land` lands the summary PR with one; a repo that allows only
   squash or rebase merges refuses it at the very end of a period.
 

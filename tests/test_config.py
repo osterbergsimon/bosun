@@ -94,6 +94,16 @@ class LoadTest(ConfigCase):
         with self.assertRaisesRegex(ConfigError, "away_checks must be a list of command lines"):
             self.load(project='away_checks = "b"\n')
 
+    def test_away_ci_is_a_project_key_none_by_default(self):
+        self.assertEqual(self.load().away_ci, "none")
+        for mode in ("none", "delta", "full"):
+            self.assertEqual(self.load(project=f'away_ci = "{mode}"\n').away_ci, mode)
+        for bad in ('"all"', "true", '""'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "away_ci must be one of none, delta, full"):
+                self.load(project=f"away_ci = {bad}\n")
+        with self.assertRaisesRegex(ConfigError, "unknown key 'away_ci'"):
+            self.load(machine='away_ci = "full"\n' + MACHINE)
+
     def test_shared_lessons_is_machine_only(self):
         c = self.load(machine='shared_lessons = "basic-memory:shared"\n' + MACHINE)
         self.assertEqual(c.shared_lessons, "basic-memory:shared")

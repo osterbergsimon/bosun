@@ -22,7 +22,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from . import ratchet, ratchet_summary
 from .pipeline import close_lane, record_merged
@@ -444,10 +444,61 @@ def check_item(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], l
     return not ran.failed, "\n".join([said, *([ran.failed] if ran.failed else []), ran.line()])
 
 
+def _check_name(c: Mapping[str, Any]) -> str:
+    return c.get("name") or c.get("context") or "check"
+
+
+def baseline_red(repo: Path, sha: str) -> set[str]:
+    """The names of the CI checks gh reads red (completed, not green) on commit `sha`: its check runs and its
+    commit statuses. What gh cannot read, and what is pending, is not red (so `delta` never passes it)."""
+    from .cli.lane import check_problems
+
+    rollup: list[Any] = []
+    for path, key in (("check-runs?per_page=100", "check_runs"), ("status", "statuses")):
+        try:
+            p = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/commits/{sha}/{path}"], cwd=repo,
+                               capture_output=True, text=True, timeout=60)
+            data = json.loads(p.stdout) if p.returncode == 0 else {}
+        except (OSError, subprocess.SubprocessError, ValueError):
+            data = {}
+        got = data.get(key) if isinstance(data, dict) else None
+        rollup += [c for c in got if isinstance(c, dict)] if isinstance(got, list) else []
+    return {_check_name(c) for c in rollup if any(not b.endswith(" (pending)") for b in check_problems([c]))}
+
+
+def ci_refusal(mode: str, rollup: Any, baseline: Callable[[], set[str]]) -> str | None:
+    """Why `away_ci = <mode>` refuses an item PR's CI (`rollup`, gh's statusCheckRollup), or None. `baseline()`:
+    the names of the checks red on the away tip, read only for `delta` (docs/ratchet.md, Checks)."""
+    from .cli.lane import check_problems
+
+    if mode == "none":
+        return None
+    if not rollup:
+        return (f"away_ci = {mode} needs CI on the item PR, and it has none (docs/ratchet.md, \"CI that costs "
+                "less\": branches-ignore away/** turns item CI off)")
+    pending, red = [], {}
+    for c in rollup:
+        for bad in check_problems([c]):
+            if bad.endswith(" (pending)"):
+                pending.append(bad)
+            else:
+                red[_check_name(c)] = bad
+    if pending:
+        return f"away_ci = {mode}: CI pending: {', '.join(pending)}; merge again once it has finished"
+    if red and mode == "delta":
+        old = baseline()
+        red = {name: bad for name, bad in red.items() if name not in old}
+    if not red:
+        return None
+    said = "CI red on the item and not on the away tip" if mode == "delta" else "CI not green"
+    return f"away_ci = {mode}: {said}: {', '.join(red.values())}"
+
+
 def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneRecord) -> int:
     """A ratchet lane: squash its reviewed head onto the away branch as one commit, gated on the project's
     own checks run on that very commit, record it under the project's ratchet lock and close the item PR
-    with a note naming the commit (GitHub does not see it as merged). GitHub CI is shown only."""
+    with a note naming the commit (GitHub does not see it as merged). GitHub CI gates it as the project's
+    `away_ci` says (none: shown only)."""
     from . import scan  # here: scan imports this module
     from .cli.core import (EXIT_ERROR, EXIT_OK, CliError, build_ports, lane_config, load, print_json, project_hooks,
                            run_tool, shown)
@@ -549,6 +600,11 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
         found = git(repo, "log", "--first-parent", "-F", f"--grep={made}", "--format=%H", "-1", tip,
                     "--not", st["git"]["start_sha"])
         pushed = found == tip
+        # The item PR's CI, as `away_ci` says; a run that died after its push passed it before pushing.
+        why = None if pushed else ci_refusal(cfg.away_ci, pr.get("statusCheckRollup"),
+                                             lambda: baseline_red(repo, tip))
+        if why:
+            raise CliError(f"{lane}: {why}; nothing merged")
         trial = Trial(repo, tip, args.head, "\n\n".join(
             [f"away: {item}", made, *(m for _, m in reversed(carried))]), squash=True, pushed=pushed)
     except AwayError as e:

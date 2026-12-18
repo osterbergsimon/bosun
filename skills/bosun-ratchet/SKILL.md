@@ -60,7 +60,7 @@ when it asks the owner), `bosun lane close <lane> --outcome kept`, and note item
     with no answer, its own merge refused): park the fix item, record the blocked one again, and park it.
   - Recording it again refused (draining, cap): close its lane `--outcome kept`, note it on its issue and in `handover`, list it in the summary.
 - **Unclean merge:** the builder merges the away branch in; review the new commit. **A denied path:** a fix round
-  takes it out, else park. **The away branch moved:** merge again. Else: fix what it names or park.
+  takes it out, else park. **The away branch moved, or CI pending** (`away_ci`): merge again. Red CI: as a failed check. Else: fix what it names or park.
 
 ## Stop and wrap up
 

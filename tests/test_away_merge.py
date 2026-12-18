@@ -63,7 +63,7 @@ class AwayMergeTest(CliCase):
         self.store = StateStore()
 
     # -- setup helpers
-    def project(self, checks=(GREEN_UNLESS_RED,), timeout=None, away_checks=None, reuse=False):
+    def project(self, checks=(GREEN_UNLESS_RED,), timeout=None, away_checks=None, reuse=False, away_ci=None):
         self.ok("project", "init", "--key", "ORC")
         toml = self.repo / ".bosun" / "project.toml"
         extra = ""
@@ -75,6 +75,8 @@ class AwayMergeTest(CliCase):
             extra += f"checks_timeout = {timeout}\n"
         if reuse:
             extra += "reuse_checks = true\n"
+        if away_ci is not None:
+            extra += f'away_ci = "{away_ci}"\n'
         toml.write_text(toml.read_text() + extra)
         git("add", ".", cwd=self.repo)
         git("commit", "-q", "-m", "bosun", cwd=self.repo)
@@ -483,6 +485,86 @@ class AwayMergeTest(CliCase):
         out = self.ok("lane", "merge", "abc-1", "--head", sha)
         self.assertIn("checks passed; CI not green: unit (failure))", out)
         self.assertEqual(len(self.merges()), 1)
+
+    # -- away_ci: what item-PR CI an away merge needs
+    def ci(self, name, conclusion="FAILURE", status="COMPLETED"):
+        return {"name": name, "status": status, "conclusion": conclusion}
+
+    def baseline(self, runs=(), statuses=()):
+        """The away tip's CI, as gh's commit check-runs and status endpoints give it."""
+        (self.fakebin / "commit-check-runs.json").write_text(json.dumps({"check_runs": list(runs)}))
+        (self.fakebin / "commit-status.json").write_text(json.dumps({"statuses": list(statuses)}))
+
+    def test_away_ci_full_refuses_red_and_pending_and_merges_green(self):
+        self.project(away_ci="full")
+        sha = self.ratchet_lane()
+        for rollup, said in (([self.ci("unit"), self.ci("lint", "SUCCESS")], "away_ci = full: CI not green: unit (failure)"),
+                             ([self.ci("unit", None, "IN_PROGRESS")], "away_ci = full: CI pending: unit (pending); "
+                                                                      "merge again once it has finished")):
+            with self.subTest(said=said):
+                self.set_pr(sha, statusCheckRollup=rollup)
+                self.assertIn(f"{said}; nothing merged", self.refused("abc-1", sha))
+                self.assert_untouched()
+        self.assertFalse((self.store.root / "orchard" / "checks" / "abc-1.log").exists())  # refused before checks
+        self.set_pr(sha)
+        self.assertIn("checks passed; CI green)", self.ok("lane", "merge", "abc-1", "--head", sha))
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_away_ci_full_and_delta_refuse_a_pr_with_no_ci_and_none_merges_it(self):
+        for mode in ("full", "delta"):
+            with self.subTest(mode=mode):
+                self.assertIn('needs CI on the item PR, and it has none (docs/ratchet.md, "CI that costs less": '
+                              'branches-ignore away/** turns item CI off)',
+                              away.ci_refusal(mode, [], lambda: set()))
+                self.assertIsNotNone(away.ci_refusal(mode, None, lambda: set()))
+        self.project(away_ci="delta")
+        sha = self.ratchet_lane()
+        self.set_pr(sha, statusCheckRollup=[])
+        self.assertIn("abc-1: away_ci = delta needs CI on the item PR, and it has none",
+                      self.refused("abc-1", sha))
+        self.assert_untouched()
+
+    def test_away_ci_none_is_the_default_and_only_shows_ci(self):
+        self.assertIsNone(away.ci_refusal("none", [self.ci("unit")], lambda: set()))
+        self.project()
+        sha = self.ratchet_lane()
+        self.set_pr(sha, statusCheckRollup=[])
+        self.assertIn("checks passed; CI not run)", self.ok("lane", "merge", "abc-1", "--head", sha))
+        self.assertNotIn("/commits/", (self.fakebin / "gh.log").read_text())
+
+    def test_away_ci_delta_passes_only_a_red_the_away_tip_shows_red_too(self):
+        self.project(away_ci="delta")
+        sha = self.ratchet_lane()
+        tip = self.away_tip()
+        self.set_pr(sha, statusCheckRollup=[self.ci("unit"), {"context": "lint", "state": "ERROR"},
+                                            self.ci("docs", "SUCCESS")])
+        # Unreadable baseline (gh gives no runs): counts as green, so both reds are new.
+        self.assertIn("away_ci = delta: CI red on the item and not on the away tip: unit (failure), lint (error); "
+                      "nothing merged", self.refused("abc-1", sha))
+        self.assertIn(f"api repos/{{owner}}/{{repo}}/commits/{tip}/check-runs", (self.fakebin / "gh.log").read_text())
+        # Pending or green on the tip proves nothing; another check red there neither.
+        self.baseline(runs=[self.ci("unit", None, "QUEUED"), self.ci("other")], statuses=[{"context": "lint", "state": "success"}])
+        self.assertIn("not on the away tip: unit (failure), lint (error)", self.refused("abc-1", sha))
+        self.baseline(runs=[self.ci("unit")])
+        self.assertIn("not on the away tip: lint (error); nothing merged", self.refused("abc-1", sha))
+        self.assert_untouched()
+        self.baseline(runs=[self.ci("unit", "TIMED_OUT")], statuses=[{"context": "lint", "state": "failure"}])
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertIn("checks passed; CI not green: unit (failure), lint (error))", out)
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_away_ci_delta_refuses_pending_without_reading_the_tip(self):
+        self.project(away_ci="delta")
+        sha = self.ratchet_lane()
+        self.set_pr(sha, statusCheckRollup=[self.ci("unit"), self.ci("lint", None, "QUEUED")])
+        self.baseline(runs=[self.ci("unit")])
+        self.assertIn("away_ci = delta: CI pending: lint (pending)", self.refused("abc-1", sha))
+        self.assertNotIn("/commits/", (self.fakebin / "gh.log").read_text())
+
+    def test_away_ci_delta_counts_a_failing_gh_as_a_green_baseline(self):
+        self.assertEqual(away.baseline_red(self.repo, "0" * 40), set())  # fake gh: "[]"
+        (self.fakebin / "api-fail").write_text("")
+        self.assertEqual(away.baseline_red(self.repo, "0" * 40), set())
 
     def test_the_merge_that_fills_the_cap_says_to_wrap_up(self):
         self.project()
