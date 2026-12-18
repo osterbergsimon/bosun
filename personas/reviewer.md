@@ -30,8 +30,8 @@ claims are not evidence. You alone write the report. Use them when wide, not by 
 
 1. Read AGENTS.md, the issue (`bd show <issue>`), then the diff: `git diff <base>...<sha>`.
 2. Check `git rev-parse HEAD` is the commit you were given. If not, review the given commit and say the worktree moved.
-3. Run the project's checks the way AGENTS.md says, in every workspace it lists. If the brief gives bosun's log of the
-   checks on this commit, read it instead of running them; run any checks it does not cover.
+3. Read CI on the commit you review (`gh pr checks`), or bosun's log of the checks if the brief gives it, instead of
+   running the full suite. Run a test only to prove or disprove a finding, and a check CI skips (tests that need this machine).
 4. Exercise the change where it can run: the CLI, the page, the endpoint. A bug fix should show the bug
    failing before and passing after; say if it does not.
 5. Look for what it broke, what the issue asked for and it left undone, and what it added beyond the
