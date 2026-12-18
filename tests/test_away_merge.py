@@ -63,7 +63,7 @@ class AwayMergeTest(CliCase):
         self.store = StateStore()
 
     # -- setup helpers
-    def project(self, checks=(GREEN_UNLESS_RED,), timeout=None, away_checks=None):
+    def project(self, checks=(GREEN_UNLESS_RED,), timeout=None, away_checks=None, reuse=False):
         self.ok("project", "init", "--key", "ORC")
         toml = self.repo / ".bosun" / "project.toml"
         extra = ""
@@ -73,6 +73,8 @@ class AwayMergeTest(CliCase):
             extra += "away_checks = [" + ", ".join(json.dumps(c) for c in away_checks) + "]\n"
         if timeout is not None:
             extra += f"checks_timeout = {timeout}\n"
+        if reuse:
+            extra += "reuse_checks = true\n"
         toml.write_text(toml.read_text() + extra)
         git("add", ".", cwd=self.repo)
         git("commit", "-q", "-m", "bosun", cwd=self.repo)
@@ -234,7 +236,7 @@ class AwayMergeTest(CliCase):
         return len(self.runs.read_text()) if self.runs.exists() else 0
 
     def test_a_merge_after_a_matching_recorded_pass_reuses_it_and_runs_nothing(self):
-        self.project(checks=(self.counting(),))
+        self.project(checks=(self.counting(),), reuse=True)
         sha = self.ratchet_lane("--max-items", "3")
         out = self.ok("ratchet", "checks", "abc-1", "--head", sha)
         self.assertIn(f"abc-1: checks passed on {sha[:7]} squashed onto {BRANCH}", out)
@@ -252,8 +254,18 @@ class AwayMergeTest(CliCase):
         self.assertEqual(out_of("rev-parse", f"{merge['sha']}^{{tree}}", cwd=self.repo), rec["tree"])
         self.assertNotIn("checked", self.store.get_ratchet("orchard")["cycle"])  # the next cycle starts clean
 
-    def test_a_moved_away_tip_runs_the_checks_again(self):
+    def test_reuse_is_off_unless_the_project_turns_it_on(self):
         self.project(checks=(self.counting(),))
+        sha = self.ratchet_lane("--max-items", "3")
+        self.ok("ratchet", "checks", "abc-1", "--head", sha)  # still runs and records, for the reviewer
+        self.assertIsNone(self.store.get_ratchet("orchard")["cycle"]["checked"]["failed"])
+        self.set_pr(sha)
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertNotIn("reused", out)
+        self.assertEqual(self.run_count(), 2)  # a matching pass, and the merge ran them again
+
+    def test_a_moved_away_tip_runs_the_checks_again(self):
+        self.project(checks=(self.counting(),), reuse=True)
         sha = self.ratchet_lane("--max-items", "3")
         self.ok("ratchet", "checks", "abc-1", "--head", sha)
         self.away_commit("other.txt", "other\n")
@@ -265,7 +277,7 @@ class AwayMergeTest(CliCase):
 
     def checks_then_config_changes(self, extra):
         """A recorded pass, then the project's checks config changes before the merge: the merge's output."""
-        self.project(checks=(self.counting(),))
+        self.project(checks=(self.counting(),), reuse=True)
         sha = self.ratchet_lane("--max-items", "3")
         self.ok("ratchet", "checks", "abc-1", "--head", sha)
         toml = self.repo / ".bosun" / "project.toml"
@@ -286,7 +298,7 @@ class AwayMergeTest(CliCase):
         self.assertEqual(self.run_count(), 1)  # the new list ran, not the recorded one
 
     def test_a_new_head_runs_the_checks_again(self):
-        self.project(checks=(self.counting(),))
+        self.project(checks=(self.counting(),), reuse=True)
         sha = self.ratchet_lane("--max-items", "3")
         self.ok("ratchet", "checks", "abc-1", "--head", sha)
         (self.ws / "feature.txt").write_text("faster\n")
@@ -299,7 +311,7 @@ class AwayMergeTest(CliCase):
         self.assertEqual(self.run_count(), 2)
 
     def test_a_recorded_red_is_recorded_and_the_merge_runs_the_checks_itself(self):
-        self.project(checks=(self.counting(),))
+        self.project(checks=(self.counting(),), reuse=True)
         sha = self.ratchet_lane("--max-items", "3", files={"red": "x\n"})
         rc, out, err = self.run_cli("ratchet", "checks", "abc-1", "--head", sha)
         self.assertEqual((rc, out), (1, ""), err)
@@ -311,7 +323,7 @@ class AwayMergeTest(CliCase):
         self.assertEqual(self.run_count(), 2)
 
     def test_a_forged_or_partial_record_is_not_reused(self):
-        self.project(checks=(self.counting(),))
+        self.project(checks=(self.counting(),), reuse=True)
         sha = self.ratchet_lane("--max-items", "3")
         self.ok("ratchet", "checks", "abc-1", "--head", sha)
         good = self.store.get_ratchet("orchard")["cycle"]["checked"]
@@ -332,7 +344,7 @@ class AwayMergeTest(CliCase):
                     trial.close()
 
     def test_ratchet_checks_is_refused_off_the_cycles_lane(self):
-        self.project(checks=(self.counting(),))
+        self.project(checks=(self.counting(),), reuse=True)
         sha = self.ratchet_lane("--max-items", "3")
         self.ok("ratchet", "cycle", "--phase", "build")
         rc, _, err = self.run_cli("ratchet", "checks", "abc-1", "--head", sha)
@@ -1822,10 +1834,12 @@ class ChecksConfigTest(unittest.TestCase):
         self.assertEqual(cfg.checks, (("python3", "-m", "unittest"), ("make", "a b")))
         self.assertEqual(cfg.checks_timeout, 60.0)
         self.assertEqual(self.project("").checks, ())
+        self.assertFalse(self.project("").reuse_checks)  # off unless the project says so
+        self.assertTrue(self.project("reuse_checks = true\n").reuse_checks)
 
     def test_bad_checks_are_config_errors(self):
         for text in ('checks = "make"\n', 'checks = [""]\n', "checks = [1]\n", 'checks = ["a \'b"]\n',
-                     "checks_timeout = 0\n", 'checks_timeout = "1"\n'):
+                     "checks_timeout = 0\n", 'checks_timeout = "1"\n', 'reuse_checks = "yes"\n'):
             with self.assertRaises(ConfigError, msg=text):
                 self.project(text)
 

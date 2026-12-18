@@ -557,6 +557,7 @@ lessons = "basic-memory:orchard-lessons"  # this project's own lessons store; un
 checks = ["python3 -m unittest discover -s tests"]  # the local checks an away merge needs (see "The ratchet")
 away_checks = ["python3 -m unittest discover -s tests -p 'test_a*.py'"]  # optional, lighter: item merges and drop use it, syncs keep `checks`
 checks_timeout = 1800                 # seconds per check
+reuse_checks = false                  # default; true: an away merge may take a matching `bosun ratchet checks` pass (see "The ratchet")
 
 [roles.frontend-builder]
 skills = ["-ui-ux-pro-max"]           # all +/-: edits the machine's list; plain names replace it
@@ -1081,8 +1082,10 @@ commands are `bosun ratchet` (see The CLI).
   is refused, `changes nothing on the away branch`), each an
   argv without a shell, in order, each with the project's timeout (the check and what it started are
   killed past it); their output goes to `<state>/<project>/checks/<lane>.log`, which a refusal names.
-  The merge does not run them again when the cycle's `checked` record (written only by `bosun ratchet
-  checks`) passed on exactly this squash commit's tree, onto exactly this away tip, with the very list,
+  Only with `reuse_checks = true` in the project file (off by default: the record is plain JSON in bosun's
+  state folder, which a lane could write, and it matches the tree, not the commit, so a check that reads the
+  commit's message or history could pass on the trial and fail on the real squash), the merge does not run
+  them again when the cycle's `checked` record (written by `bosun ratchet checks`) passed on exactly this squash commit's tree, onto exactly this away tip, with the very list,
   profile and timeout that gate it now: it prints `checks: reused from <time>; ...` and records those results,
   each with `reused` (the record's time). Anything else, a red or partial record included, runs them.
   Then, under the ratchet lock, it reads the state again (another coordinator may have taken the last

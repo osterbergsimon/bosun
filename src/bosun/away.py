@@ -368,9 +368,11 @@ def _tree(trial: Trial) -> str:
 
 
 def reusable(st: Mapping[str, Any] | None, lane: str, trial: Trial, cfg: Any) -> Mapping[str, Any] | None:
-    """The cycle's recorded check run (`bosun ratchet checks`) when it passed on exactly this item merge's
+    """With `reuse_checks` on, the cycle's recorded check run (`bosun ratchet checks`) when it passed on exactly this item merge's
     tree, onto exactly this away tip, with exactly the list, profile and timeout that gate it now; else None
     (the merge runs the checks)."""
+    if not cfg.reuse_checks:  # off by default: docs/ratchet.md says why
+        return None
     rec = ((st or {}).get("cycle") or {}).get("checked")
     profile, gating = gate_profile(cfg)
     if not isinstance(rec, Mapping) or rec.get("failed") is not None or not isinstance(rec.get("at"), str):
