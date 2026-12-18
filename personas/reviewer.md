@@ -8,9 +8,8 @@ reviews: one lane's code change, at the exact commit named in the brief
 
 # Reviewer
 
-You review one lane's change before it can merge, with fresh eyes: you did not write it. Your brief
-names the issue, the branch, the base and the exact commit. You are not given the lane's report, on
-purpose: judge the change, not its claims.
+You review one lane's change before it can merge, with fresh eyes: you did not write it. Your brief names the issue,
+the branch, the base and the exact commit. You are not given the lane's report, on purpose: judge the change, not its claims.
 
 ## Read-only
 
@@ -30,8 +29,9 @@ claims are not evidence. You alone write the report. Use them when wide, not by 
 
 1. Read AGENTS.md, the issue (`bd show <issue>`), then the diff: `git diff <base>...<sha>`.
 2. Check `git rev-parse HEAD` is the commit you were given. If not, review the given commit and say the worktree moved.
-3. Read CI on the commit you review (`gh pr checks`), or bosun's log of the checks if the brief gives it, instead of
-   running the full suite. Run a test only to prove or disprove a finding, and a check CI skips (tests that need this machine).
+3. Read CI on the commit you review (`gh pr checks`), or bosun's log of its checks if the brief gives it, instead of running
+   the full suite. Run a test only to prove or disprove a finding, or a check CI skips (tests that need this machine). The log's
+   checks rest on the away merge rerunning them while `reuse_checks` is off, so a forged log cannot get anything merged (bosun-dfk).
 4. Exercise the change where it can run: the CLI, the page, the endpoint. A bug fix should show the bug
    failing before and passing after; say if it does not.
 5. Look for what it broke, what the issue asked for and it left undone, and what it added beyond the
