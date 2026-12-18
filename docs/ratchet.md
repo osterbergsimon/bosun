@@ -194,7 +194,9 @@ merge already recorded for this lane and head, and closes what was left open (`i
 **A lane whose agent exited** without a report (a reboot, a crash; `bosun ratchet tick` names it as
 `lane <id> exited without a report`) is started once more by the coordinator with `bosun lane restart
 <lane>`: a fresh agent on the same worktree, branch and brief, told to continue from its branch and its
-last report. If it exits again without a report, the item is parked.
+last report. The old, exited terminal is stopped. A restart already under way for the lane refuses a
+second one, so one lane never gets two agents; a first message the new agent did not get is warned about
+(resend it with `bosun lane send`). If it exits again without a report, the item is parked.
 
 **No agent waits at a permission prompt.** The coordinator, when started while the period is on or
 draining (or with an unreadable `ratchet.json`), and every ratchet lane run with the setting that refuses

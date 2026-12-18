@@ -13,11 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from bosun.builtin.ledger import Ledger  # noqa: E402
 from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
-from bosun.model import Issue, LaneHandle, LaneRequest, LaunchSpec, Verdict, Workspace  # noqa: E402
+from bosun.model import AgentStatus, Issue, LaneHandle, LaneRequest, LaunchSpec, Verdict, Workspace  # noqa: E402
 from bosun.config import REMOTE_CONFIG_PATH  # noqa: E402
 from bosun.ports import CAPABILITIES, PERSONA_TEMPLATES, REMOTE, REMOTE_REPORT  # noqa: E402
 from bosun.pipeline import Ports, close_lane, file_persona_loader, open_lane, record_merged, restart_lane  # noqa: E402
-from bosun.model import AgentStatus  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -839,6 +838,7 @@ class PipelineTest(unittest.TestCase):
         self.assertTrue(text.startswith("# Builder"))
         self.assertNotIn("default_tier", text)
 
+
 class RestartTest(unittest.TestCase):
     """`restart_lane`: a fresh agent for a lane whose agent exited, on its own workspace, branch and brief."""
 
@@ -912,7 +912,80 @@ class RestartTest(unittest.TestCase):
         self.assertEqual(res.status, "failed")
         (rec,) = self.state.list_lanes("demo")
         self.assertEqual((rec.handle, rec.phase), (self.opened.handle, "started"))
+        self.assertNotIn("restarting", rec.times)  # the claim is given back: a later restart may run
         self.assertNotIn("tracker.release", self.log)
+
+    def live(self):
+        return [s.handle.address for s in self.orch.list()
+                if s.labels.get("bosun.lane") == "DEMO-1-b" and s.status is not AgentStatus.EXITED]
+
+    def test_two_overlapping_restarts_start_one_agent(self):
+        self.orch.set_status(self.opened.handle, AgentStatus.EXITED)
+        spawn, inner = self.orch.spawn, []
+
+        def racing(spec):  # a second restart lands while the first is launching
+            if not inner:
+                inner.append(None)
+                inner[0] = self.restart()
+            return spawn(spec)
+
+        with mock.patch.object(self.orch, "spawn", side_effect=racing):
+            outer = self.restart()
+        self.assertTrue(outer.ok, outer.reason)
+        self.assertEqual(inner[0].status, "denied")
+        self.assertIn("already being restarted", inner[0].reason)
+        (rec,) = self.state.list_lanes("demo")
+        self.assertEqual(self.live(), [rec.handle.address])
+        self.assertNotIn("restarting", rec.times)
+
+    def test_a_restart_whose_claim_was_taken_over_stops_its_own_agent(self):
+        self.orch.set_status(self.opened.handle, AgentStatus.EXITED)
+        spawn, inner = self.orch.spawn, []
+
+        def slow(spec):  # the first restart outlives its claim, and a second one takes it over
+            if not inner:
+                self.state.update_lane("demo", "DEMO-1-b", lambda cur: replace(
+                    cur, times={**cur.times, "restarting": cur.times["restarting"] - 3600}))
+                inner.append(None)
+                inner[0] = self.restart()
+            return spawn(spec)
+
+        with mock.patch.object(self.orch, "spawn", side_effect=slow):
+            outer = self.restart()
+        self.assertTrue(inner[0].ok, inner[0].reason)
+        self.assertEqual(outer.status, "failed")
+        self.assertIn("restarted it meanwhile", outer.reason)
+        (rec,) = self.state.list_lanes("demo")
+        self.assertEqual((rec.handle, self.live()), (inner[0].handle, [inner[0].handle.address]))
+
+    def test_an_undelivered_first_message_is_reported(self):
+        self.orch.set_status(self.opened.handle, AgentStatus.EXITED)
+        self.orch.refuse_first_message = "agent not ready"
+        res = self.restart()
+        self.assertTrue(res.ok, res.reason)
+        self.assertTrue(any("first message not delivered" in e and "agent not ready" in e
+                            and "bosun lane send" in e for e in res.errors), res.errors)
+
+    def test_the_old_exited_terminal_is_stopped(self):
+        self.orch.set_status(self.opened.handle, AgentStatus.EXITED)
+        with mock.patch.object(self.orch, "stop", wraps=self.orch.stop) as stop:
+            res = self.restart()
+        self.assertTrue(res.ok, res.reason)
+        stop.assert_called_once_with(self.opened.handle)
+        self.assertEqual(self.live(), [res.handle.address])
+
+    def test_a_failed_stop_of_the_old_terminal_is_noted_not_fatal(self):
+        self.orch.set_status(self.opened.handle, AgentStatus.EXITED)
+        with mock.patch.object(self.orch, "stop", side_effect=PortError("gone")):
+            res = self.restart()
+        self.assertTrue(res.ok, res.reason)
+        self.assertTrue(any("gone" in e for e in res.errors), res.errors)
+
+    def test_an_old_terminal_no_longer_listed_is_not_stopped(self):
+        self.orch._handles.clear()
+        res = self.restart()
+        self.assertTrue(res.ok, res.reason)
+        self.assertNotIn("stop", self.log)
 
 
 if __name__ == "__main__":
