@@ -316,7 +316,8 @@ class AwayMergeTest(CliCase):
         self.ok("ratchet", "checks", "abc-1", "--head", sha)
         good = self.store.get_ratchet("orchard")["cycle"]["checked"]
         for bad in ({}, {"results": []}, {"results": [{**good["results"][0], "result": "fail"}]}, {"lane": "abc-2"},
-                    {"tree": "0" * 40}, {"profile": "away_checks"}, {"failed": "check failed"}):
+                    {"tree": "0" * 40}, {"profile": "away_checks"}, {"failed": "check failed"}, {"at": None},
+                    {"timeout": 1}, {"checks": [["true"]]}, {"tip": "0" * 40}):
             with self.subTest(bad=bad):
                 def forge(raw, bad=bad):
                     raw["cycle"]["checked"] = {**good, **bad}

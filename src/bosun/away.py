@@ -373,7 +373,7 @@ def reusable(st: Mapping[str, Any] | None, lane: str, trial: Trial, cfg: Any) ->
     (the merge runs the checks)."""
     rec = ((st or {}).get("cycle") or {}).get("checked")
     profile, gating = gate_profile(cfg)
-    if not isinstance(rec, Mapping) or rec.get("failed") is not None:
+    if not isinstance(rec, Mapping) or rec.get("failed") is not None or not isinstance(rec.get("at"), str):
         return None
     results = rec.get("results")
     if not (isinstance(results, list) and len(results) == len(gating)
