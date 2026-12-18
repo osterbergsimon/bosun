@@ -512,6 +512,12 @@ Every terminal of the environment's Orca is listed, with no lane id, labels or p
 terminal. So is every terminal of each machine an open lane runs on, as `<machine>/<handle>`; a machine that
 does not answer gives its lanes as `unknown`. A terminal list that Orca cut short is an error.
 
+So the project's coordinator, a terminal of the environment, is listed with its status, and `coordinator
+start`, `coordinator attach` and the tick see a live one. When Orca has reissued its handle (a reloaded
+window), the recorded handle is listed too, with the status of the terminal that has the `ptyId` `spawn`
+recorded for it (see [stop](#stop)); with no such terminal, or nothing recorded, it is not listed (gone). An
+attached coordinator has no recorded pane: not listed, it counts as unknown in the core, never gone.
+
 ## OpenCode lanes
 
 An `opencode` tier lane runs the full TUI, `opencode --standalone` (started by the harness's launcher, which
