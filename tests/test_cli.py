@@ -590,6 +590,15 @@ class ProjectTest(CliCase):
         _, out, _ = self.run_cli("doctor")
         self.assertIn("warning: the tracker's issue prefix is 'orchard', not the project key 'orc'", out)
 
+    def test_doctor_shows_where_each_tier_comes_from(self):
+        self.ok("project", "init", "--key", "ORC")
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("tiers: swift=none (project)", out)
+        config = self.tmp / "config" / "bosun" / "config.toml"
+        config.write_text(config.read_text(encoding="utf-8") + '\n[tiers]\ndeep = "claude:sonnet"\n', encoding="utf-8")
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("standard=claude:sonnet (project)  deep=claude:sonnet (machine)  top=claude:opus (project)", out)
+
     def test_init_outside_a_repo_is_one_line(self):
         rc, _, err = self.run_cli("project", "init", str(self.tmp), "--key", "ORC", cwd=self.tmp)
         self.assertEqual(rc, 1)
@@ -1758,10 +1767,15 @@ class CoordinatorAttachTest(CliCase):
         rc, _, err = self.run_cli("coordinator", "attach", "orchard")
         self.assertEqual(rc, 1)
         self.assertIn("orchard-coord at term_new is still unknown", err)
+        tier = self.coord()["tier"]
+        way_out = (f"If it is gone: `bosun coordinator stop orchard`, then `bosun coordinator attach orchard --tier "
+                   f"{tier}` in the session that is to be it")  # bosun-3yx m3: the stop drops the tier
+        self.assertIn(way_out, err)
         self.caller(None)
         rc, _, err = self.run_cli("coordinator", "start", "orchard")
         self.assertEqual(rc, 1)
         self.assertIn("already has a coordinator (orchard-coord at term_new, unknown)", err)
+        self.assertIn(way_out, err)
         self.assertEqual(self.coord()["address"], "term_new")
         self.assertEqual(self.parents(), {"abc-1": "term_new"})
         self.assertEqual(len(bosun_clifake.ORCH.list()), 2)  # the first coordinator and abc-1: none started
@@ -1798,7 +1812,8 @@ class CoordinatorAttachTest(CliCase):
         with mock.patch.object(lane_module, "open_lane", attach_meanwhile):
             rc, _, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder")
         self.assertEqual(rc, 0, err)
-        self.assertIn("this caller is not it", err)  # true when it looked
+        self.assertNotIn("this caller is not it", err)  # bosun-3yx n1: never warned, then given one
+        self.assertIn("lane abc-2 reports to orchard-coord (attached meanwhile)", err)
         self.assertEqual(self.parents(), {"abc-1": "term_new", "abc-2": "term_new"})
 
     def test_a_new_coordinator_adopts_the_lanes_of_the_one_before(self):

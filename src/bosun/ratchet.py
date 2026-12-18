@@ -754,7 +754,8 @@ OWNER_WORDING = {
     "sync blocked": "the away branch could not take in the integration branch (sync blocked); "
                     "cycles go on without it, and a later clean sync clears this",
     "coordinator blocked": "the coordinator is blocked at a prompt; the tick could not start or reach it",
-    "coordinator unknown": "the coordinator is listed with an unknown status; the tick could not start or reach it",
+    "coordinator unknown": ("the coordinator's status is unknown (listed without one, or an attached "
+                            "session bosun cannot see); the tick could not start or reach it"),
     "coordinator start failed": "the coordinator could not be started or messaged; the tick could not start or reach it",
     "coordinator keeps dying": "the coordinator keeps dying after the tick starts it; the tick stopped starting it",
     "orchestrator unreachable": "the orchestrator could not be asked; the tick could not start or reach the coordinator",
@@ -852,11 +853,11 @@ def owner_notice_text(state: Mapping[str, Any], at: datetime, kind: str, issue: 
     return f"bosun ratchet notice: {sentence} ({fields})."
 
 
-def _events_in_window(entries: Any, at: datetime) -> int:
+def _in_window(entries: Any, at: datetime) -> list[Mapping[str, Any]]:
     cutoff = at - timedelta(hours=DIGEST_WINDOW_H)
-    count = 0
+    found: list[Mapping[str, Any]] = []
     if not isinstance(entries, list):
-        return 0
+        return found
     for entry in entries:
         if not isinstance(entry, Mapping):
             continue
@@ -865,8 +866,21 @@ def _events_in_window(entries: Any, at: datetime) -> int:
         except (TypeError, ValueError):
             continue
         if t.tzinfo is not None and cutoff < t <= at:
-            count += 1
-    return count
+            found.append(entry)
+    return found
+
+
+def _events_in_window(entries: Any, at: datetime) -> int:
+    return len(_in_window(entries, at))
+
+
+def check_seconds(entries: Any, at: datetime) -> float:
+    """Seconds the recorded checks took, summed over the entries (merges, syncs) in the digest window;
+    a check with no number (recorded before durations were kept) counts nothing."""
+    return sum(c["seconds"] for e in _in_window(entries, at) if isinstance(e.get("checks"), list)
+               for c in e["checks"]
+               if isinstance(c, Mapping) and isinstance(c.get("seconds"), (int, float))
+               and not isinstance(c["seconds"], bool))
 
 
 def next_deadline(state: Mapping[str, Any]) -> str:
@@ -899,11 +913,13 @@ def tick_digest_text(state: Mapping[str, Any], at: datetime) -> str:
     merged = _events_in_window(state.get("merges"), at)
     parked = _events_in_window(state.get("parks"), at)
     syncs = _events_in_window(state.get("syncs"), at)
+    took = check_seconds(state.get("merges"), at) + check_seconds(state.get("syncs"), at)
     actions = tick_actions(state, at)
     nudges = sum(1 for a in actions if a["kind"] in ("nudge", "deadline"))
     starts = sum(1 for a in actions if a["kind"] == "start")
     return (f"bosun ratchet digest: last {DIGEST_WINDOW_H}h: {merged} merged, {parked} parked, "
             f"{syncs} syncs, {nudges} nudges sent, {starts} starts sent; "
+            f"checks took {took:.0f}s; "
             f"phase {state['phase']} (cycle {c['phase']}); next deadline {next_deadline(state)}; "
             f"{items}; {pr_text}; at {stamp(at)}.")
 

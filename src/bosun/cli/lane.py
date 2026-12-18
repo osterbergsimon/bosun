@@ -17,7 +17,7 @@ from typing import Any, Mapping, Sequence
 from .. import away, reports, scan
 from ..errors import PortError
 from ..fsutil import atomic_write
-from ..model import AgentStatus, LaneRequest, TIERS, WORKSPACE_MODES
+from ..model import AgentStatus, LaneHandle, LaneRequest, TIERS, WORKSPACE_MODES
 from ..pipeline import (LANE_DIR, OUTCOMES, close_lane, inbox_claimed_at, inbox_dir, inbox_pending, inbox_unseen,
                         model_label, open_lane, record_merged, restart_lane)
 from ..state import LaneRecord, StateStore, check_name
@@ -119,10 +119,6 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
                        f"{cfg.orchestrator}: restart the coordinator (`bosun coordinator stop {name}`, then "
                        f"`bosun coordinator start {name}`), or set the project's orchestrator back to {on}")
     parent = caller_handle(name, store, ports.orchestrator)
-    if coord is not None and parent is None:
-        warn(f"{name}'s coordinator is recorded at {coord.get('address')} and this caller is not it, so lane "
-             f"{lane_id} gets no parent. If this session is the coordinator (resumed in a new terminal), run "
-             f"`bosun coordinator attach {name}`: its record and this lane follow it")
     trust = trust_problem(ports.harness, repo)
     if trust:
         warn(trust)
@@ -138,7 +134,15 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     for err in result.errors:
         warn(err)
     if result.ok and parent is None:
-        adopt_if_attached(store, name, lane_id, ports.orchestrator)
+        # After the open, so a caller that `coordinator attach` made the coordinator meanwhile is not told
+        # its lane gets no parent.
+        now = adopt_if_attached(store, name, lane_id, ports.orchestrator)
+        if now is not None:
+            print(f"lane {lane_id} reports to {now.lane_id} (attached meanwhile)", file=sys.stderr)
+        elif coord is not None:
+            warn(f"{name}'s coordinator is recorded at {coord.get('address')} and this caller is not it, so lane "
+                 f"{lane_id} gets no parent. If this session is the coordinator (resumed in a new terminal), run "
+                 f"`bosun coordinator attach {name}`: its record and this lane follow it")
     if result.ok:
         try:
             remember_title(store, name, args.issue, ports.tracker.get(args.issue).title)
@@ -157,20 +161,22 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     return EXIT_DEFERRED if result.status == "deferred" else EXIT_ERROR
 
 
-def adopt_if_attached(store: StateStore, project: str, lane_id: str, orch: Any) -> None:
+def adopt_if_attached(store: StateStore, project: str, lane_id: str, orch: Any) -> LaneHandle | None:
     """A lane opened with no parent by a caller that became the coordinator meanwhile (`coordinator attach`
-    ran while it opened, after its adopt had looked) gets the coordinator as parent."""
+    ran while it opened, after its adopt had looked) gets the coordinator as parent. Gives the lane's parent
+    when it has one now, else None."""
     try:
         now = caller_handle(project, store, orch)
     except CliError:
-        return
+        return None
     if now is None:
-        return
+        return None
     try:
-        store.update_lane(project, lane_id, lambda r: None if r.request.parent is not None else
-                          dataclasses.replace(r, request=dataclasses.replace(r.request, parent=now)))
+        rec, _ = store.update_lane(project, lane_id, lambda r: None if r.request.parent is not None else
+                                   dataclasses.replace(r, request=dataclasses.replace(r.request, parent=now)))
     except FileNotFoundError:
-        pass
+        return None
+    return rec.request.parent
 
 
 def ratchet_open_refusal(store: StateStore, project: str, issue: str, tracker: Any) -> str | None:

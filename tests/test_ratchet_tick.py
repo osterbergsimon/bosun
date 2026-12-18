@@ -371,15 +371,19 @@ class TickMachineTest(unittest.TestCase):
         st, _ = ratchet.close(st, T0, "parked", findings="private /home/owner/x")
         st, _ = ratchet.synced(st, T0, "a" * 40, "b" * 40)
         st = ratchet.tick_record(st, T0, ["start", "nudge", "deadline"], [], {})
+        st["merges"][0]["checks"] = [{"command": "a", "result": "pass", "seconds": 40.5}, {"command": "b"}]
+        st["syncs"][0]["checks"] = [{"command": "a", "result": "pass", "seconds": 20}]
         old = ratchet.stamp(T0 - timedelta(hours=25))
         st = {**st,
-              "merges": [*st["merges"], {"pr": 1, "item": "old", "sha": "1111111", "at": old}],
+              "merges": [*st["merges"], {"pr": 1, "item": "old", "sha": "1111111", "at": old,
+                                       "checks": [{"command": "a", "result": "pass", "seconds": 999}]}],
               "parks": [*st["parks"], {"item": "old parked", "pr": None, "at": old}],
               "syncs": [*st["syncs"], {"from": "a" * 40, "sha": "c" * 40, "at": old}]}
         st["tick"]["actions"] = [{"kind": "start", "at": old}, *st["tick"]["actions"]]
         at = datetime(2026, 12, 12, 8, 0, tzinfo=TZ)
         text = ratchet.tick_digest_text(st, at)
         self.assertIn("1 merged, 1 parked, 1 syncs, 2 nudges sent, 1 starts sent", text)
+        self.assertIn("checks took 60s;", text)
         self.assertIn("phase on (cycle idle)", text)
         self.assertIn(f"next deadline {ratchet.stamp(end)}", text)
         self.assertIn("items 2/-", text)
@@ -585,6 +589,31 @@ class TickCliTest(CliCase):
         self.assertIn("was started without the ratchet's no-prompt setting; starting it", out)
         coord = self.store.get_coordinator("orchard")
         self.assertEqual((coord["address"], coord.get("attached"), coord["unattended"]), ("h2", None, True))
+
+    def test_an_attached_session_listed_without_a_status_waits_for_its_turn_to_end(self):
+        """bosun-3yx m1: an attached terminal the orchestrator lists, but with an unknown status (mid-turn, as
+        far as bosun knows), is never closed for the restart; once it reads idle it is."""
+        from bosun.model import LaneHandle, LaneStatus
+        self.ok("coordinator", "start", "orchard")
+        bosun_clifake.ORCH.set_status(self.coord_handle(), AgentStatus.EXITED)
+        with mock.patch.object(type(bosun_clifake.ORCH), "caller_address", create=True, new=lambda o: "term_new"):
+            self.ok("coordinator", "attach", "orchard")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        real = bosun_clifake.ORCH.list
+        status = [AgentStatus.UNKNOWN]
+        listed = lambda: [*real(), LaneStatus(LaneHandle("", "term_new"), status[0])]  # noqa: E731
+        closed = []
+        with mock.patch.object(bosun_clifake.ORCH, "list", side_effect=listed), \
+                mock.patch.object(bosun_clifake.ORCH, "stop", side_effect=lambda h: closed.append(h.address)):
+            _, err = self.tick(rc=1)
+            self.assertEqual(closed, [])
+            self.assertIn("at term_new is listed but its status is unknown", err)
+            self.assertEqual(self.store.get_coordinator("orchard")["address"], "term_new")
+            status[0] = AgentStatus.IDLE
+            self.later(15)
+            out, _ = self.tick()
+        self.assertEqual(closed, ["term_new"])
+        self.assertIn("was started without the ratchet's no-prompt setting; starting it", out)
 
     def test_a_coordinator_on_a_harness_that_cannot_refuse_is_not_restarted_for_it(self):
         from bosun.builtin.claude import ClaudeHarness

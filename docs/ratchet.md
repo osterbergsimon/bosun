@@ -54,9 +54,9 @@ below for what each covers and what none does).
   A project may also name a lighter `away_checks = ["<command>", ...]` (same form; empty is refused).
   An item's away merge and `drop` then run it instead of `checks`; every sync (between cycles and at
   `drained`) and the summary PR's CI still run the full `checks`. Unset, `checks` gates everything.
-  Each merge and sync prints a second line naming what gated it: `checks: `<command>` pass, ...; log
+  Each merge and sync prints a second line naming what gated it: `checks: `<command>` pass 12s, ...; log
   <path>` (a merge or drop adds `; profile away_checks` or `; profile checks`; also `checks` in `--json`,
-  each result carrying `profile`, the merge's entry in the ratchet state and cycle event, and the
+  each result carrying `profile` and `seconds` (how long it ran), the merge's entry in the ratchet state and cycle event, and the
   summary PR's item line, `checks (`away_checks`): ...`).
 - **`bosun ratchet on` checks these for you.** It only checks and prints; it changes nothing. It refuses
   (exit 1, no state written) without `--until` (a new period needs an end, even if that is `none`), when the project names no
@@ -228,7 +228,7 @@ needs you. Each starts `bosun ratchet notice:`:
 |---|---|
 | `sync blocked (conflict)` or `sync blocked (red)` | the integration branch could not be merged into the away branch; cycles go on without it, and a later clean sync clears the block |
 | `coordinator blocked` | the coordinator is at a prompt; the tick could not start or reach it |
-| `coordinator unknown` | the coordinator is listed with an unknown status; the tick could not start or reach it |
+| `coordinator unknown` | the coordinator's status is unknown (listed without one, or an attached session bosun cannot see); the tick could not start or reach it |
 | `coordinator start failed` | the tick could not start or message the coordinator |
 | `coordinator keeps dying` | the coordinator was started three times in the last six hours and kept dying; the tick stopped starting it |
 | `orchestrator unreachable` | the orchestrator could not be asked; nothing was started or sent |
@@ -248,7 +248,7 @@ The same state recorded again posts nothing more.
 **Daily digest comment.** On the first tick at or after your morning hour (default 08:00 local;
 `--digest-hour HH:MM` on `bosun ratchet tick`), the tick posts one `bosun ratchet digest:` comment per
 project per day on the summary PR. It covers the last 24 hours from bosun's own fields: items merged and
-parked, syncs, nudges and starts sent, the cycle phase, and the next deadline. It is fixed wording only,
+parked, syncs, nudges and starts sent, the seconds the checks of those merges and syncs took, the cycle phase, and the next deadline. It is fixed wording only,
 never agent-written text, and at most one is recorded per day before posting; a failed post stays pending
 and is retried later that day without a second digest. After an outage only the newest unposted digest
 posts, not one per missed day. A missing digest means the tick or `gh` is not
@@ -338,7 +338,8 @@ failed start, send or notice post, or a project's tick timing out. Common lines:
 - `<project>: <why>; nothing started, nothing sent` — the orchestrator could not be asked; `<why>` is
   `the orchestrator could not be asked (<reason>)`;
 - `<project>: <why>, with work pending: ...` — the coordinator is blocked (waiting at a prompt) or
-  listed with an unknown status; the tick started nothing and sent nothing;
+  of unknown status (listed without one, or an attached session bosun cannot see); the tick started
+  nothing and sent nothing;
 - `<project>: ratchet.json is unreadable (...); the tick does nothing` — see the next item;
 - `<project>: the tick timed out after 120s` — that project's tick ran past its own time limit and was
   stopped; the projects after it still ran, and the next tick tries it again;
