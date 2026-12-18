@@ -459,6 +459,17 @@ class RoleKitTest(CliCase):
         spec = bosun_clifake.ORCH.spec(bosun_clifake.ORCH.list()[0].handle)
         self.assertIn("Never `git stash`", bosun_clifake.ORCH.templates[spec.template])
 
+    def test_doctor_marks_gates_and_hooks_default_or_set(self):
+        config = self.tmp / "config" / "bosun" / "config.toml"
+        config.write_text('gates = ["clean-checkout"]\n')
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("gates: clean-checkout (set)", out)
+        self.assertIn("hooks: ledger (default)", out)
+        config.write_text("hooks = []\n")
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("gates: clean-checkout, lane-cap (default)", out)
+        self.assertIn("hooks: none (set)", out)
+
     def test_doctor_with_no_roles_names_none(self):
         _, out, _ = self.run_cli("doctor")
         self.assertNotIn("skills not found", out)

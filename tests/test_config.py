@@ -56,6 +56,26 @@ class LoadTest(ConfigCase):
         c = load_config(machine_path=self.dir / "nope.toml")
         self.assertEqual((c.gates, c.orchestrator), ((), ""))
 
+    def test_machine_file_without_gates_or_hooks_gets_their_defaults(self):
+        defaults = {"gates": ["clean-checkout", "lane-cap"], "hooks": ["ledger"], "harness": "x"}
+        mpath = self.dir / "m.toml"
+
+        def load(text):
+            mpath.write_text(text)
+            return load_config(machine_path=mpath, defaults=defaults)
+        c = load('orchestrator = "herdr"\n')
+        self.assertEqual((c.gates, c.hooks, c.harness), (("clean-checkout", "lane-cap"), ("ledger",), ""))
+        self.assertEqual(c.defaulted, frozenset({"gates", "hooks"}))
+        c = load("[gate.lane-cap]\nmax = 5\n")  # an options table alone does not set gates
+        self.assertEqual((c.gates, c.gate_options["lane-cap"]), (("clean-checkout", "lane-cap"), {"max": 5}))
+        c = load("gates = []\nhooks = []\n")
+        self.assertEqual((c.gates, c.hooks, c.defaulted), ((), (), frozenset()))
+        c = load('gates = ["a"]\n')
+        self.assertEqual((c.gates, c.hooks, c.defaulted), (("a",), ("ledger",), frozenset({"hooks"})))
+        c = load_config(machine_path=self.dir / "nope.toml", defaults=defaults)
+        self.assertEqual((c.gates, c.harness, c.defaulted), (("clean-checkout", "lane-cap"), "x",
+                                                             frozenset({"gates", "hooks"})))
+
     def test_cross_machine_opt_in_is_off_by_default(self):
         c = self.load()
         self.assertEqual((c.machine, c.accept_lanes_from), ("", ()))
