@@ -1250,7 +1250,7 @@ commands are `bosun ratchet` (see The CLI).
   - **Daily digest on the summary PR.** On the first tick at or after `--digest-hour` local time (default
     `08:00`) each local day, the tick queues and posts one fixed-wording comment on the period's draft summary
     PR. Its text is `bosun ratchet digest: last 24h: N merged, N parked, N syncs, N nudges sent, N starts
-    sent; phase <phase> (cycle <phase>); next deadline <time>; items <n>/<max>; PR #<n>; at <time>.` All
+    sent; checks took Ns; phase <phase> (cycle <phase>); next deadline <time>; items <n>/<max>; PR #<n>; at <time>.` All
     values come from bosun's own fields: merges, parks and syncs whose recorded `at` lies in the last 24 hours;
     tick actions (`nudge` and `deadline` counted as nudges, `start` as starts) in `tick.actions` in the last 24
     hours; the cycle phase; the earliest of the running cycle's deadline and the period's end (`none` when

@@ -115,16 +115,17 @@ class Trial:
         subprocess.run(["git", "worktree", "prune"], cwd=self.repo, capture_output=True, timeout=GIT_TIMEOUT)
 
 
-def _ran(results: Sequence[Mapping[str, str]]) -> str:
-    return ", ".join(f"`{r['command']}` {r['result']}" for r in results)
+def _ran(results: Sequence[Mapping[str, Any]]) -> str:
+    return ", ".join(f"`{r['command']}` {r['result']} {r['seconds']:.0f}s" for r in results)
 
 
 @dataclass(frozen=True)
 class CheckRun:
     """What `run_checks` ran: `failed` is None when all passed, else why, as one line; `results` is one
-    {command, result, log} per check that ran (result: pass, fail, timeout or error)."""
+    {command, result, log, seconds} per check that ran (result: pass, fail, timeout or error; seconds:
+    how long it ran, to a tenth)."""
     failed: str | None
-    results: tuple[dict[str, str], ...]
+    results: tuple[dict[str, Any], ...]
 
     def line(self) -> str:
         """`checks: `a` pass, `b` pass; log <path>[; profile away_checks]`: each check with its result, where
@@ -143,10 +144,13 @@ def run_checks(checks: Sequence[Sequence[str]], cwd: Path, timeout: float, log: 
     """Run each check in `cwd`, in order, without a shell; stop at the first that fails. Everything
     they print goes to `log`. `profile` (which list this is) is recorded on each result when given."""
     log.parent.mkdir(parents=True, exist_ok=True)
-    results: list[dict[str, str]] = []
+    results: list[dict[str, Any]] = []
+    started = 0.0
 
     def done(line: str, result: str, why: str | None = None) -> CheckRun | None:
-        results.append({"command": line, "result": result, "log": str(log), **({"profile": profile} if profile else {})})
+        results.append({"command": line, "result": result, "log": str(log),
+                        "seconds": round(time.monotonic() - started, 1),
+                        **({"profile": profile} if profile else {})})
         if not why:
             return None
         return CheckRun(f"check `{line}` {why}; log {log}; checks: {_ran(results)}", tuple(results))
