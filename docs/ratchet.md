@@ -22,14 +22,16 @@ It never:
   runs at a time, and it takes a free lane slot.
   Work that waits on you does not hold it: a queued item whose lane has reported, or that carries the
   `waiting` label, holds nothing and is listed in the summary PR under "Held back for the owner". A queue it
-  cannot read warns instead of holding the period;
+  cannot read warns (once a period) instead of holding the period, and the summary PR says under "Held
+  back for the owner" that it could not be read;
 - waits for you. Each point that would wait has a default: a lane's question is answered from its brief,
   the issue's decisions or your standing yes, else its item is parked with the question for the summary
   (`--ask`); a lane stuck at a prompt or login is closed kept and its item parked; a lane that exited is
   restarted once, then parked; a lane a gate defers keeps its cycle and item, is opened again at the next
-  tick and is parked once the cycle's deadline passes; a blocked sync does not stop cycles, and a wrap-up it refuses is run again at the next tick
-  (you get the notice); and scouts that come up empty never wrap the period up: a fresh scout runs once
-  a sync takes in new commits, the integration branch moves, or after 24 hours.
+  tick and is parked once the cycle's deadline passes; a blocked sync does not stop cycles, and a wrap-up
+  it refuses is run again at the next tick (you get the notice); and scouts that come up empty never wrap
+  the period up: a fresh scout runs once a sync takes in new commits, the integration branch moves, or
+  after 24 hours.
 
 Each cycle's scout is asked to dig, from a brief built from `skills/bosun-ratchet/scout.md`: to use the
 project as a user would and look for gaps users hit, missing tests, docs that say what the code does not
@@ -241,7 +243,8 @@ The same state recorded again posts nothing more.
 project per day on the summary PR. It covers the last 24 hours from bosun's own fields: items merged and
 parked, syncs, nudges and starts sent, the cycle phase, and the next deadline. It is fixed wording only,
 never agent-written text, and at most one is recorded per day before posting; a failed post stays pending
-and is retried later that day without a second digest. A missing digest means the tick or `gh` is not
+and is retried later that day without a second digest. After an outage only the newest unposted digest
+posts, not one per missed day. A missing digest means the tick or `gh` is not
 working.
 
 A failed comment stays pending and is retried on a later tick.

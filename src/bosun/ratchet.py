@@ -285,6 +285,14 @@ def synced(state: Mapping[str, Any], at: datetime, integration_sha: str, sha: st
     return {**state, "syncs": syncs, "blocked": None, "git": {**state["git"], "met": integration_sha}}, data
 
 
+def queue_unreadable(state: Mapping[str, Any], at: datetime) -> dict[str, Any] | None:
+    """The state with the first time the owner's queue could not be read this period recorded (kept for the
+    summary), or None when it is already recorded."""
+    if state.get("queue_unreadable"):
+        return None
+    return {**state, "queue_unreadable": {"at": stamp(at)}}
+
+
 def sync_blocked(state: Mapping[str, Any], at: datetime, outcome: str, reason: str,
                  integration_sha: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """Record a sync that could not land (`conflict` or `red`). Cycles go on, on the unsynced away branch; the
@@ -398,6 +406,7 @@ def close(state: Mapping[str, Any], at: datetime, outcome: str, sha: str | None 
             raise RatchetError(f"--findings is {len(text)} characters; at most {FINDINGS_MAX}")
         data["findings"] = text
         parks.append({"item": cycle.get("item"), "pr": cycle.get("pr"), "at": stamp(at)})
+        parks = [p for p in parks if _events_in_window([p], at)]  # the digest reads only the last day
     else:
         raise RatchetError(f"unknown outcome {outcome!r}; merged or parked")
     return {**state, "merges": merges, "parks": parks,
@@ -546,22 +555,21 @@ def tick_pending(state: Mapping[str, Any], open_lane_ids: Iterable[str], hold: s
     open_ids = set(open_lane_ids)
     out = []
     blocked = state.get("blocked")
-    if state["phase"] == "draining" and c["phase"] == "idle":
+    wrapping = c["phase"] == "idle" and (state["phase"] == "draining" or cap_reached(state))
+    if wrapping:
+        why = "the period is draining" if state["phase"] == "draining" else "the period is at its --max-items cap"
         if blocked:
-            out.append(f"the period is draining, but a sync {blocked['outcome']} blocks the wrap-up "
+            out.append(f"{why}, but a sync {blocked['outcome']} blocks the wrap-up "
                        f"({blocked['reason']}): run `bosun ratchet drained` again (it syncs first); the owner has "
                        "the notice")
         else:
-            out.append("the period is draining: wrap it up with `bosun ratchet drained`")
-    elif c["phase"] == "idle":
-        if cap_reached(state):
-            out.append("the period is at its --max-items cap: wrap it up with `bosun ratchet drained`")
-        elif hold is None and not scouts_empty_holds(state, at, integration_tip):
-            if blocked:
-                out.append(f"the cycle is idle, and a sync {blocked['outcome']} is recorded: run `bosun ratchet "
-                           "sync` again, then start the next one (it goes on, unsynced, if the sync is still blocked)")
-            else:
-                out.append("the cycle is idle: start the next one")
+            out.append(f"{why}: wrap it up with `bosun ratchet drained`")
+    elif c["phase"] == "idle" and hold is None and not scouts_empty_holds(state, at, integration_tip):
+        if blocked:
+            out.append(f"the cycle is idle, and a sync {blocked['outcome']} is recorded: run `bosun ratchet "
+                       "sync` again, then start the next one (it goes on, unsynced, if the sync is still blocked)")
+        else:
+            out.append("the cycle is idle: start the next one")
     if c["phase"] != "idle":
         lanes = [x for x in (c.get("lane"), c.get("reviewer")) if x]
         if not any(x in open_ids for x in lanes):
@@ -881,6 +889,8 @@ def tick_digest(state: Mapping[str, Any], at: datetime, hour: tuple[int, int]) -
     if owner["digest"] == day:
         return state
     owner["digest"] = day
+    # An unposted digest (an outage) is replaced, so only the newest posts when posting works again.
+    owner["pending"] = [n for n in owner["pending"] if n["kind"] != "digest"]
     owner["pending"].append({"kind": "digest", "text": tick_digest_text(state, at)})
     return tick_owner_set(state, owner)
 

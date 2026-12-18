@@ -147,6 +147,7 @@ class TickMachineTest(unittest.TestCase):
         merged, _ = ratchet.synced(st, T0 - timedelta(hours=1), "a" * 40, "b" * 40)
         self.assertEqual(merged["git"]["met"], "a" * 40)
         self.assertEqual(ratchet.tick_pending(merged, [], None, at, integration_tip="a" * 40), [])
+        self.assertEqual(ratchet.tick_pending(merged, [], None, at, integration_tip="m" * 40), start)
         current, _ = ratchet.synced(st, T0 - timedelta(hours=1), "c" * 40, None)  # nothing to take, still met
         self.assertEqual(current["git"]["met"], "c" * 40)
         self.assertEqual(ratchet.tick_pending(current, [], None, at, integration_tip="c" * 40), [])
@@ -306,7 +307,42 @@ class TickMachineTest(unittest.TestCase):
         self.assertEqual(ratchet.tick_digest(one, before + timedelta(minutes=16), (8, 0)), one)
         next_day = ratchet.tick_digest(one, before + timedelta(days=1, minutes=1), (8, 0))
         self.assertEqual(ratchet.owner_of(next_day)["digest"], "2026-12-13")
-        self.assertEqual([n["kind"] for n in ratchet.owner_of(next_day)["pending"]], ["digest", "digest"])
+        (newest,) = ratchet.owner_of(next_day)["pending"]  # an unposted digest is replaced, never stacked
+        self.assertEqual(newest["kind"], "digest")
+        self.assertIn("2026-12-13", newest["text"])
+
+    def test_an_unposted_digest_is_replaced_by_the_newest_and_other_notices_stay(self):
+        st = fresh()
+        st = ratchet.tick_owner_set(st, {**ratchet.owner_of(st), "pending": [{"kind": "sync", "text": "s"}]})
+        at = datetime(2026, 12, 12, 8, 0, tzinfo=TZ)
+        for days in range(4):  # an outage: nothing posts for four mornings
+            st = ratchet.tick_digest(st, at + timedelta(days=days), (8, 0))
+        pending = ratchet.owner_of(st)["pending"]
+        self.assertEqual([n["kind"] for n in pending], ["sync", "digest"])
+        self.assertIn("at 2026-12-15", pending[1]["text"])
+
+    def test_parked_closes_older_than_the_digest_window_are_dropped(self):
+        st = fresh()
+        for n in range(5):
+            at = T0 + timedelta(hours=30 * n)
+            st = ratchet.step(st, at, "build", item=f"i{n}")
+            st, _ = ratchet.close(st, at, "parked", findings="f")
+        self.assertEqual([p["item"] for p in st["parks"]], ["i4"])
+        st = ratchet.step(st, T0 + timedelta(hours=130), "build", item="i5")
+        st, _ = ratchet.close(st, T0 + timedelta(hours=130), "parked", findings="f")
+        self.assertEqual([p["item"] for p in st["parks"]], ["i4", "i5"])  # inside 24 hours: kept
+        junk = {**st, "parks": ["x", {"at": "nope"}, *st["parks"]]}
+        step = ratchet.step(junk, T0 + timedelta(hours=131), "build", item="i6")
+        kept, _ = ratchet.close(step, T0 + timedelta(hours=131), "parked", findings="f")
+        self.assertEqual([p["item"] for p in kept["parks"]], ["i4", "i5", "i6"])
+
+    def test_a_capped_period_with_a_sync_block_says_the_block_holds_the_wrap_up(self):
+        capped = {**fresh(max_items=1), "merges": [{"pr": 1}],
+                  "blocked": {"outcome": "conflict", "reason": "a.py", "from": "a" * 40, "at": ratchet.stamp(T0)}}
+        (line,) = ratchet.tick_pending(capped, [], None, T0)
+        self.assertIn("at its --max-items cap", line)
+        self.assertIn("a sync conflict blocks the wrap-up", line)
+        self.assertIn("run `bosun ratchet drained` again (it syncs first); the owner has the notice", line)
 
     def test_old_state_without_parks_reads_empty_and_a_parked_close_records_it(self):
         st = fresh()
