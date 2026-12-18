@@ -639,7 +639,9 @@ kept when you have one.
 
 `box pair`, `box status` and `box shell` work on a native install too, as the box's user: they find it by
 `<data-dir>/bosun` and run the installed programs (`<bin-dir>` first on PATH) in place of `exec` into a
-container. A container of the same `--name` wins. `pair` uses the address in the unit's `--pairing-address`
+container. They run with the unit's environment: its `DISABLE_*` settings and the `NAME=value` lines of
+`<config-dir>/bosun-box.env` (read, never run or printed). A container of the same `--name` wins. A
+`--engine` other than podman or docker is refused here too. `pair` uses the address in the unit's `--pairing-address`
 (`BOX_PAIRING_ADDRESS` or `pair --address HOST[:PORT]` overrides it), and says what to pass when it finds none. `status` and `pair`
 say so when the unit is not running; start it with `systemctl --user start <name>`. `up`, `logins`,
 `project`, `trust`, `down` and `rm` stay container-only.
@@ -651,7 +653,8 @@ say so when the unit is not running; start it with `systemctl --user start <name
 port, which a desktop on another machine cannot dial, and `pair` says so when its link dials a loopback
 address. Orca keeps one unused link and hands it out again whatever address it was made for, so a `pair`
 for another address than the last one replaces it (`--rotate`): no link for the old address is left to
-use. Links already used keep working. A container box's `pair --address` does the same. Tested against a fake
+use. Links already used keep working. A `pair` that fails leaves the last-offered address unknown, so the next one
+replaces the link. A container box's `pair --address` does the same. Tested against a fake
 server; that `serve --pairing-address` takes `HOST:PORT` is read from Orca's code.
 
 **Node.** Orca runs the Node inside its server tarball, never yours. The host's Node is for your projects;
