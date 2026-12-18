@@ -84,6 +84,16 @@ class LoadTest(ConfigCase):
         with self.assertRaisesRegex(ConfigError, "accept_lanes_from must be a list of names"):
             self.load(machine='accept_lanes_from = "hub"')
 
+    def test_away_checks_is_a_project_list_unset_means_checks_and_empty_is_refused(self):
+        c = self.load(project='checks = ["a -x"]\n')
+        self.assertIsNone(c.away_checks)
+        c = self.load(project='checks = ["a -x"]\naway_checks = ["b -y"]\n')
+        self.assertEqual((c.checks, c.away_checks), ((("a", "-x"),), (("b", "-y"),)))
+        with self.assertRaisesRegex(ConfigError, "away_checks must name at least one"):
+            self.load(project="away_checks = []\n")
+        with self.assertRaisesRegex(ConfigError, "away_checks must be a list of command lines"):
+            self.load(project='away_checks = "b"\n')
+
     def test_shared_lessons_is_machine_only(self):
         c = self.load(machine='shared_lessons = "basic-memory:shared"\n' + MACHINE)
         self.assertEqual(c.shared_lessons, "basic-memory:shared")
