@@ -38,7 +38,7 @@ MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wra
                 "environment", "max_lanes", "policy", "tiers"}
 # Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
 REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
-PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "away_checks", "checks_timeout", "environment"}
+PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "away_checks", "checks_timeout", "reuse_checks", "environment"}
 CHECKS_TIMEOUT = 1800.0  # seconds a project check may run before it counts as failed
 # Seconds `lane send` waits for an inbox lane to take a message before it types it instead. An idle agent
 # takes one in about a second and a busy one at its next step, seconds for most steps; 30 s covers those
@@ -96,6 +96,7 @@ class Config:
     checks: tuple[tuple[str, ...], ...] = ()  # the project's local checks, each an argv (no shell)
     away_checks: tuple[tuple[str, ...], ...] | None = None  # lighter checks for item merges and drop; None: `checks`
     checks_timeout: float = CHECKS_TIMEOUT  # seconds per check
+    reuse_checks: bool = False  # an away merge may take a matching `bosun ratchet checks` pass; off: always runs them
     send_timeout: float = SEND_TIMEOUT  # machine: seconds an inbox lane has to take a message before it is typed
     max_lanes: int | None = None  # machine: cap on active lanes across every registered project; None = off
     # The environment the orchestrator drives (an opaque name, e.g. which server of the adapter's). Its
@@ -165,6 +166,14 @@ def _away_checks(data: Mapping[str, Any], path: Path) -> tuple[tuple[str, ...], 
     if not out:
         raise ConfigError(f"{path}: away_checks must name at least one command line; remove it to use checks")
     return out
+
+
+def _reuse_checks(data: Mapping[str, Any], path: Path) -> bool:
+    """`reuse_checks`: off unless the project says true (docs/ratchet.md: why it is off by default)."""
+    v = data.get("reuse_checks", False)
+    if not isinstance(v, bool):
+        raise ConfigError(f"{path}: reuse_checks must be true or false")
+    return v
 
 
 def missing_checks(checks: tuple[tuple[str, ...], ...], repo: Path) -> list[str]:
@@ -499,6 +508,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
     checks: tuple[tuple[str, ...], ...] = ()
     away_checks: tuple[tuple[str, ...], ...] | None = None
     checks_timeout = CHECKS_TIMEOUT
+    reuse_checks = False
     policy_states = _builtin_policy_states()
     roles = _role_tables(mdata, mpath)
     for role, spec in roles.items():
@@ -528,7 +538,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             lists[f] = _merge_list(f, lists[f], _names(pdata, f, ppath), frozenset(required), ppath)
         lessons = _str(pdata, "lessons", ppath)
         checks, checks_timeout = _checks(pdata, ppath), _checks_timeout(pdata, ppath)
-        away_checks = _away_checks(pdata, ppath)
+        away_checks, reuse_checks = _away_checks(pdata, ppath), _reuse_checks(pdata, ppath)
         project_gates = _gate_tables(pdata, ppath)
         _check_gate_option_names(project_gates, ppath)
         for name, opts in project_gates.items():
@@ -554,7 +564,8 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         roles={r: RoleKit(tuple(spec.get("skills", ())), tuple(spec.get("tools", ())))
                for r, spec in roles.items() if spec.get("skills") or spec.get("tools")},
         policies={r: _policy_from_state(state) for r, state in policy_states.items()},
-        checks=checks, away_checks=away_checks, checks_timeout=checks_timeout, send_timeout=_send_timeout(mdata, mpath),
+        checks=checks, away_checks=away_checks, checks_timeout=checks_timeout,
+        reuse_checks=reuse_checks, send_timeout=_send_timeout(mdata, mpath),
         max_lanes=_max_lanes(mdata, mpath), environment=environment, policy=_policy_flag(mdata, mpath),
         defaulted=defaulted,
     )

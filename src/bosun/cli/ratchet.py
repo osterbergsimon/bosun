@@ -1,4 +1,4 @@
-"""`bosun ratchet on|off|cycle|sync|drained|drop|push-scan|land|status`."""
+"""`bosun ratchet on|off|cycle|checks|sync|drained|drop|push-scan|land|status`."""
 
 from __future__ import annotations
 
@@ -356,6 +356,14 @@ def cmd_ratchet_sync(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_ratchet_checks(args: argparse.Namespace) -> int:
+    """Run and record the checks that gate a ratchet lane's away merge, for its review (`away.check_item`)."""
+    name, repo, store, hooks = ratchet_project(args)
+    passed, lines = away.check_item(name, repo, store, hooks, args.lane, args.head)
+    print(lines, file=sys.stdout if passed else sys.stderr)
+    return EXIT_OK if passed else EXIT_ERROR
+
+
 def cmd_ratchet_drained(args: argparse.Namespace) -> int:
     name, repo, store, hooks = ratchet_project(args)
     summary = None
@@ -605,6 +613,12 @@ def register(sub: argparse._SubParsersAction) -> argparse._SubParsersAction:
                    help="--close parked: the item asks the owner; its bosun issue id, for the owner notice")
     p.add_argument("--project")
     p.set_defaults(fn=cmd_ratchet_cycle)
+    p = rat.add_parser("checks", help="run the checks that gate a ratchet lane's away merge on its head squashed "
+                                      "onto the away tip; record the run for the review and the merge")
+    p.add_argument("lane", help="the build lane")
+    p.add_argument("--head", required=True, help="the head sha under review")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_ratchet_checks)
     p = rat.add_parser("sync", help="merge the integration branch into the away branch, between cycles, "
                                     "gated on the project's checks")
     p.add_argument("--project")
