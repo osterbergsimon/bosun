@@ -38,7 +38,7 @@ MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wra
                 "environment", "max_lanes", "policy", "tiers"}
 # Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
 REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
-PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "checks_timeout", "environment"}
+PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "away_checks", "checks_timeout", "environment"}
 CHECKS_TIMEOUT = 1800.0  # seconds a project check may run before it counts as failed
 # Seconds `lane send` waits for an inbox lane to take a message before it types it instead. An idle agent
 # takes one in about a second and a busy one at its next step, seconds for most steps; 30 s covers those
@@ -94,6 +94,7 @@ class Config:
     policies: Mapping[str, Policy] = field(default_factory=dict)  # every role -> its layered lane policy
     policy: bool = False  # machine: whether lanes turn policy on; off by default until a harness reads it
     checks: tuple[tuple[str, ...], ...] = ()  # the project's local checks, each an argv (no shell)
+    away_checks: tuple[tuple[str, ...], ...] | None = None  # lighter checks for item merges and drop; None: `checks`
     checks_timeout: float = CHECKS_TIMEOUT  # seconds per check
     send_timeout: float = SEND_TIMEOUT  # machine: seconds an inbox lane has to take a message before it is typed
     max_lanes: int | None = None  # machine: cap on active lanes across every registered project; None = off
@@ -140,19 +141,30 @@ def _names(data: Mapping[str, Any], k: str, path: Path) -> list[str]:
     return v
 
 
-def _checks(data: Mapping[str, Any], path: Path) -> tuple[tuple[str, ...], ...]:
+def _checks(data: Mapping[str, Any], path: Path, key: str = "checks") -> tuple[tuple[str, ...], ...]:
     """`checks = ["python3 -m unittest", ...]`: each a command line, split as a POSIX shell would split
     words (shlex) but never run through one."""
-    v = data.get("checks", [])
+    v = data.get(key, [])
     if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
-        raise ConfigError(f"{path}: checks must be a list of command lines")
+        raise ConfigError(f"{path}: {key} must be a list of command lines")
     out = []
     for line in v:
         try:
             out.append(tuple(shlex.split(line)))
         except ValueError as e:
-            raise ConfigError(f"{path}: checks: {line!r}: {e}") from None
+            raise ConfigError(f"{path}: {key}: {line!r}: {e}") from None
     return tuple(out)
+
+
+def _away_checks(data: Mapping[str, Any], path: Path) -> tuple[tuple[str, ...], ...] | None:
+    """`away_checks`: the lighter list for an item's away merge and `drop`; unset is None (they use
+    `checks`); empty is refused, since a merge must be gated by something."""
+    if "away_checks" not in data:
+        return None
+    out = _checks(data, path, "away_checks")
+    if not out:
+        raise ConfigError(f"{path}: away_checks must name at least one command line; remove it to use checks")
+    return out
 
 
 def missing_checks(checks: tuple[tuple[str, ...], ...], repo: Path) -> list[str]:
@@ -485,6 +497,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
     project_key, tiers = "", {}
     machine_tiers = check_tiers(mdata.get("tiers", {}), mpath)
     checks: tuple[tuple[str, ...], ...] = ()
+    away_checks: tuple[tuple[str, ...], ...] | None = None
     checks_timeout = CHECKS_TIMEOUT
     policy_states = _builtin_policy_states()
     roles = _role_tables(mdata, mpath)
@@ -515,6 +528,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             lists[f] = _merge_list(f, lists[f], _names(pdata, f, ppath), frozenset(required), ppath)
         lessons = _str(pdata, "lessons", ppath)
         checks, checks_timeout = _checks(pdata, ppath), _checks_timeout(pdata, ppath)
+        away_checks = _away_checks(pdata, ppath)
         project_gates = _gate_tables(pdata, ppath)
         _check_gate_option_names(project_gates, ppath)
         for name, opts in project_gates.items():
@@ -540,7 +554,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         roles={r: RoleKit(tuple(spec.get("skills", ())), tuple(spec.get("tools", ())))
                for r, spec in roles.items() if spec.get("skills") or spec.get("tools")},
         policies={r: _policy_from_state(state) for r, state in policy_states.items()},
-        checks=checks, checks_timeout=checks_timeout, send_timeout=_send_timeout(mdata, mpath),
+        checks=checks, away_checks=away_checks, checks_timeout=checks_timeout, send_timeout=_send_timeout(mdata, mpath),
         max_lanes=_max_lanes(mdata, mpath), environment=environment, policy=_policy_flag(mdata, mpath),
         defaulted=defaulted,
     )
