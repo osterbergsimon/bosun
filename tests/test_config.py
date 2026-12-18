@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from bosun.config import ConfigError, RoleKit, accepted_homes, build_registry, load_config  # noqa: E402
+from bosun.config import ConfigError, RoleKit, accepted_homes, build_registry, load_config, missing_checks  # noqa: E402
 from bosun.errors import ApiMismatch  # noqa: E402
 from bosun.model import NET_COMMAND_DENIES, ROLES, Policy  # noqa: E402
 
@@ -576,6 +576,37 @@ class ExtensionLoadTest(ConfigCase):
     def test_extension_needs_module(self):
         with self.assertRaisesRegex(ConfigError, "needs a module"):
             self.load(machine='[extensions]\nx = { path = "/p" }')
+
+
+class MissingChecksTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = Path(self._tmp.name)
+
+    def script(self, name, mode):
+        path = self.repo / name
+        path.write_text("#!/bin/sh\n")
+        path.chmod(mode)
+        return name
+
+    def test_a_path_without_the_execute_bit_is_missing(self):
+        self.script("check.sh", 0o644)
+        self.assertEqual(missing_checks((("./check.sh", "--x"),), self.repo), ["./check.sh --x"])
+
+    def test_an_executable_path_is_found(self):
+        self.script("check.sh", 0o755)
+        self.assertEqual(missing_checks((("./check.sh",),), self.repo), [])
+
+    def test_a_path_that_does_not_exist_is_missing(self):
+        self.assertEqual(missing_checks((("./nope.sh",),), self.repo), ["./nope.sh"])
+
+    def test_a_folder_on_a_path_is_missing(self):
+        (self.repo / "tools").mkdir()
+        self.assertEqual(missing_checks((("./tools",),), self.repo), ["./tools"])
+
+    def test_a_bare_word_is_looked_up_on_path(self):
+        self.assertEqual(missing_checks((("sh",), ("no-such-tool-ub7",)), self.repo), ["no-such-tool-ub7"])
 
 
 if __name__ == "__main__":

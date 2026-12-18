@@ -65,6 +65,8 @@ below for what each covers and what none does).
   the head squashed onto the away tip, in a clean worktree, and records the run on the cycle: its tree, the
   away tip, the profile, the list, the timeout and the results (log `<lane>.review.log`). The reviewer reads
   that log for what it covers, and still runs the checks it does not cover (the full `checks`, AGENTS.md's).
+  That reading is safe only because the away merge reruns those checks itself while `reuse_checks` is off, so a
+  forged log cannot get anything merged; turning `reuse_checks` on removes that basis (bosun-dfk).
   The away merge always runs its own checks unless the project sets `reuse_checks = true`. Then it skips its
   run only when the recorded run passed on exactly its tree and away tip, with the very list, profile and
   timeout that gate it now, and prints `checks: reused from <time>; ...` (each result marked `reused`); any
