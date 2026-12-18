@@ -131,6 +131,55 @@ class TickMachineTest(unittest.TestCase):
         new = ratchet.change_caps(st, T0, "keep", None, "new focus", None)
         self.assertEqual(ratchet.tick_pending(new, [], None, T0), ["the cycle is idle: start the next one"])
 
+    def test_empty_scouts_stop_counting_once_the_integration_branch_moves(self):
+        """bosun-7qc.59 m4 and review M1: no cycle, so no sync, runs while the hold stands; a tip other than the
+        integration sha the away branch last met ends it. That sha is `git.met` (set at `on`, moved by every
+        sync, merged or current) or a recorded block's `from`; unknown (an older file): time alone."""
+        st = ratchet.record_report({**fresh(), "git": {**fresh()["git"], "met": "s" * 40, "start_sha": "x" * 40}},
+                                   T0, "scouts-empty")
+        start = ["the cycle is idle: start the next one"]
+        at = T0 + timedelta(hours=1)
+        self.assertEqual(ratchet.tick_pending(st, [], None, at, integration_tip="s" * 40), [])  # not moved
+        self.assertEqual(ratchet.tick_pending(st, [], None, at), [])  # unknown tip: still held
+        self.assertEqual(ratchet.tick_pending(st, [], None, at, integration_tip="m" * 40), start)
+        old = ratchet.record_report(fresh(), T0, "scouts-empty")  # no `met` recorded: time alone
+        self.assertEqual(ratchet.tick_pending(old, [], None, at, integration_tip="m" * 40), [])
+        merged, _ = ratchet.synced(st, T0 - timedelta(hours=1), "a" * 40, "b" * 40)
+        self.assertEqual(merged["git"]["met"], "a" * 40)
+        self.assertEqual(ratchet.tick_pending(merged, [], None, at, integration_tip="a" * 40), [])
+        self.assertEqual(ratchet.tick_pending(merged, [], None, at, integration_tip="m" * 40), start)
+        current, _ = ratchet.synced(st, T0 - timedelta(hours=1), "c" * 40, None)  # nothing to take, still met
+        self.assertEqual(current["git"]["met"], "c" * 40)
+        self.assertEqual(ratchet.tick_pending(current, [], None, at, integration_tip="c" * 40), [])
+        blocked, _ = ratchet.sync_blocked(merged, T0, "conflict", "x", "d" * 40)  # blocked on d: d is no move
+        self.assertEqual(ratchet.tick_pending(blocked, [], None, at, integration_tip="d" * 40), [])
+        self.assertEqual(len(ratchet.tick_pending(blocked, [], None, at, integration_tip="m" * 40)), 1)
+
+    def test_a_deferred_lane_open_keeps_its_cycle_and_the_tick_nudges_it(self):
+        """bosun-7qc.59 review M2: a gate that defers `lane open` leaves the cycle at its step with its item and
+        no lane; the tick nudges it to open again, and its deadline parks it in the end."""
+        st = ratchet.step(fresh(), T0, "build", item="faster start", budget_min=60)
+        (line,) = ratchet.tick_pending(st, [], None, T0 + timedelta(minutes=1))
+        self.assertIn("the cycle is at build (faster start) but no lane is recorded", line)
+        self.assertIn("open it again", line)
+        due, _ = after(st, T0 + timedelta(minutes=1), "idle", [line])
+        self.assertIn("nudge", due)
+        self.assertIsNotNone(ratchet.past_deadline(st, T0 + timedelta(minutes=61)))
+
+    def test_the_tick_reads_the_integration_tip_only_while_empty_scouts_hold(self):
+        from bosun import away
+        from bosun.cli import tick
+        st = ratchet.record_report(fresh(), ratchet.now(), "scouts-empty")
+        with mock.patch.object(away, "away_tip", return_value="m" * 40) as read:
+            self.assertIsNone(tick.integration_tip("orchard", Path("."), fresh()))  # no hold: no fetch
+            read.assert_not_called()
+            self.assertEqual(tick.integration_tip("orchard", Path("."), st), "m" * 40)
+            read.assert_called_once_with(Path("."), st["git"]["integration"])
+        with mock.patch.object(away, "away_tip", side_effect=away.AwayError("git fetch failed: offline")), \
+                mock.patch("sys.stderr") as err:
+            self.assertIsNone(tick.integration_tip("orchard", Path("."), st))  # unreadable: the hold stands
+        self.assertIn("orchard: cannot read", "".join(c.args[0] for c in err.write.call_args_list))
+
     def test_empty_scouts_stop_counting_after_a_sync_took_in_commits_or_24_hours(self):
         st = ratchet.record_report(fresh(), T0, "scouts-empty")
         later = T0 + timedelta(hours=23, minutes=59)
@@ -174,8 +223,8 @@ class TickMachineTest(unittest.TestCase):
         self.assertIn("wrap it up with `bosun ratchet drained`", ratchet.tick_pending(ratchet.drain(st, T0), [], None, T0)[0])
         stuck = {**ratchet.drain(st, T0), "blocked": {"outcome": "conflict", "reason": "README.md", "from": "x", "at": "y"}}
         self.assertEqual(ratchet.tick_pending(stuck, [], None, T0),
-                         ["the period is draining, but a sync conflict blocks the wrap-up (README.md): tell the "
-                          "owner; `bosun ratchet drained` once it is settled"])
+                         ["the period is draining, but a sync conflict blocks the wrap-up (README.md): run "
+                          "`bosun ratchet drained` again (it syncs first); the owner has the notice"])
         running = ratchet.step(st, T0, "scout", lane="orc-scout")
         self.assertEqual(ratchet.tick_pending(running, ["orc-scout"], None, T0), [])
         self.assertEqual(ratchet.tick_pending(running, [], None, T0),
@@ -293,7 +342,7 @@ class TickMachineTest(unittest.TestCase):
         (line,) = ratchet.tick_pending(capped, [], None, T0)
         self.assertIn("at its --max-items cap", line)
         self.assertIn("a sync conflict blocks the wrap-up", line)
-        self.assertIn("tell the owner", line)
+        self.assertIn("run `bosun ratchet drained` again (it syncs first); the owner has the notice", line)
 
     def test_old_state_without_parks_reads_empty_and_a_parked_close_records_it(self):
         st = fresh()

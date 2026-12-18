@@ -309,6 +309,24 @@ class RatchetCliTest(CliCase):
                                                          "pr": 50, "end": "2026-12-12T07:00:00+01:00",
                                                          "max_items": 2, "continued": False})])
 
+    def test_the_empty_scouts_hold_stands_while_main_never_moves(self):
+        """bosun-7qc.59 review M1: the hold compares main's tip with the integration sha the away branch met
+        (at `on`, the start commit's parent), never with the start commit itself."""
+        from bosun import away
+        main = self.head()
+        self.ok("ratchet", "on", "--until", "07:00")
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual(st["git"]["met"], main)
+        tip = away.away_tip(self.repo, "main")
+        self.assertEqual(tip, main)
+        at = ratchet.now()
+        held = ratchet.record_report(st, at, "scouts-empty")
+        later = at + timedelta(minutes=5)
+        self.assertTrue(ratchet.scouts_empty_holds(held, later, tip))
+        self.assertEqual(ratchet.tick_pending(held, [], None, later, tip), [])
+        self.assertFalse(ratchet.scouts_empty_holds(held, later, "f" * 40))  # main moved
+        self.assertFalse(ratchet.scouts_empty_holds(held, at + timedelta(hours=24), tip))  # the 24-hour path
+
     def test_on_without_until_is_refused_and_changes_nothing(self):
         err = self.refused("ratchet", "on")
         self.assertIn("needs --until", err)

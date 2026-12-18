@@ -738,6 +738,17 @@ class AwayMergeTest(CliCase):
         self.assertEqual(out_of("ls-remote", "origin", "refs/heads/main", cwd=self.repo).split()[0], main)
         self.assertIn("nothing to sync", self.ok("ratchet", "sync"))
 
+    def test_a_sync_that_finds_the_away_branch_current_moves_met(self):
+        """bosun-7qc.59 review m1: every sync, merged or already current, records the integration sha met."""
+        self.project()
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        main = out_of("rev-parse", "origin/main", cwd=self.repo)
+        self.store.update_ratchet("orchard", lambda st: ({**st, "git": {**st["git"], "met": "0" * 40}}, None))
+        self.assertIn("nothing to sync", self.ok("ratchet", "sync"))
+        st = self.store.get_ratchet("orchard")
+        self.assertEqual(st["git"]["met"], main)
+        self.assertEqual((st["syncs"], st["blocked"]), ([], None))  # no merge recorded, no block
+
     def test_the_sync_is_not_counted_toward_max_items(self):
         self.project()
         self.ok("ratchet", "on", "--until", "2027-12-31T23:00", "--max-items", "1")
@@ -791,6 +802,9 @@ class AwayMergeTest(CliCase):
         err = self.sync_refused()
         self.assertIn("sync refused, nothing pushed: check", err)
         self.assertIn("failed (exit 1)", err)
+        # bosun-7qc.59 review m2: the refusal gives the no-wait default, never "tell the owner".
+        self.assertIn("cycles go on, unsynced; the owner has the notice; never resolve it by dropping either side", err)
+        self.assertNotIn("Tell the owner", err)
         st = self.store.get_ratchet("orchard")
         self.assertEqual((st["blocked"]["outcome"], st["blocked"]["from"]), ("red", main))
         self.assertEqual(self.events("ratchet.sync")[-1]["outcome"], "red")

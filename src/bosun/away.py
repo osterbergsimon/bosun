@@ -276,7 +276,9 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
                 except AwayError as e:
                     raise CliError(f"{name}: {e}") from None
             new = ratchet_summary._ensure_summary_pr(name, repo, new)
-            return new, new, [("ratchet.sync", {"project": name, **data})]
+            # A sync that finds the branch current and clears nothing only moves `git.met`: no event.
+            told = merge or st.get("blocked")
+            return new, new, [("ratchet.sync", {"project": name, **data})] if told else []
         return settled(store, hooks, name, change)
 
     def block(main: str, outcome: str, reason: str) -> str:
@@ -284,10 +286,10 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
             new, data = ratchet.sync_blocked(st, at, outcome, reason, main)
             return new, new, [("ratchet.sync", {"project": name, **data})]
         settled(store, hooks, name, change)
-        held = ("still draining, the summary PR not made ready" if wrap_up
-                else "no new cycle until a sync lands")
-        raise CliError(f"{name}: sync refused, nothing pushed: {reason}; {held}. "
-                       "Tell the owner; never resolve it by dropping either side")
+        held = ("still draining, the summary PR not made ready: run `bosun ratchet drained` again when the tick "
+                "says" if wrap_up else "cycles go on, unsynced")
+        raise CliError(f"{name}: sync refused, nothing pushed: {reason}; {held}; "
+                       "the owner has the notice; never resolve it by dropping either side")
 
     try:
         tip = away_tip(repo, branch)
@@ -296,10 +298,7 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
     except (AwayError, ValueError) as e:
         raise CliError(f"{name}: {e}") from None
     if not lacking:
-        if st.get("blocked"):
-            record(main)
-        else:
-            refresh_summary(store, hooks, name, repo)
+        record(main)  # records `git.met` (and clears a block); `synced` with no merge adds no `syncs` entry
         return (f"{name}: {branch} already has {integration} at {main[:7]}; nothing to sync"
                 + (" (block cleared)" if st.get("blocked") else ""))
     if not cfg.checks:

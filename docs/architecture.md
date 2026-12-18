@@ -956,7 +956,7 @@ commands are `bosun ratchet` (see The CLI).
   exclusive `flock` on `.ratchet.json.lock` beside it (`StateStore.update_ratchet`), so two bosun
   processes never lose each other's change:
   `{v: 1, phase: "on"|"draining", period: {started, end (null: until off), ended}, caps: {max_items},
-  owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha},
+  owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha, met},
   merges: [{pr, item, sha, issue?, checks?, paths?, at, dropped?: {revert, at, checks?}}],
   parks: [{item, pr, at}], queue_unreadable?: {at},
   syncs: [{from, sha, at}], blocked: null or {outcome: conflict|red, reason, from, at},
@@ -978,8 +978,11 @@ commands are `bosun ratchet` (see The CLI).
   (`YYYY-MM-DD`) a daily digest was last recorded for, or empty.
   `reports` holds only the coordinator-only state kind and, for a parked item, its bosun issue id: never
   agent-written text. A file from before it reads as an empty list. A `scouts-empty` report holds the next scout
-  back only until a sync took in commits after its `at`, or 24 hours; it never drains or wraps up the period (an
-  entry without `at`, from an older file, holds nothing).
+  back only until a sync took in commits after its `at`, the integration branch's tip on origin differs from the
+  sha the away branch last met (the recorded block's `from`, else `git.met`: set at `on` to the start commit's
+  parent and moved by every sync, merged or already current; none in an older file; the tick fetches the tip
+  only while the report holds, and an unreadable tip or `met` leaves the hold to time), or 24 hours; it never
+  drains or wraps up the period (an entry without `at`, from an older file, holds nothing).
   Times are ISO 8601 with offset. A file that is not JSON, has another `v` or another shape is unreadable: it starts
   nothing, `status` says so, and `on` never overwrites it (it holds the record of what was merged).
 - **Events** (`lane_id` null; `data.project` always): `ratchet.on` {branch, pr, end, max_items,
@@ -1032,7 +1035,8 @@ commands are `bosun ratchet` (see The CLI).
   nothing and records `blocked`, which keeps its notice and its summary line but holds no cycle back; the
   coordinator tries `sync` again before each cycle, and one that lands (or finds the away branch already
   has the integration branch, after the owner settled it there) clears it. bosun never resolves a
-  conflict, and the coordinator never does by dropping either side: it tells the owner. No checks named:
+  conflict, and the coordinator never does by dropping either side; the owner learns of it from the notice.
+  No checks named:
   refused, as for an away merge. Files written before this (no `syncs` or `blocked`) read as empty.
 - **Away merge** (`bosun lane merge <lane> --head <sha>` for a lane opened with `--ratchet`). The gate is
   the project's own local checks, not GitHub CI: CI belongs to the integration branch and gates only the
@@ -1210,11 +1214,12 @@ commands are `bosun ratchet` (see The CLI).
   Work pending: an open lane's report not answered yet (`blocked` too: the coordinator answers it or parks the
   item), a lane that exited without one, messages in the coordinator's inbox, a draining period whose cycle
   is idle, and an idle on period at its `--max-items` cap (each: wrap up; or, with a sync block
-  recorded, tell the owner), an idle cycle a new one may follow (on, below its caps, the owner's queue not
-  holding it back, and no `scouts-empty` report under 24 hours old with no sync that took in commits since;
+  recorded, run `drained` again, which syncs first), an idle cycle a new one may follow (on, below its caps,
+  the owner's queue not holding it back, and no `scouts-empty` report still holding, as under `reports` above;
   `on --continue --focus` with a new focus drops that report; with a sync block recorded the line says to run
   `sync` again first), and a running cycle none of whose
-  lanes is open (a running lane at work is not pending, draining or not). Backoff per kind (`start`,
+  lanes is open (a running lane at work is not pending, draining or not; one with no lane recorded, as after a
+  gate deferred `lane open`, says to open it again, and its deadline parks it in the end). Backoff per kind (`start`,
   `nudge`, `deadline`, `blocked`, `unknown`, `unreachable`): 45, then 90, then 180 minutes between
   repeats. Each record keeps what it is `about` (the pending lines' hash, the deadline); the backoff starts
   again from 45 only when that changes or goes (a start's when the coordinator is seen alive), never
