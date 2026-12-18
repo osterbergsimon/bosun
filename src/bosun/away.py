@@ -126,12 +126,14 @@ class CheckRun:
     how long it ran, to a tenth)."""
     failed: str | None
     results: tuple[dict[str, Any], ...]
+    reused: str | None = None  # when the merge took a recorded run (`bosun ratchet checks`): when it ran
 
     def line(self) -> str:
-        """`checks: `a` pass, `b` pass; log <path>[; profile away_checks]`: each check with its result, where
-        the log is, and (for an item merge or a drop) which list gated it."""
+        """`checks: [reused from <time>; ]`a` pass, `b` pass; log <path>[; profile away_checks]`: each check with
+        its result, where the log is, and (for an item merge or a drop) which list gated it."""
         profile = self.results[0].get("profile")
-        return f"checks: {_ran(self.results)}; log {self.results[0]['log']}" + (f"; profile {profile}" if profile else "")
+        return (f"checks: {f'reused from {self.reused}; ' if self.reused else ''}{_ran(self.results)}; "
+                f"log {self.results[0]['log']}" + (f"; profile {profile}" if profile else ""))
 
 
 def gate_profile(cfg: Any) -> tuple[str, Sequence[Sequence[str]]]:
@@ -352,6 +354,94 @@ def squashed(repo: Path, target: str, mark: str) -> tuple[int, str] | None:
     return None
 
 
+def flattens(repo: Path, head: str, tip: str, target: str, integration: str) -> str | None:
+    """Why squashing `head` onto the away tip would flatten commits of the integration branch into the item, or None."""
+    flattened = carried_from(repo, head, tip, away_tip(repo, integration))
+    if flattened:
+        return (f"the head carries {flattened} commit(s) of {integration} that {target} lacks; "
+                f"merge {target} into the lane, not {integration}, and review again")
+    return None
+
+
+def _tree(trial: Trial) -> str:
+    return git(trial.repo, "rev-parse", f"{trial.merge}^{{tree}}")
+
+
+def reusable(st: Mapping[str, Any] | None, lane: str, trial: Trial, cfg: Any) -> Mapping[str, Any] | None:
+    """The cycle's recorded check run (`bosun ratchet checks`) when it passed on exactly this item merge's
+    tree, onto exactly this away tip, with exactly the list, profile and timeout that gate it now; else None
+    (the merge runs the checks)."""
+    rec = ((st or {}).get("cycle") or {}).get("checked")
+    profile, gating = gate_profile(cfg)
+    if not isinstance(rec, Mapping) or rec.get("failed") is not None:
+        return None
+    results = rec.get("results")
+    if not (isinstance(results, list) and len(results) == len(gating)
+            and all(isinstance(r, Mapping) and r.get("result") == "pass" for r in results)):
+        return None
+    want = {"lane": lane, "tree": _tree(trial), "tip": trial.tip, "profile": profile,
+            "checks": [list(a) for a in gating], "timeout": cfg.checks_timeout}
+    return rec if all(rec.get(k) == v for k, v in want.items()) else None
+
+
+def check_item(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], lane: str, head: str) -> tuple[bool, str]:
+    """`bosun ratchet checks`: run the checks that gate `lane`'s away merge on its head squashed onto the away
+    tip, in a clean worktree, as the merge would, and record the run on the cycle (`checked`) for the reviewer
+    to read and the merge to reuse. Gives (passed, the lines to print)."""
+    from .cli.core import CliError, load, shown
+    from .cli.ratchet import settled
+
+    try:
+        rec = store.read_lane(name, lane)
+    except (OSError, ValueError):
+        rec = None
+    if rec is None or rec.workspace is None or not rec.workspace.branch:
+        raise CliError(f"{lane}: no such lane with a branch in {name}")
+    cfg = load(repo)
+    branch, target = rec.workspace.branch, rec.workspace.base
+
+    def gate(st: Mapping[str, Any] | None) -> str | None:
+        if st is None:
+            return f"the ratchet is off for {name}"
+        if st["git"]["branch"] != target:
+            return f"the lane was cut from {target}, but the ratchet's away branch is {st['git']['branch']}"
+        return ratchet.why_no_merge(st, lane)
+
+    st = shown(store, name)
+    why = gate(st) or (None if cfg.checks else f"{name} names no local checks: set checks = [\"<command>\", ...] "
+                                                 "in .bosun/project.toml")
+    if why:
+        raise CliError(f"{lane}: {why}")
+    try:
+        fetch_commit(repo, branch, head)
+        tip = away_tip(repo, target)
+        why = flattens(repo, head, tip, target, st["git"]["integration"])
+        if why:
+            raise CliError(f"{lane}: {why}")
+        trial = Trial(repo, tip, head, f"away: {st['cycle']['item']}", squash=True)
+    except AwayError as e:
+        raise CliError(f"{lane}: {e}") from None
+    try:
+        profile, gating = gate_profile(cfg)
+        ran = run_checks(gating, trial.path, cfg.checks_timeout, store.root / name / "checks" / f"{lane}.review.log",
+                         profile)
+        record = {"lane": lane, "head": head, "tree": _tree(trial), "tip": trial.tip, "profile": profile,
+                  "checks": [list(a) for a in gating], "timeout": cfg.checks_timeout, "failed": ran.failed,
+                  "results": list(ran.results)}
+    finally:
+        trial.close()
+
+    def change(st: dict[str, Any], at: Any) -> Any:
+        why = gate(st)  # again, under the lock: the cycle may have moved on meanwhile
+        if why:
+            raise CliError(f"{lane}: {why}; nothing recorded")
+        return {**st, "cycle": {**st["cycle"], "checked": {**record, "at": ratchet.stamp(at)}}}, None, []
+    settled(store, hooks, name, change)
+    said = (f"{lane}: checks {'failed' if ran.failed else 'passed'} on {head[:7]} squashed onto {target} at "
+            f"{tip[:7]}; recorded")
+    return not ran.failed, "\n".join([said, *([ran.failed] if ran.failed else []), ran.line()])
+
+
 def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneRecord) -> int:
     """A ratchet lane: squash its reviewed head onto the away branch as one commit, gated on the project's
     own checks run on that very commit, record it under the project's ratchet lock and close the item PR
@@ -446,11 +536,9 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
     try:
         fetch_commit(repo, branch, args.head)
         tip = away_tip(repo, target)
-        integration = st["git"]["integration"]
-        flattened = carried_from(repo, args.head, tip, away_tip(repo, integration))
-        if flattened:
-            raise CliError(f"{lane}: the head carries {flattened} commit(s) of {integration} that {target} lacks; "
-                           f"merge {target} into the lane, not {integration}, and review again")
+        why = flattens(repo, args.head, tip, target, st["git"]["integration"])
+        if why:
+            raise CliError(f"{lane}: {why}")
         # The squash commit's message: the item, its PR, then every message of the commits it squashes.
         carried = scan.commit_messages(repo, args.head, tip)
         made = f"Pull request #{number} (lane {lane}, head {args.head})"
@@ -486,9 +574,13 @@ def merge_away(args: argparse.Namespace, project: str, repo: Path, rec: LaneReco
             raise CliError(f"{lane}: cannot scan the item ({e}); {nothing}") from None
         if hits:
             raise CliError(f"{lane}: {scan_refusal(hits, nothing)}")
-        log = store.root / project / "checks" / f"{lane}.log"
-        profile, gating = gate_profile(cfg)
-        ran = run_checks(gating, trial.path, cfg.checks_timeout, log, profile)
+        done = reusable(shown(store, project), lane, trial, cfg)
+        if done:  # bosun ran these very checks on this very tree and tip (`bosun ratchet checks`): not again
+            ran = CheckRun(None, tuple({**r, "reused": done["at"]} for r in done["results"]), done["at"])
+        else:
+            profile, gating = gate_profile(cfg)
+            ran = run_checks(gating, trial.path, cfg.checks_timeout, store.root / project / "checks" / f"{lane}.log",
+                             profile)
         if ran.failed:
             raise CliError(f"{lane}: {ran.failed}; {nothing} ({ci})")
 

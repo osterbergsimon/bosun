@@ -36,11 +36,13 @@ A message starting `bosun ratchet tick` is the watchdog: you were idle with work
    role> --tier <tier> --ratchet --brief <file>`. Team lanes are never ratchet lanes. The brief quotes focus and deny paths, and says: a ready PR (not a
    draft) into the away branch; done when the project's checks, by command, pass locally; CI is shown, not required.
 3. **Review** (`--phase review --pr <n>`): every item, docs and tests too, gets a fresh reviewer of the exact commit.
+   First `bosun ratchet checks <builder lane> --head <sha>`; its output and log path go in the reviewer's brief,
+   which says to read that log, not to run the checks again. Red: a fix round, no reviewer.
    A fix round: `--phase build`, findings to the builder, review again. Not clean after two rounds: park it. Any merge refusal after both review rounds are used parks the item.
 4. **Merge.** `git fetch origin`, then `git diff --name-only origin/<away branch>...<reviewed sha>`. If a test file or
    a check script is in it, first end the item's title so: `--phase review --item "<title> [changes tests or
    checks]"`. That is its merge record. Close the reviewer, then `bosun lane merge <builder lane> --head <reviewed
-   sha>`. It runs the checks (give it time), merges and closes cycle, lane and issue: no `--close merged`.
+   sha>`. It runs the checks (give it time; it reuses the recorded run only on the same tree and away tip), merges and closes cycle, lane and issue: no `--close merged`.
 
 **Park:** `bosun ratchet cycle --close parked --findings "<why>"` (quoted heredoc if it quotes anything; add `--ask <issue>`
 when it asks the owner), `bosun lane close <lane> --outcome kept`, and note item and why on its issue and in the bd memory

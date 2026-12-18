@@ -58,6 +58,13 @@ below for what each covers and what none does).
   <path>` (a merge or drop adds `; profile away_checks` or `; profile checks`; also `checks` in `--json`,
   each result carrying `profile` and `seconds` (how long it ran), the merge's entry in the ratchet state and cycle event, and the
   summary PR's item line, `checks (`away_checks`): ...`).
+  `bosun ratchet checks <lane> --head <sha>` (the coordinator, at review) runs those same checks itself on
+  the head squashed onto the away tip, in a clean worktree, and records the run on the cycle: its tree, the
+  away tip, the profile, the list, the timeout and the results (log `<lane>.review.log`). The reviewer reads
+  that log instead of running the checks again. The away merge skips its own run only when the recorded run
+  passed on exactly its tree and away tip, with the very list, profile and timeout that gate it now, and then
+  prints `checks: reused from <time>; ...` (each result marked `reused`). Any difference runs the checks.
+  A sync, a drop and the summary PR's CI always run their own.
 - **`bosun ratchet on` checks these for you.** It only checks and prints; it changes nothing. It refuses
   (exit 1, no state written) without `--until` (a new period needs an end, even if that is `none`), when the project names no
   `checks` or when Claude Code has not trusted the checkout (`bosun doctor` shows the same `UNTRUSTED`

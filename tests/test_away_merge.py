@@ -223,6 +223,122 @@ class AwayMergeTest(CliCase):
         self.assertEqual(strip(self.store.get_ratchet("orchard")["syncs"][0]["checks"]), want)
         self.assertEqual(strip(self.events("ratchet.sync")[-1]["checks"]), want)
 
+    # -- bosun ratchet checks: one bosun-run check per tree, shared by the review and the merge
+    def counting(self):
+        """A check that passes unless the tree has `red`, and counts each run in a file outside the tree."""
+        self.runs = self.tmp / "runs"
+        return ("python3 -c \"import pathlib, sys; open(%r, 'a').write('x'); "
+                "sys.exit(1 if pathlib.Path('red').exists() else 0)\"" % str(self.runs))
+
+    def run_count(self):
+        return len(self.runs.read_text()) if self.runs.exists() else 0
+
+    def test_a_merge_after_a_matching_recorded_pass_reuses_it_and_runs_nothing(self):
+        self.project(checks=(self.counting(),))
+        sha = self.ratchet_lane("--max-items", "3")
+        out = self.ok("ratchet", "checks", "abc-1", "--head", sha)
+        self.assertIn(f"abc-1: checks passed on {sha[:7]} squashed onto {BRANCH}", out)
+        log = str(self.store.root / "orchard" / "checks" / "abc-1.review.log")
+        self.assertIn(f"; log {log}; profile checks", out)
+        self.assertEqual(self.run_count(), 1)
+        rec = self.store.get_ratchet("orchard")["cycle"]["checked"]
+        self.assertEqual((rec["head"], rec["tip"], rec["profile"], rec["failed"]), (sha, self.away_tip(), "checks", None))
+        self.set_pr(sha)
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(self.run_count(), 1)  # nothing ran again
+        self.assertIn(f"checks: reused from {rec['at']}; ", out)
+        merge = self.merges()[0]
+        self.assertEqual([(c["result"], c["reused"], c["log"]) for c in merge["checks"]], [("pass", rec["at"], log)])
+        self.assertEqual(out_of("rev-parse", f"{merge['sha']}^{{tree}}", cwd=self.repo), rec["tree"])
+        self.assertNotIn("checked", self.store.get_ratchet("orchard")["cycle"])  # the next cycle starts clean
+
+    def test_a_moved_away_tip_runs_the_checks_again(self):
+        self.project(checks=(self.counting(),))
+        sha = self.ratchet_lane("--max-items", "3")
+        self.ok("ratchet", "checks", "abc-1", "--head", sha)
+        self.away_commit("other.txt", "other\n")
+        self.set_pr(sha)
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertEqual(self.run_count(), 2)
+        self.assertNotIn("reused", out)
+        self.assertNotIn("reused", self.merges()[0]["checks"][0])
+
+    def checks_then_config_changes(self, extra):
+        """A recorded pass, then the project's checks config changes before the merge: the merge's output."""
+        self.project(checks=(self.counting(),))
+        sha = self.ratchet_lane("--max-items", "3")
+        self.ok("ratchet", "checks", "abc-1", "--head", sha)
+        toml = self.repo / ".bosun" / "project.toml"
+        toml.write_text(toml.read_text() + extra)
+        git("commit", "-q", "-am", "other checks", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
+        self.set_pr(sha)
+        return self.ok("lane", "merge", "abc-1", "--head", sha)
+
+    def test_a_changed_timeout_runs_the_checks_again(self):
+        self.assertNotIn("reused", self.checks_then_config_changes("checks_timeout = 99\n"))
+        self.assertEqual(self.run_count(), 2)
+
+    def test_a_changed_checks_list_runs_the_new_list(self):
+        out = self.checks_then_config_changes('away_checks = ["true"]\n')
+        self.assertNotIn("reused", out)
+        self.assertIn("profile away_checks", out)
+        self.assertEqual(self.run_count(), 1)  # the new list ran, not the recorded one
+
+    def test_a_new_head_runs_the_checks_again(self):
+        self.project(checks=(self.counting(),))
+        sha = self.ratchet_lane("--max-items", "3")
+        self.ok("ratchet", "checks", "abc-1", "--head", sha)
+        (self.ws / "feature.txt").write_text("faster\n")
+        git("commit", "-q", "-am", "fix round", cwd=self.ws)
+        git("push", "-q", "origin", f"HEAD:refs/heads/{self.branch}", cwd=self.ws)
+        head = out_of("rev-parse", "HEAD", cwd=self.ws)
+        self.set_pr(head)
+        out = self.ok("lane", "merge", "abc-1", "--head", head)
+        self.assertNotIn("reused", out)
+        self.assertEqual(self.run_count(), 2)
+
+    def test_a_recorded_red_is_recorded_and_the_merge_runs_the_checks_itself(self):
+        self.project(checks=(self.counting(),))
+        sha = self.ratchet_lane("--max-items", "3", files={"red": "x\n"})
+        rc, out, err = self.run_cli("ratchet", "checks", "abc-1", "--head", sha)
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("abc-1: checks failed on", err)
+        self.assertIn("failed (exit 1)", err)
+        self.assertIn("failed (exit 1)", self.store.get_ratchet("orchard")["cycle"]["checked"]["failed"])
+        self.set_pr(sha)
+        self.assertIn("failed (exit 1)", self.refused("abc-1", sha))
+        self.assertEqual(self.run_count(), 2)
+
+    def test_a_forged_or_partial_record_is_not_reused(self):
+        self.project(checks=(self.counting(),))
+        sha = self.ratchet_lane("--max-items", "3")
+        self.ok("ratchet", "checks", "abc-1", "--head", sha)
+        good = self.store.get_ratchet("orchard")["cycle"]["checked"]
+        for bad in ({}, {"results": []}, {"results": [{**good["results"][0], "result": "fail"}]}, {"lane": "abc-2"},
+                    {"tree": "0" * 40}, {"profile": "away_checks"}, {"failed": "check failed"}):
+            with self.subTest(bad=bad):
+                def forge(raw, bad=bad):
+                    raw["cycle"]["checked"] = {**good, **bad}
+                    return raw, None
+                self.store.update_ratchet("orchard", forge)
+                trial = away.Trial(self.repo, self.away_tip(), sha, "x", squash=True)
+                try:
+                    cfg = load_config(self.repo)
+                    got = away.reusable(self.store.get_ratchet("orchard"), "abc-1", trial, cfg)
+                    self.assertEqual(got is not None, not bad)  # only the record bosun wrote is reused
+                finally:
+                    trial.close()
+
+    def test_ratchet_checks_is_refused_off_the_cycles_lane(self):
+        self.project(checks=(self.counting(),))
+        sha = self.ratchet_lane("--max-items", "3")
+        self.ok("ratchet", "cycle", "--phase", "build")
+        rc, _, err = self.run_cli("ratchet", "checks", "abc-1", "--head", sha)
+        self.assertEqual(rc, 1)
+        self.assertIn("not review or merge", err)
+        self.assertEqual(self.run_count(), 0)
+
     def test_checks_green_squashes_the_item_onto_the_away_branch_and_counts_it(self):
         self.project()
         sha = self.ratchet_lane("--max-items", "3")
