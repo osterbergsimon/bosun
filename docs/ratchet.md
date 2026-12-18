@@ -51,16 +51,20 @@ below for what each covers and what none does).
 - **Checks in `.bosun/project.toml`.** The project must name `checks = ["<command>", ...]`, committed to
   the integration branch. An away merge and a sync are gated on them; with none, every merge and sync
   is refused. `checks_timeout` sets seconds per check (default 1800).
+  A project may also name a lighter `away_checks = ["<command>", ...]` (same form; empty is refused).
+  An item's away merge and `drop` then run it instead of `checks`; every sync (between cycles and at
+  `drained`) and the summary PR's CI still run the full `checks`. Unset, `checks` gates everything.
   Each merge and sync prints a second line naming what gated it: `checks: `<command>` pass, ...; log
-  <path>` (also `checks` in `--json`, the merge's entry in the ratchet state and cycle event, and the
-  summary PR's item line).
+  <path>` (a merge or drop adds `; profile away_checks` or `; profile checks`; also `checks` in `--json`,
+  each result carrying `profile`, the merge's entry in the ratchet state and cycle event, and the
+  summary PR's item line, `checks (`away_checks`): ...`).
 - **`bosun ratchet on` checks these for you.** It only checks and prints; it changes nothing. It refuses
   (exit 1, no state written) without `--until` (a new period needs an end, even if that is `none`), when the project names no
   `checks` or when Claude Code has not trusted the checkout (`bosun doctor` shows the same `UNTRUSTED`
   line). It warns, and still starts, when no
   `bosun ratchet tick` ran on this machine in the last 30 minutes (each tick writes a heartbeat time,
   `ratchet-tick.heartbeat` in the state folder, even with every ratchet off) or when `gh auth status`
-  fails, or when the first word of a check is not found on PATH (`bosun doctor` names those too).
+  fails, or when the first word of a check or an away check is not found on PATH (`bosun doctor` names those too).
   `on --continue` does not repeat the checks.
 - **A repo that can take per-worktree hooks.** The first ratchet lane turns on
   `extensions.worktreeConfig` in the repo's shared git config and leaves it on (it changes nothing for
