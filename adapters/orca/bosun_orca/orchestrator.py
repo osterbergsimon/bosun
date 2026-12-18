@@ -501,7 +501,8 @@ class OrcaOrchestrator:
     def _closed(self, address: str) -> bool:
         """Whether a whole `terminal list` shows nothing of the terminal behind this stale handle: not the
         handle, not its PTY (kept when Orca reissues a handle), not its pane (kept when the PTY is replaced).
-        False when that cannot be told."""
+        False when that cannot be told, and with no recorded pane: `_moved` then cannot find a terminal Orca
+        reissued under a new handle, so the handle alone proves nothing."""
         path = self._pane_file(address)
         if path is None:
             return False

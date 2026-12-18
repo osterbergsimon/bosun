@@ -80,6 +80,7 @@ class CloseResult:
     outcome: str
     workspace_removed: bool = False
     errors: tuple[str, ...] = ()  # steps that failed; the close carried on past each of them
+    closed: bool = True  # the lane's record is `closed`; False for a merged close that stopped at the tracker
 
     @property
     def ok(self) -> bool:
@@ -856,6 +857,8 @@ def close_lane(
     record = state.read_lane(project, lane_id)
     request, run = record.request, _Run(ports, state, project)
     removed = False
+    # A review checkout holds no branch: its lane never closes the issue, whatever the outcome (bosun-0pq).
+    closes_issue = outcome == "merged" and request.workspace != "commit"
 
     def attempt(what: str, fn: Callable[[], None]) -> bool:
         try:
@@ -876,19 +879,20 @@ def close_lane(
         # the merge gate checked it, so its branch never looks merged to git here; removing it must not wait for that.
         removed = attempt("workspace remove",
                           lambda: ports.workspace.remove(ws, force=force or outcome == "merged"))
-    if outcome == "merged":
+    if closes_issue:
         # Close the issue first: until it is closed, the lane's own phase (`merged`) is what keeps another
         # lane's close from releasing it. If the tracker close fails the lane stays `merged`, still holding
         # the issue, so the close can be rerun.
         if not attempt("tracker close", lambda: ports.tracker.close(request.issue, reason or "merged")):
             attempt("state", lambda: state.update_phase(project, lane_id, "merged"))
-            return CloseResult(lane_id, outcome, removed, tuple(run.errors))
-        attempt("state", lambda: state.update_phase(project, lane_id, "closed", outcome=outcome))
+            return CloseResult(lane_id, outcome, removed, tuple(run.errors), closed=False)
+        recorded = attempt("state", lambda: state.update_phase(project, lane_id, "closed", outcome=outcome))
     else:
         # Here the phase goes first: `_unclaim` reads it to see who else holds the issue, so of two lanes
         # closing together the later one sees the earlier as closed and releases the issue. A close
         # interrupted before the unclaim finishes puts the lane back as it was, so it can be closed again.
-        if attempt("state", lambda: state.update_phase(project, lane_id, "closed", outcome=outcome)):
+        recorded = attempt("state", lambda: state.update_phase(project, lane_id, "closed", outcome=outcome))
+        if recorded:
             try:
                 attempt("tracker unclaim", lambda: _unclaim(ports, state, project, lane_id, request.issue))
             except BaseException:
@@ -898,7 +902,7 @@ def close_lane(
         else:
             attempt("tracker unclaim", lambda: _unclaim(ports, state, project, lane_id, request.issue))
     run.emit("lane.closed", lane_id, issue=request.issue, outcome=outcome, workspace_removed=removed)
-    return CloseResult(lane_id, outcome, removed, tuple(run.errors))
+    return CloseResult(lane_id, outcome, removed, tuple(run.errors), closed=recorded)
 
 
 def restart_lane(

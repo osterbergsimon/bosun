@@ -458,6 +458,14 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(hook.events[-1], "lane.closed")
         self.assertEqual(self.kinds()[-1], "lane.closed")
 
+    def test_a_close_whose_record_closed_says_so_though_a_step_failed(self):  # bosun-6q8
+        p = self.ports()
+        open_lane(self.request(), p, self.state, self.persona)
+        p.orchestrator.stop = lambda h: (_ for _ in ()).throw(PortError("orca: terminal_handle_stale"))
+        res = close_lane("demo", "DEMO-1-b", "kept", p, self.state)
+        self.assertTrue(res.closed)
+        self.assertFalse(res.ok)
+
     def test_close_abandoned_releases(self):
         p = self.ports()
         open_lane(self.request(), p, self.state, self.persona)
@@ -546,6 +554,16 @@ class PipelineTest(unittest.TestCase):
         p = self.builder_and_reviewer(ClaimTracker(self.log))
         self.close(p, "DEMO-1-b", "merged")
         self.assertIn("tracker.close:merged", self.log)
+
+    def test_a_reviewers_merged_close_never_closes_the_issue(self):  # bosun-0pq
+        tracker = ClaimTracker(self.log)
+        p = self.builder_and_reviewer(tracker)
+        self.close(p, "DEMO-1-r", "merged")
+        self.assertFalse(tracker.closed)
+        self.assertNotIn("tracker.close:merged", self.log)
+        self.assertEqual(tracker.lanes, {"DEMO-1-b"})
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-r").phase, "closed")
+        self.assertEqual(self.state.read_lane("demo", "DEMO-1-b").phase, "started")
 
     def test_lanes_on_other_issues_or_projects_do_not_hold_the_claim(self):
         tracker = ClaimTracker(self.log)
