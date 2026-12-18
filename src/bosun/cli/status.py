@@ -170,16 +170,32 @@ def queue_json(queue: Queue) -> dict[str, list[dict[str, Any]]]:
 WAITING_LABEL = "waiting"  # the owner's mark on a queued item that waits on them
 
 
+def note_queue_unreadable(store: StateStore, project: str) -> bool:
+    """Record the first unreadable queue of the period in the ratchet state (nothing when the ratchet is off).
+    True when it is new, or when there is no period to record it in (then it is always worth the warning)."""
+    def change(raw: dict[str, Any]) -> Any:
+        if not raw:
+            return None, True
+        new = ratchet.queue_unreadable(raw, ratchet.now())
+        return new, new is not None
+
+    try:
+        return store.update_ratchet(project, change)
+    except (ValueError, OSError):
+        return True
+
+
 def queue_split(store: StateStore, project: str, tracker: Any) -> tuple[str | None, list[Any]]:
     """(why the owner's queue holds back a new ratchet cycle or None, the items held back for the owner).
     An item is ready or has an open lane: that holds. Unless its lane has reported or it carries the
     `waiting` label: it waits on the owner, holds nothing and is listed for the summary. An epic or decision
-    is not lane work and holds nothing. An unreadable queue warns and holds nothing: a broken tracker must
-    not stall the whole period."""
+    is not lane work and holds nothing. An unreadable queue holds nothing, warns and is recorded once per
+    period: a broken tracker must not stall the whole period."""
     try:
         queue = queue_of(tracker)
     except PortError as e:
-        warn(f"{project}: cannot read the owner's queue ({e.reason}); it holds nothing")
+        if note_queue_unreadable(store, project):  # the first time of the period; the summary lists it
+            warn(f"{project}: cannot read the owner's queue ({e.reason}); it holds nothing")
         return None, []
     records = {r.request.issue: r for r in store.list_lanes(project) if r.phase not in ("closed", "failed")}
     held: list[Any] = []

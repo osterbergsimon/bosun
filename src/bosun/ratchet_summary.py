@@ -131,13 +131,19 @@ def _items_region_content(st: Mapping[str, Any], limit: int) -> str:
     return _shorten(text, limit)
 
 
-def _held_block(held: Sequence[Any]) -> str:
-    """The queued items that wait on the owner, one line each; empty when there are none."""
-    if not held:
-        return ""
+def _held_block(held: Sequence[Any], st: Mapping[str, Any]) -> str:
+    """The queued items that wait on the owner, one line each, and a line when the queue could not be read
+    during the period; empty when there is neither."""
+    unread = st.get("queue_unreadable")
     lines = [f"- {i.id} {_shorten(' '.join(i.title.split()).replace('<!--', '&lt;!--'), 120)}" for i in held[:20]]
-    more = f"\n- ... and {len(held) - 20} more" if len(held) > 20 else ""
-    return "\n\n## Held back for the owner\nQueued items that wait on you; they held nothing.\n\n" + "\n".join(lines) + more
+    if len(held) > 20:
+        lines.append(f"- ... and {len(held) - 20} more")
+    if isinstance(unread, Mapping) and isinstance(unread.get("at"), str):
+        lines.append(f"- The owner's queue could not be read at {unread['at']}; it held nothing, "
+                     "so work of yours may have waited.")
+    if not lines:
+        return ""
+    return "\n\n## Held back for the owner\nQueued items that wait on you; they held nothing.\n\n" + "\n".join(lines)
 
 
 def summary_body(project: str, st: Mapping[str, Any], summary: str | None = None, held: Sequence[Any] = ()) -> str:
@@ -147,7 +153,7 @@ def summary_body(project: str, st: Mapping[str, Any], summary: str | None = None
     summary_content = _summary_region_content(summary)
     summary_region = _region_text("away-summary", summary_content)
     items_base = _region_text("away-items", "")
-    held_block = _held_block(held)
+    held_block = _held_block(held, st)
     items_limit = max(0, BODY_MAX - len(intro) - len(summary_region) - len(items_base) - len(held_block) - 5)
     items_content = _items_region_content(st, items_limit) + held_block
     return intro + "\n\n" + summary_region + "\n\n" + _region_text("away-items", items_content) + "\n"
@@ -295,7 +301,7 @@ def _update_summary_body(project: str, repo: Path, st: Mapping[str, Any], summar
         fixed = len(body) + (len(_gap(body)) if body else 0) + 1
     else:
         fixed = len(body)
-    held_block = _held_block(held)
+    held_block = _held_block(held, st)
     items_limit = max(0, BODY_MAX - fixed - len(_region_text("away-items", "")) - len(held_block))
     items_content = _items_region_content(st, items_limit) + held_block
     body, status = _refresh_region(body, "away-items", items_content)

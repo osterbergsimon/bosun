@@ -958,7 +958,7 @@ commands are `bosun ratchet` (see The CLI).
   `{v: 1, phase: "on"|"draining", period: {started, end (null: until off), ended}, caps: {max_items},
   owner: {focus, deny_paths}, git: {branch, integration, pr, start_sha},
   merges: [{pr, item, sha, issue?, checks?, paths?, at, dropped?: {revert, at, checks?}}],
-  parks: [{item, pr, at}],
+  parks: [{item, pr, at}], queue_unreadable?: {at},
   syncs: [{from, sha, at}], blocked: null or {outcome: conflict|red, reason, from, at},
   reports: [{kind: "scouts-empty", at} or {kind: "parked-ask", issue}], cycle: {phase, item, lane,
   reviewer, pr, round, lane_started, budget_min, deadline, updated, last_outcome, blocked_item?: {item, lane, fix}},
@@ -969,8 +969,11 @@ commands are `bosun ratchet` (see The CLI).
   `stall` is the last cycle progress time already announced as stalled, or empty; it resets when that time changes.
   `dropped` marks a merge that `drop` reverted (`revert` is the revert commit's sha): it stays listed and no
   longer counts toward `--max-items`.
-  `parks` holds one entry per parked close with its bosun item, PR (or null) and time, never findings or other
-  agent-written text; a file from before it reads as an empty list. `tick.actions` keeps the tick actions
+  `parks` holds one entry per parked close in the last 24 hours (older ones are dropped at the next parked
+  close, as the digest reads no more) with the item title, PR (or null) and time, never findings; a file from
+  before it reads as an empty list. `queue_unreadable` is the first time this period the owner's queue could
+  not be read (then the ratchet held nothing and warned, once); the summary lists it under "Held back for the
+  owner". `tick.actions` keeps the tick actions
   recorded in the last 24 hours (pruned as the tick writes), for the daily digest. `digest` is the local day
   (`YYYY-MM-DD`) a daily digest was last recorded for, or empty.
   `reports` holds only the coordinator-only state kind and, for a parked item, its bosun issue id: never
@@ -1129,7 +1132,7 @@ commands are `bosun ratchet` (see The CLI).
   shortened to fit) and the merged-items list (`away-items`: `items <n>/<max>` and one line per merge with
   its title, PR, squash commit sha, issue when known and `shares files with #<pr>` naming the earlier items of the period that changed a file it changes (from each merge's recorded `paths`, the sorted paths the squash commit changes; a merge recorded without them never flags); a dropped item's line ends `dropped: reverted as <sha12>` and names instead the later items, not dropped, that share its files (`shares files with #<pr> after it`); `items <n>` counts the items not dropped; shortened to fit a 60000-character body, keeping the newest
   items; at `drained`, the region also ends with `## Held back for the owner`: the queued items that waited on
-  the owner (lane reported or `waiting` label; at most 20 shown), read from the queue then). Each region is wrapped in `<!-- bosun:<name> digest=<sha256> -->` and
+  the owner (lane reported or `waiting` label; at most 20 shown), read from the queue then, and a line `The owner's queue could not be read at <time>` when it could not be read during the period). Each region is wrapped in `<!-- bosun:<name> digest=<sha256> -->` and
   `<!-- /bosun:<name> -->` markers; the digest is of the exact content bosun last wrote. Every away merge
   and sync refreshes the regions under the ratchet lock: a region is rewritten only when its digest still
   matches, so a human edit inside it is left alone and warns, and text outside the markers is never
@@ -1174,7 +1177,7 @@ commands are `bosun ratchet` (see The CLI).
   squash commit already in the away branch's first-parent history (a run that died after its push, or the
   owner's own `git revert` pushed by hand) is recorded without a second revert, and without running the checks
   again. When later items share its files, even a clean drop warns: they may lean on it.
-- **Tick** (`bosun ratchet tick [--project P]`, the watchdog; `src/bosun/ratchet.py` decides, the CLI acts).
+- **Tick** (`bosun ratchet tick [--project P] [--digest-hour HH:MM]`, the watchdog; `src/bosun/ratchet.py` decides, the CLI acts).
   A systemd user timer runs it every 15 minutes over every registered project, so a crash, a reboot or a
   lost wake costs at most one tick plus backoff. Off: nothing. Unreadable: nothing, exit 1. Each project's
   tick runs under its own time limit (`TICK_PROJECT_TIMEOUT`, 120 s, through `SIGALRM`): a hung
@@ -1206,8 +1209,8 @@ commands are `bosun ratchet` (see The CLI).
     ending `Read bosun ratchet status and follow bosun-ratchet.`
   Work pending: an open lane's report not answered yet (`blocked` too: the coordinator answers it or parks the
   item), a lane that exited without one, messages in the coordinator's inbox, a draining period whose cycle
-  is idle (wrap up; or, with a sync block recorded, tell the owner), an idle on period at its `--max-items`
-  cap (wrap up), an idle cycle a new one may follow (on, below its caps, the owner's queue not
+  is idle, and an idle on period at its `--max-items` cap (each: wrap up; or, with a sync block
+  recorded, tell the owner), an idle cycle a new one may follow (on, below its caps, the owner's queue not
   holding it back, and no `scouts-empty` report under 24 hours old with no sync that took in commits since;
   `on --continue --focus` with a new focus drops that report; with a sync block recorded the line says to run
   `sync` again first), and a running cycle none of whose
@@ -1230,7 +1233,8 @@ commands are `bosun ratchet` (see The CLI).
     used. The local day is recorded in `tick.owner.digest` under the ratchet lock before the comment is
     queued on the same pending path as the notices, so a second tick that day queues nothing and the next
     day's first tick after the hour does; a failed post stays pending and is retried later that day without
-    queuing a second digest.
+    queuing a second digest. A digest still unposted when the next one is queued (an outage) is replaced by
+    it, so only the newest posts when posting works again.
   - **Owner notice on the summary PR.** The tick comments on the period's draft summary PR once for each
     new state it sees that stops the ratchet or needs the owner: a sync block recorded; a coordinator the
     tick cannot start or reach (`blocked`, `unknown`, a failed start, the orchestrator unreachable), once
