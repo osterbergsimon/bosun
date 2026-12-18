@@ -32,6 +32,7 @@ from .model import NET_COMMAND_DENIES, ROLES, TIERS, Policy, split_model
 from .registry import Registry
 
 LIST_FIELDS = ("gates", "wrappers", "hooks")
+DEFAULTED_LISTS = ("gates", "hooks")  # machine keys a machine file without them still gets the default of
 MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wrappers", "hooks", "lessons",
                 "shared_lessons", "extensions", "gate", "machine", "accept_lanes_from", "roles", "send_timeout",
                 "environment", "max_lanes", "policy"}
@@ -99,6 +100,8 @@ class Config:
     # meaning lives in the adapter: the core passes it through, as it does `workspace`. "" means unset
     # (the adapter's default).
     environment: str = ""
+    # Machine keys among DEFAULTED_LISTS whose value is the default: the machine file does not set them.
+    defaulted: frozenset[str] = frozenset()
 
 
 def default_machine_path() -> Path:
@@ -433,13 +436,20 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
                 defaults: Mapping[str, Any] | None = None, default_orchestrator: str = "") -> Config:
     """Load the machine file and, when `repo` is given, its .bosun/project.toml.
 
-    A missing machine file reads as `defaults` (machine-file keys; empty when not given).
+    A missing machine file reads as `defaults` (machine-file keys; empty when not given). A machine file
+    that does not set `gates` or `hooks` gets `defaults`' value for that key; an explicit empty list
+    turns it off. Its other keys have no default.
     `default_orchestrator` is what a machine file without `orchestrator` resolves to: a project naming
     that one keeps the machine's workspace, as one naming the machine's set orchestrator does."""
     mpath = Path(machine_path) if machine_path is not None else default_machine_path()
     mdata = _read(mpath)
-    if not mdata and defaults and not mpath.exists():
+    defaults = defaults or {}
+    if not mdata and not mpath.exists():
         mdata = dict(defaults)
+    defaulted = frozenset(k for k in DEFAULTED_LISTS if k in defaults and k not in mdata)
+    mdata = {**mdata, **{k: defaults[k] for k in defaulted}}
+    if not mpath.exists():
+        defaulted = frozenset(k for k in DEFAULTED_LISTS if k in defaults)
     _check_keys(mdata, MACHINE_KEYS, mpath)
 
     gate_tables = _gate_tables(mdata, mpath)
@@ -529,6 +539,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         policies={r: _policy_from_state(state) for r, state in policy_states.items()},
         checks=checks, checks_timeout=checks_timeout, send_timeout=_send_timeout(mdata, mpath),
         max_lanes=_max_lanes(mdata, mpath), environment=environment, policy=_policy_flag(mdata, mpath),
+        defaulted=defaulted,
     )
 
 
