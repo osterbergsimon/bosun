@@ -26,21 +26,27 @@ from .status import queue_hold
 TICK_MESSAGE_END = "Read bosun ratchet status and follow bosun-ratchet."
 
 
-def coordinator_state(coord: Mapping[str, Any] | None, orchs: Orchestrators) -> tuple[str, str]:
-    """(state, why) of the project's coordinator for the tick: one of ratchet.COORD_STATES. Only an
-    orchestrator that answered can say a coordinator is gone; one that cannot be asked is `unreachable`."""
+def coordinator_state(coord: Mapping[str, Any] | None, orchs: Orchestrators) -> tuple[str, str, bool]:
+    """(state, why, unseen) of the project's coordinator for the tick: state is one of ratchet.COORD_STATES;
+    unseen is True for an attached session the orchestrator does not list. Only an orchestrator that answered
+    can say a coordinator is gone; one that cannot be asked is `unreachable`."""
     if coord is None:
-        return "gone", "no coordinator is recorded"
+        return "gone", "no coordinator is recorded", False
     try:
         listed = {s.handle.address: s.status for s in orchs.of(coord).list()}
     except (ConfigError, ApiMismatch, PortError) as e:
-        return "unreachable", f"the orchestrator could not be asked ({error_text(e)})"
+        return "unreachable", f"the orchestrator could not be asked ({error_text(e)})", False
     status = coordinator.recorded_status(coord, listed)
-    if status is None:
-        return "gone", f"coordinator {coord['lane_id']} at {coord.get('address')} is not listed"
     if status is AgentStatus.UNKNOWN and coord.get("address") not in listed:
         return "unknown", (f"coordinator {coord['lane_id']} at {coord.get('address')} is an attached session the "
-                           "orchestrator does not list (alive or not, bosun cannot tell)")
+                           "orchestrator does not list (alive or not, bosun cannot tell)"), True
+    return (*listed_state(coord, status), False)
+
+
+def listed_state(coord: Mapping[str, Any], status: AgentStatus | None) -> tuple[str, str]:
+    """(state, why) of a coordinator from its listed status (None: not listed)."""
+    if status is None:
+        return "gone", f"coordinator {coord['lane_id']} at {coord.get('address')} is not listed"
     if status is AgentStatus.EXITED:
         return "gone", f"coordinator {coord['lane_id']} at {coord.get('address')} has exited"
     if status is AgentStatus.WORKING:
@@ -128,9 +134,10 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
         print(f"{name}: drained; {data['merged']} item(s); PR #{data['pr']} ready for the owner (notice posted)")
         return True
     coord = store.get_coordinator(name)
-    state, why = coordinator_state(coord, orchs)
-    # An attached session (coordinator attach) is replaced too, also one the orchestrator does not list.
-    if ((state in ("idle", "blocked") or (state == "unknown" and (coord or {}).get("attached")))
+    state, why, unseen = coordinator_state(coord, orchs)
+    # An attached session (coordinator attach) the orchestrator does not list is replaced too, whatever it is
+    # doing: bosun cannot see whether its turn is over. A listed one waits for idle or blocked.
+    if ((state in ("idle", "blocked") or unseen)
             and coord is not None and coord.get("unattended", False) is False
             and "start" in ratchet.tick_due(raw, ratchet.now(), "gone", [])[0]):
         state, why = restart_for_prompts(name, store, orchs, hooks, coord, state, why)

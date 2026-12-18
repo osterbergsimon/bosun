@@ -1758,10 +1758,15 @@ class CoordinatorAttachTest(CliCase):
         rc, _, err = self.run_cli("coordinator", "attach", "orchard")
         self.assertEqual(rc, 1)
         self.assertIn("orchard-coord at term_new is still unknown", err)
+        tier = self.coord()["tier"]
+        way_out = (f"If it is gone: `bosun coordinator stop orchard`, then `bosun coordinator attach orchard --tier "
+                   f"{tier}` in the session that is to be it")  # bosun-3yx m3: the stop drops the tier
+        self.assertIn(way_out, err)
         self.caller(None)
         rc, _, err = self.run_cli("coordinator", "start", "orchard")
         self.assertEqual(rc, 1)
         self.assertIn("already has a coordinator (orchard-coord at term_new, unknown)", err)
+        self.assertIn(way_out, err)
         self.assertEqual(self.coord()["address"], "term_new")
         self.assertEqual(self.parents(), {"abc-1": "term_new"})
         self.assertEqual(len(bosun_clifake.ORCH.list()), 2)  # the first coordinator and abc-1: none started
@@ -1798,7 +1803,8 @@ class CoordinatorAttachTest(CliCase):
         with mock.patch.object(lane_module, "open_lane", attach_meanwhile):
             rc, _, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder")
         self.assertEqual(rc, 0, err)
-        self.assertIn("this caller is not it", err)  # true when it looked
+        self.assertNotIn("this caller is not it", err)  # bosun-3yx n1: never warned, then given one
+        self.assertIn("lane abc-2 reports to orchard-coord (attached meanwhile)", err)
         self.assertEqual(self.parents(), {"abc-1": "term_new", "abc-2": "term_new"})
 
     def test_a_new_coordinator_adopts_the_lanes_of_the_one_before(self):

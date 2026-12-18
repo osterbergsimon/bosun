@@ -1019,11 +1019,33 @@ class StaleStopTest(Guarded):
                 self.orca().stop(handle)
                 self.orca().stop(handle)  # a close run again
 
-    def test_a_terminal_under_a_new_handle_is_not_stopped(self):
+    def test_a_terminal_under_a_new_handle_is_closed_by_that_handle(self):
+        """bosun-3yx (4iu review m1): the PTY spawn recorded, listed under another handle, is that terminal."""
         renamed = {**terminal(9), "handle": "term_new"}
         for name, row in (("same pane and pty", renamed),
-                          ("same pty, pane not listed", {**renamed, "tabId": "pty:pty-9", "leafId": "pty:pty-9"}),
-                          ("same pane, new pty", {**renamed, "ptyId": "pty-new"}),
+                          ("same pty, pane not listed", {**renamed, "tabId": "pty:pty-9", "leafId": "pty:pty-9"})):
+            with self.subTest(name):
+                handle = self.opened()
+                self.stale(terminal(1), row)
+                self.fake.answers[("terminal", "close")] = [failed("terminal_handle_stale", "why"), ok({})]
+                self.orca().stop(handle)
+                self.assertEqual([c[4] for c in self.fake.made("close")], ["term_9", "term_new"])
+                self.fake = running()
+
+    def test_a_message_to_a_terminal_under_a_new_handle_goes_to_that_handle(self):
+        handle = self.opened(task="")
+        self.fake.answers[("terminal", "list")] = listing(terminal(1), {**terminal(9), "handle": "term_new"})
+        self.fake.answers[("terminal", "send")] = [failed("terminal_handle_stale", "why"), sent()]
+        self.orca().send(handle, "hi")
+        self.assertEqual([c[4] for c in self.fake.made("send")], ["term_9", "term_new"])
+        self.fake.answers[("terminal", "list")] = listing(terminal(1))  # gone: the refusal stands
+        self.fake.answers[("terminal", "send")] = failed("terminal_handle_stale", "why")
+        with self.assertRaisesRegex(PortError, "terminal_handle_stale: why"):
+            self.orca().send(handle, "hi")
+
+    def test_a_terminal_under_a_new_handle_is_not_stopped(self):
+        renamed = {**terminal(9), "handle": "term_new"}
+        for name, row in (("same pane, new pty", {**renamed, "ptyId": "pty-new"}),
                           ("pane asleep", {**renamed, "ptyId": None, "connected": False}),
                           ("handle still listed", {**terminal(9), "ptyId": "p", "tabId": "t", "leafId": "l"})):
             with self.subTest(name):

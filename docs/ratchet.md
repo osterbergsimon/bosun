@@ -224,7 +224,7 @@ needs you. Each starts `bosun ratchet notice:`:
 |---|---|
 | `sync blocked (conflict)` or `sync blocked (red)` | the integration branch could not be merged into the away branch; cycles go on without it, and a later clean sync clears the block |
 | `coordinator blocked` | the coordinator is at a prompt; the tick could not start or reach it |
-| `coordinator unknown` | the coordinator is listed with an unknown status; the tick could not start or reach it |
+| `coordinator unknown` | the coordinator's status is unknown (listed without one, or an attached session bosun cannot see); the tick could not start or reach it |
 | `coordinator start failed` | the tick could not start or message the coordinator |
 | `coordinator keeps dying` | the coordinator was started three times in the last six hours and kept dying; the tick stopped starting it |
 | `orchestrator unreachable` | the orchestrator could not be asked; nothing was started or sent |
@@ -334,7 +334,8 @@ failed start, send or notice post, or a project's tick timing out. Common lines:
 - `<project>: <why>; nothing started, nothing sent` — the orchestrator could not be asked; `<why>` is
   `the orchestrator could not be asked (<reason>)`;
 - `<project>: <why>, with work pending: ...` — the coordinator is blocked (waiting at a prompt) or
-  listed with an unknown status; the tick started nothing and sent nothing;
+  of unknown status (listed without one, or an attached session bosun cannot see); the tick started
+  nothing and sent nothing;
 - `<project>: ratchet.json is unreadable (...); the tick does nothing` — see the next item;
 - `<project>: the tick timed out after 120s` — that project's tick ran past its own time limit and was
   stopped; the projects after it still ran, and the next tick tries it again;

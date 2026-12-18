@@ -754,7 +754,8 @@ OWNER_WORDING = {
     "sync blocked": "the away branch could not take in the integration branch (sync blocked); "
                     "cycles go on without it, and a later clean sync clears this",
     "coordinator blocked": "the coordinator is blocked at a prompt; the tick could not start or reach it",
-    "coordinator unknown": "the coordinator is listed with an unknown status; the tick could not start or reach it",
+    "coordinator unknown": ("the coordinator's status is unknown (listed without one, or an attached "
+                            "session bosun cannot see); the tick could not start or reach it"),
     "coordinator start failed": "the coordinator could not be started or messaged; the tick could not start or reach it",
     "coordinator keeps dying": "the coordinator keeps dying after the tick starts it; the tick stopped starting it",
     "orchestrator unreachable": "the orchestrator could not be asked; the tick could not start or reach the coordinator",
