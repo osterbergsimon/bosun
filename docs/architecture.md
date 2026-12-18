@@ -553,6 +553,7 @@ tiers = { swift = "none", standard = "claude:sonnet", deep = "opencode:demo/big"
 wrappers = ["+sandbox-srt"]           # + adds to the machine's list, - removes (not for required ones)
 lessons = "basic-memory:orchard-lessons"  # this project's own lessons store; unset: off (see "Lessons")
 checks = ["python3 -m unittest discover -s tests"]  # the local checks an away merge needs (see "The ratchet")
+away_checks = ["python3 -m unittest discover -s tests -p 'test_a*.py'"]  # optional, lighter: item merges and drop use it, syncs keep `checks`
 checks_timeout = 1800                 # seconds per check
 
 [roles.frontend-builder]
@@ -1160,7 +1161,9 @@ commands are `bosun ratchet` (see The CLI).
   or closes it.
 - **Checks** are named in `.bosun/project.toml`, project only: `checks = ["python3 -m unittest", ...]`,
   each a command line split into words as a POSIX shell would (shlex), never run through one, and
-  `checks_timeout` (seconds per check, default 1800). Unset: every away merge is refused, saying to set it.
+  `checks_timeout` (seconds per check, default 1800). An optional `away_checks` (same form, never empty) is
+  what an item's away merge and a drop run instead of `checks`; every sync and the summary PR's CI keep the
+  full `checks`, and each recorded check result carries `profile` (`away_checks` or `checks`). `checks` unset: every away merge is refused, saying to set it.
   The list comes from the main checkout, so an item cannot change it, but each check runs in the merged
   tree: the item's own test files, check scripts and modules. An item that weakens or deletes tests, or
   shadows what a check runs, can make the checks pass. The review lane and the owner's `deny_paths` are

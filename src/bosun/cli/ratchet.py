@@ -169,8 +169,10 @@ def preflight_on(name: str, repo: Path, store: StateStore) -> None:
     problem = project_trust_problem(name, repo)
     if problem:
         raise CliError(f"{name}: {problem}; an agent would stop at its prompt with you gone")
-    for line in missing_checks(cfg.checks, repo):
-        warn(f"{name}: check `{line}` is not found on PATH; every away merge and sync would fail it")
+    for key, listed in (("checks", cfg.checks), ("away_checks", cfg.away_checks or ())):
+        for line in missing_checks(listed, repo):
+            warn(f"{name}: check `{line}` is not found on PATH; every away "
+                 + ("merge and sync would fail it" if key == "checks" else "merge and drop would fail it (away_checks)"))
     age = heartbeat_age(store, ratchet.now())
     if age is None or age > HEARTBEAT_STALE:
         warn(f"{name}: no `bosun ratchet tick` has run on this machine in the last 30 minutes "

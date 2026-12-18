@@ -62,12 +62,14 @@ class AwayMergeTest(CliCase):
         self.store = StateStore()
 
     # -- setup helpers
-    def project(self, checks=(GREEN_UNLESS_RED,), timeout=None):
+    def project(self, checks=(GREEN_UNLESS_RED,), timeout=None, away_checks=None):
         self.ok("project", "init", "--key", "ORC")
         toml = self.repo / ".bosun" / "project.toml"
         extra = ""
         if checks is not None:
             extra += "checks = [" + ", ".join(json.dumps(c) for c in checks) + "]\n"
+        if away_checks is not None:
+            extra += "away_checks = [" + ", ".join(json.dumps(c) for c in away_checks) + "]\n"
         if timeout is not None:
             extra += f"checks_timeout = {timeout}\n"
         toml.write_text(toml.read_text() + extra)
@@ -148,15 +150,15 @@ class AwayMergeTest(CliCase):
         out = self.ok("lane", "merge", "abc-1", "--head", sha, "--json")
         data = json.loads(out)
         log = str(self.store.root / "orchard" / "checks" / "abc-1.log")
-        want = [{"command": "true", "result": "pass", "log": log},
-                {"command": "python3 -c pass", "result": "pass", "log": log}]
+        want = [{"command": "true", "result": "pass", "log": log, "profile": "checks"},
+                {"command": "python3 -c pass", "result": "pass", "log": log, "profile": "checks"}]
         self.assertEqual(data["checks"], want)
         merge = self.store.get_ratchet("orchard")["merges"][0]
         self.assertEqual(merge["checks"], want)
         closes = [d for d in self.events("ratchet.cycle") if d.get("outcome") == "merged"]
         self.assertEqual(closes[0]["checks"], want)
         body = ratchet_summary.summary_body("orchard", self.store.get_ratchet("orchard"))
-        self.assertIn("checks: `true` pass, `python3 -c pass` pass", body)
+        self.assertIn("checks (`checks`): `true` pass, `python3 -c pass` pass", body)
 
     def test_a_red_merge_and_a_red_sync_name_every_check_that_ran(self):
         red = "python3 -c 'import sys; sys.exit(1)'"
@@ -177,6 +179,25 @@ class AwayMergeTest(CliCase):
         self.assertEqual(rc, 1)
         self.assertIn(f"checks: `true` pass, `{red}` fail", err)
         self.assertIn("checks: `true` pass", self.store.get_ratchet("orchard")["blocked"]["reason"])
+
+    def test_away_checks_gate_the_item_merge_and_the_sync_keeps_the_full_checks(self):
+        red = "python3 -c 'import sys; sys.exit(1)'"
+        self.project(checks=("true", red), away_checks=("true",))
+        sha = self.ratchet_lane("--max-items", "3")
+        self.set_pr(sha)
+        out = self.ok("lane", "merge", "abc-1", "--head", sha)
+        self.assertIn("checks: `true` pass; log ", out)
+        self.assertIn("; profile away_checks", out)
+        merge = self.store.get_ratchet("orchard")["merges"][0]
+        self.assertEqual([c["profile"] for c in merge["checks"]], ["away_checks"])
+        self.assertEqual([c["command"] for c in merge["checks"]], ["true"])
+        body = ratchet_summary.summary_body("orchard", self.store.get_ratchet("orchard"))
+        self.assertIn("checks (`away_checks`): `true` pass", body)
+        self.main_moves()
+        rc, _, err = self.run_cli("ratchet", "sync")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"checks: `true` pass, `{red}` fail", err)
+        self.assertNotIn("profile", err)
 
     def test_the_merge_line_names_the_checks(self):
         self.project(checks=("true",))

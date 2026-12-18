@@ -397,6 +397,18 @@ class RatchetCliTest(CliCase):
         self.assertNotIn("check `true`", err)
         self.assertNotEqual(self.store.get_ratchet("orchard"), {})
 
+    def test_on_warns_about_an_away_check_not_on_path_and_refuses_an_empty_list(self):
+        toml = self.repo / ".bosun" / "project.toml"
+        original = toml.read_text()
+        toml.write_text(original + 'away_checks = ["no-such-tool-1yo"]\n')
+        self.beat(1)
+        rc, _, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("check `no-such-tool-1yo` is not found on PATH; every away merge and drop would fail it", err)
+        toml.write_text(original + "away_checks = []\n")
+        rc, _, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00", "--continue")
+        self.assertNotEqual(rc, 0)
+
     def claude_json(self, trusted):
         home = Path(os.environ["HOME"])
         home.mkdir(parents=True, exist_ok=True)
