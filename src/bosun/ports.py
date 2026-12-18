@@ -50,7 +50,14 @@ class Tracker(Protocol):
     not called when no other lane holds the issue (the core releases it) or when the issue is closed (the
     core leaves it alone). It must remove only that lane's mark: never reopen the issue, clear its assignee
     or touch another lane's mark. A tracker without it keeps the claim unchanged. If the core cannot read
-    the issue first, it still calls `drop_claim`, then reports the error."""
+    the issue first, it still calls `drop_claim`, then reports the error.
+
+    Optional: `issue_prefix() -> str | None`: the prefix of the issue ids this tracker's database gives new
+    issues, without a separator (`bsn` for `bsn-12`), or None when the project has no database yet.
+    `set_issue_prefix(prefix) -> bool`: makes `prefix` the database's prefix and returns True, or returns
+    False and changes nothing when the tracker will not (a database that already holds issues). The core
+    uses them to make the project key the prefix (`bosun project init`, `bosun doctor`); a tracker without
+    them is left alone."""
 
     def ready(self) -> list[Issue]: ...
     def get(self, issue_id: str) -> Issue: ...

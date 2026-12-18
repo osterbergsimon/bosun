@@ -125,6 +125,35 @@ class QueueTest(unittest.TestCase):
                 self.assertNotIn(("undefer", "q-1"), bd.calls)
 
 
+class PrefixTest(unittest.TestCase):
+    def tracker(self, **out):
+        self.bd = Script(**out)
+        return BeadsTracker("/repo", runner=self.bd)
+
+    def test_reads_the_prefix(self):
+        t = self.tracker(config={"key": "issue_prefix", "value": "bsn"})
+        self.assertEqual(t.issue_prefix(), "bsn")
+        self.assertEqual(self.bd.calls, [("config", "get", "issue_prefix")])
+
+    def test_no_database_is_none(self):
+        bd = Fake(code=1, err="Error: no beads database found")
+        self.assertIsNone(BeadsTracker("/repo", runner=bd).issue_prefix())
+
+    def test_other_failures_raise(self):
+        with self.assertRaises(PortError):
+            BeadsTracker("/repo", runner=Fake(code=1, err="dolt is down")).issue_prefix()
+
+    def test_empty_database_is_renamed(self):
+        t = self.tracker()
+        self.assertTrue(t.set_issue_prefix("bsn"))
+        self.assertEqual(self.bd.calls, [("list", "--all", "--limit", "0"), ("rename-prefix", "bsn-")])
+
+    def test_database_with_issues_is_left_alone(self):
+        t = self.tracker(list=[row("x-1")])
+        self.assertFalse(t.set_issue_prefix("bsn"))
+        self.assertEqual(self.bd.calls, [("list", "--all", "--limit", "0")])
+
+
 class BeadsTest(unittest.TestCase):
     def tracker(self, fake):
         return BeadsTracker("/repo", runner=fake)

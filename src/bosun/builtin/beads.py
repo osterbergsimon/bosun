@@ -154,3 +154,21 @@ class BeadsTracker:
 
     def comment(self, issue_id: str, text: str) -> None:
         self._call("comments", "add", issue_id, text)
+
+    def issue_prefix(self) -> str | None:
+        try:
+            data = self._json("config", "get", "issue_prefix")
+        except PortError as e:
+            if "no beads database" in e.reason:
+                return None
+            raise
+        value = data.get("value") if isinstance(data, dict) else None
+        return value.rstrip("-") if isinstance(value, str) and value else None
+
+    def set_issue_prefix(self, prefix: str) -> bool:
+        """`bd config set` refuses this key; `bd rename-prefix` takes it, and on a database with no issues
+        only changes the setting. One that holds issues is left alone (a rename rewrites every id)."""
+        if self._json("list", "--all", "--limit", "0"):
+            return False
+        self._call("rename-prefix", f"{prefix}-")
+        return True
