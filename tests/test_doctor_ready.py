@@ -12,7 +12,15 @@ from test_lessons import EXT, FakeBM  # noqa: E402
 import bosun_clifake  # noqa: E402
 
 
-class DoctorReadyTest(CliCase):
+class Machine(CliCase):
+    def setUp(self):
+        super().setUp()
+        for program in ("bd", "claude"):  # doctor wants them on PATH; CI has neither
+            (self.fakebin / program).write_text("#!/bin/sh\n")
+            (self.fakebin / program).chmod(0o755)
+
+
+class DoctorReadyTest(Machine):
     def setUp(self):
         super().setUp()
         self.init_project()
@@ -82,7 +90,7 @@ class DoctorReadyTest(CliCase):
         self.assertNotIn("cannot be read", err)
 
 
-class DoctorLessonsTest(CliCase):
+class DoctorLessonsTest(Machine):
     def setUp(self):
         super().setUp()
         self.bm = FakeBM(self.tmp / "bm", self.fakebin)
