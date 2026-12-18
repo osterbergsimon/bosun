@@ -5,7 +5,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from support import git as run_git  # noqa: E402  (first: puts src and tests/clifake on sys.path)
+from support import git as run_git, seed_repo  # noqa: E402  (first: puts src and tests/clifake on sys.path)
 from test_cli import CliCase  # noqa: E402
 from test_lessons import EXT, FakeBM  # noqa: E402
 
@@ -114,6 +114,16 @@ class DoctorLessonsTest(CliCase):
         rc, out, _ = self.run_cli("doctor")
         self.assertEqual(rc, 0, out)
         self.assertNotIn("does not run", out)
+
+    def test_a_store_two_projects_name_is_probed_once(self):
+        self.load_extension()
+        self.set_lessons()
+        demo = seed_repo(self.tmp, "demo")
+        self.ok("project", "init", "--key", "DEM", cwd=demo)
+        toml = demo / ".bosun" / "project.toml"
+        toml.write_text(toml.read_text() + 'lessons = "basic-memory:orchard"\n')
+        self.run_cli("doctor")
+        self.assertEqual(len(self.bm.calls("search")), 1)
 
     def test_the_missing_store_error_names_the_config_file_and_the_readme(self):
         self.set_lessons()

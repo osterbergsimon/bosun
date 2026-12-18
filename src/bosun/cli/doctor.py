@@ -272,6 +272,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 pcfg = load(repo) if repo.is_dir() else None
                 lessons = pcfg.lessons if pcfg is not None else ""
                 print(f"    lessons: {lessons or 'off'}")
+                first = lessons not in stores  # a store several projects name is probed once, for the first
                 if lessons and lessons in stores:
                     print(f"    lessons error: {stores[lessons]} names the same store; each project needs "
                           "its own")
@@ -281,7 +282,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 if lessons and reg is not None and lessons.partition(":")[0] not in reg.names("Lessons"):
                     print(f"    lessons error: {no_store(lessons.partition(':')[0], reg, path)}")
                     ok = False
-                elif lessons and reg is not None and (problem := lessons_problem(lessons, n, repo, pcfg)):
+                elif lessons and first and reg is not None and (problem := lessons_problem(lessons, n, repo, pcfg)):
                     print(f"    lessons error: the store does not run: {problem}")
                     ok = False
                 if pcfg is not None:

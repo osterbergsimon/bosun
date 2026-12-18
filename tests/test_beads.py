@@ -233,6 +233,16 @@ class DoctorProbeTest(unittest.TestCase):
             BeadsTracker("/r", Fake("", 1, err)).check()
         self.assertEqual(cm.exception.reason, "bd list failed (1): Error: no beads database found")
 
+    def test_the_default_probe_is_time_bounded(self):
+        import subprocess
+        from unittest import mock
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("bd", 30)) as run:
+            with self.assertRaises(PortError) as cm:
+                BeadsTracker("/r").check()
+            self.assertIsNone(BeadsTracker("/r").backup_problem())
+        self.assertIn("timed out", cm.exception.reason)
+        self.assertEqual(run.call_args.kwargs["timeout"], 30.0)
+
     def test_no_dolt_remote_is_a_backup_problem(self):
         self.assertIn("no backup remote", BeadsTracker("/r", Fake("[]")).backup_problem())
 
