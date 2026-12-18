@@ -397,17 +397,32 @@ class RatchetCliTest(CliCase):
         self.assertNotIn("check `true`", err)
         self.assertNotEqual(self.store.get_ratchet("orchard"), {})
 
-    def test_on_warns_about_an_away_check_not_on_path_and_refuses_an_empty_list(self):
+    def away_toml(self, replace=None, extra=""):
         toml = self.repo / ".bosun" / "project.toml"
-        original = toml.read_text()
-        toml.write_text(original + 'away_checks = ["no-such-tool-1yo"]\n')
+        text = toml.read_text()
+        if replace:
+            text = text.replace('checks = ["true"]', replace)
+        toml.write_text(text + extra)
         self.beat(1)
+
+    def test_on_warns_about_an_away_check_not_on_path(self):
+        self.away_toml(extra='away_checks = ["no-such-tool-1yo"]\n')
         rc, _, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertEqual(rc, 0, err)
         self.assertIn("check `no-such-tool-1yo` is not found on PATH; every away merge and drop would fail it", err)
-        toml.write_text(original + "away_checks = []\n")
-        rc, _, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00", "--continue")
+
+    def test_on_says_a_missing_check_fails_only_syncs_when_away_checks_gate_the_merges(self):
+        self.away_toml('checks = ["no-such-tool-1yo2"]', 'away_checks = ["true"]\n')
+        rc, _, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("check `no-such-tool-1yo2` is not found on PATH; every sync would fail it", err)
+
+    def test_on_refuses_an_empty_away_checks(self):
+        self.away_toml(extra="away_checks = []\n")
+        rc, _, err = self.run_cli("ratchet", "on", "--until", "2027-12-31T23:00")
         self.assertNotEqual(rc, 0)
+        self.assertIn("away_checks must name at least one", err)
+        self.assertEqual(self.store.get_ratchet("orchard"), {})
 
     def claude_json(self, trusted):
         home = Path(os.environ["HOME"])

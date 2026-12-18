@@ -2063,6 +2063,9 @@ class TrustTest(CliCase):
         _, out, _ = self.run_cli("doctor")
         self.assertIn("warning: check `no-such-tool-556 --x` is not found on PATH", out)
         self.assertNotIn("check `true`", out)
+        toml.write_text(toml.read_text() + 'away_checks = ["no-such-tool-1yo"]\n')
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("warning: check `no-such-tool-1yo` is not found on PATH", out)
 
     def test_open_and_start_warn_on_an_untrusted_checkout(self):
         self.init_project()

@@ -197,7 +197,7 @@ class AwayMergeTest(CliCase):
         rc, _, err = self.run_cli("ratchet", "sync")
         self.assertEqual(rc, 1)
         self.assertIn(f"checks: `true` pass, `{red}` fail", err)
-        self.assertNotIn("profile", err)
+        self.assertNotIn("profile away_checks", err)
 
     def test_the_merge_line_names_the_checks(self):
         self.project(checks=("true",))
@@ -213,8 +213,8 @@ class AwayMergeTest(CliCase):
         self.main_moves()
         out = self.ok("ratchet", "sync")
         log = str(self.store.root / "orchard" / "checks" / "sync.log")
-        self.assertIn(f"checks: `true` pass; log {log}", out)
-        want = [{"command": "true", "result": "pass", "log": log}]
+        self.assertIn(f"checks: `true` pass; log {log}; profile checks", out)
+        want = [{"command": "true", "result": "pass", "log": log, "profile": "checks"}]
         self.assertEqual(self.store.get_ratchet("orchard")["syncs"][0]["checks"], want)
         self.assertEqual(self.events("ratchet.sync")[-1]["checks"], want)
 

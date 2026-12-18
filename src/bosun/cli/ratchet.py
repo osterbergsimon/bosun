@@ -171,8 +171,10 @@ def preflight_on(name: str, repo: Path, store: StateStore) -> None:
         raise CliError(f"{name}: {problem}; an agent would stop at its prompt with you gone")
     for key, listed in (("checks", cfg.checks), ("away_checks", cfg.away_checks or ())):
         for line in missing_checks(listed, repo):
-            warn(f"{name}: check `{line}` is not found on PATH; every away "
-                 + ("merge and sync would fail it" if key == "checks" else "merge and drop would fail it (away_checks)"))
+            fails = ("every sync" if cfg.away_checks else "every away merge and sync") if key == "checks" \
+                else "every away merge and drop"
+            warn(f"{name}: check `{line}` is not found on PATH; {fails} would fail it"
+                 + (" (away_checks)" if key == "away_checks" else ""))
     age = heartbeat_age(store, ratchet.now())
     if age is None or age > HEARTBEAT_STALE:
         warn(f"{name}: no `bosun ratchet tick` has run on this machine in the last 30 minutes "

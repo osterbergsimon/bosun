@@ -321,7 +321,7 @@ def sync_in(name: str, repo: Path, store: StateStore, hooks: Sequence[Any], st: 
         raise CliError(f"{name}: {e}") from None
     try:
         log = store.root / name / "checks" / "sync.log"
-        ran = run_checks(cfg.checks, trial.path, cfg.checks_timeout, log)
+        ran = run_checks(cfg.checks, trial.path, cfg.checks_timeout, log, "checks")
         if ran.failed:
             return block(main, "red", ran.failed)
         new = record(main, trial.merge, trial.tip, ran.results)

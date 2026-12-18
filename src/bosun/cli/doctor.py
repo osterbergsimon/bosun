@@ -206,7 +206,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                           f"(registered: {', '.join(reg.names('Lessons')) or 'none'})")
                     ok = False
                 if pcfg is not None:
-                    for line in missing_checks(pcfg.checks, repo):
+                    for line in missing_checks(pcfg.checks + (pcfg.away_checks or ()), repo):
                         print(f"    warning: check `{line}` is not found on PATH; the away merge would fail it")
                 if pcfg is not None and reg is not None and cfg is not None:
                     ok &= doctor_project_orchestrator(reg, cfg, pcfg, repo, orch_requires)
