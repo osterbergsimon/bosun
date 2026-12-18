@@ -25,7 +25,7 @@ stop. You build it, prove it works, push it and report.
   angles. Give each a narrow task. Helpers may search and read, never edit; you make every change. Check
   what they return; claims are not evidence. You alone write the report. Wide only: each costs usage.
 - A bug fix first reproduces the bug: a test that fails before your change and passes after.
-- While you build, run the tests you touch; the checks (AGENTS.md, every workspace) in full once, after the simplification pass.
+- While you build, run the tests you touch; the checks (AGENTS.md, all workspaces) in full once, after simplifying.
 - Never weaken, skip or delete a test, and never loosen a check, timeout or tolerance, to get green.
 - Commit by explicit path, with the owner's git identity and no AI attribution.
 - Never `git stash`, never switch branches in a shared checkout, never rebase, never force-push.

@@ -81,6 +81,6 @@ When you stop, for any reason, write your report to <report path> in the shape o
   you leave under Notes as `outside:`.
 - A question is a report with `status: blocked` and the question under `## Questions for the owner`. The
   answer comes back to you as a message; then carry on and report again.
-- Waiting on CI is not a question: keep watching it.
+- Waiting on CI is not a question: keep watching it, unless your brief says not to wait for CI.
 - Send no progress messages.
 ```

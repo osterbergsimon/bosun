@@ -963,9 +963,9 @@ commands are `bosun ratchet` (see The CLI).
   `on` but starts nothing new and may be `drained` without `off`; `on --continue --max-items` with a
   higher cap, or `--max-items none` (no cap), resumes it.
 - **Cycle:** `idle → scout → build → review → merge → idle`, plus `idle → build` (an owner-picked item, or the top of the scout's
-  shortlist, see `scout.md`), `review → build` (a fix round; at most two review rounds, then park) and any phase → `idle` (the lane
-  was dropped). A scout, or a build not after its own review, is a new lane: refused while draining or at
-  a cap, and (checked by `cycle` on origin before it writes) while the away
+  shortlist, see `scout.md`), `review → build` (a fix round; at most two review rounds, then park) and any phase →
+  `idle` (the lane was dropped). A scout, or a build not after its own review, is a new lane: refused while
+  draining or at a cap, and (checked by `cycle` on origin before it writes) while the away
   branch lacks commits of the integration branch: run `sync` first, unless a sync block is recorded for the integration head as it is now (that sync was just tried and failed:
   the cycle builds on the unsynced away branch); once main has moved past the blocked commit, `sync` is tried again first. A scout's pick (scout → build) is
   not held back: it builds on the away branch as it is, and the sync runs before the next cycle. It gets `lane_started` now and
