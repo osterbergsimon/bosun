@@ -5,6 +5,7 @@ import dataclasses
 import fcntl
 import io
 import json
+import re
 import os
 import subprocess
 import sys
@@ -150,13 +151,16 @@ class AwayMergeTest(CliCase):
         log = str(self.store.root / "orchard" / "checks" / "abc-1.log")
         want = [{"command": "true", "result": "pass", "log": log},
                 {"command": "python3 -c pass", "result": "pass", "log": log}]
+        for c in data["checks"]:
+            self.assertIsInstance(c.pop("seconds"), float)
         self.assertEqual(data["checks"], want)
         merge = self.store.get_ratchet("orchard")["merges"][0]
+        self.assertEqual([c.pop("seconds") >= 0 for c in merge["checks"]], [True, True])
         self.assertEqual(merge["checks"], want)
         closes = [d for d in self.events("ratchet.cycle") if d.get("outcome") == "merged"]
-        self.assertEqual(closes[0]["checks"], want)
+        self.assertEqual([{k: v for k, v in c.items() if k != "seconds"} for c in closes[0]["checks"]], want)
         body = ratchet_summary.summary_body("orchard", self.store.get_ratchet("orchard"))
-        self.assertIn("checks: `true` pass, `python3 -c pass` pass", body)
+        self.assertRegex(body, r"checks: `true` pass \d+s, `python3 -c pass` pass \d+s")
 
     def test_a_red_merge_and_a_red_sync_name_every_check_that_ran(self):
         red = "python3 -c 'import sys; sys.exit(1)'"
@@ -165,7 +169,7 @@ class AwayMergeTest(CliCase):
         self.set_pr(sha)
         rc, _, err = self.run_cli("lane", "merge", "abc-1", "--head", sha)
         self.assertEqual(rc, 1)
-        self.assertIn(f"checks: `true` pass, `{red}` fail", err)
+        self.assertRegex(err, re.escape("checks: `true` pass ") + r"\d+s, " + re.escape(f"`{red}` fail ") + r"\d+s")
         self.assertNotIn("echo never", err)
 
     def test_a_red_sync_block_names_every_check_that_ran(self):
@@ -175,8 +179,8 @@ class AwayMergeTest(CliCase):
         self.main_moves()
         rc, _, err = self.run_cli("ratchet", "sync")
         self.assertEqual(rc, 1)
-        self.assertIn(f"checks: `true` pass, `{red}` fail", err)
-        self.assertIn("checks: `true` pass", self.store.get_ratchet("orchard")["blocked"]["reason"])
+        self.assertRegex(err, re.escape("checks: `true` pass ") + r"\d+s, " + re.escape(f"`{red}` fail ") + r"\d+s")
+        self.assertRegex(self.store.get_ratchet("orchard")["blocked"]["reason"], r"checks: `true` pass \d+s")
 
     def test_the_merge_line_names_the_checks(self):
         self.project(checks=("true",))
@@ -184,7 +188,7 @@ class AwayMergeTest(CliCase):
         self.set_pr(sha)
         out = self.ok("lane", "merge", "abc-1", "--head", sha)
         self.assertIn("checks passed; CI green)", out)
-        self.assertIn("checks: `true` pass; log ", out)
+        self.assertRegex(out, r"checks: `true` pass \d+s; log ")
 
     def test_the_sync_names_each_check_with_its_result_and_log(self):
         self.project(checks=("true",))
@@ -192,10 +196,11 @@ class AwayMergeTest(CliCase):
         self.main_moves()
         out = self.ok("ratchet", "sync")
         log = str(self.store.root / "orchard" / "checks" / "sync.log")
-        self.assertIn(f"checks: `true` pass; log {log}", out)
+        self.assertRegex(out, r"checks: `true` pass \d+s; log " + re.escape(log))
         want = [{"command": "true", "result": "pass", "log": log}]
-        self.assertEqual(self.store.get_ratchet("orchard")["syncs"][0]["checks"], want)
-        self.assertEqual(self.events("ratchet.sync")[-1]["checks"], want)
+        strip = lambda cs: [{k: v for k, v in c.items() if k != "seconds"} for c in cs]
+        self.assertEqual(strip(self.store.get_ratchet("orchard")["syncs"][0]["checks"]), want)
+        self.assertEqual(strip(self.events("ratchet.sync")[-1]["checks"]), want)
 
     def test_checks_green_squashes_the_item_onto_the_away_branch_and_counts_it(self):
         self.project()

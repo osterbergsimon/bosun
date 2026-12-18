@@ -799,8 +799,8 @@ class RatchetCliTest(CliCase):
         for bad in ("bad", ["bad"], 5, [None]):
             self.assertNotIn("checks", ratchet_summary._item_line({**base, "checks": bad}))
         line = ratchet_summary._item_line(
-            {**base, "checks": [{"command": "pytest `x`\n -q", "result": "pass"}]})
-        self.assertIn("checks: `` pytest `x` -q `` pass", line)
+            {**base, "checks": [{"command": "pytest `x`\n -q", "result": "pass", "seconds": 12.4}]})
+        self.assertIn("checks: `` pytest `x` -q `` pass 12s", line)
 
     def test_close_stores_the_items_paths_sorted_and_without_them_stores_none(self):
         st = walk_to_merge(fresh())

@@ -78,6 +78,11 @@ def _prs(prs: Sequence[Any]) -> str:
     return ", ".join(f"#{pr}" for pr in prs[:5]) + (f" and {len(prs) - 5} more" if len(prs) > 5 else "")
 
 
+def _took(check: Mapping[str, Any]) -> str:
+    s = check.get("seconds")
+    return f" {s:.0f}s" if isinstance(s, (int, float)) and not isinstance(s, bool) else ""
+
+
 def _item_line(m: Mapping[str, Any], shares: Sequence[Any] = (), after: Sequence[Any] = ()) -> str:
     title = " ".join(str(m.get("item", "")).split()).replace("<!--", "&lt;!--")
     title = _shorten(title, 240)
@@ -85,7 +90,7 @@ def _item_line(m: Mapping[str, Any], shares: Sequence[Any] = (), after: Sequence
     issue = m.get("issue")
     extra = f", issue {issue}" if isinstance(issue, str) and issue else ""
     ran = m.get("checks")
-    checks = ", ".join(f"{_code(c.get('command', ''))} {c.get('result')}"
+    checks = ", ".join(f"{_code(c.get('command', ''))} {c.get('result')}{_took(c)}"
                        for c in (ran if isinstance(ran, list) else ()) if isinstance(c, Mapping))
     extra += f"; checks: {checks}" if checks else ""
     drop = m.get("dropped")

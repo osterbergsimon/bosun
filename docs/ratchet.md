@@ -51,8 +51,8 @@ below for what each covers and what none does).
 - **Checks in `.bosun/project.toml`.** The project must name `checks = ["<command>", ...]`, committed to
   the integration branch. An away merge and a sync are gated on them; with none, every merge and sync
   is refused. `checks_timeout` sets seconds per check (default 1800).
-  Each merge and sync prints a second line naming what gated it: `checks: `<command>` pass, ...; log
-  <path>` (also `checks` in `--json`, the merge's entry in the ratchet state and cycle event, and the
+  Each merge and sync prints a second line naming what gated it: `checks: `<command>` pass 12s, ...; log
+  <path>` (each check carries `seconds`, how long it ran; also `checks` in `--json`, the merge's entry in the ratchet state and cycle event, and the
   summary PR's item line).
 - **`bosun ratchet on` checks these for you.** It only checks and prints; it changes nothing. It refuses
   (exit 1, no state written) without `--until` (a new period needs an end, even if that is `none`), when the project names no
@@ -244,7 +244,7 @@ The same state recorded again posts nothing more.
 **Daily digest comment.** On the first tick at or after your morning hour (default 08:00 local;
 `--digest-hour HH:MM` on `bosun ratchet tick`), the tick posts one `bosun ratchet digest:` comment per
 project per day on the summary PR. It covers the last 24 hours from bosun's own fields: items merged and
-parked, syncs, nudges and starts sent, the cycle phase, and the next deadline. It is fixed wording only,
+parked, syncs, nudges and starts sent, the seconds the checks of those merges and syncs took, the cycle phase, and the next deadline. It is fixed wording only,
 never agent-written text, and at most one is recorded per day before posting; a failed post stays pending
 and is retried later that day without a second digest. After an outage only the newest unposted digest
 posts, not one per missed day. A missing digest means the tick or `gh` is not
