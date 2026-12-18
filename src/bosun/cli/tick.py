@@ -35,9 +35,12 @@ def coordinator_state(coord: Mapping[str, Any] | None, orchs: Orchestrators) -> 
         listed = {s.handle.address: s.status for s in orchs.of(coord).list()}
     except (ConfigError, ApiMismatch, PortError) as e:
         return "unreachable", f"the orchestrator could not be asked ({error_text(e)})"
-    status = listed.get(coord.get("address"))
+    status = coordinator.recorded_status(coord, listed)
     if status is None:
         return "gone", f"coordinator {coord['lane_id']} at {coord.get('address')} is not listed"
+    if status is AgentStatus.UNKNOWN and coord.get("address") not in listed:
+        return "unknown", (f"coordinator {coord['lane_id']} at {coord.get('address')} is an attached session the "
+                           "orchestrator does not list (alive or not, bosun cannot tell)")
     if status is AgentStatus.EXITED:
         return "gone", f"coordinator {coord['lane_id']} at {coord.get('address')} has exited"
     if status is AgentStatus.WORKING:
@@ -126,7 +129,9 @@ def tick_project(name: str, repo: Path, store: StateStore, orchs: Orchestrators,
         return True
     coord = store.get_coordinator(name)
     state, why = coordinator_state(coord, orchs)
-    if (state in ("idle", "blocked") and coord is not None and coord.get("unattended", False) is False
+    # An attached session (coordinator attach) is replaced too, also one the orchestrator does not list.
+    if ((state in ("idle", "blocked") or (state == "unknown" and (coord or {}).get("attached")))
+            and coord is not None and coord.get("unattended", False) is False
             and "start" in ratchet.tick_due(raw, ratchet.now(), "gone", [])[0]):
         state, why = restart_for_prompts(name, store, orchs, hooks, coord, state, why)
     open_ids, pending = lanes_pending(repo, store, name, coord, orchs)
