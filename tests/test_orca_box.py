@@ -823,6 +823,105 @@ class DeskTunnelTest(BoxCase):
                 self.assertEqual(done.stdout, "")
 
 
+# What `box native` leaves: bosun in the share, the programs in ~/.local/bin, a unit. These fakes log their call.
+NATIVE_SERVER = f"""#!/bin/sh
+echo "orca-server $* addr=$BOX_PAIRING_ADDRESS path=${{PATH%%:*}}" >> "$FAKE_LOG"
+case $* in
+    "pair devices") echo "device d1  laptop  {LINK}" ;;
+    "pair --address"*) echo "{LINK}" ;;
+    status) echo "server up" ;;
+esac
+"""
+
+
+class NativeCommandsTest(BoxCase):
+    engines = ("docker",)
+    UNIT = ("[Service]\nExecStart=/x/kit/serve.sh --bind 192.0.2.10 --port 6768 "
+            "--pairing-address 198.51.100.7 --refuse-public\n")
+
+    def setUp(self):
+        super().setUp()
+        share = self.home / ".local" / "share" / "bosun-box"
+        (share / "bosun" / "bin").mkdir(parents=True)
+        (share / "bosun" / "bin" / "bosun").write_text('#!/bin/sh\necho "bosun $*" >> "$FAKE_LOG"\n')
+        (share / "bosun" / "bin" / "bosun").chmod(0o755)
+        self.local = self.home / ".local" / "bin"
+        self.local.mkdir(parents=True)
+        for name, text in (("orca-server", NATIVE_SERVER), ("bosun", '#!/bin/sh\necho "bosun $*" >> "$FAKE_LOG"\n'),
+                           ("gh", "#!/bin/sh\nexit 0\n"), ("claude", "#!/bin/sh\nexit 0\n")):
+            (self.local / name).write_text(text)
+            (self.local / name).chmod(0o755)
+        self.unit = self.home / ".config" / "systemd" / "user" / "bosun-box.service"
+        self.unit.parent.mkdir(parents=True)
+        self.unit.write_text(self.UNIT)
+        self.fake("systemctl", '#!/bin/sh\n[ "$FAKE_UNIT" != down ]\n')
+
+    def log_text(self):
+        return self.log.read_text() if self.log.exists() else ""
+
+    def test_shell_runs_in_the_install(self):
+        done = self.ok("shell", "sh", "-c", "echo $PATH; echo $BOX_PAIRING_ADDRESS")
+        self.assertTrue(done.stdout.startswith(f"{self.local}:"), done.stdout)
+        self.assertIn("198.51.100.7", done.stdout)
+        self.assertEqual(self.calls("exec"), [])
+
+    def test_status_reports_the_install_and_asks_its_server(self):
+        done = self.ok("status")
+        out = done.stdout + done.stderr
+        self.assertIn("native install", out)
+        self.assertIn("server up", out)
+        self.assertIn("device d1", out)
+        self.assertIn("bosun doctor", self.log_text())
+        self.assertNotIn("SECRET", out)
+        self.assertNotIn('"exec"', self.log_text())
+
+    def test_status_of_a_stopped_unit_says_how_to_start_it(self):
+        done = self.box("status", FAKE_UNIT="down")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("systemctl --user start bosun-box", done.stdout)
+
+    def test_pair_uses_the_units_pairing_address(self):
+        leader, follower = pty.openpty()
+        self.addCleanup(os.close, leader)
+        done = run([str(self.tools / "bash"), str(SCRIPT), "pair"], stdout=follower, stderr=subprocess.PIPE,
+                   env=self.env, stdin=subprocess.DEVNULL, timeout=30, text=True)
+        os.close(follower)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(LINK, os.read(leader, 4096).decode())
+        self.assertIn("pair --address 198.51.100.7 addr=198.51.100.7", self.log_text())
+
+    def test_pair_without_a_known_address_says_what_to_run(self):
+        self.unit.write_text("[Service]\n")
+        leader, follower = pty.openpty()
+        self.addCleanup(os.close, leader)
+        done = run([str(self.tools / "bash"), str(SCRIPT), "pair"], stdout=follower, stderr=subprocess.PIPE,
+                   env=self.env, stdin=subprocess.DEVNULL, timeout=30, text=True)
+        os.close(follower)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("native install", done.stderr)
+        self.assertIn("orca-server pair --address", done.stderr)
+
+    def test_pair_of_a_stopped_unit_says_it_is_native(self):
+        done = self.box("pair", FAKE_UNIT="down")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("native install", done.stderr)
+        self.assertNotIn("up` command", done.stderr)
+
+    def test_a_container_of_that_name_wins(self):
+        self.ok("shell", "true", state="running")
+        self.assertEqual(len(self.calls("exec")), 1)
+
+    def test_without_an_install_a_missing_container_still_says_to_create_it(self):
+        (self.home / ".local" / "share" / "bosun-box" / "bosun" / "bin" / "bosun").unlink()
+        done = self.box("shell")
+        self.assertIn("create it with your `up` command", done.stderr)
+
+    def test_it_needs_no_engine(self):
+        (self.bin / "docker").unlink()
+        done = self.ok("shell", "true")
+        self.assertEqual(done.returncode, 0)
+
+
 class StatusTest(BoxCase):
     def test_status_shows_logins_and_no_secret(self):
         done = self.ok("status", state="running", FAKE_CLAUDE_AUTH="1")

@@ -485,18 +485,32 @@ if [ "$cmd" = bundle ]; then
     fi
 fi
 
-if [ -z "$engine" ]; then
-    for candidate in podman docker; do
-        if command -v "$candidate" >/dev/null; then engine=$candidate; break; fi
+# pair, status and shell act on a `native` install (its share is there) when no container of this name exists.
+native_wanted() {
+    local candidate
+    case $cmd in pair|status|shell) ;; *) return 1 ;; esac
+    [ -x "$share/bosun/bin/bosun" ] || return 1
+    for candidate in ${engine:-podman docker}; do
+        if command -v "$candidate" >/dev/null && "$candidate" container inspect "$name" >/dev/null 2>&1; then return 1; fi
     done
-    [ -n "$engine" ] || die "install podman (\`sudo dnf install podman\`) or docker first"
+}
+native_mode=""
+if native_wanted; then native_mode=1; fi
+
+if [ -z "$native_mode" ]; then
+    if [ -z "$engine" ]; then
+        for candidate in podman docker; do
+            if command -v "$candidate" >/dev/null; then engine=$candidate; break; fi
+        done
+        [ -n "$engine" ] || die "install podman (\`sudo dnf install podman\`) or docker first"
+    fi
+    case $engine in podman|docker) ;; *) bad "--engine is podman or docker" ;; esac
+    command -v "$engine" >/dev/null || die "$engine is not on PATH"
 fi
-case $engine in podman|docker) ;; *) bad "--engine is podman or docker" ;; esac
-command -v "$engine" >/dev/null || die "$engine is not on PATH"
 
 image=localhost/$name:local
 volume=$name-home
-box="$0 --engine $engine"
+if [ -n "$native_mode" ]; then box=$0; else box="$0 --engine $engine"; fi
 [ "$name" = bosun-box ] || box="$box --name $name"
 
 state() {
@@ -510,8 +524,27 @@ state() {
     fi
 }
 
+# The address a native install's unit hands `serve.sh --pairing-address`; BOX_PAIRING_ADDRESS wins.
+native_pairing_address() {
+    local unit=$config/systemd/user/$name.service line
+    if [ -n "$pairing" ]; then printf '%s' "$pairing"; return; fi
+    [ -r "$unit" ] || return 1
+    line=$(grep -m1 -- ' --pairing-address ' "$unit") || return 1
+    line=${line#* --pairing-address }
+    printf '%s' "${line%% *}"
+}
+
+# A native install has no container: the commands run as this user, with the install's programs first on PATH.
+native_need_running() {
+    [ "$(id -u)" != 0 ] || die "run box as the user \`box native\` installed for, not root"
+    command -v systemctl >/dev/null && [ -e "$config/systemd/user/$name.service" ] || return 0
+    systemctl --user is-active --quiet "$name" 2>/dev/null \
+        || die "this is a native install and its server $name is not running; start it with \`systemctl --user start $name\`"
+}
+
 need_running() {
     local now ctl
+    if [ -n "$native_mode" ]; then native_need_running; return; fi
     now=$(state)
     [ "$now" != running ] || return 0
     if ctl=$(systemd); then die "the box $name is not running; start it with \`$ctl start $name\`"; fi
@@ -533,8 +566,18 @@ systemd() {
     fi
 }
 
-inside() { "$engine" exec "$name" "$@"; }
-interactive() { "$engine" exec -it "$name" "$@"; }
+native_run() {
+    local address
+    address=$(native_pairing_address) || address=""
+    PATH="$bin:$PATH" BOX_PAIRING_ADDRESS=$address "$@"
+}
+if [ -n "$native_mode" ]; then
+    inside() { native_run "$@"; }
+    interactive() { native_run "$@"; }
+else
+    inside() { "$engine" exec "$name" "$@"; }
+    interactive() { "$engine" exec -it "$name" "$@"; }
+fi
 
 build() {
     local identity_args=(--build-arg "BOX_USER=$box_user" --build-arg "BOX_GROUP=$box_group"
@@ -691,6 +734,10 @@ logins)
 pair)
     need_running
     [ -t 1 ] || die "pair prints a password, so it only writes to a terminal (over ssh: \`ssh -t\`)"
+    if [ -n "$native_mode" ] && [ -z "$(native_pairing_address)" ]; then
+        die "this is a native install and its pairing address is not known (no --pairing-address in $config/systemd/user/$name.service);" \
+            "set BOX_PAIRING_ADDRESS, or run \`orca-server pair --address HOST:PORT\` yourself"
+    fi
     if [ -z "$web" ]; then
         inside sh -c 'if command -v orca-server >/dev/null 2>&1; then exec orca-server pair --address "$BOX_PAIRING_ADDRESS"; else exec orca-ide pair --address "$BOX_PAIRING_ADDRESS"; fi'
         echo >&2
@@ -778,18 +825,29 @@ shell)
     tty=-i  # piped input reaches the command
     [ ! -t 0 ] || tty=-it
     [ ${#args[@]} -gt 0 ] || args=(bash -l)
+    if [ -n "$native_mode" ]; then native_run "${args[@]}"; exit; fi
     "$engine" exec "$tty" "$name" "${args[@]}"
     ;;
 status)
-    now=$(state)
-    echo "engine: $engine"
-    case $now in
-        missing) echo "container $name: not created"; exit 1 ;;
-        stopped) echo "container $name: stopped"; exit 1 ;;
-    esac
-    echo "container $name: running"
+    if [ -n "$native_mode" ]; then
+        logs="journalctl --user -u $name"
+        echo "native install: $share (no container)"
+        if command -v systemctl >/dev/null && [ -e "$config/systemd/user/$name.service" ]; then
+            if systemctl --user is-active --quiet "$name" 2>/dev/null; then echo "unit $name: running"
+            else echo "unit $name: not running; start it with \`systemctl --user start $name\`"; exit 1; fi
+        fi
+    else
+        logs="$engine logs $name"
+        now=$(state)
+        echo "engine: $engine"
+        case $now in
+            missing) echo "container $name: not created"; exit 1 ;;
+            stopped) echo "container $name: stopped"; exit 1 ;;
+        esac
+        echo "container $name: running"
+    fi
     echo "--- server"
-    inside sh -c 'if command -v orca-server >/dev/null 2>&1; then exec orca-server status; else exec orca-ide status; fi' 2>&1 | redact || echo "the server does not answer; see \`$engine logs $name\`"
+    inside sh -c 'if command -v orca-server >/dev/null 2>&1; then exec orca-server status; else exec orca-ide status; fi' 2>&1 | redact || echo "the server does not answer; see \`$logs\`"
     echo "--- logins (on the box)"
     if inside gh auth status >/dev/null 2>&1; then echo "gh login: yes"; else echo "gh login: no"; fi
     if inside claude auth status >/dev/null 2>&1; then echo "claude login: yes"; else echo "claude login: no"; fi
