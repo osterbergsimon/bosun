@@ -29,6 +29,16 @@ def coordinator_handle(coord: Mapping[str, Any]) -> LaneHandle:
     return LaneHandle(coord["lane_id"], coord["address"], coord.get("machine"))
 
 
+def recorded_status(coord: Mapping[str, Any], listed: Mapping[str, AgentStatus]) -> AgentStatus | None:
+    """The coordinator's status in `listed` (an orchestrator's address -> status). None: not listed, so gone;
+    but an attached one (`coordinator attach`) runs in a terminal bosun did not spawn, which an orchestrator
+    may never list: unknown, never gone, so nothing takes it over or starts beside it."""
+    status = listed.get(coord.get("address"))
+    if status is None and coord.get("attached"):
+        return AgentStatus.UNKNOWN
+    return status
+
+
 def cmd_coordinator_start(args: argparse.Namespace) -> int:
     name, repo, store = project_ctx(args)
     cfg = load(repo)
@@ -54,7 +64,7 @@ def _start_coordinator(args: argparse.Namespace, name: str, repo: Path, store: S
                        ports: Ports, orch: Any, orchs: Orchestrators) -> int:
     old = store.get_coordinator(name)
     if old is not None:
-        status = orchs.live(old).get(old.get("address"))
+        status = recorded_status(old, orchs.live(old))
         if status is not None and status is not AgentStatus.EXITED:
             raise CliError(f"{name} already has a coordinator ({old['lane_id']} at {old['address']}, "
                            f"{status.value}); `bosun coordinator stop {name}` first")
@@ -171,10 +181,15 @@ def cmd_coordinator_attach(args: argparse.Namespace) -> int:
             raise CliError(f"this shell is in no terminal orchestrator {cfg.orchestrator} knows: run it from the "
                            "session that is to be the coordinator")
         if old is not None and old.get("address") != address:
-            status = orchs.live(old).get(old.get("address"))
+            try:  # a list that failed proves nothing gone: never take a record over on it
+                listed = {st.handle.address: st.status for st in orch.list()}
+            except PortError as e:
+                raise CliError(f"cannot tell whether {name}'s coordinator {old['lane_id']} at {old['address']} still "
+                               f"runs ({e.reason}); nothing changed") from None
+            status = recorded_status(old, listed)
             if status is not None and status is not AgentStatus.EXITED:
                 raise CliError(f"{name}'s coordinator {old['lane_id']} at {old['address']} is still {status.value}; "
-                               f"close that terminal (or `bosun coordinator stop {name}`) first")
+                               f"close that terminal, or `bosun coordinator stop {name}` first")
         tier = (old or {}).get("tier") or args.tier or persona_meta("coordinator").get("default_tier") or "deep"
         model = (old or {}).get("model")
         ports = build_ports(name, repo, cfg, store, tier, model=model)
@@ -182,7 +197,7 @@ def cmd_coordinator_attach(args: argparse.Namespace) -> int:
         # session), and not on the harness's unattended() copy.
         fresh = {"orchestrator": cfg.orchestrator, "environment": cfg.environment, "started_at": time.time()}
         record = {**(old or fresh), "lane_id": coordinator_id(name), "address": address, "machine": None,
-                  "tier": tier, "model": model, "delivery": "terminal",
+                  "tier": tier, "model": model, "delivery": "terminal", "attached": True,
                   "unattended": False if can_refuse(ports.harness) else None}
         store.put_coordinator(name, record)
         adopted = adopt_lanes(store, name, orchs)

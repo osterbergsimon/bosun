@@ -563,6 +563,29 @@ class TickCliTest(CliCase):
         self.assertIn("starting it", out)
         self.assertEqual(len(bosun_clifake.ORCH.list()), 2)
 
+    def test_an_attached_session_is_never_started_beside_and_is_replaced_in_a_period(self):
+        """bosun-c36: an attached coordinator (a terminal bosun did not spawn, so never listed) is unknown, not
+        gone; with the ratchet on, the No prompts restart closes it and starts the ratchet's own."""
+        self.ok("coordinator", "start", "orchard")
+        bosun_clifake.ORCH.set_status(self.coord_handle(), AgentStatus.EXITED)
+        with mock.patch.object(type(bosun_clifake.ORCH), "caller_address", create=True, new=lambda o: "term_new"):
+            self.ok("coordinator", "attach", "orchard")
+        self.ok("ratchet", "on", "--until", "2027-12-31T23:00")
+        with mock.patch.object(bosun_clifake.ORCH, "stop", side_effect=PortError("server down")):
+            _, err = self.tick(rc=1)  # unknown with work pending: could not act
+        self.assertIn("could not stop coordinator orchard-coord", err)
+        self.assertIn("at term_new is an attached session the orchestrator does not list", err)
+        self.assertEqual(self.store.get_coordinator("orchard")["address"], "term_new")
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 1)  # never one beside it
+        self.later(15)
+        closed = []
+        with mock.patch.object(bosun_clifake.ORCH, "stop", side_effect=lambda h: closed.append(h.address)):
+            out, _ = self.tick()
+        self.assertEqual(closed, ["term_new"])
+        self.assertIn("was started without the ratchet's no-prompt setting; starting it", out)
+        coord = self.store.get_coordinator("orchard")
+        self.assertEqual((coord["address"], coord.get("attached"), coord["unattended"]), ("h2", None, True))
+
     def test_a_coordinator_on_a_harness_that_cannot_refuse_is_not_restarted_for_it(self):
         from bosun.builtin.claude import ClaudeHarness
         self.ok("ratchet", "on", "--until", "2027-12-31T23:00")

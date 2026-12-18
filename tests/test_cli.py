@@ -19,6 +19,7 @@ from bosun import cli, reports, scan  # noqa: E402
 from bosun.config import load_config  # noqa: E402
 from bosun.model import AgentStatus, Issue, Policy  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
+from bosun.cli import lane as lane_module  # noqa: E402
 
 PR_URL = "https://github.com/example/orchard/pull/41"
 GH_JSON = json.dumps([{"number": 41, "state": "OPEN", "isDraft": False, "url": PR_URL,
@@ -1698,6 +1699,65 @@ class CoordinatorAttachTest(CliCase):
         self.assertIn("personas/coordinator.md", out[2])
         self.assertEqual(self.parents(), {"abc-1": "term_me", "abc-2": lane.handle.address})
         self.assertEqual((self.coord()["tier"], self.coord()["lane_id"]), ("standard", "orchard-coord"))
+
+    def attached(self):
+        old = self.start_with_a_lane()
+        bosun_clifake.ORCH.set_status(old, AgentStatus.EXITED)
+        self.caller("term_new")
+        self.ok("coordinator", "attach", "orchard")
+        self.assertTrue(self.coord()["attached"])
+        self.assertNotIn("term_new", [st.handle.address for st in bosun_clifake.ORCH.list()])
+        return old
+
+    def test_an_attached_coordinator_the_orchestrator_does_not_list_is_never_taken_over(self):
+        """c36 review M1: a terminal bosun did not spawn may never be listed; that is no proof it is gone."""
+        self.attached()
+        self.caller("term_other")
+        rc, _, err = self.run_cli("coordinator", "attach", "orchard")
+        self.assertEqual(rc, 1)
+        self.assertIn("orchard-coord at term_new is still unknown", err)
+        self.caller(None)
+        rc, _, err = self.run_cli("coordinator", "start", "orchard")
+        self.assertEqual(rc, 1)
+        self.assertIn("already has a coordinator (orchard-coord at term_new, unknown)", err)
+        self.assertEqual(self.coord()["address"], "term_new")
+        self.assertEqual(self.parents(), {"abc-1": "term_new"})
+        self.assertEqual(len(bosun_clifake.ORCH.list()), 2)  # the first coordinator and abc-1: none started
+        self.ok("coordinator", "stop", "orchard")  # the owner's way out
+        self.caller("term_other")
+        self.assertEqual(self.ok("coordinator", "attach", "orchard").splitlines()[0], "orchard-coord term_other")
+
+    def test_attach_is_refused_when_the_orchestrator_cannot_list(self):
+        """c36 review m1: a failed list proves nothing gone."""
+        old = self.start_with_a_lane()  # still working
+        self.caller("term_new")
+        with mock.patch.object(type(bosun_clifake.ORCH), "list", side_effect=cli.PortError("server down")):
+            rc, _, err = self.run_cli("coordinator", "attach", "orchard")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"cannot tell whether orchard's coordinator orchard-coord at {old.address} still runs "
+                      "(server down); nothing changed", err)
+        self.assertEqual(self.coord()["address"], old.address)
+        self.assertEqual(self.parents(), {"abc-1": old.address})
+
+    def test_a_lane_opened_while_attach_runs_gets_the_coordinator(self):
+        """c36 review m2: lane open resolved its parent before the attach; the attach adopted before the lane
+        had a record."""
+        old = self.start_with_a_lane()
+        bosun_clifake.ORCH.set_status(old, AgentStatus.EXITED)
+        self.caller("term_new")
+        real = lane_module.open_lane
+
+        def attach_meanwhile(*a, **kw):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(["coordinator", "attach", "orchard"]), 0, err.getvalue())
+            return real(*a, **kw)
+
+        with mock.patch.object(lane_module, "open_lane", attach_meanwhile):
+            rc, _, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("this caller is not it", err)  # true when it looked
+        self.assertEqual(self.parents(), {"abc-1": "term_new", "abc-2": "term_new"})
 
     def test_a_new_coordinator_adopts_the_lanes_of_the_one_before(self):
         old = self.start_with_a_lane()

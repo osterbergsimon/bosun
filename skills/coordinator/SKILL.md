@@ -36,6 +36,8 @@ you do not become it, and you do none of its work, unless the owner asks for thi
    terminal, or they want this one adopted): `bosun coordinator attach <project>`, never in place of step 3
    on your own. It refuses while the recorded one is live. Then you are it: follow the persona file it
    names, if it names one, and the lanes it lists report to you.
+   Tell the owner: turning the ratchet on later closes this session and starts the ratchet's own,
+   which refuses prompts; it can be attached again after the period.
 8. **Report** in one or two lines: started, attached or already running, and where.
 
 - A warning or error from `bosun` goes to the owner as printed, with what it asks of them. A folder-trust

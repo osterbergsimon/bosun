@@ -133,6 +133,8 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
     result = open_lane(request, ports, store, persona_loader(), home=cfg.machine)
     for err in result.errors:
         warn(err)
+    if result.ok and parent is None:
+        adopt_if_attached(store, name, lane_id, ports.orchestrator)
     if result.ok:
         try:
             remember_title(store, name, args.issue, ports.tracker.get(args.issue).title)
@@ -149,6 +151,22 @@ def cmd_lane_open(args: argparse.Namespace) -> int:
         extra = f" (retry after {int(result.retry_after)}s)" if result.retry_after else ""
         print(f"bosun: lane {lane_id} {result.status}: {result.reason}{extra}", file=sys.stderr)
     return EXIT_DEFERRED if result.status == "deferred" else EXIT_ERROR
+
+
+def adopt_if_attached(store: StateStore, project: str, lane_id: str, orch: Any) -> None:
+    """A lane opened with no parent by a caller that became the coordinator meanwhile (`coordinator attach`
+    ran while it opened, after its adopt had looked) gets the coordinator as parent."""
+    try:
+        now = caller_handle(project, store, orch)
+    except CliError:
+        return
+    if now is None:
+        return
+    try:
+        store.update_lane(project, lane_id, lambda r: None if r.request.parent is not None else
+                          dataclasses.replace(r, request=dataclasses.replace(r.request, parent=now)))
+    except FileNotFoundError:
+        pass
 
 
 def ratchet_open_refusal(store: StateStore, project: str, issue: str, tracker: Any) -> str | None:
