@@ -368,11 +368,19 @@ class OrcaOrchestrator:
         """`terminal list` joined to `agent list` on the pane: an agent's `paneKey` is its terminal's
         `<tabId>:<leafId>`. A list Orca cut short is an error: a missing terminal reads as gone. Also those of
         each machine an open lane runs on, as `<machine>/<handle>`; a machine that does not answer gives its
-        lanes as unknown, not gone."""
+        lanes as unknown, not gone. A recorded coordinator whose handle Orca reissued (a reloaded window) is
+        also given under its recorded address, with the status of the terminal that has the PTY spawn
+        recorded, so a live coordinator never reads as gone."""
         self._sidebar.sync()
         lanes = [address for _, address in caller_lanes(self._store, None, self._environment)]
+        ptys: dict[str, str] = {}
+        snapshot = self._snapshot(lanes, ptys=ptys)
+        for address in self._coordinators():
+            moved = ptys.get(self._recorded_pty(address)) if address not in snapshot else None
+            if moved is not None:
+                snapshot[address] = snapshot[moved]
         return [LaneStatus(LaneHandle("", address, _split(address)[0]), status)
-                for address, (status, _) in self._snapshot(lanes).items()]
+                for address, (status, _) in snapshot.items()]
 
     def stop(self, handle: LaneHandle) -> None:
         """`terminal close --terminal <h> --tab`. A terminal Orca no longer has counts as stopped, also
@@ -487,13 +495,39 @@ class OrcaOrchestrator:
         return not any(t.get("handle") == terminal or t.get("ptyId") == pty
                        or (t.get("tabId"), t.get("leafId")) == where for t in terminals)
 
-    def _snapshot(self, addresses: Iterable[str] = (), local: bool = True) -> dict[str, tuple[AgentStatus, object]]:
+    def _coordinators(self) -> list[str]:
+        """The recorded address of each project's coordinator on this instance's environment (not on a machine)."""
+        if self._store is None or not self._store.root.is_dir():
+            return []
+        out = []
+        for folder in sorted(self._store.root.iterdir()):
+            try:
+                coord = self._store.get_coordinator(folder.name)
+            except (OSError, ValueError):  # a file, or an unreadable record
+                continue
+            address = coord.get("address") if isinstance(coord, dict) else None
+            if (isinstance(address, str) and address and "/" not in address
+                    and (coord.get("environment") or "local") == self._environment):
+                out.append(address)
+        return out
+
+    def _recorded_pty(self, address: str) -> str | None:
+        """The `ptyId` spawn recorded for `address`; None when none was (or it cannot be read)."""
+        path = self._pane_file(address)
+        try:
+            pty = json.loads(path.read_text())["ptyId"] if path is not None else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return pty if isinstance(pty, str) and pty else None
+
+    def _snapshot(self, addresses: Iterable[str] = (), local: bool = True,
+                  ptys: dict[str, str] | None = None) -> dict[str, tuple[AgentStatus, object]]:
         """address -> (status, the agent row's updatedAt) of every terminal of this instance's environment
         (with `local`) and of each machine one of `addresses` is on (`<machine>/<handle>`): one listing per
         environment. A machine that does not answer gives those addresses as unknown: a lost link is not
-        proof that its lanes are gone."""
+        proof that its lanes are gone. `ptys`, when given, gets ptyId -> handle of this environment's terminals."""
         addresses = list(addresses)
-        out = self._listing(self._environment) if local else {}
+        out = self._listing(self._environment, ptys) if local else {}
         for machine in sorted({m for m, _ in map(_split, addresses) if m}):
             try:
                 out.update({f"{machine}/{h}": row for h, row in self._listing(machine).items()})
@@ -502,8 +536,9 @@ class OrcaOrchestrator:
                 out.update(dict.fromkeys(theirs, (AgentStatus.UNKNOWN, None)))
         return out
 
-    def _listing(self, environment: str) -> dict[str, tuple[AgentStatus, object]]:
-        """handle -> (status, the agent row's updatedAt) of every terminal of one environment."""
+    def _listing(self, environment: str, ptys: dict[str, str] | None = None) -> dict[str, tuple[AgentStatus, object]]:
+        """handle -> (status, the agent row's updatedAt) of every terminal of one environment; `ptys`, when
+        given, gets each terminal's ptyId -> handle."""
         result = self._run_on(environment, ["terminal", "list", "--limit", str(LIMIT)])
         terminals = rows(result, "terminals")
         if result.get("truncated"):
@@ -516,6 +551,8 @@ class OrcaOrchestrator:
             if not t.get("handle"):
                 continue
             agent = agents.get(f"{t.get('tabId')}:{t.get('leafId')}")
+            if ptys is not None and isinstance(t.get("ptyId"), str) and t["ptyId"]:
+                ptys[t["ptyId"]] = str(t["handle"])
             out[str(t["handle"])] = (_status(t, agent, all_agents), (agent or {}).get("updatedAt"))
         return out
 

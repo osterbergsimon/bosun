@@ -1077,6 +1077,77 @@ class StaleStopTest(Guarded):
         self.refused(handle)
 
 
+class CoordinatorListTest(Guarded):
+    """`list` shows the recorded coordinator's terminal, also under a handle Orca reissued, so `coordinator
+    start`, `attach` and the tick see a live one and never start a second beside it."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = StateStore(tmp.name)
+        self.fake = running()
+        handle = self.orca().spawn(spec(name="orchard-coord", task=""))
+        self.coord = {"lane_id": "orchard-coord", "address": handle.address, "machine": None,
+                      "orchestrator": "orca", "environment": ""}
+        self.store.put_coordinator("orchard", self.coord)
+
+    def orca(self):
+        return OrcaOrchestrator(self.fake, sleep=lambda s: None, store=self.store)
+
+    def shows(self, *rows, state="working"):
+        self.fake.answers[("terminal", "list")] = listing(*rows)
+        self.fake.answers[("agent", "list")] = agents(*([agent(9, state)] if state else []))
+
+    def states(self):
+        from bosun.cli import coordinator, tick
+        orchs = mock.Mock()
+        orchs.of.return_value = self.orca()
+        listed = statuses_of(self.orca())
+        return coordinator.recorded_status(self.coord, listed), tick.coordinator_state(self.coord, orchs)[0]
+
+    def test_the_coordinators_terminal_is_listed(self):
+        self.shows(terminal(9))
+        self.assertEqual(self.states(), (AgentStatus.WORKING, "working"))
+
+    def test_a_reissued_handle_still_shows_the_coordinator_live(self):
+        for name, row, state, want in (
+                ("working", {**terminal(9), "handle": "term_new"}, "working", (AgentStatus.WORKING, "working")),
+                ("idle", {**terminal(9), "handle": "term_new"}, None, (AgentStatus.IDLE, "idle")),
+                ("exited", {**terminal(9, connected=False, exitCause={"kind": "exit"}), "handle": "term_new"},
+                 None, (AgentStatus.EXITED, "gone"))):
+            with self.subTest(name):
+                self.shows(terminal(1), row, state=state)
+                self.assertEqual(self.states(), want)
+                self.assertEqual(statuses_of(self.orca())["term_new"], want[0])
+
+    def test_gone_when_neither_handle_nor_pty_is_listed(self):
+        for name, row in (("nothing", terminal(1)), ("same pane, new pty", {**terminal(9), "handle": "term_new",
+                                                                             "ptyId": "pty-new"})):
+            with self.subTest(name):
+                self.shows(row)
+                self.assertEqual(self.states(), (None, "gone"))
+
+    def test_no_recorded_pane_or_another_environment_is_not_matched(self):
+        self.shows({**terminal(9), "handle": "term_new"})
+        for name, coord in (("no pane recorded", {**self.coord, "address": "term_old"}),
+                            ("another environment", {**self.coord, "environment": "box"}),
+                            ("on a machine", {**self.coord, "address": "desk/term_9"})):
+            with self.subTest(name):
+                self.store.put_coordinator("orchard", coord)
+                self.assertNotIn(coord["address"], statuses_of(self.orca()))
+
+    def test_an_attached_coordinator_not_listed_stays_unknown(self):
+        self.coord = {**self.coord, "address": "term_attached", "attached": True}
+        self.store.put_coordinator("orchard", self.coord)
+        self.shows(terminal(1))
+        self.assertEqual(self.states(), (AgentStatus.UNKNOWN, "unknown"))
+
+
+def statuses_of(orca):
+    return {s.handle.address: s.status for s in orca.list()}
+
+
 class RunTest(Guarded):
     def test_bad_answers_are_port_errors(self):
         for res, says in ((OrcaResult(1, "", "boom"), "no JSON.*boom"), (OrcaResult(0, "[1]"), "no JSON"),
