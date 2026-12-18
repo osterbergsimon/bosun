@@ -2463,6 +2463,11 @@ class HelpersTest(unittest.TestCase):
 
     def test_derive_lane_id(self):
         self.assertEqual(cli.derive_lane_id("bosun-hka.3", "BSN", "builder", set()), "hka-3")
+        self.assertEqual(cli.derive_lane_id("BSN-3", "BSN", "builder", set()), "bsn-3")
+        self.assertEqual(cli.derive_lane_id("bosun-556", "BSN", "builder", set()), "bosun-556")
+        self.assertEqual(cli.derive_lane_id("bosun-556", "BSN", "builder", {"bosun-556"}), "bosun-556-2")
+        self.assertEqual(cli.derive_lane_id("bosun-556", "BSN", "reviewer", {"bosun-556"}), "bosun-556-r1")
+        self.assertEqual(cli.derive_lane_id("bosun-5a", "BSN", "builder", set()), "5a")
         self.assertEqual(cli.derive_lane_id("42", "ORC", "builder", set()), "orc-42")
         self.assertEqual(cli.derive_lane_id("bosun-hka.3", "BSN", "builder", {"hka-3"}), "hka-3-2")
         self.assertEqual(cli.derive_lane_id("bosun-hka.3", "BSN", "reviewer", {"hka-3", "hka-3-r1"}), "hka-3-r2")
