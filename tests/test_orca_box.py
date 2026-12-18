@@ -8,6 +8,7 @@ import os
 import pty
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -60,7 +61,8 @@ elif argv[:1] == ["exec"] and "claude" in argv and "status" in argv:
 """
 
 TOOLS = ("bash", "sh", "env", "sed", "git", "dirname", "basename", "tr", "cat", "cut", "readlink", "uname", "id",
-         "tar", "gzip", "sha256sum", "mkdir", "rm", "cp", "mv", "ln", "ls", "chmod", "grep", "mktemp", "head")
+         "tar", "gzip", "sha256sum", "mkdir", "rm", "cp", "mv", "ln", "ls", "chmod", "grep", "mktemp", "head",
+         "gettext")  # gettext: Fedora's command_not_found_handle (run by `bash -l`) recurses without it
 
 
 def tool_path(name, path=None):
@@ -76,6 +78,21 @@ def tool_path(name, path=None):
             if f.read(2) != b"#!":
                 return candidate
     return found[0] if found else None
+
+
+def run(argv, *, timeout=30, capture_output=False, **kw):
+    """subprocess.run in a session of its own, and on a timeout the whole session is killed, not only its leader:
+    a runaway (a login shell's command-not-found handler that recurses) must not outlive its test."""
+    if capture_output:
+        kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with subprocess.Popen(argv, start_new_session=True, **kw) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 class BoxCase(unittest.TestCase):
@@ -104,7 +121,7 @@ class BoxCase(unittest.TestCase):
         path.chmod(0o755)
 
     def box(self, *args, state="missing", **env):
-        return subprocess.run([str(self.tools / "bash"), str(SCRIPT), *args], text=True, capture_output=True,
+        return run([str(self.tools / "bash"), str(SCRIPT), *args], text=True, capture_output=True,
                               env={**self.env, "FAKE_STATE": state, **env}, stdin=subprocess.DEVNULL, timeout=30)
 
     def ok(self, *args, **kw):
@@ -522,7 +539,7 @@ class PairTest(BoxCase):
     def test_pair_prints_the_link_to_a_terminal(self):
         leader, follower = pty.openpty()
         self.addCleanup(os.close, leader)
-        done = subprocess.run([str(self.tools / "bash"), str(SCRIPT), "pair"], stdout=follower,
+        done = run([str(self.tools / "bash"), str(SCRIPT), "pair"], stdout=follower,
                               stderr=subprocess.PIPE, env={**self.env, "FAKE_STATE": "running"},
                               stdin=subprocess.DEVNULL, timeout=30, text=True)
         os.close(follower)
@@ -543,7 +560,7 @@ class PairWebTest(BoxCase):
         """`box pair --web ...` with stdout on a terminal: (result, what the terminal got)."""
         leader, follower = pty.openpty()
         self.addCleanup(os.close, leader)
-        done = subprocess.run([str(self.tools / "bash"), str(SCRIPT), "pair", "--web", *args], stdout=follower,
+        done = run([str(self.tools / "bash"), str(SCRIPT), "pair", "--web", *args], stdout=follower,
                               stderr=subprocess.PIPE, env={**self.env, "FAKE_STATE": "running", **env},
                               stdin=subprocess.DEVNULL, timeout=30, text=True)
         os.close(follower)
@@ -896,7 +913,7 @@ class ServeTest(BoxCase):
                   'echo "Web: http://192.0.2.10:6768/web#pairing=SECRETCODE" >&2\n'
                   'echo "Listening on ws://0.0.0.0:6768"\n')
         self.fake("bosun", f'#!/bin/sh\necho "$*" >> "{self.tmp}/bosun-calls"\n')
-        return subprocess.run([str(self.tools / "bash"), str(BOX / "serve.sh"), "--bind", "0.0.0.0"],
+        return run([str(self.tools / "bash"), str(BOX / "serve.sh"), "--bind", "0.0.0.0"],
                               env=self.env, capture_output=True, text=True, timeout=30)
 
     def test_the_servers_output_carries_no_pairing_link(self):
@@ -1557,7 +1574,7 @@ class DefaultsTest(BundleCase):
         return kit
 
     def run_kit(self, script, *args, **env):
-        return subprocess.run([str(self.tools / "bash"), str(script), *args], text=True,
+        return run([str(self.tools / "bash"), str(script), *args], text=True,
                               capture_output=True, env={**self.env, **env},
                               stdin=subprocess.DEVNULL, timeout=30)
 
@@ -1687,6 +1704,15 @@ class NativeTimerTest(BundleCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("box native", done.stderr)
         self.assertFalse((self.home / ".config").exists())
+
+
+class LoginShellTest(BoxCase):
+    def test_a_login_shell_on_the_box_path_ends(self):
+        # `box native` runs `bash -lc`: the host's /etc/profile then runs on this PATH. Fedora's PackageKit
+        # command_not_found_handle calls gettext, and without gettext here that call recursed, forking without end.
+        done = run([str(self.tools / "bash"), "-lc", "true"], env=self.env, stdin=subprocess.DEVNULL,
+                   capture_output=True, text=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
 
 
 class ToolPathTest(unittest.TestCase):
@@ -1930,7 +1956,7 @@ class IdentityBuildTest(unittest.TestCase):
                 "BOX_PROJECTS": "/home/orchard/projects"}
         base.update(env)
         self.log.unlink(missing_ok=True)
-        done = subprocess.run([shutil.which("bash"), "-c", identity_run(text)], env=base,
+        done = run([shutil.which("bash"), "-c", identity_run(text)], env=base,
                               capture_output=True, text=True, timeout=30)
         calls = self.log.read_text().splitlines() if self.log.exists() else []
         return done, calls
