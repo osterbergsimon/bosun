@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""The budget line (README.md): finds its checkout through its own realpath, so a symlink on PATH works."""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "..", "src")]
+
+from bosun_budget import main  # noqa: E402
+
+sys.exit(main())

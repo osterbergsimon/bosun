@@ -167,7 +167,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | Port | Methods | Built-in | Later / extensions |
 |---|---|---|---|
 | **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)`; optional `drop_claim(id, lane)`, `queue() → Queue`, `check()` (a cheap read; PortError with the first error line when the tracker cannot be read: `doctor` and `coordinator start` use it), `backup_problem() → str?` (why its issues are not backed up off this machine; `doctor` warns) | `beads` (bd CLI) | — |
-| **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | budget, machine room (load, memory), working hours |
+| **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | `budget` (`extensions/budget/`); machine room (load, memory), working hours |
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()`; optional `requires() → [program]` (needed on the machine a lane is placed on) | `git-worktree`; for a request that names a machine, the remote worktree (below) | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?`, `unattended() → Harness` (a copy whose agents refuse instead of stopping at a permission prompt, policy on or off; the ratchet's coordinator and lanes run on it, see "The ratchet", No prompts), `simplifier() → str` (doctor: whether builder lanes get a code-simplifier agent for the pre-PR pass; claude adds one line naming it to those lanes' appended system prompt when Claude Code's code-simplifier plugin is enabled in the owner's settings; opencode ships its own, see "The built-in harnesses"), `inbox(request, workspace) → bool` (its program reads the lane's inbox; see "Messages to a lane"), `inbox_queues = True` (a class attribute: its reader queues and writes seen markers; see "Delivered time and report freshness") | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
@@ -748,6 +748,26 @@ no record at `lane close`).
 **Exec extensions** (planned; an issue tracks it): a built-in bridge loads any executable that answers a
 port's methods as JSON on stdin/stdout (`<cmd> wrap < request.json`). That way a sandbox or a gate can be
 written in any language without touching Python.
+
+### The `budget` gate
+
+`extensions/budget/` (`bosun_budget`) registers one Gate, `budget`, off unless the machine config loads it
+and names it in `gates` ([its README](../extensions/budget/README.md) has the formats and the setup). It
+reads two files, never writes either, and takes no `[gate.budget]` options of its own:
+
+- the settings, `budget.toml` beside the machine config (or `$BOSUN_BUDGET_CONFIG`), outside every repo:
+  a weekly `ceiling`, per-project ceilings, two margins, the feed path, the harnesses it holds and a dated
+  override;
+- the usage feed, JSON lines of `{ts, session, weekly, session_reset, weekly_reset}` that a status line
+  command writes. The reading is the highest figures among recent samples of the newest (`weekly_reset`,
+  `session_reset`) pair, so idle sessions and sessions from before a reset cannot distort it.
+
+It takes the lane's harness from `request.model`, else from the tier table in its factory's `tiers`; a
+harness it does not list is allowed. At `ceiling - margin_new` it defers every role but `reviewer` and
+`design-reviewer`, at `ceiling - margin_stop` every role (`retry_after` 300 s); with no settings or no
+reading it denies. Like every gate it runs at `lane open` only: it stops no running lane. The extension
+also ships a program, `bosun-budget` (`--project P`, `--steps`), outside the `bosun` CLI, that prints the
+reading, the ceiling and the step on one line.
 
 ### Sandboxing as the worked example
 
