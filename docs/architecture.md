@@ -772,7 +772,9 @@ reads two files, never writes either, and takes no `[gate.budget]` options:
   a weekly `ceiling`, per-project ceilings, two margins, the feed path, the harnesses it holds and a dated
   override;
 - the usage feed, JSON lines of `{ts, session, weekly, session_reset, weekly_reset}` that a status line
-  command writes. The whole feed is read at each check; a line that cannot be a sample is skipped. The
+  command writes. The whole feed is read at each check; a line that cannot be a sample is skipped, and so is
+  one whose `weekly_reset` is more than 8 days after now or whose `session_reset` or `ts` is more than 6
+  hours after now, so a bad line cannot hold the reading for longer than that. The
   reading is the highest figures among the samples of the newest `weekly_reset` and, of those, of the newest
   `session_reset` (each with the resets up to 10 minutes before it), so idle sessions and sessions from
   before a reset cannot distort it.
