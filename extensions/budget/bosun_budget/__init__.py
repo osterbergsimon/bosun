@@ -12,11 +12,12 @@ import os
 import sys
 import time
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Mapping
 
+from bosun.config import default_machine_path
 from bosun.model import LaneRequest, Verdict, split_model
 
 API = {"Gate": 1}
@@ -76,12 +77,12 @@ def read_usage(feed: Path, now: float) -> Reading:
 @dataclass(frozen=True)
 class Settings:
     ceiling: int
-    projects: Mapping[str, int] = field(default_factory=dict)
-    margin_new: int = MARGINS["margin_new"]
-    margin_stop: int = MARGINS["margin_stop"]
-    feed: Path = Path(FEED)
-    harnesses: tuple[str, ...] = HARNESSES
-    override: int | None = None  # an active override's ceiling, for every project
+    projects: Mapping[str, int]
+    margin_new: int
+    margin_stop: int
+    feed: Path
+    harnesses: tuple[str, ...]
+    override: int | None  # an active override's ceiling, for every project
 
     def ceiling_for(self, project: str | None) -> int:
         return self.override if self.override is not None else self.projects.get(project, self.ceiling)
@@ -98,9 +99,8 @@ class Settings:
 
 def settings_path() -> Path:
     """$BOSUN_BUDGET_CONFIG, else budget.toml beside bosun's machine config."""
-    if path := os.environ.get("BOSUN_BUDGET_CONFIG"):
-        return Path(path)
-    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "bosun" / "budget.toml"
+    path = os.environ.get("BOSUN_BUDGET_CONFIG")
+    return Path(path) if path else default_machine_path().with_name("budget.toml")
 
 
 def load_settings() -> Settings:
@@ -124,7 +124,7 @@ def load_settings() -> Settings:
     try:
         data = tomllib.loads(path.read_text())
     except FileNotFoundError:
-        raise bad('no settings file; write one with at least `ceiling = <percent>`') from None
+        raise bad("no settings file; write one with at least `ceiling = <percent>`") from None
     except (OSError, ValueError) as e:
         raise bad(f"cannot read it: {e}") from None
     keys(data, "", {"ceiling", "projects", "feed", "harnesses", "override", *MARGINS})

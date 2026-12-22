@@ -54,8 +54,8 @@ class Files(unittest.TestCase):
     def write_feed(self, *samples):
         self.feed.write_text("".join((s if isinstance(s, str) else json.dumps(s)) + "\n" for s in samples))
 
-    def write_settings(self, body="ceiling = 80\n", feed=None):
-        self.settings.write_text(f'feed = "{feed or self.feed}"\n{body}')
+    def write_settings(self, body="ceiling = 80\n"):
+        self.settings.write_text(f'feed = "{self.feed}"\n{body}')
 
 
 class ReadingTest(Files):
