@@ -167,7 +167,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | Port | Methods | Built-in | Later / extensions |
 |---|---|---|---|
 | **Tracker** | `ready()`, `get(id)`, `claim(id, lane)`, `release(id)`, `close(id, reason)`, `comment(id, text)`; optional `drop_claim(id, lane)`, `queue() → Queue`, `check()` (a cheap read; PortError with the first error line when the tracker cannot be read: `doctor` and `coordinator start` use it), `backup_problem() → str?` (why its issues are not backed up off this machine; `doctor` warns) | `beads` (bd CLI) | — |
-| **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | `budget` (`extensions/budget/`); machine room (load, memory), working hours |
+| **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | `budget` (`extensions/budget/`), `machine-room` (`extensions/machine-room/`); working hours |
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()`; optional `requires() → [program]` (needed on the machine a lane is placed on) | `git-worktree`; for a request that names a machine, the remote worktree (below) | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?`, `unattended() → Harness` (a copy whose agents refuse instead of stopping at a permission prompt, policy on or off; the ratchet's coordinator and lanes run on it, see "The ratchet", No prompts), `simplifier() → str` (doctor: whether builder lanes get a code-simplifier agent for the pre-PR pass; claude adds one line naming it to those lanes' appended system prompt when Claude Code's code-simplifier plugin is enabled in the owner's settings; opencode ships its own, see "The built-in harnesses"), `inbox(request, workspace) → bool` (its program reads the lane's inbox; see "Messages to a lane"), `inbox_queues = True` (a class attribute: its reader queues and writes seen markers; see "Delivered time and report freshness") | `claude`, `opencode` | codex, pi |
 | **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
@@ -774,6 +774,17 @@ harness it does not list is allowed. At `ceiling - margin_new` it defers every r
 reading it denies. Like every gate it runs at `lane open` only: it stops no running lane. The extension
 also ships a program, `bosun-budget` (`--project P`, `--steps`), outside the `bosun` CLI, that prints the
 reading, the ceiling and the step on one line.
+
+### The `machine-room` gate
+
+`extensions/machine-room/` (`bosun_machine_room`) registers one Gate, `machine-room`, off unless the machine
+config loads it and names it in `gates` ([its README](../extensions/machine-room/README.md)). It defers
+every role, reviewers included, while `MemAvailable` in `/proc/meminfo` is under a floor (`retry_after`
+300 s); the reason names both figures. Memory only: no load or CPU sampling. The floor is 6 GiB, or
+`floor_gib` in `machine-room.toml` beside the machine config, never a project file: it takes no
+`[gate.machine-room]` options. With no readable `MemAvailable` or a wrong settings file its check raises
+`ConfigError`, so `lane open` fails with the reason while other commands keep working. It reads the machine
+`bosun` runs on, also for a lane placed with `--machine`.
 
 ### Sandboxing as the worked example
 
