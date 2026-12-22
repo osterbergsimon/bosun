@@ -22,7 +22,8 @@ from . import RESET_JITTER, Reading, Settings
 LANE_MESSAGE = (
     "Automatic message from bosun-budget: weekly usage is at the stop step. Commit and push your work in "
     "progress, write your report with status blocked and this as the reason, then stop. Do not start new work. "
-    "If you had already written your final report, write that same report again, unchanged, and stop.")
+    "If you had already written your final report, write it again with one added line under ## Notes saying it "
+    "was rewritten after this message, and stop.")
 # Never sent as the owner: the inbox header names this program. The wait is far under the 600 s after which
 # a send is killed, which would leave its message behind and send another.
 SEND_OPTIONS = ("--from", "bosun-budget", "--timeout", "60")
@@ -109,7 +110,9 @@ def tell(settings: Settings, reading: Reading, project: str | None, dry_run: boo
                     what, message = f"coordinator of {name}", COORDINATOR_MESSAGE
                     command = ("coordinator", "send", name, message, *SEND_OPTIONS)
                 # one that has reported has stopped, and a send would make it write that report again
-                elif row["phase"] not in ("reported", "merged") and row["address"] and applies(row):
+                # and one whose agent has exited cannot take a message
+                elif (row["phase"] not in ("reported", "merged") and row["status"] != "exited" and row["address"]
+                      and applies(row)):
                     what, message = lane_id, LANE_MESSAGE
                     command = ("lane", "send", lane_id, message, "--project", name, *SEND_OPTIONS)
                 else:

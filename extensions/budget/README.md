@@ -140,8 +140,9 @@ whose weekly usage is at its stop step it sends, through `bosun` commands only:
 1. to each open lane with a terminal, of every role, whose harness is in `harnesses`
    (`bosun lane send`): commit and push your work, write your report with status `blocked`, stop, start no
    new work. A lane whose report has been taken (phase `reported`) or that is `merged` is left alone until
-   a send puts it back to work. One that wrote a report `lane wait` has not yet taken is asked to write the
-   same report again, so it still counts;
+   a send puts it back to work, and so is one whose agent has exited (status `exited`). One that wrote a report `lane wait` has not yet taken is asked to write it
+   again with one added line under `## Notes`, so it still counts (on another machine an identical text would
+   not be taken);
 2. to the project's coordinator (`bosun coordinator send`): lanes were told to push and stop; write your
    handover, open no lanes, and wait.
 

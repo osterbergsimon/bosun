@@ -702,6 +702,17 @@ class RemoteInboxFreshness(CliCase):
         self.ok("lane", "send", "abc-1", "fix round", "--wait", "30")
         self.assertIn("summary=a quick answer", self.turn_end())
 
+    def test_a_report_written_again_after_a_send_is_taken_only_when_it_differs(self):
+        """Why `bosun-budget --tell` asks a lane that had finished for one added line, not the same text."""
+        self.report("final work")
+        self.ok("lane", "send", "abc-1", "stop", "--wait", "1", "--from", "bosun-budget")
+        self.report("final work")
+        self.assertNotIn("final work", self.turn_end())
+        self.assertIsNone(self.lane()["report"])
+        with open(self.folder / "report.md", "a") as f:
+            f.write("## Notes\n- rewritten after the bosun-budget message\n")
+        self.assertIn("summary=final work", self.turn_end())
+
 
 if __name__ == "__main__":
     unittest.main()

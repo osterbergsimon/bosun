@@ -39,7 +39,7 @@ print("sent to " + target)
 
 def row(lane, role="builder", tier="standard", model=None, address=None, project="orchard"):
     return {"project": project, "lane_id": lane, "role": role, "tier": tier, "model": model,
-            "address": address or f"t-{lane}", "phase": "started"}
+            "address": address or f"t-{lane}", "phase": "started", "status": "working"}
 
 
 COORD = row("orchard-coord", role="coordinator", tier="deep")
@@ -161,6 +161,17 @@ class TellTest(Files):
         self.rows(row("abc-1"), row("abc-3"))
         self.tell()
         self.assertEqual(self.told(), ["abc-1"])
+
+    def test_a_lane_that_had_finished_is_asked_for_a_report_that_differs(self):
+        self.tell()
+        message = self.calls()[0][3]
+        self.assertIn("one added line under ## Notes", message)
+        self.assertNotIn("unchanged", message)
+
+    def test_an_exited_lane_is_not_sent_to(self):
+        self.rows(row("abc-1") | {"status": "exited"}, row("abc-2") | {"status": "idle"})
+        self.tell()
+        self.assertEqual(self.told(), ["abc-2"])
 
     def test_a_default_harness_model_name_with_a_colon_is_still_that_harness(self):
         self.rows(row("bare", model="us.example.claude-sonnet-v1:0"), row("other", model="opencode:some/model:free"))
