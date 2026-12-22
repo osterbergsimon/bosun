@@ -1380,3 +1380,11 @@ leaves out: a lane outside the ratchet has no `review_rounds`.
 Budget accounting, machine load caps, sandboxing, SSH boxes, other harnesses, lessons stores and
 notifications are all extensions behind the ports above. They come in when there is a real need, not to
 match lane-control. `docs/scope.md` lists what is in and out.
+
+### Tools in contrib
+
+`contrib/` holds things that work beside bosun and that the core never calls:
+
+- `contrib/systemd/`: the timer that runs `bosun ratchet tick` (see "The ratchet").
+- `contrib/heavy/heavy`: machine-wide slots for heavy jobs (builds, full test suites, CI jobs), with a memory
+  cap, named locks and a time limit, for any caller. Its contract is `contrib/heavy/README.md`.

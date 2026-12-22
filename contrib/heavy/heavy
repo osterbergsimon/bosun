@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""heavy: limit how many heavy jobs (builds, full test suites, CI jobs) run at once on this machine.
+
+    heavy [--pool NAME] [--mem SIZE] [--lock NAME]... [--max TIME] -- <command> [args]
+    heavy --status
+
+A slot is a file under `flock`. The job inherits the open file, so the kernel frees the slot when the job is
+gone, whatever happens to heavy. Slots and named locks are taken together or not at all. See README.md.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+ERROR = 125  # heavy's own errors; every other exit code is the job's
+POLL = 0.5  # seconds between two tries for a slot
+GRACE = 10  # seconds between SIGTERM and SIGKILL
+SLOTS = {"lanes": 2, "ci": 1}  # without a limits file; any other pool has 1
+SLOT_MEM = "8G"
+INSIDE = "HEAVY_JOB_LOCKS"  # set in a job's environment: the named locks it holds
+
+
+def say(text):
+    print(f"heavy: {text}", file=sys.stderr, flush=True)
+
+
+def fail(text):
+    say(text)
+    sys.exit(ERROR)
+
+
+def amount(units, example):
+    """A parser of a whole number with one of `units`, such as 12G or 90m."""
+    def parse(text):
+        match = re.fullmatch(rf"([1-9][0-9]*)([{''.join(units)}])", text)
+        if not match:
+            raise argparse.ArgumentTypeError(f"{text!r} is not an amount such as {example}")
+        return int(match[1]) * units[match[2]]
+    return parse
+
+
+size = amount({"M": 2**20, "G": 2**30, "T": 2**40}, "12G")
+duration = amount({"s": 1, "m": 60, "h": 3600}, "90m")
+
+
+def name(text):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", text):
+        raise argparse.ArgumentTypeError(f"{text!r}: use letters, digits, - and _")
+    return text
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        fail(message)
+
+
+def parse(argv):
+    parser = Parser(prog="heavy", allow_abbrev=False, usage="heavy [options] -- <command> [args] | heavy --status",
+                    description="Run a heavy job when this machine has a slot for it.")
+    parser.add_argument("--pool", type=name, default="lanes", help="whose slots to use (default: lanes)")
+    parser.add_argument("--mem", type=size, help="memory the job needs, e.g. 12G; more than a slot has takes more slots")
+    parser.add_argument("--lock", type=name, action="append", default=[], help="a named lock to hold too (repeatable)")
+    parser.add_argument("--max", type=duration, default="2h", help="stop the job after this time (default: 2h)")
+    parser.add_argument("--status", action="store_true", help="show each slot and its holder")
+    cut = argv.index("--") if "--" in argv else len(argv)
+    args, args.cmd = parser.parse_args(argv[:cut]), argv[cut + 1:]
+    if not args.status:
+        if not args.cmd:
+            fail("no command: heavy [options] -- <command> [args]")
+        if not shutil.which(args.cmd[0]):
+            fail(f"command not found: {args.cmd[0]}")
+    return args
+
+
+# The limits file
+
+def read_limits():
+    """(slots per pool, bytes per slot); ValueError when the file is not valid."""
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    path = Path(os.environ.get("HEAVY_LIMITS") or config / "heavy" / "limits.toml")
+    try:
+        data = tomllib.loads(path.read_text())
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{path}: {e}") from None
+    slots = data.get("slots", {})
+    if not isinstance(slots, dict) or any(type(n) is not int or n < 0 for n in slots.values()):
+        raise ValueError(f"{path}: [slots] needs a whole number, 0 or more, for each pool")
+    try:
+        return SLOTS | slots, size(str(data.get("slot_mem", SLOT_MEM)))
+    except argparse.ArgumentTypeError as e:
+        raise ValueError(f"{path}: slot_mem: {e}") from None
+
+
+# Slots and locks
+
+def state_dir():
+    """The folder of the slot files. A caller without XDG_RUNTIME_DIR (a system service) must find the same one."""
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    if runtime.is_dir():
+        os.environ["XDG_RUNTIME_DIR"] = str(runtime)  # systemd-run --user needs it
+    path = Path(os.environ.get("HEAVY_DIR") or
+                (runtime / "heavy" if runtime.is_dir() else f"/tmp/heavy-{os.getuid()}"))
+    try:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = path.lstat()
+    except OSError as e:
+        fail(f"state folder: {e}")
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        fail(f"state folder {path} is not a folder of yours")
+    return path
+
+
+def lock(path, wait=False):
+    """The open, locked file, or None when another process holds it."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        return fd
+    except BlockingIOError:
+        os.close(fd)
+
+
+def pool_files(state, pool, count):
+    """The pool's slot files: the first `count`, and any above a since lowered limit that a job may still hold."""
+    known = {int(path.suffix[1:]) for path in state.glob(f"slot.{pool}.*")}
+    return [(i, state / f"slot.{pool}.{i}") for i in sorted(known | set(range(count)))]
+
+
+def take(state, pool, want, count, locks):
+    """The open files of all `locks` and `want` slots, or None, holding nothing, when any of it is taken."""
+    gate = lock(state / "gate", wait=True)  # one try at a time, so two runs never each take half
+    held = [lock(state / f"lock.{each}") for each in locks]
+    slots = [lock(path) for _, path in pool_files(state, pool, count)]
+    free = [fd for fd in slots if fd is not None]
+    ok = None not in held and want and count - (len(slots) - len(free)) >= want
+    keep = held + free[:want] if ok else []
+    for fd in held + free:
+        if fd is not None and fd not in keep:
+            os.close(fd)
+    os.close(gate)
+    return keep or None
+
+
+def wait_for_slots(state, args, limits):
+    """Wait until the job may run: (open files, how many of them are slots, bytes of memory)."""
+    locks = sorted(set(args.lock))
+    told = warned = False
+    while True:
+        slots, slot_mem = limits
+        count = slots.get(args.pool, 1)
+        want = min(-(-(args.mem or 1) // slot_mem), count)
+        if fds := take(state, args.pool, want, count, locks):
+            return fds, want, want * slot_mem
+        if not told:
+            say(f"waiting for {want or 1} of {count} slots in pool {args.pool}"
+                + "".join(f", lock {each}" for each in locks))
+            told = True
+        time.sleep(POLL)
+        try:
+            limits = read_limits()
+        except ValueError as e:  # perhaps half written: go on with the last good limits
+            if not warned:
+                say(f"{e}; keeping the limits read before")
+                warned = True
+
+
+# The job
+
+def scope(unit, mem, seconds):
+    """The systemd-run command that becomes the program after it, in a capped scope of its own."""
+    limits = (f"MemoryMax={mem}", "MemorySwapMax=0", "CPUWeight=20", "IOWeight=20", f"RuntimeMaxSec={seconds}",
+              f"TimeoutStopSec={GRACE}")
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice-inherit", f"--unit={unit}",
+            *(part for limit in limits for part in ("-p", limit)), "--"]
+
+
+def no_systemd(unit, mem, seconds):
+    """Why no scope can be started here, or None when one can."""
+    if not shutil.which("systemd-run"):
+        return "no systemd-run"
+    try:
+        probe = subprocess.run([*scope(f"{unit}-probe", mem, seconds), "true"], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, timeout=GRACE)
+    except subprocess.TimeoutExpired:
+        return "systemd-run hangs"
+    return (probe.stderr.strip() or "systemd-run fails") if probe.returncode else None
+
+
+def signal_group(pid, sig):
+    """Signal the job's process group; False when nothing is left of it."""
+    try:
+        os.killpg(pid, sig)
+        return True
+    except OSError:
+        return False
+
+
+def end_group(job):
+    """Stop the job, or whatever it left of its process group."""
+    end = time.monotonic() + GRACE
+    left = signal_group(job.pid, signal.SIGTERM)
+    while left and time.monotonic() < end:
+        time.sleep(0.05)
+        job.poll()  # reap it: unreaped, it still counts as part of the group
+        left = signal_group(job.pid, 0)
+    if left:
+        signal_group(job.pid, signal.SIGKILL)
+
+
+def run(args, fds, slots, mem, unit):
+    """Run the job with the locked files open in it; return its exit code. `unit` is None without systemd."""
+    job, early = None, []
+
+    def forward(sig, _frame):
+        signal_group(job.pid, sig) if job else early.append(sig)
+
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        if signal.getsignal(sig) != signal.SIG_IGN:  # under nohup, SIGHUP stays ignored
+            signal.signal(sig, forward)
+    started = time.time()
+    job = subprocess.Popen([*(scope(unit, mem, args.max) if unit else []), *args.cmd], pass_fds=fds,
+                           start_new_session=True, env=os.environ | {INSIDE: " ".join(args.lock)})
+    for sig in early:
+        signal_group(job.pid, sig)
+    holder = json.dumps({"pid": job.pid, "command": " ".join(args.cmd), "locks": args.lock, "started": started})
+    for fd in fds[-slots:]:
+        os.truncate(fd, 0)
+        os.pwrite(fd, holder.encode(), 0)
+    try:
+        code = job.wait(None if unit else args.max)
+    except subprocess.TimeoutExpired:
+        end_group(job)
+        code = job.wait()
+    if code < 0:
+        why = "its --max time is up" if time.time() - started >= args.max else \
+            f"memory cap {mem >> 20}M" if unit else "no memory cap"
+        say(f"the job was ended by {signal.Signals(-code).name} ({why})")
+    # What the job left running would keep the slot.
+    if unit:
+        subprocess.run(["systemctl", "--user", "stop", f"{unit}.scope"], stderr=subprocess.DEVNULL)
+    else:
+        end_group(job)
+    return 128 - code if code < 0 else code
+
+
+# Status
+
+def cpu_seconds(session):
+    """CPU time of the job's processes, which share a session; None where there is no /proc."""
+    ticks = None
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = path.read_text().rpartition(")")[2].split()
+        except OSError:
+            continue  # it just ended
+        if int(fields[3]) == session:
+            ticks = (ticks or 0) + sum(map(int, fields[11:15]))
+    return None if ticks is None else ticks // os.sysconf("SC_CLK_TCK")
+
+
+def clock(seconds):
+    return "-" if seconds is None else f"{int(seconds) // 3600}:{int(seconds) // 60 % 60:02}:{int(seconds) % 60:02}"
+
+
+def status(state, slots):
+    row = "{:<10} {:>4} {:>8} {:>9} {:>9}  {:<16} {}".format
+    print(row("POOL", "SLOT", "PID", "AGE", "CPU", "LOCKS", "COMMAND"))
+    gate = lock(state / "gate", wait=True)  # so that a run trying for a slot does not look like a holder
+    pools = set(slots) | {path.name.split(".")[1] for path in state.glob("slot.*")}
+    for pool in sorted(pools):
+        count = slots.get(pool, 1)
+        for i, path in pool_files(state, pool, count):
+            if (fd := lock(path)) is not None:
+                os.close(fd)
+                if i < count:
+                    print(row(pool, i, "-", "-", "-", "-", "free"))
+                continue
+            try:
+                job = json.loads(path.read_text())
+            except ValueError:  # taken, its job not started yet
+                print(row(pool, i, "-", "-", "-", "-", "starting"))
+                continue
+            print(row(pool, i, job["pid"], clock(time.time() - job["started"]), clock(cpu_seconds(job["pid"])),
+                      ",".join(job["locks"]) or "-", job["command"]))
+    os.close(gate)
+
+
+def main(argv):
+    args = parse(argv)
+    if INSIDE in os.environ and not args.status:
+        if new := set(args.lock) - set(os.environ[INSIDE].split()):
+            fail(f"already inside a heavy job, which cannot take another lock ({', '.join(sorted(new))}): "
+                 "give --lock to the outer heavy")
+        os.execvp(args.cmd[0], args.cmd)
+    state = state_dir()
+    try:
+        limits = read_limits()
+    except ValueError as e:
+        fail(e)
+    if args.status:
+        return status(state, limits[0])
+    unit = f"heavy-{args.pool}-{os.getpid()}-{int(time.time())}"
+    if why := no_systemd(unit, limits[1], args.max):
+        say(f"no systemd scope ({why}): the job runs with no memory cap")
+        unit = None
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl-C while waiting: just stop
+    return run(args, *wait_for_slots(state, args, limits), unit)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
