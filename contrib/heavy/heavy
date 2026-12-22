@@ -74,7 +74,7 @@ def parse(argv):
     parser.add_argument("--mem", type=size, help="memory the job needs, e.g. 12G; it may take several slots")
     parser.add_argument("--lock", type=name, action="append", default=[], help="a named lock to hold too (repeatable)")
     parser.add_argument("--max", type=duration, default="2h", help="stop the job after this time (default: 2h)")
-    parser.add_argument("--status", action="store_true", help="show each slot and its holder")
+    parser.add_argument("--status", action="store_true", help="show each slot and its holder, and who holds the turn")
     cut = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:cut])
     args.cmd = argv[cut + 1:]
@@ -141,7 +141,14 @@ def pool_files(state, pool, count):
     return [(i, state / f"slot.{pool}.{i}") for i in sorted(known | set(range(count)))]
 
 
-def take(state, pool, want, count, locks, turn):
+def note(fd, pid, args):
+    """Write into a locked file who holds it, for --status."""
+    os.truncate(fd, 0)
+    holder = {"pid": pid, "command": " ".join(args.cmd), "locks": args.lock, "started": time.time()}
+    os.write(fd, json.dumps(holder).encode())
+
+
+def take(state, args, want, count, locks, turn):
     """Try once to get all `locks` and `want` slots: (their open files, or none of them; the pool's turn file).
 
     A run that needs several slots, and lacks nothing else, holds the turn while it waits. Nobody else in the
@@ -149,10 +156,10 @@ def take(state, pool, want, count, locks, turn):
     """
     gate = lock(state / "gate", wait=True)  # one try at a time, so two runs never each take half
     held = [lock(state / f"lock.{each}") for each in locks]
-    slots = [lock(path) for _, path in pool_files(state, pool, count)]
+    slots = [lock(path) for _, path in pool_files(state, args.pool, count)]
     free = [fd for fd in slots if fd is not None]
-    if turn is None:
-        turn = lock(state / f"turn.{pool}")
+    if turn is None and (turn := lock(state / f"turn.{args.pool}")) is not None:
+        note(turn, os.getpid(), args)
     may = turn is not None and None not in held
     ok = may and want and slots.count(None) + want <= count
     keep = held + free[:want] if ok else []
@@ -177,7 +184,7 @@ def wait_for_slots(state, args, limits):
         slots, slot_mem = limits
         count = slots.get(args.pool, 1)
         want = min(-(-(args.mem or 1) // slot_mem), count)
-        fds, turn = take(state, args.pool, want, count, locks, turn)
+        fds, turn = take(state, args, want, count, locks, turn)
         if fds:
             return fds, want, want * slot_mem
         if not told:
@@ -264,9 +271,8 @@ def run(args, fds, slots, mem, unit):
                            start_new_session=True, env=os.environ | {INSIDE: " ".join(args.lock)})
     for sig in early:
         signal_group(job.pid, sig)
-    holder = json.dumps({"pid": job.pid, "command": " ".join(args.cmd), "locks": args.lock, "started": time.time()})
     for fd in fds[-slots:]:
-        os.write(fd, holder.encode())
+        note(fd, job.pid, args)
     try:
         code = job.wait(None if unit else args.max)
     except subprocess.TimeoutExpired:
@@ -316,10 +322,10 @@ def status(state, slots):
     pools = set(slots) | {path.name.split(".")[1] for path in state.glob("slot.*")}
     for pool in sorted(pools):
         count = slots.get(pool, 1)
-        for i, path in pool_files(state, pool, count):
+        for i, path in [*pool_files(state, pool, count), ("turn", state / f"turn.{pool}")]:
             if (fd := lock(path)) is not None:
                 os.close(fd)
-                if i < count:
+                if i != "turn" and i < count:
                     rows.append(row(pool, i, "-", "-", "-", "-", "free"))
                 continue
             try:
@@ -327,8 +333,9 @@ def status(state, slots):
             except ValueError:  # taken, its job not started yet
                 rows.append(row(pool, i, "-", "-", "-", "-", "starting"))
                 continue
+            command = ("waiting: " if i == "turn" else "") + job["command"].replace("\n", " ")
             rows.append(row(pool, i, job["pid"], clock(time.time() - job["started"]), clock(cpu_seconds(job["pid"])),
-                            ",".join(job["locks"]) or "-", job["command"].replace("\n", " ")))
+                            ",".join(job["locks"]) or "-", command))
     os.close(gate)
     print("\n".join(rows))
 
@@ -353,7 +360,10 @@ def main(argv):
         unit = None
     if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:
         signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl-C while waiting: just stop
-    return run(args, *wait_for_slots(state, args, limits), unit)
+    on_stop = signal.signal(signal.SIGTSTP, signal.SIG_IGN)  # Ctrl-Z: suspended, it would keep the pool's turn
+    taken = wait_for_slots(state, args, limits)
+    signal.signal(signal.SIGTSTP, on_stop)  # the job would inherit the ignoring
+    return run(args, *taken, unit)
 
 
 if __name__ == "__main__":
