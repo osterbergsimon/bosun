@@ -161,6 +161,30 @@ class ReadingTest(Files):
                 reading = self.read(now)
                 self.assertEqual((reading.weekly, reading.window), (90, 10))
 
+    def test_a_consistent_sample_a_year_ahead_does_not_hold_the_reading(self):
+        now = time.time()
+        ahead = now + 365 * 24 * HOUR
+        future = sample(ahead, 0.0, weekly_reset=ahead + 72 * HOUR, session_reset=ahead + 2 * HOUR)
+        self.write_feed(future, sample(now, 0.90))
+        self.assertEqual(self.read(now).weekly, 90)
+
+    def test_limits_count_from_now(self):
+        now = time.time()
+        good = sample(now - 60, 0.90, weekly_reset=now + 72 * HOUR, session_reset=now + 2 * HOUR)
+        newer = dict(good, weekly=0.05, weekly_reset=now + 8 * 24 * HOUR, session_reset=now + 6 * HOUR, ts=now)
+        for name, over, expected in (("at the limits", {"ts": now + 6 * HOUR}, 5),
+                                     ("session reset 7 days ahead", {"session_reset": now + 7 * 24 * HOUR}, 90),
+                                     ("session reset", {"session_reset": now + 6 * HOUR + 1}, 90),
+                                     ("weekly reset", {"weekly_reset": now + 8 * 24 * HOUR + 1}, 90),
+                                     ("ts", {"ts": now + 6 * HOUR + 1}, 90)):
+            with self.subTest(name):
+                self.write_feed(good, {**newer, **over})
+                self.assertEqual(self.read(now).weekly, expected)
+
+    def test_a_feed_path_that_cannot_be_opened_is_an_error(self):
+        with self.assertRaises(bosun_budget.BudgetError):
+            bosun_budget.read_usage(Path("/a\0b"), time.time())
+
     def test_no_feed_or_no_samples_is_an_error(self):
         for make in (lambda: None, lambda: self.write_feed(), lambda: self.write_feed("nonsense")):
             make()
