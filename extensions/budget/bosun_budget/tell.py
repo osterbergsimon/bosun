@@ -10,6 +10,7 @@ import sys
 from contextlib import nullcontext
 
 from bosun.cli import core
+from bosun.cli.coordinator import PENDING_WARNING
 from bosun.config import ConfigError
 from bosun.errors import ApiMismatch, PortError
 from bosun.fsutil import atomic_write, locked
@@ -22,18 +23,22 @@ LANE_MESSAGE = (
     "Automatic message from bosun-budget: weekly usage is at the stop step. Commit and push your work in "
     "progress, write your report with status blocked and this as the reason, then stop. Do not start new work. "
     "If you had already written your final report, write that same report again, unchanged, and stop.")
+# Never sent as the owner: the inbox header names this program. The wait is far under the 600 s after which
+# a send is killed, which would leave its message behind and send another.
+SEND_OPTIONS = ("--from", "bosun-budget", "--timeout", "60")
 COORDINATOR_MESSAGE = (
     "Automatic message from bosun-budget: the budget is at the stop step. Lanes were told to push and stop. "
     "Write your handover, open no lanes, and wait.")
 
 
 def _bosun(*args: str) -> str:
-    """Run one bosun command and give its output; RuntimeError with one line when it fails."""
+    """Run one bosun command and give its output; RuntimeError with one line when it fails. A send that left
+    its message in the inbox counts as sent: the lane may still take it, and another would be a second copy."""
     try:
         r = subprocess.run(["bosun", *args], capture_output=True, text=True, timeout=600)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise RuntimeError(str(e)) from None
-    if r.returncode != 0:
+    if r.returncode != 0 and not any(line.startswith(PENDING_WARNING) for line in r.stderr.splitlines()):
         lines = r.stderr.strip().splitlines()
         raise RuntimeError(lines[-1] if lines else f"bosun exit {r.returncode}")
     return r.stdout
@@ -45,14 +50,19 @@ def _budget_applies(name: str, settings: Settings):
     repo, store = core.read_projects()[name], StateStore()
     try:
         cfg = core.load(repo)
-        tiers = core.context(name, repo, cfg, store, core.make_registry(cfg), lenient=True)["tiers"]
+        reg = core.make_registry(cfg)
+        tiers = core.context(name, repo, cfg, store, reg, lenient=True)["tiers"]
+        harnesses = reg.names("Harness")
     except (ConfigError, ApiMismatch, PortError, ValueError):
-        tiers = {}
+        tiers, harnesses = {}, []
+    known = {*harnesses, *settings.harnesses, *(split_model(v)[0] for v in tiers.values())}
     default = core.default_harness_of(name, repo, store)
 
     def applies(row: dict) -> bool:
         if model := row.get("model"):  # `lane list` leaves the project's default harness off
-            harness = split_model(model)[0] or default
+            # the part before a colon is a harness only when it names one: a model name may hold its own
+            harness = split_model(model)[0]
+            harness = harness if harness in known else default
         else:
             harness = split_model(tiers.get(row.get("tier")))[0]
         return not harness or harness in settings.harnesses
@@ -97,10 +107,11 @@ def tell(settings: Settings, reading: Reading, project: str | None, dry_run: boo
                 lane_id = row["lane_id"]
                 if row["role"] == "coordinator":
                     what, message = f"coordinator of {name}", COORDINATOR_MESSAGE
-                    command = ("coordinator", "send", name, message)
-                elif row["address"] and applies(row):
+                    command = ("coordinator", "send", name, message, *SEND_OPTIONS)
+                # one that has reported has stopped, and a send would make it write that report again
+                elif row["phase"] not in ("reported", "merged") and row["address"] and applies(row):
                     what, message = lane_id, LANE_MESSAGE
-                    command = ("lane", "send", lane_id, message, "--project", name)
+                    command = ("lane", "send", lane_id, message, "--project", name, *SEND_OPTIONS)
                 else:
                     continue
                 # the address is in the key: a new terminal under the same lane id has not been told
@@ -111,14 +122,25 @@ def tell(settings: Settings, reading: Reading, project: str | None, dry_run: boo
                 if dry_run:
                     print(f"would tell {what}: {message}")
                     continue
+                # recorded before the send, so a killed run or a full disk cannot send twice
+                sent[key] = window
+                try:
+                    atomic_write(path, json.dumps(sent))
+                except OSError as e:
+                    del sent[key]
+                    fail(what, f"not sent, it cannot be recorded: {e}")
+                    continue
                 try:
                     _bosun(*command)
                 except RuntimeError as e:
                     fail(what, e)
+                    del sent[key]
+                    try:
+                        atomic_write(path, json.dumps(sent))
+                    except OSError as again:
+                        fail(what, f"stays recorded as told: {again}")
                     continue
                 print(f"told {what}")
-                sent[key] = window
-                atomic_write(path, json.dumps(sent))  # at once: a killed run must not send twice
     if not told and not failed:
         print("at the stop step: nothing new to tell")
     return 1 if failed else 0

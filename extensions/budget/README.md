@@ -139,7 +139,9 @@ whose weekly usage is at its stop step it sends, through `bosun` commands only:
 
 1. to each open lane with a terminal, of every role, whose harness is in `harnesses`
    (`bosun lane send`): commit and push your work, write your report with status `blocked`, stop, start no
-   new work; a lane that had already reported writes the same report again, so it is still taken;
+   new work. A lane whose report has been taken (phase `reported`) or that is `merged` is left alone until
+   a send puts it back to work. One that wrote a report `lane wait` has not yet taken is asked to write the
+   same report again, so it still counts;
 2. to the project's coordinator (`bosun coordinator send`): lanes were told to push and stop; write your
    handover, open no lanes, and wait.
 
@@ -153,12 +155,16 @@ minutes off) allows one more message, so while usage stays at the stop step they
 in `$XDG_STATE_HOME/bosun/budget-tell.json` (else `~/.local/state/bosun/`), with a lock file beside it;
 deleting it sends everything again.
 
+Each target is recorded before its send and taken out again if the send fails; one that cannot be recorded
+is not sent to.
+
 `--dry-run` prints what would be sent, and sends and writes nothing. A send that fails, or a project whose
 lanes cannot be listed, is one line on stderr; the others still go, the exit is 1, and the next run tries
 again. No reading or no settings: exit 1, nothing sent.
 
-Messages from the timer reach an inbox lane marked as sent by the owner (bosun names no other sender
-outside a lane); the text says it is automatic.
+The sends carry `--from bosun-budget`, so an inbox lane reads them as from `the program bosun-budget`,
+never the owner; the text says it is automatic too (a typed message has no header). Each send waits 60 s for
+an inbox to take it; a message bosun could neither confirm nor take back counts as told.
 
 ### Run it every 5 minutes
 
@@ -170,6 +176,7 @@ mkdir -p ~/.config/systemd/user
 cp -f extensions/budget/systemd/bosun-budget-tell.* ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now bosun-budget-tell.timer
+loginctl enable-linger "$USER"                  # keep the timer running after logout, as lanes do
 journalctl --user -u bosun-budget-tell -n 20     # what it did
 ```
 

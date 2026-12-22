@@ -28,6 +28,8 @@ if args[:2] == ["lane", "list"]:
 with open(root / "calls.jsonl", "a") as log:
     log.write(json.dumps(args) + "\\n")
 target = args[2]
+if (root / ("pending-" + target)).exists():
+    sys.exit("bosun: warning: not delivered to " + target + ": it stays in the inbox")
 if (root / ("fail-" + target)).exists():
     print("warning: first line", file=sys.stderr)
     sys.exit("bosun: not delivered to " + target)
@@ -110,7 +112,10 @@ class TellTest(Files):
         first, second, coord = self.calls()
         self.assertEqual((first[:3], second[:3]), (["lane", "send", "abc-1"], ["lane", "send", "abc-2"]))
         self.assertEqual(first[3], second[3])
-        self.assertEqual(first[4:], ["--project", "orchard"])
+        # its own sender, never the owner's; a wait well under the time a killed send would take
+        options = ["--from", "bosun-budget", "--timeout", "60"]
+        self.assertEqual(first[4:], ["--project", "orchard", *options])
+        self.assertEqual(coord[4:], options)
         for words in ("stop step", "push", "status blocked", "do not start new work"):
             self.assertIn(words, first[3].lower())
         self.assertEqual(coord[:3], ["coordinator", "send", "orchard"])
@@ -148,6 +153,39 @@ class TellTest(Files):
                   row("no-terminal") | {"address": None})
         self.tell()
         self.assertEqual(self.told(), ["model-bare", "model-team"])
+
+    def test_a_lane_that_has_reported_is_left_alone_until_it_works_again(self):
+        self.rows(row("abc-1") | {"phase": "reported"}, row("abc-2") | {"phase": "merged"}, row("abc-3"))
+        self.tell()
+        self.assertEqual(self.told(), ["abc-3"])
+        self.rows(row("abc-1"), row("abc-3"))
+        self.tell()
+        self.assertEqual(self.told(), ["abc-1"])
+
+    def test_a_default_harness_model_name_with_a_colon_is_still_that_harness(self):
+        self.rows(row("bare", model="us.example.claude-sonnet-v1:0"), row("other", model="opencode:some/model:free"))
+        self.tell()
+        self.assertEqual(self.told(), ["bare"])
+
+    def test_a_message_left_in_the_inbox_counts_as_told(self):
+        (self.tmp / "pending-abc-1").touch()
+        rc, out, err = self.tell()
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(self.told(), ["abc-1", "abc-2", "orchard"])
+        self.tell()
+        self.assertEqual(self.calls(), [])
+
+    def test_a_state_file_that_cannot_be_written_sends_nothing_and_names_each_target(self):
+        state = self.tmp / "state" / "bosun"
+        state.mkdir(parents=True)
+        (state / ".budget-tell.json.lock").touch()
+        state.chmod(0o555)
+        self.addCleanup(state.chmod, 0o755)
+        rc, _, err = self.tell()
+        self.assertEqual((rc, self.calls()), (1, []))
+        self.assertEqual(len(err.splitlines()), 3, err)
+        for target in ("abc-1", "abc-2", "coordinator of orchard"):
+            self.assertIn(f"{target}: not sent", err)
 
     def test_each_project_has_its_own_stop_step(self):
         self.repos("demo", "orchard")
