@@ -345,9 +345,7 @@ class LaneOpenTest(CliCase):
         feed = self.tmp / "usage.jsonl"
         feed.write_text(json.dumps(sample(time.time(), 0.99)) + "\n")
         (self.tmp / "config" / "bosun" / "budget.toml").write_text(f'ceiling = 80\nfeed = "{feed}"\n')
-        patcher = mock.patch.dict(os.environ)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(mock.patch.dict(os.environ))
         os.environ.pop("BOSUN_BUDGET_CONFIG", None)  # the default: beside config.toml
 
     def open_lane(self):

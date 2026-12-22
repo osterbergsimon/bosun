@@ -144,11 +144,8 @@ def load_settings() -> Settings:
     if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
         raise bad("harnesses must be a list of names")
     feed = data.get("feed", FEED)
-    try:
-        feed = Path(feed).expanduser() if isinstance(feed, str) else None
-    except RuntimeError:  # ~user for a user there is none of
-        feed = None
-    if feed is None or not feed.is_absolute():
+    # os.path.expanduser leaves an unknown ~user as it is (not absolute); Path.expanduser raises
+    if not isinstance(feed, str) or not os.path.isabs(os.path.expanduser(Path(feed))):
         raise bad("feed must be an absolute path (or start with ~)")
     values = {k: percent(data.get(k, v), k) for k, v in MARGINS.items()}
     override_ceiling = None
@@ -171,7 +168,7 @@ def load_settings() -> Settings:
         raise bad("margin_new must not be less than margin_stop: no new work comes first")
     return Settings(ceiling=percent(data["ceiling"], "ceiling"),
                     projects={p: percent(v, f"projects.{p}") for p, v in projects.items()},
-                    feed=feed, harnesses=tuple(harnesses), override=override_ceiling, **values)
+                    feed=Path(feed).expanduser(), harnesses=tuple(harnesses), override=override_ceiling, **values)
 
 
 def _age(seconds: float) -> str:
