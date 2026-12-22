@@ -39,7 +39,8 @@ A file of one JSON object per line, appended by a status line command:
 `ts` and the two reset times are epoch seconds; `session` (the 5-hour window) and `weekly` are fractions,
 0 to 1. The default path is `~/.claude/usage-history.jsonl`. A line is skipped when it lacks one of the five
 numbers, when `session` or `weekly` is outside 0 to 1, when a time is not epoch seconds (milliseconds, say)
-or when a reset is more than 8 days after its `ts`.
+or when it lies too far ahead of the time of reading: a `weekly_reset` more than 8 days, a `session_reset`
+or a `ts` more than 6 hours.
 
 Claude Code gives a status line command these figures on stdin (`rate_limits`, percentages 0 to 100) for
 subscription accounts, after a session's first response. A short one (needs `jq`), saved as an executable
