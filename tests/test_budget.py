@@ -204,7 +204,7 @@ class SettingsTest(Files):
                      'ceiling = 80\n[override]\nuntil = 2026-01-01T00:00:00Z\nceiling = 90\n',
                      'ceiling = 80\n[override]\nuntil = "tomorrow"\nnote = "x"\nceiling = 90\n',
                      "ceiling = 80\nceiling =\n", 'ceiling = 80\nfeed = "~nouser_bosun_x/f"\n',
-                     'ceiling = 80\n[override]\nuntil = 9999-12-31T23:59:59\nnote = "x"\nceiling = 90\n'):
+                     'ceiling = 80\n[override]\nuntil = 0001-01-01T00:00:00\nnote = "x"\nceiling = 90\n'):
             with self.subTest(body=body):
                 self.settings.write_text(body)
                 with self.assertRaises(bosun_budget.BudgetError):
