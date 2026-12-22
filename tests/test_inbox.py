@@ -21,6 +21,7 @@ sys.path.insert(0, str(TESTS.parent / "src"))
 sys.path.insert(0, str(TESTS))
 
 from bosun.builtin.headless import HeadlessOrchestrator  # noqa: E402
+from bosun.cli.coordinator import PENDING_WARNING  # noqa: E402
 from bosun.config import SEND_TIMEOUT, ConfigError, load_config  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import LaneRequest  # noqa: E402
@@ -459,6 +460,25 @@ class InboxCli(InboxProject):
             self.ok("lane", "send", "abc-1", "fix round", "--timeout", "10")
         self.assertEqual(got[0].splitlines()[0], "bosun: message from coordinator orchard-coord to lane abc-1")
 
+    def test_a_program_names_itself_instead_of_the_owner(self):
+        self.ok("coordinator", "start", "orchard", "--tier", "deep")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "deep")
+        got = self.reader(self.ws / ".bosun/lanes/abc-1/inbox")
+        coord = self.reader(self.repo / ".bosun/lanes/orchard-coord/inbox")
+        send = ("--from", "bosun-budget", "--timeout", "10")
+        self.ok("lane", "send", "abc-1", "stop", *send)
+        self.ok("coordinator", "send", "orchard", "stop", *send)
+        with mock.patch.dict(os.environ, {"BOSUN_LANE": "orchard-coord"}):  # a known sender keeps its name
+            self.ok("lane", "send", "abc-1", "stop", *send)
+        self.assertEqual([m.splitlines()[0] for m in got + coord],
+                         ["bosun: message from the program bosun-budget to lane abc-1",
+                          "bosun: message from coordinator orchard-coord to lane abc-1",
+                          "bosun: message from the program bosun-budget to coordinator orchard-coord"])
+        for bad in ("the owner", "x\ny", ""):
+            rc, _, err = self.run_cli("lane", "send", "abc-1", "stop", "--from", bad)
+            self.assertEqual(rc, 1, bad)
+            self.assertIn("--from must be", err)
+
     def test_not_taken_in_time_it_is_typed_and_says_so(self):
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "deep")
         rc, out, err = self.run_cli("lane", "send", "abc-1", "carry on", "--timeout", "0")
@@ -486,7 +506,7 @@ class InboxCli(InboxProject):
         with mock.patch.object(Path, "unlink", side_effect=PermissionError("read-only")):
             rc, out, err = self.run_cli("lane", "send", "abc-1", "carry on", "--timeout", "0")
         self.assertEqual(rc, 1)
-        self.assertIn("not delivered to abc-1", err)
+        self.assertIn("\n" + PENDING_WARNING + "abc-1: ", "\n" + err)
         rec = store.read_lane("orchard", "abc-1")
         self.assertEqual(rec.phase, "reported")
         self.assertNotIn("sent", rec.times)

@@ -43,6 +43,8 @@ class Reading:
     weekly: int  # percent
     window: int  # the 5-hour window, percent
     age: float  # seconds
+    weekly_reset: float  # epoch seconds: the reset times that name the windows read
+    session_reset: float
 
 
 def _sample(line: str, now: float) -> tuple[float, ...] | None:
@@ -82,7 +84,7 @@ def read_usage(feed: Path, now: float) -> Reading:
         resets.append(max(s[i] for s in samples))
         samples = [s for s in samples if s[i] >= resets[i] - RESET_JITTER]
     weekly, session = (round(100 * max(s[2 + i] for s in samples)) if resets[i] > now else 0 for i in (0, 1))
-    return Reading(weekly, session, max(0.0, now - max(s[4] for s in samples)))
+    return Reading(weekly, session, max(0.0, now - max(s[4] for s in samples)), *resets)
 
 
 @dataclass(frozen=True)
@@ -214,10 +216,16 @@ def register(registry) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="bosun-budget", description="Show the weekly usage budget. Read-only.")
+    parser = argparse.ArgumentParser(prog="bosun-budget", description="Show the weekly usage budget.")
     parser.add_argument("--project", metavar="P", help="count with this project's ceiling")
-    parser.add_argument("--steps", action="store_true", help="show the thresholds instead of the reading")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--steps", action="store_true", help="show the thresholds instead of the reading")
+    mode.add_argument("--tell", action="store_true",
+                      help="at the stop step, tell running lanes and coordinators to push and stop")
+    parser.add_argument("--dry-run", action="store_true", help="with --tell: print what it would send")
     args = parser.parse_args(argv)
+    if args.dry_run and not args.tell:
+        parser.error("--dry-run needs --tell")
     try:
         settings = load_settings()
         ceiling = settings.ceiling_for(args.project)
@@ -227,7 +235,11 @@ def main(argv: list[str] | None = None) -> int:
                   f"no-new-work={no_new} stop={stop}")
             return 0
         reading = read_usage(settings.feed, time.time())
-    except BudgetError as e:
+        if args.tell:
+            from .tell import tell  # it imports bosun's CLI, which the gate does not need
+
+            return tell(settings, reading, args.project, args.dry_run)
+    except (BudgetError, OSError) as e:
         print(f"bosun-budget: {e}", file=sys.stderr)
         return 1
     step = settings.step(args.project, reading.weekly)

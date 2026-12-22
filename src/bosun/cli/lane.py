@@ -23,7 +23,7 @@ from ..pipeline import (LANE_DIR, OUTCOMES, close_lane, inbox_claimed_at, inbox_
 from ..state import LaneRecord, StateStore, check_name
 from . import core, wait
 from .brief import BriefPlacer, PushScanPlacer, kit_line
-from .coordinator import caller_handle, send_timeout, send_to
+from .coordinator import add_send_from, caller_handle, send_timeout, send_to, sender_program
 from .core import (CliError, EXIT_DEFERRED, EXIT_ERROR, EXIT_OK, LANE_ROLES, Orchestrators, add_send_wait,
                    build_ports, chosen_projects, coordinator_id, default_base, default_harness_of, lane_config,
                    lane_policy, load, persona_loader, persona_meta, print_json, project_ctx, resolve_project, shown, to_json,
@@ -226,12 +226,13 @@ def find_lane(lane_id: str, project: str | None) -> tuple[str, Path, LaneRecord 
 
 def cmd_lane_send(args: argparse.Namespace) -> int:
     timeout = send_timeout(args)
+    program = sender_program(args)
     project, repo, rec, coord = find_lane(args.lane, args.project)
     if rec is not None and (rec.handle is None or rec.phase == "closed"):
         raise CliError(f"lane {args.lane} is {rec.phase}; nothing to send to")
     store = StateStore()
     at = time.time()  # before sending: a report written in answer is newer
-    result, earlier = send_to(project, repo, store, rec, coord, args.text, timeout)
+    result, earlier = send_to(project, repo, store, rec, coord, args.text, timeout, program)
     if result.route == "pending":  # not typed and maybe never read: not a send the lane works on
         return EXIT_ERROR
     if rec is not None:
@@ -554,6 +555,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     p.add_argument("text")
     p.add_argument("--project")
     add_send_wait(p)
+    add_send_from(p)
     p.set_defaults(fn=cmd_lane_send)
     p = lane.add_parser("list", help="open lanes")
     p.add_argument("--project")

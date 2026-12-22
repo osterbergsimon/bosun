@@ -2,7 +2,8 @@
 
 A Gate (`budget`, `docs/architecture.md`) that holds back new lanes when the account's weekly usage nears
 a ceiling, and `bosun-budget`, which prints the same reading on one line. Off unless a machine turns it
-on. Both only read: bosun never writes the settings or the usage feed.
+on. Neither writes the settings or the usage feed; `bosun-budget --tell` ("Tell running lanes") also sends
+messages and keeps a state file.
 
 ## Turn it on
 
@@ -89,8 +90,8 @@ age, the ceiling and the step. With no settings, unreadable settings or no usage
 with what is missing. A lane whose harness (its `--model`, else its tier's) is not listed in `harnesses`
 passes. The 5-hour window is shown, never a reason to hold a lane.
 
-The gate runs when a lane is opened. It does not stop running lanes, and `lane restart` and
-`coordinator start` run no gates.
+The gate runs when a lane is opened. It does not stop running lanes (`bosun-budget --tell` asks them to,
+below), and `lane restart` and `coordinator start` run no gates.
 
 ## Settings
 
@@ -130,3 +131,61 @@ ceiling=80 margins=7/4 no-new-work=73 stop=76
 The figures are whole percents; `step` is 0, 2 or 4 as above and `window_step` is always 0. Without
 `--project` the machine's ceiling counts. When it cannot tell (no settings, no sample) it prints why on
 stderr and exits 1.
+
+## Tell running lanes
+
+`bosun-budget --tell` reads the reading as the gate does. For every registered project (or `--project P`)
+whose weekly usage is at its stop step it sends, through `bosun` commands only:
+
+1. to each open lane with a terminal, of every role, whose harness is in `harnesses`
+   (`bosun lane send`): commit and push your work, write your report with status `blocked`, stop, start no
+   new work. A lane whose report has been taken (phase `reported`) or that is `merged` is left alone until
+   a send puts it back to work, and so is one whose agent has exited (status `exited`). One that wrote a report `lane wait` has not yet taken is asked to write it
+   again with one added line under `## Notes`, so it still counts (on another machine an identical text would
+   not be taken);
+2. to the project's coordinator (`bosun coordinator send`): lanes were told to push and stop; write your
+   handover, open no lanes, and wait.
+
+With no project at the stop step it prints one line and exits 0. It asks; it stops nothing itself.
+
+A lane's harness is its `--model`'s, else its tier's, as for the gate; one that cannot be told counts.
+
+Each lane and coordinator is told once per usage window: a new weekly or 5-hour reset time (more than 10
+minutes off) allows one more message, so while usage stays at the stop step they hear it again about every
+5 hours. A lane opened later, or one that got a new terminal, is told at the next run. What was sent is kept
+in `$XDG_STATE_HOME/bosun/budget-tell.json` (else `~/.local/state/bosun/`), with a lock file beside it;
+deleting it sends everything again.
+
+Each target is recorded before its send and taken out again if the send fails; one that cannot be recorded
+is not sent to.
+
+`--dry-run` prints what would be sent, and sends and writes nothing. A send that fails, or a project whose
+lanes cannot be listed, is one line on stderr; the others still go, the exit is 1, and the next run tries
+again. No reading or no settings: exit 1, nothing sent.
+
+The sends carry `--from bosun-budget`, so an inbox lane reads them as from `the program bosun-budget`,
+never the owner; the text says it is automatic too (a typed message has no header). Each send waits 60 s for
+an inbox to take it; a message bosun could neither confirm nor take back counts as told.
+
+### Run it every 5 minutes
+
+Nothing installs this. The units in `systemd/` run `~/.local/bin/bosun-budget --tell` (step 4 above) with
+`bosun` on their `PATH`. From the bosun checkout:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp -f extensions/budget/systemd/bosun-budget-tell.* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now bosun-budget-tell.timer
+loginctl enable-linger "$USER"                  # keep the timer running after logout, as lanes do
+journalctl --user -u bosun-budget-tell -n 20     # what it did
+```
+
+The service does not see your shell's `BOSUN_BUDGET_CONFIG` or `XDG_*` variables: add any you set with
+`systemctl --user edit bosun-budget-tell.service`. To remove it:
+
+```sh
+systemctl --user disable --now bosun-budget-tell.timer
+rm -f ~/.config/systemd/user/bosun-budget-tell.service ~/.config/systemd/user/bosun-budget-tell.timer
+systemctl --user daemon-reload
+```

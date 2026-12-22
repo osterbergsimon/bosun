@@ -6,6 +6,7 @@ import argparse
 import dataclasses
 import math
 import os
+import re
 import sys
 import time
 
@@ -234,11 +235,12 @@ def cmd_coordinator_attach(args: argparse.Namespace) -> int:
 
 def cmd_coordinator_send(args: argparse.Namespace) -> int:
     timeout = send_timeout(args)
+    program = sender_program(args)
     name, repo, store = project_ctx(args)
     rec = store.get_coordinator(name)
     if rec is None:
         raise CliError(f"{name} has no coordinator recorded; `bosun coordinator start {name}`")
-    result, _ = send_to(name, repo, store, None, rec, args.text, timeout)
+    result, _ = send_to(name, repo, store, None, rec, args.text, timeout, program)
     return EXIT_ERROR if result.route == "pending" else EXIT_OK
 
 
@@ -250,19 +252,37 @@ def send_timeout(args: argparse.Namespace) -> float | None:
     return value
 
 
-def message_sender(project: str, store: StateStore, orch: Any) -> str:
-    """Who is sending, for an inbox message's header: the calling coordinator or lane, else the owner."""
+# how the warning line of a send that left its message in the inbox starts (`bosun-budget --tell` reads it)
+PENDING_WARNING = "bosun: warning: not delivered to "
+
+
+def add_send_from(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--from", dest="program", metavar="NAME",
+                   help="for a program sending on its own (a timer): the inbox header names it instead of the "
+                        "owner; a lane or coordinator keeps its own name")
+
+
+def sender_program(args: argparse.Namespace) -> str | None:
+    """`--from`, checked: one plain word, so it cannot read as anyone else or add a line."""
+    if args.program is not None and not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", args.program):
+        raise CliError("--from must be a program name: lower-case letters, digits and -, up to 40")
+    return args.program
+
+
+def message_sender(project: str, store: StateStore, orch: Any, program: str | None = None) -> str:
+    """Who is sending, for an inbox message's header: the calling coordinator or lane, else the program
+    `--from` names, else the owner."""
     try:
         caller = caller_handle(project, store, orch)
     except CliError:  # $BOSUN_LANE names no open lane of the project
         return "an unknown sender"
     if caller is None:
-        return "the owner"
+        return f"the program {program}" if program else "the owner"
     return f"{'coordinator' if caller.lane_id == coordinator_id(project) else 'lane'} {caller.lane_id}"
 
 
 def send_to(project: str, repo: Path, store: StateStore, rec: LaneRecord | None, coord: Mapping[str, Any] | None,
-            text: str, timeout: float | None) -> tuple[SendResult, str | None]:
+            text: str, timeout: float | None, program: str | None = None) -> tuple[SendResult, str | None]:
     """Send `text` to a lane (`rec`) or the project's coordinator (`coord`) by the route its record names
     (pipeline.send_message) and say which route it took. Gives (the result, and for an inbox lane on another
     machine the text of a report there that was written before the lane got the message, else None).
@@ -278,7 +298,7 @@ def send_to(project: str, repo: Path, store: StateStore, rec: LaneRecord | None,
         handle = coordinator_handle(coord)
         delivery, target = coord.get("delivery", "terminal"), f"coordinator {coord['lane_id']}"
         inbox, machine = inbox_dir(repo, coord["lane_id"]), None  # the coordinator works in the main checkout
-    sender = message_sender(project, store, orch) if delivery == "inbox" else ""
+    sender = message_sender(project, store, orch, program) if delivery == "inbox" else ""
     wait = cfg.send_timeout if timeout is None else timeout
     remote = rec if rec is not None and delivery == "inbox" and reports.remote_report_path(rec) is not None else None
     earlier: list[str] = []
@@ -403,5 +423,6 @@ def register(sub: argparse._SubParsersAction) -> None:
     p.add_argument("project")
     p.add_argument("text")
     add_send_wait(p)
+    add_send_from(p)
     p.set_defaults(fn=cmd_coordinator_send)
 
