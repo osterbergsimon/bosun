@@ -1,0 +1,11 @@
+# Runs bosun-budget-tell.service every 5 minutes, first 5 minutes after boot.
+[Unit]
+Description=bosun-budget --tell every 5 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

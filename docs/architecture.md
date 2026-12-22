@@ -786,6 +786,14 @@ reading it denies. Like every gate it runs at `lane open` only: it stops no runn
 also ships a program, `bosun-budget` (`--project P`, `--steps`), outside the `bosun` CLI, that prints the
 reading, the ceiling and the step on one line.
 
+`bosun-budget --tell [--dry-run]` covers the running lanes. For each project at its stop step it sends one
+fixed message to every open lane with a terminal on a listed harness (`bosun lane send`: push, report
+`blocked`, stop) and one to its coordinator (`bosun coordinator send`: handover, open no lanes, wait). It
+uses only `bosun` commands to list and send, and stops nothing itself. Each is told once per usage window,
+remembered in `<state root>/budget-tell.json` by the reading's two reset times (10 minutes of jitter) and
+the terminal's address. `extensions/budget/systemd/` has a user service and 5-minute timer for it, which
+nothing installs.
+
 ### The `machine-room` gate
 
 `extensions/machine-room/` (`bosun_machine_room`) registers one Gate, `machine-room`, off unless the machine
