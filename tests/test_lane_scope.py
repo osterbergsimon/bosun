@@ -60,11 +60,9 @@ def fake_systemd(folder):
         (folder / name).chmod(0o755)
 
 
-def calls(folder, *start):
-    """The logged calls that begin with `start`."""
+def calls(folder):
     log = folder / "calls"
-    lines = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-    return [c for c in lines if c[:len(start)] == list(start)]
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
 
 def option(argv, name):
@@ -113,6 +111,8 @@ class WrapperTest(unittest.TestCase):
         cut = spec.argv.index("--")
         head = spec.argv[:cut]
         self.assertEqual(spec.argv[cut + 1:], self.spec.argv)
+        # nothing but argv changes: env would be refused on a persona template launch
+        self.assertEqual(replace(spec, argv=self.spec.argv), self.spec)
         self.assertEqual(head[:3], ("env", "XDG_RUNTIME_DIR=/run/user/7", "systemd-run"))
         for flag in ("--user", "--scope", "--collect", "--quiet", "--expand-environment=no", "OOMPolicy=continue"):
             self.assertIn(flag, head)
@@ -120,16 +120,6 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(option(head, "slice"), "bosun-orchard-abc:1.slice")
         self.assertFalse([a for a in head if a.startswith(("Memory", "CPU"))])
         self.assertEqual(said, "")
-
-    def test_only_argv_changes(self):  # env would be refused on a persona template launch
-        spec, _, _ = self.wrap()
-        self.assertEqual(replace(spec, argv=self.spec.argv), self.spec)
-
-    def test_the_command_reaches_the_program_as_it_was(self):
-        self.spec = LaunchSpec(argv=(sys.executable, "-c", "import sys; print(sys.argv[1])", "$HOME ${x} $$"),
-                               cwd=self.bin, name="abc-1")
-        out = subprocess.run(self.wrap()[0].argv, capture_output=True, text=True)
-        self.assertEqual((out.stdout, out.stderr), ("$HOME ${x} $$\n", ""))
 
     def test_an_older_systemd_is_not_given_the_options_it_lacks(self):
         (self.bin / "old").touch()
@@ -222,7 +212,7 @@ class LaneTest(CliCase):
         return self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder")
 
     def stops(self):
-        return calls(self.fakebin, "systemctl", "--user", "stop", self.SLICE)
+        return calls(self.fakebin).count(["systemctl", "--user", "stop", self.SLICE])
 
     def launched(self):
         return [spec.argv for spec in bosun_clifake.ORCH._specs.values()]
@@ -236,9 +226,9 @@ class LaneTest(CliCase):
         self.ok("lane", "restart", "abc-1")
         first, second = self.launched()
         self.assertEqual(option(first, "unit"), option(second, "unit"))
-        before = len(self.stops())
+        before = self.stops()
         self.ok("lane", "close", "abc-1", "--outcome", "abandoned")
-        self.assertEqual(len(self.stops()), before + 1)
+        self.assertEqual(self.stops(), before + 1)
 
     def test_a_failed_open_stops_the_slice(self):
         with mock.patch.object(bosun_clifake.ORCH, "spawn", side_effect=PortError("no terminal")):

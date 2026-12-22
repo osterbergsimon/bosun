@@ -809,7 +809,7 @@ end leaves behind. It caps nothing.
   to see that one can start here. `wrap` changes `argv` only (no env, so persona templates still work).
   systemd-run becomes the program, so the pid is the agent's.
 - `teardown` stops the slice: at a close, and when an open or a restart fails. A slice that is gone is
-  fine; one that does not stop is a PortError.
+  fine; one that does not stop is a PortError, or a warning when no user manager can be reached.
 - Where no scope can start (no systemd user manager), or for a lane on another machine, the launch is
   unchanged with one warning; the open never fails for it.
 - It goes last in `wrappers`, so it is outermost: the user manager is reached from outside a sandbox, and at
