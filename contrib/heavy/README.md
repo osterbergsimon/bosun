@@ -9,7 +9,7 @@ heavy [--pool NAME] [--mem SIZE] [--lock NAME]... [--max TIME] -- <command> [arg
 heavy --status
 ```
 
-It waits for a free slot, runs the command in it and exits with the command's exit code.
+It waits for a free slot, runs the command in it and exits with the command's exit code (see "Exit codes").
 
 ## Install
 
@@ -26,7 +26,7 @@ ln -sf "$PWD/contrib/heavy/heavy" ~/.local/bin/heavy
 | `--pool NAME` | `lanes` | Whose slots to use. CI jobs use `ci`, so lanes and CI do not starve each other. |
 | `--mem SIZE` | one slot | Memory the job needs (`512M`, `12G`, `1T`). It takes as many slots as that fills: with 8G slots, `12G` takes 2. A job that asks for more than the pool has takes the whole pool, with the pool's total memory. |
 | `--lock NAME` | none | A named lock to hold as well; repeatable. One job at a time holds a name, across all pools. |
-| `--max TIME` | `2h` | Stop the job after this long (`30s`, `90m`, `2h`). |
+| `--max TIME` | `2h` | Stop the job after this long (`30s`, `90m`, `2h`); at most 30 days (`720h`). |
 | `--status` | | Each slot and what holds it: pid, age, CPU time (`-` where there is no `/proc`), locks and command. |
 
 Names use letters, digits, `-` and `_`.
@@ -66,8 +66,10 @@ test:
 A CI job on a runner of your own:
 
 ```yaml
-- run: heavy --pool ci --mem 12G --max 45m -- make test
+- run: heavy --pool ci --lock orchard-build --mem 12G --max 45m -- make test
 ```
+
+An outer `heavy` must name every lock used inside it: here the `orchard-build` of the Makefile above.
 
 ## How it works
 
@@ -75,19 +77,21 @@ A CI job on a runner of your own:
   When the job is gone the kernel frees the slot, so there is nothing stale to clean up. If `heavy` itself is
   killed, the job runs on and keeps its slot.
 - **What a job leaves running is stopped.** When the command ends, background processes it started (a build
-  daemon, say) are stopped, as they would otherwise keep the slot.
+  daemon, say) are stopped, as they would otherwise keep the slot. `heavy` does this, so if it was killed they
+  run on and keep the slot: until `--max` with systemd, without it for as long as they run.
 - **The lock is taken with the slot.** Slots and named locks are taken together or not at all, and a waiter
-  holds nothing. Taken one after the other they can deadlock: one run holds the project's lock and waits for
+  holds no slot and no named lock. Taken one after the other they can deadlock: one run holds the project's lock and waits for
   a slot, while every slot is held by a run waiting for that lock. So use `--lock`, not a `flock` of your own
   around or inside `heavy`.
 - **Inside a heavy job**, `heavy` runs its command in the slot the job already has; its `--pool`, `--mem` and
   `--max` do nothing. A `--lock` the outer job does not hold is an error: waiting for it while holding a slot
   is that same deadlock. (`HEAVY_JOB_LOCKS`, set in the job's environment, is how it knows.)
-- **There is no queue.** Whoever tries first when a slot frees gets it. A job that needs several slots needs
-  them free at the same moment, so a steady stream of one-slot jobs in the same pool can hold it back; give
-  such jobs a pool of their own.
-- The job runs in its own session: `heavy` passes SIGINT, SIGTERM and SIGHUP on to it, and it cannot read from
-  the terminal.
+- **A large job gets its turn.** There is no queue among one-slot jobs: whoever tries first when a slot frees
+  gets it. A job that needs several slots, and whose named locks are free, holds the pool's turn (a `flock` on
+  `turn.<pool>`) while it waits, and no other job in the pool starts until it has. So it waits only for the
+  jobs already running, and for other large jobs that got the turn before it.
+- The job runs in its own session: `heavy` passes SIGINT, SIGTERM and SIGHUP on to it. It reads `heavy`'s stdin,
+  so pipes work, but it has no controlling terminal, so `/dev/tty` does not.
 
 Slot files are in `$XDG_RUNTIME_DIR/heavy`; without that variable in `/run/user/<uid>/heavy`, or if there is
 no such folder in `/tmp/heavy-<uid>`. `HEAVY_DIR` names another folder. The limit is per user: jobs of
@@ -102,6 +106,10 @@ slice of its caller, so a CI runner's own cap still holds. The scope has:
 - low CPU and IO weight (20, where the default is 100);
 - `RuntimeMaxSec` from `--max`, which holds even if `heavy` is killed.
 
+`systemd-run` by itself expands `${name}` and `$$` in the command it is given, which would change a `sh -c`
+script without a word. `heavy` turns that off with `--expand-environment=no`, so the command arrives as you wrote it.
+A `systemd-run` without that option does not expand, and `heavy` leaves the option out there.
+
 **Without** (a container, a Mac, a service with no user session) slots and locks work the same, and `heavy`
 says once on stderr that there is no memory cap. `heavy` itself then enforces `--max`, on the job's process
 group: SIGTERM, and SIGKILL 10 seconds later. So the limit is gone if `heavy` is killed, and a process that
@@ -111,6 +119,8 @@ left the group is not stopped and keeps the slot until it ends.
 
 - The job's own code; `128 + n` when signal `n` ended it (143 for `--max`, 137 for the memory cap, usually),
   with a line on stderr.
+- `124` when the `--max` time was up and the job, told to stop, exited 0. Any other code of such a job stays its
+  own. A line on stderr says that the time was up in every case.
 - `125` for an error of `heavy` itself: a bad option, no such command, a broken limits file, a new lock inside
   a heavy job.
 

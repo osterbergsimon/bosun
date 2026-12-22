@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -19,14 +20,22 @@ from pathlib import Path
 HEAVY = [sys.executable, str(Path(__file__).resolve().parent.parent / "contrib" / "heavy" / "heavy")]
 WAIT = 30  # how long a test waits for something that should happen; reached only when it fails
 
-# Logs its arguments, then becomes the command after `--`, as the real one does with --scope.
+# Logs its arguments, then becomes the command after `--`, as the real one does with --scope. Like the real
+# one it expands ${name} and $$ in that command unless told not to; an `old` one knows neither.
 FAKE_RUN = """#!{python}
-import json, os, sys
+import json, os, re, sys
 with open({log!r}, "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\\n")
 if {broken}:
     sys.exit("Failed to connect to bus")
+keep = "--expand-environment=no" in sys.argv
+if {old} and keep:
+    sys.exit("unrecognized option '--expand-environment=no'")
+if "--version" in sys.argv:
+    sys.exit()
 cmd = sys.argv[sys.argv.index("--") + 1:]
+if not keep and not {old}:
+    cmd = [re.sub(r"[$][$]|[$][{{](\\w+)[}}]", lambda m: os.environ.get(m[1], "") if m[1] else "$", c) for c in cmd]
 os.execvp(cmd[0], cmd)
 """
 
@@ -52,20 +61,20 @@ class HeavyTest(unittest.TestCase):
         new.write_text("\n".join(lines) + "\n")
         new.replace(self.limits)
 
-    def fake_systemd(self, broken=False):
+    def fake_systemd(self, broken=False, old=False):
         for name in ("systemd-run", "systemctl"):
-            text = FAKE_RUN.format(python=sys.executable, log=str(self.tmp / name), broken=broken)
+            text = FAKE_RUN.format(python=sys.executable, log=str(self.tmp / name), broken=broken, old=old)
             if name == "systemctl":
-                text = text.split("cmd = ")[0]
+                text = text.split("keep = ")[0]
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
 
     def calls(self, name):
         return [json.loads(line) for line in (self.tmp / name).read_text().splitlines()]
 
-    def heavy(self, *args):
+    def heavy(self, *args, stdin=None):
         return subprocess.run([*HEAVY, *args], env=self.env, capture_output=True, text=True,
-                              timeout=WAIT)
+                              input=stdin, timeout=WAIT)
 
     def start(self, *args):
         proc = subprocess.Popen([*HEAVY, *args], env=self.env, text=True,
@@ -87,7 +96,7 @@ class HeavyTest(unittest.TestCase):
 
     def job(self, name, *options):
         """A running job that holds what it took until `release(name)`."""
-        script = f"echo $$ > {self.tmp}/{name}.pid; : > {self.tmp}/{name}.up; " \
+        script = f"echo $$ > {self.tmp}/{name}.pid\n: > {self.tmp}/{name}.up; " \
                  f"while [ ! -e {self.tmp}/{name}.go ]; do sleep 0.05; done"
         proc = self.start(*options, "--", "sh", "-c", script)
         self.addCleanup(self.release, name)
@@ -200,7 +209,7 @@ class HeavyTest(unittest.TestCase):
         self.assertEqual(sum(self.held(f"slot.lanes.{i}") for i in range(3)), 2)
         self.assertEqual(self.heavy("--", "true").returncode, 0)
         waiting = self.waiter("--mem", "12G", "--", "true")
-        self.assertEqual(self.heavy("--", "true").returncode, 0, "a waiter holds no slot")
+        self.assertEqual(sum(self.held(f"slot.lanes.{i}") for i in range(3)), 2, "a waiter holds no slot")
         self.release("big")
         self.assertEqual(waiting.wait(WAIT), 0)
 
@@ -209,6 +218,45 @@ class HeavyTest(unittest.TestCase):
         self.set_limits(lanes=2)
         self.assertEqual(self.heavy("--mem", "100G", "--", "true").returncode, 0)
         self.assertIn(f"MemoryMax={16 * 2**30}", self.calls("systemd-run")[-1])
+
+    def test_a_run_that_needs_several_slots_goes_before_later_ones(self):
+        self.set_limits(lanes=2)
+        self.job("a")
+        self.job("b")
+        big = self.waiter("--mem", "12G", "--", "sh", "-c", f": > {self.tmp}/big; exit 7")
+        small = self.waiter("--", "sh", "-c", f"[ -e {self.tmp}/big ]")
+        self.release("a")
+        time.sleep(1.2)  # two tries each: the freed slot stays free for the big one
+        self.assertEqual((big.poll(), small.poll()), (None, None))
+        self.release("b")
+        self.assertEqual((big.wait(WAIT), small.wait(WAIT)), (7, 0))
+
+    def test_a_stream_of_one_slot_jobs_does_not_starve_a_larger_one(self):
+        self.set_limits(lanes=2)
+        stop = threading.Event()
+
+        def stream():
+            while not stop.is_set():
+                self.heavy("--", "sleep", "0.7")
+
+        streams = [threading.Thread(target=stream) for _ in range(3)]
+        for thread in streams:
+            thread.start()
+        try:
+            self.until(lambda: self.held("slot.lanes.0") and self.held("slot.lanes.1"), "the pool is full")
+            self.assertEqual(self.start("--mem", "12G", "--", "true").wait(8), 0)
+        finally:
+            stop.set()
+            for thread in streams:
+                thread.join()
+
+    def test_a_large_run_waiting_for_a_lock_holds_nobody_back(self):
+        self.set_limits(lanes=2)
+        self.job("locked", "--pool", "ci", "--lock", "orchard")
+        big = self.waiter("--mem", "12G", "--lock", "orchard", "--", "true")
+        self.assertEqual(self.heavy("--", "true").returncode, 0)
+        self.release("locked")
+        self.assertEqual(big.wait(WAIT), 0)
 
     # named locks
 
@@ -253,6 +301,27 @@ class HeavyTest(unittest.TestCase):
         unit = next(a for a in argv if a.startswith("--unit=")).removeprefix("--unit=")
         self.assertIn(f"{unit}.scope", self.calls("systemctl")[-1])
 
+    def test_the_jobs_arguments_arrive_unchanged(self):
+        script = 'x=build; [ "${x}" = build ] && [ "$$" -gt 1 ]'
+        for old in (False, True):
+            with self.subTest(old=old):
+                self.fake_systemd(old=old)
+                done = self.heavy("--", "sh", "-c", script)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                argv = self.calls("systemd-run")[-1]
+                self.assertEqual(argv[-1], script)
+                self.assertEqual("--expand-environment=no" in argv, not old)
+
+    def test_the_memory_cap_is_named_only_when_it_may_be_the_cause(self):
+        self.fake_systemd()
+        for sig, named in (("KILL", True), ("TERM", True), ("SEGV", False)):
+            with self.subTest(sig):
+                done = self.heavy("--", "sh", "-c", f"kill -{sig} $$")
+                self.assertEqual("memory cap" in done.stderr, named, done.stderr)
+        first = self.job("first")
+        first.terminate()
+        self.assertNotIn("memory cap", first.communicate(timeout=WAIT)[1])
+
     def test_the_time_limit_is_two_hours_unless_asked(self):
         self.fake_systemd()
         self.heavy("--", "true")
@@ -281,6 +350,18 @@ class HeavyTest(unittest.TestCase):
         child = int((self.tmp / "child").read_text())
         self.until(lambda: not alive(child), "the job's child is gone")
 
+    def test_a_job_that_exits_0_when_its_time_is_up_exits_124(self):
+        script = "trap 'exit {}' TERM; while :; do sleep 0.1; done"
+        for code, seen in ((0, 124), (3, 3)):
+            with self.subTest(code):
+                done = self.heavy("--max", "1s", "--", "sh", "-c", script.format(code))
+                self.assertEqual(done.returncode, seen)
+                self.assertIn("--max", done.stderr)
+        self.fake_systemd()  # it does not stop the job, which ends by itself just after its time
+        done = self.heavy("--max", "1s", "--", "sleep", "1.1")
+        self.assertEqual(done.returncode, 124)
+        self.assertIn("--max", done.stderr)
+
     # nesting
 
     def test_a_nested_heavy_runs_in_the_slot_it_has(self):
@@ -297,12 +378,13 @@ class HeavyTest(unittest.TestCase):
 
     def test_status_shows_each_slot_and_its_holder(self):
         self.set_limits(lanes=2, ci=1)
-        self.job("first", "--lock", "orchard")
+        self.job("first", "--lock", "orchard")  # its script has a newline
         status = self.heavy("--status")
         self.assertEqual(status.returncode, 0)
         rows = {tuple(line.split()[:2]): line for line in status.stdout.splitlines()}
         for text in (str(self.pid("first")), "orchard", "sh -c"):
             self.assertIn(text, rows["lanes", "0"])
+        self.assertEqual(len(status.stdout.splitlines()), 4)
         self.assertIn("free", rows["lanes", "1"])
         self.assertIn("free", rows["ci", "0"])
 
@@ -313,9 +395,12 @@ class HeavyTest(unittest.TestCase):
             with self.subTest(script):
                 self.assertEqual(self.heavy("--", "sh", "-c", script).returncode, code)
 
+    def test_the_job_reads_heavys_stdin(self):
+        self.assertEqual(self.heavy("--", "sh", "-c", 'read x; [ "$x" = hello ]', stdin="hello\n").returncode, 0)
+
     def test_its_own_errors_exit_125(self):
         for args in ((), ("--",), ("true",), ("--wat", "--", "true"), ("--mem", "0G", "--", "true"),
-                     ("--mem", "big", "--", "true"), ("--max", "soon", "--", "true"),
+                     ("--mem", "big", "--", "true"), ("--max", "soon", "--", "true"), ("--max", "721h", "--", "true"),
                      ("--pool", "../x", "--", "true"), ("--lock", "a/b", "--", "true"),
                      ("--", "no-such-command")):
             with self.subTest(args):

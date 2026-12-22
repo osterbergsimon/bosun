@@ -10,6 +10,7 @@ gone, whatever happens to heavy. Slots and named locks are taken together or not
 
 import argparse
 import fcntl
+import functools
 import json
 import os
 import re
@@ -22,7 +23,9 @@ import time
 import tomllib
 from pathlib import Path
 
-ERROR = 125  # heavy's own errors; every other exit code is the job's
+ERROR = 125  # heavy's own errors
+TIMED_OUT = 124  # for a job that exits 0 although its --max time was up, as timeout(1)
+LONGEST = 30 * 86400  # the largest --max, in seconds: systemd refuses absurd ones
 POLL = 0.5  # seconds between two tries for a slot
 GRACE = 10  # seconds between SIGTERM and SIGKILL
 SLOTS = {"lanes": 2, "ci": 1}  # without a limits file; any other pool has 1
@@ -75,6 +78,8 @@ def parse(argv):
     cut = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:cut])
     args.cmd = argv[cut + 1:]
+    if args.max > LONGEST:
+        fail(f"--max is at most {LONGEST // 3600}h")
     if not args.status:
         if not args.cmd:
             fail("no command: heavy [options] -- <command> [args]")
@@ -136,32 +141,44 @@ def pool_files(state, pool, count):
     return [(i, state / f"slot.{pool}.{i}") for i in sorted(known | set(range(count)))]
 
 
-def take(state, pool, want, count, locks):
-    """The open files of all `locks` and `want` slots, or an empty list, holding nothing, when any of it is taken."""
+def take(state, pool, want, count, locks, turn):
+    """Try once to get all `locks` and `want` slots: (their open files, or none of them; the pool's turn file).
+
+    A run that needs several slots, and lacks nothing else, holds the turn while it waits. Nobody else in the
+    pool takes a slot meanwhile, or a stream of one-slot jobs would take each slot as it frees.
+    """
     gate = lock(state / "gate", wait=True)  # one try at a time, so two runs never each take half
     held = [lock(state / f"lock.{each}") for each in locks]
     slots = [lock(path) for _, path in pool_files(state, pool, count)]
     free = [fd for fd in slots if fd is not None]
-    ok = want and None not in held and slots.count(None) + want <= count
+    if turn is None:
+        turn = lock(state / f"turn.{pool}")
+    may = turn is not None and None not in held
+    ok = may and want and slots.count(None) + want <= count
     keep = held + free[:want] if ok else []
     for fd in held + free:
         if fd in keep:
             os.truncate(fd, 0)  # forget the last holder
         elif fd is not None:
             os.close(fd)
+    if turn is not None and (ok or not may or want < 2):
+        os.close(turn)
+        turn = None
     os.close(gate)
-    return keep
+    return keep, turn
 
 
 def wait_for_slots(state, args, limits):
     """Wait until the job may run: (open files, how many of them are slots, bytes of memory)."""
     locks = sorted(set(args.lock))
     told = warned = False
+    turn = None
     while True:
         slots, slot_mem = limits
         count = slots.get(args.pool, 1)
         want = min(-(-(args.mem or 1) // slot_mem), count)
-        if fds := take(state, args.pool, want, count, locks):
+        fds, turn = take(state, args.pool, want, count, locks, turn)
+        if fds:
             return fds, want, want * slot_mem
         if not told:
             say(f"waiting for {want or 1} of {count} slots in pool {args.pool}"
@@ -178,11 +195,20 @@ def wait_for_slots(state, args, limits):
 
 # The job
 
+@functools.cache
+def systemd_run():
+    """systemd-run, told to leave the `$` in the job's arguments alone. Versions that lack the option do so anyway."""
+    keep = "--expand-environment=no"
+    known = subprocess.run(["systemd-run", keep, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=GRACE).returncode == 0
+    return ["systemd-run", *([keep] if known else [])]
+
+
 def scope(unit, mem, seconds):
     """The systemd-run command that becomes the program after it, in a capped scope of its own."""
     limits = (f"MemoryMax={mem}", "MemorySwapMax=0", "CPUWeight=20", "IOWeight=20", f"RuntimeMaxSec={seconds}",
               f"TimeoutStopSec={GRACE}")
-    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice-inherit", f"--unit={unit}",
+    return [*systemd_run(), "--user", "--scope", "--quiet", "--collect", "--slice-inherit", f"--unit={unit}",
             *(part for limit in limits for part in ("-p", limit)), "--"]
 
 
@@ -221,9 +247,10 @@ def end_group(job):
 
 def run(args, fds, slots, mem, unit):
     """Run the job with the locked files open in it; return its exit code. `unit` is None without systemd."""
-    job, early = None, []
+    job, early, sent = None, [], set()
 
     def forward(sig, _frame):
+        sent.add(sig)
         if job:
             signal_group(job.pid, sig)
         else:
@@ -232,12 +259,12 @@ def run(args, fds, slots, mem, unit):
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         if signal.getsignal(sig) != signal.SIG_IGN:  # under nohup, SIGHUP stays ignored
             signal.signal(sig, forward)
-    started = time.time()
+    began = time.monotonic()  # like systemd's own limit, it stands still while the machine sleeps
     job = subprocess.Popen([*(scope(unit, mem, args.max) if unit else []), *args.cmd], pass_fds=fds,
                            start_new_session=True, env=os.environ | {INSIDE: " ".join(args.lock)})
     for sig in early:
         signal_group(job.pid, sig)
-    holder = json.dumps({"pid": job.pid, "command": " ".join(args.cmd), "locks": args.lock, "started": started})
+    holder = json.dumps({"pid": job.pid, "command": " ".join(args.cmd), "locks": args.lock, "started": time.time()})
     for fd in fds[-slots:]:
         os.write(fd, holder.encode())
     try:
@@ -245,20 +272,22 @@ def run(args, fds, slots, mem, unit):
     except subprocess.TimeoutExpired:
         end_group(job)
         code = job.wait()
-    if code < 0:
-        if time.time() - started >= args.max:
-            why = "its --max time is up"
-        elif unit:
-            why = f"memory cap {mem >> 20}M"
-        else:
-            why = "no memory cap"
-        say(f"the job was ended by signal {-code}, {signal.strsignal(-code)} ({why})")
+    late = time.monotonic() - began >= args.max
+    if late:
+        say("the job's --max time was up")
+    elif code < 0:
+        # Nobody asked for this SIGKILL or SIGTERM: perhaps systemd did, for its memory.
+        capped = unit and -code in {signal.SIGKILL, signal.SIGTERM} - sent
+        say(f"the job was ended by signal {-code}, {signal.strsignal(-code)}"
+            + (f" (perhaps for its memory cap of {mem >> 20}M)" if capped else ""))
     # What the job left running would keep the slot.
     if unit:
         subprocess.run(["systemctl", "--user", "stop", f"{unit}.scope"], stderr=subprocess.DEVNULL)
     else:
         end_group(job)
-    return 128 - code if code < 0 else code
+    if code < 0:
+        return 128 - code
+    return TIMED_OUT if late and code == 0 else code
 
 
 # Status
@@ -299,7 +328,7 @@ def status(state, slots):
                 rows.append(row(pool, i, "-", "-", "-", "-", "starting"))
                 continue
             rows.append(row(pool, i, job["pid"], clock(time.time() - job["started"]), clock(cpu_seconds(job["pid"])),
-                            ",".join(job["locks"]) or "-", job["command"]))
+                            ",".join(job["locks"]) or "-", job["command"].replace("\n", " ")))
     os.close(gate)
     print("\n".join(rows))
 
