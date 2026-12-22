@@ -976,6 +976,62 @@ class RestartTest(unittest.TestCase):
         (rec,) = self.state.list_lanes("demo")
         self.assertEqual((rec.handle, self.live()), (inner[0].handle, [inner[0].handle.address]))
 
+    def restart_with(self, meanwhile):
+        """A restart whose spawn first runs `meanwhile`, once; (its result, the log from then on)."""
+        self.orch.set_status(self.opened.handle, AgentStatus.EXITED)
+        self.ports = replace(self.ports, wrappers=(Wrapper("w1", self.log),))
+        spawn, ran = self.orch.spawn, []
+
+        def slow(spec):
+            if not ran:
+                ran.append(True)
+                meanwhile()
+                self.log.clear()
+            return spawn(spec)
+
+        with mock.patch.object(self.orch, "spawn", side_effect=slow):
+            return self.restart(), list(self.log)
+
+    def outlive_the_claim(self):
+        self.state.update_lane("demo", "DEMO-1-b", lambda cur: replace(
+            cur, times={**cur.times, "restarting": cur.times["restarting"] - 3600}))
+
+    def test_a_restart_that_was_taken_over_leaves_the_newer_ones_wrappers_alone(self):
+        def take_over():
+            self.outlive_the_claim()
+            self.assertTrue(self.restart().ok)
+
+        res, log = self.restart_with(take_over)
+        self.assertEqual(res.status, "failed")
+        self.assertIn("stop", log)  # its own agent
+        self.assertNotIn("w1.teardown", log)
+
+    def test_a_restart_that_fails_while_another_holds_the_claim_leaves_the_wrappers_alone(self):
+        def take_over():
+            self.state.update_lane("demo", "DEMO-1-b", lambda cur: replace(
+                cur, times={**cur.times, "restarting": cur.times["restarting"] + 700}))
+            self.orch.fail = True
+
+        res, log = self.restart_with(take_over)
+        self.assertEqual(res.status, "failed")
+        self.assertNotIn("w1.teardown", log)
+
+    def test_a_restart_whose_taker_failed_tears_down_its_wrappers(self):
+        def take_over_and_fail():
+            self.outlive_the_claim()
+            self.orch.fail = True
+            self.assertEqual(self.restart().status, "failed")
+            self.orch.fail = False
+
+        res, log = self.restart_with(take_over_and_fail)
+        self.assertEqual(res.status, "failed")
+        self.assertIn("w1.teardown", log)
+
+    def test_a_restart_of_a_lane_closed_meanwhile_tears_down_its_wrappers(self):
+        res, log = self.restart_with(lambda: close_lane("demo", "DEMO-1-b", "kept", self.ports, self.state))
+        self.assertEqual(res.status, "failed")
+        self.assertIn("w1.teardown", log)
+
     def test_an_undelivered_first_message_is_reported(self):
         self.orch.set_status(self.opened.handle, AgentStatus.EXITED)
         self.orch.refuse_first_message = "agent not ready"

@@ -69,7 +69,9 @@ restarted") when the record's handle is no longer the one it checked, the lane h
 restart's claim is younger than `RESTART_CLAIM` (600 s; an older one was left by a crashed restart). The
 new record is written only while the claim is still its own and the lane has not ended; otherwise it stops
 the agent it just started and fails. So two overlapping restarts never leave two agents on one worktree. A
-failed start unwinds what it made (the claim too) and leaves the record as it was. Once the new record is
+failed start unwinds what it made (the claim too) and leaves the record as it was. It skips
+`Wrapper.teardown`, which goes by lane id, when another restart holds the claim now or has started the lane's
+agent with it; a lane closed meanwhile is torn down. Once the new record is
 written, an old agent listed as `exited` is stopped through `Orchestrator.stop` (a failure is a warning),
 so its terminal does not pile up, and a first message the orchestrator reports undelivered is warned
 about as in `open_lane`. Nothing in it is adapter-specific: it uses only the Orchestrator port.
@@ -170,7 +172,7 @@ core turns that into a clean CLI error and an event, never a traceback for the a
 | **Gate** | `check(request) → Verdict` | `clean-checkout`, `lane-cap` | `budget` (`extensions/budget/`), `machine-room` (`extensions/machine-room/`); working hours |
 | **Workspace** | `create(request) → Workspace`, `remove(ws, force=False)`, `list()`; optional `requires() → [program]` (needed on the machine a lane is placed on) | `git-worktree`; for a request that names a machine, the remote worktree (below) | remote box, container volume |
 | **Harness** | `launch(request, persona, task, workspace) → LaunchSpec`, `resume(handle) → LaunchSpec?`, `tiers()`; optional `default_tiers() → {tier: "harness:model"\|"none"}`, `requires() → [program]`, `skill_dirs() → [Path]`, `trust_problem(repo) → str?`, `unattended() → Harness` (a copy whose agents refuse instead of stopping at a permission prompt, policy on or off; the ratchet's coordinator and lanes run on it, see "The ratchet", No prompts), `simplifier() → str` (doctor: whether builder lanes get a code-simplifier agent for the pre-PR pass; claude adds one line naming it to those lanes' appended system prompt when Claude Code's code-simplifier plugin is enabled in the owner's settings; opencode ships its own, see "The built-in harnesses"), `inbox(request, workspace) → bool` (its program reads the lane's inbox; see "Messages to a lane"), `inbox_queues = True` (a class attribute: its reader queues and writes seen markers; see "Delivered time and report freshness") | `claude`, `opencode` | codex, pi |
-| **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | **sandbox** (srt, bubblewrap, container), nix shell, env injection |
+| **Wrapper** | `prepare(request, ws)`, `wrap(spec, request, ws) → LaunchSpec`, `teardown(lane)` | — | `lane-scope` (`extensions/lane-scope/`); **sandbox** (srt, bubblewrap, container), nix shell, env injection |
 | **Orchestrator** | `capabilities()`, `spawn(spec) → LaneHandle`, `send(handle, text)`, `next_event(timeout) → Event?`, `list() → [LaneStatus]`, `stop(handle)`, `install_persona(role, tier, text, argv) → template name?`; optional `repo_problem(repo) → str?` (why the orchestrator does not know the project's repo, with the command that adds it, None when it does; PortError when it cannot ask: `doctor` errors), `requires() → [program]` (a class staticmethod: the default when none is configured), `never_default = True` (a class attribute: never that default), `check_environment(environment) → (shown, warning?)` (a class staticmethod: what `doctor` shows for the `environment` setting, and why it cannot be driven), `workspaces() → [name]` (a class staticmethod: the Workspace providers it can run lanes in, preferred first; the first is used when no `workspace` is configured, and `doctor` warns when the configured one is not among them; none declared: any, and `git-worktree` by default), `read_file(machine, path) → str?` (a file on another machine, an absolute path or one from the home folder there; None when absent; PortError when the machine cannot be reached or the file read, after a timeout at most), `machines() → [name]` and `machine_status(machine) → (shown, warning?)` (what `doctor` lists and asks: the machines it can place lanes on, and the version a machine runs with a warning for a gap; PortError when it does not answer), `run_command(machine, argv, timeout=60) → CommandResult` (argv, no shell, in the home folder there with a login shell's PATH; the adapter may cap the timeout; PortError when it cannot be run, does not finish in time or gives cut output), `write_file(machine, path, text)` (absolute or from the home folder; makes folders; PortError when it cannot; must not block indefinitely: time out and raise PortError) | `herdr` (`hc`); `orca` (`orca-server` on a box, `orca-ide` on a desktop; `next_event` polls) | `tmux`, `headless` (tests) |
 | **Hook** | `on_event(event)` (must not raise; failures are logged) | `ledger` | notifications, metrics |
 | **Lessons** (API 2) | `search(query, limit=5) → [Lesson]` (a body may be an excerpt), `read(id) → Lesson?` (None: no such note), `record(lesson) → id` (PortError when the title is taken; never replaces a note); optional `check()` (a cheap, time-bounded probe; PortError with the first error line when the store does not run here: `doctor` errors) | none (off) | `basic-memory` (`extensions/basic-memory/`) |
@@ -796,6 +798,25 @@ every role, reviewers included, while `MemAvailable` in `/proc/meminfo` is under
 `[gate.machine-room]` options. With no readable `MemAvailable` or a wrong settings file its check raises
 `ConfigError`, so `lane open` fails with the reason while other commands keep working. It reads the machine
 `bosun` runs on, also for a lane placed with `--machine`.
+
+### The `lane-scope` wrapper
+
+`extensions/lane-scope/` (`bosun_lane_scope`) registers one Wrapper, `lane-scope`, off unless the machine
+config loads it and names it in `wrappers` ([its README](../extensions/lane-scope/README.md)). It puts
+`systemd-run --user --scope` in front of `argv`, so the agent and all it starts run in the slice
+`bosun-<project>-<lane>.slice` (each `-` within a name as `:`), and closing the lane ends what the terminal's
+end leaves behind. An agent the orchestrator brings back by itself (after a reboot or a kill) has no scope
+until the lane is started again through bosun. It caps nothing.
+
+- `prepare` stops the lane's slice, so a restart uses the same names again, and starts a scope for `true`
+  to see that one can start here. `wrap` changes `argv` only (no env, so persona templates still work).
+  systemd-run becomes the program, so the pid is the agent's.
+- `teardown` stops the slice: at a close, and when an open or a restart fails. A slice that is gone is
+  fine; one that does not stop is a PortError, or a warning when no user manager can be reached.
+- Where no scope can start (no systemd user manager), or for a lane on another machine, the launch is
+  unchanged with one warning; the open never fails for it.
+- It goes last in `wrappers`, so it is outermost: the user manager is reached from outside a sandbox, and at
+  close the lane's processes end before the sandbox's own teardown.
 
 ### Sandboxing as the worked example
 
