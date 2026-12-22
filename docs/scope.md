@@ -56,7 +56,8 @@ lists only with an issue that says why.
 ## Next, as extensions (when needed)
 
 - **sandbox:** a Wrapper (srt, bubblewrap or containers); the first proof that the ports hold.
-- **budget:** a Gate plus a Hook (usage feed, weekly ceiling, steps).
+- **budget:** built as `extensions/budget/`: a Gate over a usage feed (weekly ceiling, two steps) and the
+  `bosun-budget` line. Next: telling running lanes to stop.
 - **machine room:** a Gate (load, memory, CPU and disk before a launch).
 - **lessons across projects:** a machine coordinator with its own store, and coordinators reading each
   other's stores. A store is already addressed by its project (`--project`).

@@ -607,5 +607,5 @@ check-ins and ratchet wake-ups.
 | Machine load caps and the heavy-work gate (`lane-heavy`, `lane-room`) | A machine-wide lane count (`max_lanes`) and the per-project `lane-cap` gate; no load or memory gate and no heavy-work slots | bosun-8dc |
 | Unregistering a project (`project remove`) | `bosun project list` only; remove the line from `~/.config/bosun/projects.toml` by hand | bosun-rlq |
 | Choosing the orchestrator at `project init` | No flag; set `orchestrator = "orca"` in `.bosun/project.toml` by hand | bosun-o0i |
-| Budget stops (ceilings, usage feed, `budget-stopped`) | No budget gate or usage hook built in; planned as an extension (Gate + Hook) | bosun-ero.3 |
+| Budget stops (ceilings, usage feed, `budget-stopped`) | A weekly ceiling in two steps at lane open: the `budget` extension ([extensions/budget/](../extensions/budget/README.md)), off unless loaded; stopping running lanes is still to come | bosun-ero.3.2 |
 | Machine coordinator (cross-project budget split and night judgment) | Dropped as a separate persona; not planned ([scope.md](scope.md), Out) | none filed (dropped) |

@@ -213,7 +213,8 @@ def make_registry(cfg: Config) -> Registry:
 def create(reg: Registry, port: str, name: str, ctx: Mapping[str, Any],
            opts: Mapping[str, Any] | None = None) -> Any:
     """Build a port implementation. Its factory gets the context values it names (repo, project,
-    store, tiers, base, root) plus this name's options ([gate.<name>] for gates)."""
+    store, tiers, base, root) plus this name's options ([gate.<name>] for gates). An option may not
+    take the name of a context value: a project's file could then tell a required gate what to see."""
     if not name:
         hint = ' (install an orchestrator adapter whose program is on PATH, or set orchestrator = "..." in ' \
                f"{config_dir() / 'config.toml'})" if port == "Orchestrator" else ""
@@ -222,6 +223,9 @@ def create(reg: Registry, port: str, name: str, ctx: Mapping[str, Any],
         factory = reg.factory(port, name)
     except KeyError as e:
         raise ConfigError(str(e.args[0])) from None
+    if taken := sorted(set(opts or {}) & set(ctx)):
+        raise ConfigError(f"{port.lower()}.{name}: {', '.join(taken)} cannot be set as a {port.lower()} option; "
+                          "bosun gives that value itself")
     try:
         params = inspect.signature(factory).parameters
     except (TypeError, ValueError):
