@@ -16,6 +16,7 @@ from bosun.builtin.claude import (  # noqa: E402
 from bosun.builtin.claude_team import ClaudeTeamHarness  # noqa: E402
 from bosun.builtin.gates import CleanCheckout, LaneCap, MachineLaneCap  # noqa: E402
 from bosun.builtin.ledger import Ledger  # noqa: E402
+from bosun.config import ConfigError  # noqa: E402
 from bosun.errors import PortError  # noqa: E402
 from bosun.model import Decision, Event, LaneRequest, Workspace  # noqa: E402
 from bosun.ports import Gate, Harness, Hook  # noqa: E402
@@ -240,6 +241,36 @@ class GateTest(unittest.TestCase):
                 self.assertEqual((v.decision, v.retry_after), (Decision.DEFER, 300))
                 self.assertEqual(v.reason, "2 review lanes active in demo (reviewers cap 2)")
             self.assertEqual(LaneCap(store, reviewers=3).check(req(role="reviewer")).decision, Decision.ALLOW)
+
+    def test_per_tier_cap_defers_only_the_tier_at_its_cap(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = StateStore(d)
+            store.write_lane(LaneRecord(req(lane="T", tier="top"), phase="reported"))
+            store.write_lane(LaneRecord(req(lane="D", tier="deep"), phase="started"))
+            store.write_lane(LaneRecord(req(lane="Done", tier="deep"), phase="merged"))
+            store.write_lane(LaneRecord(req(lane="C", tier="deep", role="coordinator"), phase="started"))
+            gate = LaneCap(store, 9, per_tier={"top": 1, "deep": 2})
+            v = gate.check(req(tier="top"))
+            self.assertEqual((v.decision, v.retry_after), (Decision.DEFER, 300))
+            self.assertEqual(v.reason, "1 top lane active in demo (top cap 1)")
+            self.assertEqual(gate.check(req(tier="deep")).decision, Decision.ALLOW)
+            self.assertEqual(gate.check(req(tier="standard")).decision, Decision.ALLOW)  # no cap for it
+            self.assertEqual(gate.check(LaneRequest("other", "x", "builder", "top", "o")).decision, Decision.ALLOW)
+
+    def test_per_tier_cap_leaves_review_lanes_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = StateStore(d)
+            store.write_lane(LaneRecord(req(lane="B", tier="top"), phase="reported"))
+            gate = LaneCap(store, per_tier={"top": 1})
+            self.assertEqual(gate.check(req(role="reviewer", tier="top")).decision, Decision.ALLOW)
+            store.write_lane(LaneRecord(req(lane="R", tier="deep", role="reviewer"), phase="started"))
+            gate = LaneCap(store, per_tier={"deep": 1})
+            self.assertEqual(gate.check(req(tier="deep")).decision, Decision.ALLOW)
+
+    def test_a_bad_per_tier_cap_is_refused(self):
+        for bad in ({"huge": 1}, {"top": -1}, {"top": "1"}, {"top": 1.5}, {"top": True}, 1, ["top"]):
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                LaneCap(StateStore("unused"), per_tier=bad)
 
     def test_machine_wide_cap_counts_across_registered_projects(self):
         def at(project, lane, role="builder"):
