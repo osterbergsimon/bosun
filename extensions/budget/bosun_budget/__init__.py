@@ -27,7 +27,8 @@ MARGINS = {"margin_new": 7, "margin_stop": 4}  # percent points under the ceilin
 REVIEW_ROLES = ("reviewer", "design-reviewer")
 STEP_NAMES = {0: "ok", 2: "no-new-work", 4: "stop"}
 RESET_JITTER = 600  # seconds: reset times this close to the newest are the same window
-RESET_AHEAD = 8 * 86400  # seconds: a reset further after its sample than this is not one
+WEEKLY_AHEAD = 8 * 86400  # seconds: a weekly reset further from now than this is not one
+SESSION_AHEAD = 6 * 3600  # seconds: the same for a session reset, and for a sample's own time
 TIME_LIMIT = 1e11  # seconds: beyond it a number is not an epoch time (milliseconds are)
 RETRY_AFTER = 300
 SETUP = "see extensions/budget/README.md in the bosun checkout"
@@ -44,7 +45,7 @@ class Reading:
     age: float  # seconds
 
 
-def _sample(line: str) -> tuple[float, ...] | None:
+def _sample(line: str, now: float) -> tuple[float, ...] | None:
     """(weekly_reset, session_reset, weekly, session, ts) of one feed line, or None when it is no sample."""
     try:
         raw = json.loads(line)
@@ -55,7 +56,9 @@ def _sample(line: str) -> tuple[float, ...] | None:
     if not all(type(v) in (int, float) and 0 <= v < TIME_LIMIT for v in values):
         return None
     weekly_reset, session_reset, weekly, session, ts = values
-    if weekly > 1 or session > 1 or max(weekly_reset, session_reset) - ts > RESET_AHEAD:
+    # Counted from now, not from ts: a line dated far ahead would otherwise be the newest window until then.
+    if (weekly > 1 or session > 1 or weekly_reset - now > WEEKLY_AHEAD
+            or max(session_reset, ts) - now > SESSION_AHEAD):
         return None
     return tuple(values)
 
@@ -68,9 +71,10 @@ def read_usage(feed: Path, now: float) -> Reading:
     a reset carries older reset times. A window whose reset has passed reads 0."""
     try:
         with feed.open(errors="replace") as f:
-            samples = [s for line in f if (s := _sample(line))]
-    except OSError as e:
-        raise BudgetError(f"cannot read the usage feed {feed}: {e.strerror}") from None
+            samples = [s for line in f if (s := _sample(line, now))]
+    except (OSError, ValueError) as e:  # ValueError: a NUL in the path
+        why = getattr(e, "strerror", None) or e
+        raise BudgetError(f"cannot read the usage feed {feed}: {why}") from None
     if not samples:
         raise BudgetError(f"no usage sample in {feed}")
     resets = []
