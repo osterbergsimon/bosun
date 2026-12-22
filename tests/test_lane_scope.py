@@ -20,6 +20,7 @@ from unittest import mock
 from support import TESTS
 
 import bosun_clifake
+from bosun import pipeline
 from bosun.errors import PortError
 from bosun.model import AgentStatus, LaneRequest, LaunchSpec, Workspace
 from bosun.ports import Wrapper
@@ -229,6 +230,27 @@ class LaneTest(CliCase):
         before = self.stops()
         self.ok("lane", "close", "abc-1", "--outcome", "abandoned")
         self.assertEqual(self.stops(), before + 1)
+
+    def test_a_restart_that_was_taken_over_does_not_stop_the_newer_agents_slice(self):
+        self.open_lane()
+        orch = bosun_clifake.ORCH
+        orch._status[orch.list()[0].handle.address] = AgentStatus.EXITED
+        spawn, newer = orch.spawn, []
+
+        def slow(spec):  # this restart outlives its claim, and another one takes it over
+            if not newer:
+                newer.append(None)
+                with mock.patch.object(pipeline, "RESTART_CLAIM", 0):
+                    newer[0] = self.run_cli("lane", "restart", "abc-1")
+                (self.fakebin / "calls").unlink()
+            return spawn(spec)
+
+        with mock.patch.object(orch, "spawn", side_effect=slow):
+            rc, _, err = self.run_cli("lane", "restart", "abc-1")
+        self.assertEqual(newer[0][0], 0, newer[0])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("restarted it meanwhile", err)
+        self.assertEqual(self.stops(), 0)
 
     def test_a_failed_open_stops_the_slice(self):
         with mock.patch.object(bosun_clifake.ORCH, "spawn", side_effect=PortError("no terminal")):

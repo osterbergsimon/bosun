@@ -960,6 +960,18 @@ def restart_lane(
         return replace(cur, times=unclaimed(cur)) if cur.times.get("restarting") == stamp else None
 
     undo: list[tuple[str, Callable[[], None]]] = [("restart claim", lambda: state.update_lane(project, lane_id, release))]
+
+    def unwind() -> None:
+        """A wrapper is torn down by lane id, so not when that would take it from a newer restart: one that
+        holds the claim now, or that used it (the record names its agent)."""
+        try:
+            cur = state.read_lane(project, lane_id)
+            newer = cur.phase not in ENDED and (cur.times.get("restarting", stamp) != stamp
+                                                or cur.handle != record.handle)
+        except (OSError, ValueError):
+            newer = False
+        _unwind(run, [(what, fn) for what, fn in undo if not (newer and what.startswith("wrapper "))])
+
     try:
         issue = ports.tracker.get(request.issue)
         persona = persona_loader(request.role)
@@ -985,10 +997,10 @@ def restart_lane(
             raise PortError(f"another `lane restart` restarted it meanwhile, or it ended; its new agent "
                             f"({handle.address}) is stopped")
     except PortError as exc:
-        _unwind(run, undo)
+        unwind()
         return OpenResult("failed", request, reason=exc.reason, step=run.step, errors=tuple(run.errors))
     except Exception:
-        _unwind(run, undo)
+        unwind()
         raise
     if listed:  # the old terminal, exited: stopped, so it does not pile up
         try:

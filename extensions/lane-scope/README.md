@@ -27,23 +27,26 @@ The agent is started as
 env XDG_RUNTIME_DIR=… systemd-run --user --scope … --unit=bosun-orchard-abc:1.scope --slice=bosun-orchard-abc:1.slice -- <agent>
 ```
 
-for lane `abc-1` of project `orchard`. `systemd-run` becomes the agent: same pid, terminal, folder and
-environment. In a slice's name `-` means nesting, and stopping lane `8dc` would stop `8dc-2` too, so a `-`
-within a project's name or a lane id is written `:`.
+for lane `abc-1` of project `orchard`. `systemd-run` becomes the agent: same pid, terminal and folder, and
+its environment plus `INVOCATION_ID` and `XDG_RUNTIME_DIR`. In a slice's name `-` means nesting, and
+stopping lane `8dc` would stop `8dc-2` too, so a `-` within a project's name or a lane id is written `:`.
 
 - **Close**, and an open or restart that fails, stops the slice. Processes get SIGTERM, and SIGKILL 10
-  seconds later. If the slice does not stop, the close goes on and reports it.
+  seconds later. The empty parent slices (`bosun-orchard.slice`, `bosun.slice`) stay until logout. If the
+  slice does not stop, the close goes on and reports it.
 - **Restart** (`bosun lane restart`) first stops what the earlier run left, then uses the same names.
 - **No limits.** Memory and CPU are not capped; `contrib/heavy` caps jobs, and its jobs run in the lane's
   slice, so a close ends them too. When the kernel kills one process for memory, the rest of the lane runs
   on (systemd's default would end it all; needs systemd 254 or newer).
 
-To look at a lane, or stop one by hand (quote the name):
+To look at a lane (quote the name):
 
 ```
 systemctl --user status 'bosun-orchard-abc:1.scope'
-systemctl --user stop 'bosun-orchard-abc:1.slice'
 ```
+
+To stop one, use `bosun lane close`, not `systemctl stop`: an orchestrator that recovers its terminals would
+bring the agent back outside the scope (see Limits).
 
 ## Where there is no scope
 
@@ -82,5 +85,8 @@ sandbox in the machine config.
   `--slice-inherit`), run on after a close.
 - The other way round, a shared daemon that a lane happens to start first (a build daemon, a `tmux` server)
   is in its slice and ends with it. Start those outside a lane.
+- A terminal the orchestrator recovers by itself, after a reboot or after its agent was killed, runs without
+  a scope until the lane is started again through bosun (`bosun lane restart`, once its agent has exited). A
+  close then ends that terminal, but not what had left it, and gives no warning.
 - Run `bosun lane close` from outside the lane: from inside, it ends itself halfway.
 - Coordinators get no scope; wrappers are applied to lanes only.

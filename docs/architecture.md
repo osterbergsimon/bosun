@@ -69,7 +69,9 @@ restarted") when the record's handle is no longer the one it checked, the lane h
 restart's claim is younger than `RESTART_CLAIM` (600 s; an older one was left by a crashed restart). The
 new record is written only while the claim is still its own and the lane has not ended; otherwise it stops
 the agent it just started and fails. So two overlapping restarts never leave two agents on one worktree. A
-failed start unwinds what it made (the claim too) and leaves the record as it was. Once the new record is
+failed start unwinds what it made (the claim too) and leaves the record as it was. It skips
+`Wrapper.teardown`, which goes by lane id, when another restart holds the claim now or has started the lane's
+agent with it; a lane closed meanwhile is torn down. Once the new record is
 written, an old agent listed as `exited` is stopped through `Orchestrator.stop` (a failure is a warning),
 so its terminal does not pile up, and a first message the orchestrator reports undelivered is warned
 about as in `open_lane`. Nothing in it is adapter-specific: it uses only the Orchestrator port.
@@ -803,7 +805,8 @@ every role, reviewers included, while `MemAvailable` in `/proc/meminfo` is under
 config loads it and names it in `wrappers` ([its README](../extensions/lane-scope/README.md)). It puts
 `systemd-run --user --scope` in front of `argv`, so the agent and all it starts run in the slice
 `bosun-<project>-<lane>.slice` (each `-` within a name as `:`), and closing the lane ends what the terminal's
-end leaves behind. It caps nothing.
+end leaves behind. An agent the orchestrator brings back by itself (after a reboot or a kill) has no scope
+until the lane is started again through bosun. It caps nothing.
 
 - `prepare` stops the lane's slice, so a restart uses the same names again, and starts a scope for `true`
   to see that one can start here. `wrap` changes `argv` only (no env, so persona templates still work).
