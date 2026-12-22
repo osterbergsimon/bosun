@@ -1965,6 +1965,16 @@ class HarnessPerTierTest(CliCase):
         _, out, _ = self.run_cli("doctor")
         self.assertIn("harness error", out)
 
+    def test_lane_open_defers_a_tier_at_its_per_tier_cap(self):
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        self.init_project()
+        path.write_text(path.read_text() + "\n[gate.lane-cap]\nper_tier = { deep = 1 }\nrequired = true\n")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "deep")
+        rc, out, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder", "--tier", "deep")
+        self.assertEqual((rc, out), (3, ""))
+        self.assertIn("1 deep lane active in orchard (deep cap 1) (retry after 300s)", err)
+        self.ok("lane", "open", "orchard-abc.2", "--role", "builder", "--tier", "standard")
+
     def test_status_capacity_follows_the_lane_cap_config(self):
         path = self.tmp / "config" / "bosun" / "config.toml"
         self.init_project()

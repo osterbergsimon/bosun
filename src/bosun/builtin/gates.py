@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
-from ..model import LaneRequest, Verdict
+from ..config import ConfigError
+from ..model import TIERS, LaneRequest, Verdict
 from ..state import StateStore
 
 Runner = Callable[[Sequence[str], Path], "subprocess.CompletedProcess[str]"]
@@ -49,19 +50,26 @@ class LaneCap:
     """DEFER when the project already has its cap of lanes working or awaiting review.
 
     Review lanes have their own cap (`reviewers`), so a `max` full of builders awaiting review
-    never blocks the review they wait for. The coordinator counts toward neither."""
+    never blocks the review they wait for. `per_tier` (tier -> cap) also caps the non-review lanes
+    of one tier. The coordinator counts toward none."""
 
     REVIEW_ROLES = ("reviewer", "design-reviewer")
 
-    def __init__(self, store: StateStore, max: int = 3, reviewers: int = 2) -> None:
+    def __init__(self, store: StateStore, max: int = 3, reviewers: int = 2,
+                 per_tier: Mapping[str, int] | None = None) -> None:
         self.store = store
         self.max = int(max)
         self.reviewers = int(reviewers)
+        self.per_tier = {} if per_tier is None else per_tier
+        if not isinstance(self.per_tier, Mapping) or not all(
+                tier in TIERS and type(cap) is int and cap >= 0 for tier, cap in self.per_tier.items()):
+            raise ConfigError(f"gate.lane-cap: per_tier must be a table of tier ({', '.join(TIERS)}) "
+                              "to a whole number of 0 or more")
 
-    def used(self, project: str, review: bool) -> int:
-        """Lanes of the project counting toward the review cap (`review`) or the builder cap."""
+    def used(self, project: str, review: bool, tier: str | None = None) -> int:
+        """Lanes of the project counting toward the review cap (`review`) or the builder cap, on `tier` if given."""
         return sum(1 for r in _active_lanes(self.store, project)
-                   if (r.request.role in self.REVIEW_ROLES) == review)
+                   if (r.request.role in self.REVIEW_ROLES) == review and tier in (None, r.request.tier))
 
     def check(self, request: LaneRequest) -> Verdict:
         review = request.role in self.REVIEW_ROLES
@@ -70,6 +78,14 @@ class LaneCap:
         if n >= cap:
             kind, name = ("review lanes", "reviewers cap") if review else ("lanes", "cap")
             return Verdict.defer(f"{n} {kind} active in {request.project} ({name} {cap})", retry_after=300)
+        tier = request.tier
+        if not review and tier in self.per_tier:
+            n = self.used(request.project, review, tier)
+            cap = self.per_tier[tier]
+            if n >= cap:
+                many = "lanes" if n != 1 else "lane"
+                return Verdict.defer(f"{n} {tier} {many} active in {request.project} ({tier} cap {cap})",
+                                     retry_after=300)
         return Verdict.allow()
 
 

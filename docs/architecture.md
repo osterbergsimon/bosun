@@ -543,6 +543,7 @@ sandbox-srt = { module = "bosun_srt", path = "~/code/bosun/extensions/sandbox-sr
 [gate.lane-cap]
 max = 3                               # builder, frontend-builder, team-lead, debugger and scout lanes
 reviewers = 2                         # reviewer and design-reviewer lanes, counted apart from max
+per_tier = { top = 1, deep = 3 }      # optional cap per tier on the lanes max counts; default: none
 required = true
 ```
 
@@ -565,6 +566,16 @@ away_ci = "none"                      # default; "delta": item-PR CI adds no red
 skills = ["-ui-ux-pro-max"]           # all +/-: edits the machine's list; plain names replace it
 tools = []                            # this project's UI is not a web page: no browser
 ```
+
+**Per-tier lane cap.** `per_tier` in `[gate.lane-cap]` caps how many of a project's lanes run on one
+tier at a time, e.g. `{ top = 1, deep = 3 }`; unset, and for a tier it does not name, only `max` applies.
+It counts what `max` counts (lanes working or awaiting review, never the coordinator) with the same
+tier. Review lanes neither count toward it nor are deferred by it, so a tier full of builders awaiting
+review never blocks their review. `bosun lane open` defers a lane whose tier is at its cap like the
+total cap (retry 300 s, exit 3); the reason names the tier, its active lanes and its cap. Keys are tier
+names and values whole numbers of 0 or more; anything else is a `ConfigError`. It merges like the
+gate's other options: a project's `per_tier` replaces the machine's whole table, `required` or not.
+`bosun status` shows only the two total caps.
 
 **Machine-wide lane cap.** `max_lanes` in the machine config sets one optional cap on active lanes
 across every registered project (`projects.toml`), sized for the box. It is machine-only and off unless
