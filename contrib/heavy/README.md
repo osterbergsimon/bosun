@@ -27,7 +27,7 @@ ln -sf "$PWD/contrib/heavy/heavy" ~/.local/bin/heavy
 | `--mem SIZE` | one slot | Memory the job needs (`512M`, `12G`, `1T`). It takes as many slots as that fills: with 8G slots, `12G` takes 2. A job that asks for more than the pool has takes the whole pool, with the pool's total memory. |
 | `--lock NAME` | none | A named lock to hold as well; repeatable. One job at a time holds a name, across all pools. |
 | `--max TIME` | `2h` | Stop the job after this long (`30s`, `90m`, `2h`); at most 30 days (`720h`). |
-| `--status` | | Each slot and what holds it: pid, age, CPU time (`-` where there is no `/proc`), locks and command. |
+| `--status` | | Each slot and what holds it: pid, age, CPU time (`-` where there is no `/proc`), locks and command. A `turn` row shows a large job that holds its pool back, and for how long (see "A large job gets its turn"). |
 
 Names use letters, digits, `-` and `_`.
 
@@ -80,16 +80,26 @@ An outer `heavy` must name every lock used inside it: here the `orchard-build` o
   daemon, say) are stopped, as they would otherwise keep the slot. `heavy` does this, so if it was killed they
   run on and keep the slot: until `--max` with systemd, without it for as long as they run.
 - **The lock is taken with the slot.** Slots and named locks are taken together or not at all, and a waiter
-  holds no slot and no named lock. Taken one after the other they can deadlock: one run holds the project's lock and waits for
-  a slot, while every slot is held by a run waiting for that lock. So use `--lock`, not a `flock` of your own
-  around or inside `heavy`.
+  holds no slot and no named lock. Taken one after the other they can deadlock: one run holds the project's
+  lock and waits for a slot, while every slot is held by a run waiting for that lock. So use `--lock`, not a
+  `flock` of your own around or inside `heavy`.
 - **Inside a heavy job**, `heavy` runs its command in the slot the job already has; its `--pool`, `--mem` and
   `--max` do nothing. A `--lock` the outer job does not hold is an error: waiting for it while holding a slot
   is that same deadlock. (`HEAVY_JOB_LOCKS`, set in the job's environment, is how it knows.)
 - **A large job gets its turn.** There is no queue among one-slot jobs: whoever tries first when a slot frees
   gets it. A job that needs several slots, and whose named locks are free, holds the pool's turn (a `flock` on
   `turn.<pool>`) while it waits, and no other job in the pool starts until it has. So it waits only for the
-  jobs already running, and for other large jobs that got the turn before it.
+  jobs already running, and for other large jobs that got the turn before it. The price is that one-slot jobs
+  wait although a slot is free:
+  - as long as large jobs keep coming;
+  - when a process that outlived its job keeps a slot the large job needs, until that process ends. The slot's
+    row in `--status` then still shows the job, whose pid may be gone;
+  - when the large job's `heavy` is stopped while it waits. It ignores Ctrl-Z until its job starts, but
+    `kill -STOP` works.
+
+  When jobs wait beside free slots, look at the `turn` row of `heavy --status`: PID is the waiting `heavy`, AGE
+  how long it has held the turn. Stopping that `heavy` (`kill`, and `kill -CONT` if it is suspended) lets the
+  others go on.
 - The job runs in its own session: `heavy` passes SIGINT, SIGTERM and SIGHUP on to it. It reads `heavy`'s stdin,
   so pipes work, but it has no controlling terminal, so `/dev/tty` does not.
 
@@ -119,8 +129,8 @@ left the group is not stopped and keeps the slot until it ends.
 
 - The job's own code; `128 + n` when signal `n` ended it (143 for `--max`, 137 for the memory cap, usually),
   with a line on stderr.
-- `124` when the `--max` time was up and the job, told to stop, exited 0. Any other code of such a job stays its
-  own. A line on stderr says that the time was up in every case.
+- `124` when the `--max` time was up and the job exited 0: told to stop, or by itself at that very moment. Any
+  other code of such a job stays its own. A line on stderr says that the time was up in every case.
 - `125` for an error of `heavy` itself: a bad option, no such command, a broken limits file, a new lock inside
   a heavy job.
 

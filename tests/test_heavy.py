@@ -76,8 +76,8 @@ class HeavyTest(unittest.TestCase):
         return subprocess.run([*HEAVY, *args], env=self.env, capture_output=True, text=True,
                               input=stdin, timeout=WAIT)
 
-    def start(self, *args):
-        proc = subprocess.Popen([*HEAVY, *args], env=self.env, text=True,
+    def start(self, *args, **options):
+        proc = subprocess.Popen([*HEAVY, *args], env=self.env, text=True, **options,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(self.reap, proc)
         return proc
@@ -109,9 +109,9 @@ class HeavyTest(unittest.TestCase):
     def pid(self, name):
         return int((self.tmp / f"{name}.pid").read_text())
 
-    def waiter(self, *args):
+    def waiter(self, *args, **options):
         """A heavy that has said it is waiting."""
-        proc = self.start(*args)
+        proc = self.start(*args, **options)
         line = proc.stderr.readline()
         while "no memory cap" in line:
             line = proc.stderr.readline()
@@ -258,6 +258,18 @@ class HeavyTest(unittest.TestCase):
         self.release("locked")
         self.assertEqual(big.wait(WAIT), 0)
 
+    def test_ctrl_z_does_not_suspend_a_waiting_run(self):
+        """Suspended, it would keep the pool's turn, and no other job in the pool would start."""
+        self.set_limits(lanes=2)
+        self.job("a")
+        ask = "import signal; raise SystemExit(signal.getsignal(signal.SIGTSTP) != signal.SIG_DFL)"
+        # A process group of its own, as a shell gives it: the kernel drops SIGTSTP for an orphaned one.
+        big = self.waiter("--mem", "12G", "--", sys.executable, "-c", ask, process_group=0)
+        self.addCleanup(big.send_signal, signal.SIGCONT)
+        big.send_signal(signal.SIGTSTP)
+        self.release("a")
+        self.assertEqual(big.wait(WAIT), 0, "it runs, and its job does not ignore the signal")
+
     # named locks
 
     def test_a_run_waiting_for_a_slot_does_not_hold_its_lock(self):
@@ -387,6 +399,23 @@ class HeavyTest(unittest.TestCase):
         self.assertEqual(len(status.stdout.splitlines()), 4)
         self.assertIn("free", rows["lanes", "1"])
         self.assertIn("free", rows["ci", "0"])
+
+    def test_status_shows_who_holds_the_turn(self):
+        self.set_limits(lanes=2)
+        self.job("a")
+        big = self.waiter("--mem", "12G", "--lock", "orchard", "--", "sh", "-c", "exit 7")
+        small = self.waiter("--", "true")
+
+        def turns():
+            return [line.split() for line in self.heavy("--status").stdout.splitlines() if " turn " in line]
+
+        [[pool, _, pid, age, _, locks, *command]] = turns()
+        self.assertEqual((pool, pid, locks), ("lanes", str(big.pid), "orchard"))
+        self.assertEqual(" ".join(command), "waiting: sh -c exit 7")
+        self.assertRegex(age, r"^0:00:\d\d$")
+        self.release("a")
+        self.assertEqual((big.wait(WAIT), small.wait(WAIT)), (7, 0))
+        self.assertEqual(turns(), [])
 
     # exit codes and signals
 
