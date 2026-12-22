@@ -16,7 +16,7 @@ import time
 import unittest
 from pathlib import Path
 
-HEAVY = Path(__file__).resolve().parent.parent / "contrib" / "heavy" / "heavy"
+HEAVY = [sys.executable, str(Path(__file__).resolve().parent.parent / "contrib" / "heavy" / "heavy")]
 WAIT = 30  # how long a test waits for something that should happen; reached only when it fails
 
 # Logs its arguments, then becomes the command after `--`, as the real one does with --scope.
@@ -63,12 +63,12 @@ class HeavyTest(unittest.TestCase):
     def calls(self, name):
         return [json.loads(line) for line in (self.tmp / name).read_text().splitlines()]
 
-    def heavy(self, *args, **kw):
-        return subprocess.run([sys.executable, str(HEAVY), *args], env=self.env, capture_output=True, text=True,
-                              timeout=WAIT, **kw)
+    def heavy(self, *args):
+        return subprocess.run([*HEAVY, *args], env=self.env, capture_output=True, text=True,
+                              timeout=WAIT)
 
     def start(self, *args):
-        proc = subprocess.Popen([sys.executable, str(HEAVY), *args], env=self.env, text=True,
+        proc = subprocess.Popen([*HEAVY, *args], env=self.env, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(self.reap, proc)
         return proc
@@ -142,7 +142,7 @@ class HeavyTest(unittest.TestCase):
         self.until(lambda: not self.held("slot.lanes.0"), "the slot is free once the job ends")
 
     def test_what_a_finished_job_leaves_behind_is_stopped_and_frees_the_slot(self):
-        done = self.heavy("--", "sh", "-c", f"sleep 60 & echo $! > {self.tmp}/left")
+        done = self.heavy("--", "sh", "-c", "sleep 60 &")
         self.assertEqual(done.returncode, 0)
         self.assertFalse(self.held("slot.lanes.0"))
 
@@ -284,13 +284,12 @@ class HeavyTest(unittest.TestCase):
     # nesting
 
     def test_a_nested_heavy_runs_in_the_slot_it_has(self):
-        inner = [sys.executable, str(HEAVY)]
-        done = self.heavy("--lock", "orchard", "--", *inner, "--lock", "orchard", "--mem", "99G", "--",
+        done = self.heavy("--lock", "orchard", "--", *HEAVY, "--lock", "orchard", "--mem", "99G", "--",
                           "sh", "-c", "exit 7")
         self.assertEqual(done.returncode, 7)
 
     def test_a_nested_heavy_refuses_a_new_lock(self):
-        done = self.heavy("--lock", "orchard", "--", sys.executable, str(HEAVY), "--lock", "demo", "--", "true")
+        done = self.heavy("--lock", "orchard", "--", *HEAVY, "--lock", "demo", "--", "true")
         self.assertEqual(done.returncode, 125)
         self.assertIn("demo", done.stderr)
 
@@ -310,7 +309,7 @@ class HeavyTest(unittest.TestCase):
     # exit codes and signals
 
     def test_the_exit_code_is_the_jobs_own(self):
-        for script, code in (("exit 0", 0), ("exit 3", 3), ("kill -9 $$", 137)):
+        for script, code in (("exit 0", 0), ("exit 3", 3), ("kill -9 $$", 137), ("kill -35 $$", 163)):
             with self.subTest(script):
                 self.assertEqual(self.heavy("--", "sh", "-c", script).returncode, code)
 
@@ -323,6 +322,15 @@ class HeavyTest(unittest.TestCase):
                 done = self.heavy(*args)
                 self.assertEqual(done.returncode, 125)
                 self.assertTrue(done.stderr.startswith("heavy: "), done.stderr)
+
+    def test_a_command_that_is_not_a_program_exits_125(self):
+        (self.bin / "blank").write_text("no shebang\n")
+        (self.bin / "blank").chmod(0o755)
+        for args in (("--", "blank"), ("--", *HEAVY, "--", "blank")):
+            with self.subTest(args):
+                done = self.heavy(*args)
+                self.assertEqual(done.returncode, 125)
+                self.assertNotIn("Traceback", done.stderr)
 
     def test_a_signal_to_heavy_reaches_the_job(self):
         first = self.job("first")

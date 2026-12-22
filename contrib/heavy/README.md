@@ -104,8 +104,8 @@ slice of its caller, so a CI runner's own cap still holds. The scope has:
 
 **Without** (a container, a Mac, a service with no user session) slots and locks work the same, and `heavy`
 says once on stderr that there is no memory cap. `heavy` itself then enforces `--max`, on the job's process
-group: SIGTERM, and SIGKILL 10 seconds later. So the limit is gone if `heavy` is killed, and a process that left the group is not stopped
-and keeps the slot until it ends.
+group: SIGTERM, and SIGKILL 10 seconds later. So the limit is gone if `heavy` is killed, and a process that
+left the group is not stopped and keeps the slot until it ends.
 
 ## Exit codes
 
