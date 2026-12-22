@@ -39,9 +39,9 @@ def _bosun(*args: str) -> str:
     return r.stdout
 
 
-def _harness_of(name: str, settings: Settings):
-    """A `lane list` row -> whether the budget applies to its harness, by the gate's rule: the lane's model,
-    else its tier's; a harness that cannot be told counts."""
+def _budget_applies(name: str, settings: Settings):
+    """A test for project `name`'s `lane list` rows: does the budget apply to the lane's harness? The gate's
+    rule: its model's, else its tier's; a harness that cannot be told counts."""
     repo, store = core.read_projects()[name], StateStore()
     try:
         cfg = core.load(repo)
@@ -92,16 +92,19 @@ def tell(settings: Settings, reading: Reading, project: str | None, dry_run: boo
             except (RuntimeError, ValueError) as e:
                 fail(f"cannot list the lanes of {name}", e)
                 continue
-            applies = _harness_of(name, settings)
-            lanes = [r for r in rows if r["role"] != "coordinator" and r["address"] and applies(r)]
-            targets = [(r, r["lane_id"], LANE_MESSAGE,
-                        ("lane", "send", r["lane_id"], LANE_MESSAGE, "--project", name)) for r in lanes]
-            targets += [(r, f"coordinator of {name}", COORDINATOR_MESSAGE,
-                         ("coordinator", "send", name, COORDINATOR_MESSAGE))
-                        for r in rows if r["role"] == "coordinator"]
-            for row, what, message, command in targets:
+            applies = _budget_applies(name, settings)
+            for row in sorted(rows, key=lambda r: r["role"] == "coordinator"):  # the coordinator last
+                lane_id = row["lane_id"]
+                if row["role"] == "coordinator":
+                    what, message = f"coordinator of {name}", COORDINATOR_MESSAGE
+                    command = ("coordinator", "send", name, message)
+                elif row["address"] and applies(row):
+                    what, message = lane_id, LANE_MESSAGE
+                    command = ("lane", "send", lane_id, message, "--project", name)
+                else:
+                    continue
                 # the address is in the key: a new terminal under the same lane id has not been told
-                key = f"{name}/{row['lane_id']}@{row['address']}"
+                key = f"{name}/{lane_id}@{row['address']}"
                 if key in sent:
                     continue
                 told += 1
