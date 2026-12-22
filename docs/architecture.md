@@ -690,7 +690,9 @@ warn and go on with no defaults, and `doctor` reports it.
 The CLI builds each port from its registered factory, passing whichever of these keyword arguments the
 factory names: `repo` (the main checkout), `project`, `store` (the `StateStore`), `tiers`, `base` (the
 default branch) and `root` (the worktree root), plus a gate's `[gate.<name>]` options, and for the
-Lessons store `target` (what its setting gives after the colon).
+Lessons store `target` (what its setting gives after the colon). A gate option may not take the name of a
+value the CLI passes (`tiers`, `repo`, `project`, `store` and the rest): it is a `ConfigError`, so a
+project's file cannot tell a gate the machine requires what to see.
 
 ### Lessons
 
@@ -753,14 +755,16 @@ written in any language without touching Python.
 
 `extensions/budget/` (`bosun_budget`) registers one Gate, `budget`, off unless the machine config loads it
 and names it in `gates` ([its README](../extensions/budget/README.md) has the formats and the setup). It
-reads two files, never writes either, and takes no `[gate.budget]` options of its own:
+reads two files, never writes either, and takes no `[gate.budget]` options:
 
 - the settings, `budget.toml` beside the machine config (or `$BOSUN_BUDGET_CONFIG`), outside every repo:
   a weekly `ceiling`, per-project ceilings, two margins, the feed path, the harnesses it holds and a dated
   override;
 - the usage feed, JSON lines of `{ts, session, weekly, session_reset, weekly_reset}` that a status line
-  command writes. The reading is the highest figures among recent samples of the newest (`weekly_reset`,
-  `session_reset`) pair, so idle sessions and sessions from before a reset cannot distort it.
+  command writes. The whole feed is read at each check; a line that cannot be a sample is skipped. The
+  reading is the highest figures among the samples of the newest `weekly_reset` and, of those, of the newest
+  `session_reset` (each with the resets up to 10 minutes before it), so idle sessions and sessions from
+  before a reset cannot distort it.
 
 It takes the lane's harness from `request.model`, else from the tier table in its factory's `tiers`; a
 harness it does not list is allowed. At `ceiling - margin_new` it defers every role but `reviewer` and

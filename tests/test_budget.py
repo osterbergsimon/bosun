@@ -17,11 +17,12 @@ from unittest import mock
 
 from support import TESTS
 
+import bosun_clifake
 from bosun.cli import core
 from bosun.model import Decision, LaneRequest
 from bosun.ports import Gate
 from bosun.registry import Registry
-from test_cli import CliCase
+from test_cli import CliCase, git
 
 EXT = TESTS.parent / "extensions" / "budget"
 sys.path.insert(0, str(EXT))
@@ -82,7 +83,8 @@ class ReadingTest(Files):
 
     def test_reset_times_that_jitter_are_one_window(self):
         now = time.time()
-        weekly_reset, session_reset = 1_900_000_800, 1_899_990_000
+        session_reset = (now // 600 + 12) * 600
+        weekly_reset = session_reset + 48 * HOUR
         self.write_feed(sample(now - 60, 0.50, weekly_reset=weekly_reset, session_reset=session_reset),
                         sample(now - 30, 0.48, weekly_reset=weekly_reset + 7, session_reset=session_reset + 90))
         self.assertEqual(self.read(now).weekly, 50)
@@ -104,13 +106,60 @@ class ReadingTest(Files):
                         {**sample(now, 0.9), "weekly": True}, sample(now - 5, 0.30))
         self.assertEqual(self.read(now).weekly, 30)
 
-    def test_only_the_end_of_a_long_feed_is_read(self):
+    def test_jitter_across_a_rounding_edge_is_one_window(self):
+        now = (time.time() // 600) * 600
+        session, weekly = now + 2 * HOUR, now + 72 * HOUR
+        for high, low in (((weekly, session + 299), (weekly, session + 301)),
+                          ((weekly + 299, session), (weekly + 301, session))):
+            with self.subTest(high=high, low=low):
+                self.write_feed(sample(now - 60, 0.61, weekly_reset=high[0], session_reset=high[1]),
+                                sample(now - 30, 0.22, weekly_reset=low[0], session_reset=low[1]))
+                self.assertEqual(self.read(now).weekly, 61)
+
+    def test_resets_more_than_10_minutes_apart_are_two_windows(self):
         now = time.time()
-        later = sample(now - 5, 0.30)
-        ancient = {**sample(now - 9, 0.99), "weekly_reset": later["weekly_reset"] + 24 * HOUR}
-        self.write_feed(ancient, *[later] * 20)
-        with mock.patch.object(bosun_budget, "TAIL_BYTES", 600):
-            self.assertEqual(self.read(now).weekly, 30)
+        session = now + 2 * HOUR
+        for apart, expected in ((600, 61), (601, 22)):
+            self.write_feed(sample(now - 60, 0.61, session_reset=session, weekly_reset=now + 72 * HOUR),
+                            sample(now - 30, 0.22, session_reset=session + apart, weekly_reset=now + 72 * HOUR))
+            self.assertEqual(self.read(now).weekly, expected, apart)
+
+    def test_a_window_reads_0_only_once_its_reset_has_passed(self):
+        now = (time.time() // 600) * 600
+        self.write_feed(sample(now - 60, 0.97, 0.50, weekly_reset=now + 240, session_reset=now + 240))
+        self.assertEqual((self.read(now).weekly, self.read(now).window), (97, 50))
+        self.assertEqual((self.read(now + 240).weekly, self.read(now + 240).window), (0, 0))
+
+    def test_the_whole_feed_is_read(self):
+        now = time.time()
+        resets = dict(weekly_reset=now + 72 * HOUR, session_reset=now + 2 * HOUR)
+        newer = dict(resets, session_reset=now + 4 * HOUR)
+        for first, rest, expected in ((sample(now - 9, 0.61, **resets), sample(now - 5, 0.22, **resets), 61),
+                                      (sample(now - 9, 0.07, **newer), sample(now - 5, 0.97, **resets), 7)):
+            self.write_feed(first, *[rest] * 9200)
+            self.assertEqual(self.read(now).weekly, expected)
+
+    def test_samples_that_cannot_be_true_are_skipped(self):
+        now = time.time()
+        good = sample(now - 5, 0.90)
+        later = now + 9 * 24 * HOUR
+        bad = {
+            "a huge integer": json.dumps({**good, "weekly": 1}).replace('"weekly": 1', '"weekly": 1' + "0" * 400),
+            "a huge time": json.dumps({**good, "ts": 1}).replace('"ts": 1', '"ts": 1' + "0" * 400),
+            "deep nesting": "[" * 100_000,
+            "percent, not a fraction": {**good, "weekly": 41},
+            "a session over 1": {**good, "session": 1.5},
+            "below 0": {**good, "weekly": -0.1},
+            "not a number": json.dumps({**good, "weekly": float("nan")}),
+            "milliseconds": {**good, "weekly": 0, "weekly_reset": good["weekly_reset"] * 1000},
+            "a weekly reset too far off": {**good, "weekly": 0, "weekly_reset": later},
+            "a session reset too far off": {**good, "weekly": 0, "session_reset": later},
+        }
+        for name, line in bad.items():
+            with self.subTest(name):
+                self.write_feed(line, good)
+                reading = self.read(now)
+                self.assertEqual((reading.weekly, reading.window), (90, 10))
 
     def test_no_feed_or_no_samples_is_an_error(self):
         for make in (lambda: None, lambda: self.write_feed(), lambda: self.write_feed("nonsense")):
@@ -154,7 +203,8 @@ class SettingsTest(Files):
                      "ceiling = 80\n[projects]\norchard = -1\n", "ceiling = 80\n[override]\nceiling = 90\n",
                      'ceiling = 80\n[override]\nuntil = 2026-01-01T00:00:00Z\nceiling = 90\n',
                      'ceiling = 80\n[override]\nuntil = "tomorrow"\nnote = "x"\nceiling = 90\n',
-                     "ceiling = 80\nceiling =\n"):
+                     "ceiling = 80\nceiling =\n", 'ceiling = 80\nfeed = "~nouser_bosun_x/f"\n',
+                     'ceiling = 80\n[override]\nuntil = 9999-12-31T23:59:59\nnote = "x"\nceiling = 90\n'):
             with self.subTest(body=body):
                 self.settings.write_text(body)
                 with self.assertRaises(bosun_budget.BudgetError):
@@ -284,21 +334,40 @@ class ProgramTest(Files):
 
 
 class LaneOpenTest(CliCase):
-    def test_a_lane_over_budget_is_deferred(self):
+    def setUp(self):
+        super().setUp()
         cfg = self.tmp / "config" / "bosun" / "config.toml"
         text = "\n".join(l for l in cfg.read_text().splitlines() if not l.startswith("gates"))
         text = 'gates = ["budget"]\n' + text.replace(
             "[extensions]", f'[extensions]\nbudget = {{ module = "bosun_budget", path = "{EXT}" }}')
-        cfg.write_text(text + "\n")
+        cfg.write_text(text + "\n[gate.budget]\nrequired = true\n")
         self.init_project()
         feed = self.tmp / "usage.jsonl"
-        feed.write_text(json.dumps(sample(time.time(), 0.90)) + "\n")
+        feed.write_text(json.dumps(sample(time.time(), 0.99)) + "\n")
         (self.tmp / "config" / "bosun" / "budget.toml").write_text(f'ceiling = 80\nfeed = "{feed}"\n')
-        with mock.patch.dict(os.environ):
-            os.environ.pop("BOSUN_BUDGET_CONFIG", None)  # the default: beside config.toml
-            rc, _, err = self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder")
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("BOSUN_BUDGET_CONFIG", None)  # the default: beside config.toml
+
+    def open_lane(self):
+        return self.run_cli("lane", "open", "orchard-abc.1", "--role", "builder")
+
+    def test_a_lane_over_budget_is_deferred(self):
+        rc, _, err = self.open_lane()
         self.assertEqual(rc, core.EXIT_DEFERRED, err)
-        self.assertIn("budget: weekly usage 90%", err)
+        self.assertIn("budget: weekly usage 99%", err)
+
+    def test_a_project_file_cannot_give_the_gate_another_tier_table(self):
+        toml = self.repo / ".bosun" / "project.toml"
+        toml.write_text(toml.read_text() + '\n[gate.budget]\n'
+                        'tiers = { standard = "x:y", deep = "x:y", swift = "x:y", top = "x:y" }\n')
+        git("commit", "-q", "-am", "loosen", cwd=self.repo)
+        git("push", "-q", cwd=self.repo)
+        rc, out, err = self.open_lane()
+        self.assertEqual((rc, out), (core.EXIT_ERROR, ""), err)
+        self.assertIn("gate.budget: tiers cannot be set as a gate option", err)
+        self.assertEqual(bosun_clifake.ORCH.list(), [])
 
 
 if __name__ == "__main__":

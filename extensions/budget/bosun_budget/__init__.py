@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import sys
 import time
@@ -27,8 +26,9 @@ HARNESSES = ("claude", "claude-team")
 MARGINS = {"margin_new": 7, "margin_stop": 4}  # percent points under the ceiling
 REVIEW_ROLES = ("reviewer", "design-reviewer")
 STEP_NAMES = {0: "ok", 2: "no-new-work", 4: "stop"}
-RESET_GRAIN = 600  # seconds: reset times jitter, so they are rounded to 10 minutes
-TAIL_BYTES = 1 << 20  # "recent samples": what the end of the feed holds
+RESET_JITTER = 600  # seconds: reset times this close to the newest are the same window
+RESET_AHEAD = 8 * 86400  # seconds: a reset further after its sample than this is not one
+TIME_LIMIT = 1e11  # seconds: beyond it a number is not an epoch time (milliseconds are)
 RETRY_AFTER = 300
 SETUP = "see extensions/budget/README.md in the bosun checkout"
 
@@ -44,34 +44,41 @@ class Reading:
     age: float  # seconds
 
 
+def _sample(line: str) -> tuple[float, ...] | None:
+    """(weekly_reset, session_reset, weekly, session, ts) of one feed line, or None when it is no sample."""
+    try:
+        raw = json.loads(line)
+        values = [raw[k] for k in ("weekly_reset", "session_reset", "weekly", "session", "ts")]
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return None
+    # Range checks first: they are exact for any integer, and arithmetic on a huge one overflows.
+    if not all(type(v) in (int, float) and 0 <= v < TIME_LIMIT for v in values):
+        return None
+    weekly_reset, session_reset, weekly, session, ts = values
+    if weekly > 1 or session > 1 or max(weekly_reset, session_reset) - ts > RESET_AHEAD:
+        return None
+    return tuple(values)
+
+
 def read_usage(feed: Path, now: float) -> Reading:
-    """The newest (weekly reset, session reset) pair among recent samples, and the highest figures in it.
+    """The samples of the newest weekly reset, of those the ones of the newest session reset, and the
+    highest figures among them.
 
     Within one window usage only rises, so an idle session can only report too little, and one from before
     a reset carries older reset times. A window whose reset has passed reads 0."""
     try:
-        with feed.open("rb") as f:
-            start = max(0, f.seek(0, os.SEEK_END) - TAIL_BYTES)
-            f.seek(start)
-            lines = f.read().decode(errors="replace").splitlines()
+        with feed.open(errors="replace") as f:
+            samples = [s for line in f if (s := _sample(line))]
     except OSError as e:
         raise BudgetError(f"cannot read the usage feed {feed}: {e.strerror}") from None
-    samples = []
-    for line in lines[1 if start else 0:]:  # a tail starts inside a line
-        try:
-            raw = json.loads(line)
-            values = [raw[k] for k in ("ts", "weekly", "session", "weekly_reset", "session_reset")]
-        except (ValueError, TypeError, KeyError):
-            continue
-        if all(type(v) in (int, float) and math.isfinite(v) for v in values):
-            ts, weekly, session, *resets = values
-            samples.append((tuple(round(r / RESET_GRAIN) * RESET_GRAIN for r in resets), weekly, session, ts))
     if not samples:
         raise BudgetError(f"no usage sample in {feed}")
-    newest = max(s[0] for s in samples)
-    current = [s for s in samples if s[0] == newest]
-    weekly, session = (round(100 * max(s[i] for s in current)) if newest[i - 1] > now else 0 for i in (1, 2))
-    return Reading(weekly, session, max(0.0, now - max(s[3] for s in current)))
+    resets = []
+    for i in (0, 1):  # weekly first, then the session among its samples
+        resets.append(max(s[i] for s in samples))
+        samples = [s for s in samples if s[i] >= resets[i] - RESET_JITTER]
+    weekly, session = (round(100 * max(s[2 + i] for s in samples)) if resets[i] > now else 0 for i in (0, 1))
+    return Reading(weekly, session, max(0.0, now - max(s[4] for s in samples)))
 
 
 @dataclass(frozen=True)
@@ -137,7 +144,11 @@ def load_settings() -> Settings:
     if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
         raise bad("harnesses must be a list of names")
     feed = data.get("feed", FEED)
-    if not isinstance(feed, str) or not Path(feed).expanduser().is_absolute():
+    try:
+        feed = Path(feed).expanduser() if isinstance(feed, str) else None
+    except RuntimeError:  # ~user for a user there is none of
+        feed = None
+    if feed is None or not feed.is_absolute():
         raise bad("feed must be an absolute path (or start with ~)")
     values = {k: percent(data.get(k, v), k) for k, v in MARGINS.items()}
     override_ceiling = None
@@ -149,14 +160,18 @@ def load_settings() -> Settings:
         if not isinstance(note, str) or not note.strip():
             raise bad("override.note must hold the owner's words")
         changes = {k: percent(v, f"override.{k}") for k, v in override.items() if k not in ("until", "note")}
-        if until.timestamp() > time.time():  # a time with no offset is local
+        try:
+            live = until.timestamp() > time.time()  # a time with no offset is local
+        except (ValueError, OverflowError):
+            raise bad("override.until is out of range") from None
+        if live:
             override_ceiling = changes.pop("ceiling", None)
             values.update(changes)
     if values["margin_new"] < values["margin_stop"]:
         raise bad("margin_new must not be less than margin_stop: no new work comes first")
     return Settings(ceiling=percent(data["ceiling"], "ceiling"),
                     projects={p: percent(v, f"projects.{p}") for p, v in projects.items()},
-                    feed=Path(feed).expanduser(), harnesses=tuple(harnesses), override=override_ceiling, **values)
+                    feed=feed, harnesses=tuple(harnesses), override=override_ceiling, **values)
 
 
 def _age(seconds: float) -> str:

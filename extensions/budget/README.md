@@ -37,7 +37,9 @@ A file of one JSON object per line, appended by a status line command:
 ```
 
 `ts` and the two reset times are epoch seconds; `session` (the 5-hour window) and `weekly` are fractions,
-0 to 1. A line without all five numbers is skipped. The default path is `~/.claude/usage-history.jsonl`.
+0 to 1. The default path is `~/.claude/usage-history.jsonl`. A line is skipped when it lacks one of the five
+numbers, when `session` or `weekly` is outside 0 to 1, when a time is not epoch seconds (milliseconds, say)
+or when a reset is more than 8 days after its `ts`.
 
 Claude Code gives a status line command these figures on stdin (`rate_limits`, percentages 0 to 100) for
 subscription accounts, after a session's first response. A short one (needs `jq`), saved as an executable
@@ -59,16 +61,17 @@ and named in Claude Code's `~/.claude/settings.json`:
 ```
 
 With a status line of your own, add the `jq` line to it (read stdin once, then pipe it to both). The file
-only grows; trim it when you like.
+only grows, and all of it is read at every check (about 0.6 s per 100,000 lines, 10 MB, on a desktop):
+trim it when you like, keeping the recent lines.
 
 ## The reading
 
-Reset times are rounded to 10 minutes. Among the samples at the end of the feed (its last 1 MiB), those
-with the newest (`weekly_reset`, `session_reset`) pair count, and the highest `weekly` and `session` among
-them is the reading. Within one window usage only rises, so an idle session can only report too little, and
-a session from before an extra reset carries older reset times and is left out. A window whose reset time
-has passed reads 0. The reading's age is that of the newest sample that counted; an old reading still
-counts, as a lower bound.
+The whole feed is read. The samples that count are those of the newest `weekly_reset` and, of those, the
+ones of the newest `session_reset`; reset times jitter, so one up to 10 minutes before the newest is the
+same window. The highest `weekly` and `session` among them is the reading. Within one window usage only
+rises, so an idle session can only report too little, and a session from before an extra reset carries
+older reset times and is left out. A window whose newest reset time has passed reads 0. The reading's age is
+that of the newest sample that counted; an old reading still counts, as a lower bound.
 
 One account per feed: two accounts writing one file would mix.
 
