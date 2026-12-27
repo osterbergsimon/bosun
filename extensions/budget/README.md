@@ -123,14 +123,25 @@ A percent is a whole number. An unknown key or a wrong value is an error, never 
 
 ```
 $ bosun-budget --project orchard
-weekly=41 window=23 ceiling=60 step=0 ok window_step=0
+main weekly=41 window=23 ceiling=60 step=0 none window_step=0
 $ bosun-budget --steps
-ceiling=80 margins=7/4 no-new-work=73 stop=76
+main ceiling=80 margins=7/4 no-new-work=73 stop=76
+$ bosun-budget            # the feed gave no reading
+main unknown (the usage feed gave no reading)
 ```
 
-The figures are whole percents; `step` is 0, 2 or 4 as above and `window_step` is always 0. Without
-`--project` the machine's ceiling counts. When it cannot tell (no settings, no sample) it prints why on
-stderr and exits 1.
+The lines match lane-control's `budget-state`, so checks and automations that parse it keep working: the
+budget is named `main`, and the stdout/stderr split and exit codes are the same (exit 0 for a reading and
+for "unknown", which is on stdout; exit 2, a line on stderr and nothing on stdout, when there are no
+settings or they are wrong; `--steps` needs no reading). The differences that remain:
+
+- two steps, not four: `step` is 0 `none`, 2 `no-new-work` or 4 `stop` (1 and 3 never occur), and
+  `--steps` lists `margins=<new>/<stop>` with `no-new-work=` and `stop=` only;
+- `window_step` is always 0;
+- no `--mark`, no `unmetered` line, and one budget only.
+
+The figures are whole percents. Without `--project` the machine's ceiling counts. `--tell` keeps exit 1 for
+a failure, with the reason on stderr.
 
 ## Tell running lanes
 
