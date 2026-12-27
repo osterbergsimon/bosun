@@ -243,6 +243,26 @@ def _check_gate_option_names(tables: Mapping[str, Mapping[str, Any]], path: Path
                               "max_lanes is a top-level machine setting")
 
 
+LANE_CAP_DEFAULTS: Mapping[str, Any] = {"max": 3, "reviewers": 2}
+
+
+def _check_tightens(machine: Mapping[str, Any], opts: Mapping[str, Any], path: Path) -> None:
+    """A project's [gate.lane-cap] when the machine marks the gate required: `max`, `reviewers` and each
+    `per_tier` cap at most the machine's (or the default), and every tier the machine caps still capped."""
+    tiers = machine.get("per_tier", {})
+    tiers = tiers if isinstance(tiers, Mapping) else {}
+    mine = opts.get("per_tier", {})
+    checks = [(n, opts[n], machine.get(n, default)) for n, default in LANE_CAP_DEFAULTS.items() if n in opts]
+    if not isinstance(mine, Mapping):
+        checks.append(("per_tier", None, None))  # not a table: refused
+    elif "per_tier" in opts:
+        checks += [(f"per_tier.{t}", mine.get(t), tiers.get(t)) for t in sorted({*mine, *tiers})]
+    for name, value, limit in checks:  # a whole number, no higher than an int limit
+        if not (type(value) is int and value >= 0 and (type(limit) is not int or value <= limit)):
+            raise ConfigError(f"{path}: gate.lane-cap: {name} may only be lowered here: the machine config "
+                              "marks the gate required")
+
+
 def _gate_tables(data: Mapping[str, Any], path: Path) -> dict[str, dict[str, Any]]:
     gate = data.get("gate", {})
     if not isinstance(gate, dict) or not all(isinstance(v, dict) for v in gate.values()):
@@ -564,6 +584,8 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         for name, opts in project_gates.items():
             if "required" in opts:
                 raise ConfigError(f"{ppath}: gate.{name}.required can only be set in the machine config")
+            if name == "lane-cap" and name in required:
+                _check_tightens(gate_tables.get(name, {}), opts, ppath)
             gate_tables.setdefault(name, {}).update(opts)
         for role, spec in _role_tables(pdata, ppath).items():
             mine = roles.setdefault(role, {})

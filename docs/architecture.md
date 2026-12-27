@@ -510,7 +510,9 @@ def register(registry):
 
 Configuration names which ones are on and in what order. The machine file sets defaults; a project's file
 can add to it or turn things off, but a project can never remove a gate that the machine file marks
-`required`.
+`required`. For a required `lane-cap` a project's `[gate.lane-cap]` may only tighten: `max`, `reviewers`
+and each `per_tier` cap at most the machine's value (or the gate's default, 3 and 2), every tier the
+machine caps still capped; anything looser, or not a whole number, is a `ConfigError` naming the option.
 
 ```toml
 # ~/.config/bosun/config.toml
@@ -572,13 +574,16 @@ tools = []                            # this project's UI is not a web page: no 
 
 **Per-tier lane cap.** `per_tier` in `[gate.lane-cap]` caps how many of a project's lanes run on one
 tier at a time, e.g. `{ top = 1, deep = 3 }`; unset, and for a tier it does not name, only `max` applies.
-It counts what `max` counts (lanes working or awaiting review, never the coordinator) with the same
-tier. Review lanes neither count toward it nor are deferred by it, so a tier full of builders awaiting
+It counts what `max` counts (lanes working or awaiting review, never the coordinator) under that tier: a
+lane is under tier T when its tier is T or the model it runs (its `--model`, else its tier's mapping) is
+the one T maps to, so `--tier standard --model claude:opus` counts, and is capped, as `deep` when
+`deep = "claude:opus"`, and two tiers mapping to one model share that model's count. Review lanes neither count toward it nor are deferred by it, so a tier full of builders awaiting
 review never blocks their review. `bosun lane open` defers a lane whose tier is at its cap like the
 total cap (retry 300 s, exit 3); the reason names the tier, its active lanes and its cap. Keys are tier
 names and values whole numbers of 0 or more; anything else is a `ConfigError`. It merges like the
-gate's other options: a project's `per_tier` replaces the machine's whole table, `required` or not.
-`bosun status` shows only the two total caps.
+gate's other options: a project's `per_tier` replaces the machine's whole table (when the gate is
+`required`, only with one at least as tight). `bosun status` shows each capped tier's lanes in use and
+its cap (`capacity.tiers` in `--json`, a `tier caps: deep 1/1` line in its text).
 
 **Machine-wide lane cap.** `max_lanes` in the machine config sets one optional cap on active lanes
 across every registered project (`projects.toml`), sized for the box. It is machine-only and off unless
@@ -791,7 +796,7 @@ reading, the ceiling and the step on one line.
 
 `bosun-budget --tell [--dry-run]` covers the running lanes. For each project at its stop step it sends one
 fixed message to every open lane with a terminal on a listed harness (`bosun lane send`: push, report
-`blocked`, stop; not to a lane in phase `reported` or `merged` or one whose agent has exited) and one to its coordinator (`bosun coordinator send`: handover, open no lanes, wait). It
+`blocked`, stop; not to a lane in phase `reported` or `merged` or one whose agent has exited) and one to its coordinator (`bosun coordinator send`: handover, open no lanes, wait; not one whose agent has exited). It
 uses only `bosun` commands to list and send (with `--from bosun-budget`), and stops nothing itself. Each is told once per usage window,
 remembered in `<state root>/budget-tell.json` by the reading's two reset times (10 minutes of jitter) and
 the terminal's address. `extensions/budget/systemd/` has a user service and 5-minute timer for it, which

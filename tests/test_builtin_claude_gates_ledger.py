@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from dataclasses import replace
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -266,6 +267,31 @@ class GateTest(unittest.TestCase):
             store.write_lane(LaneRecord(req(lane="R", tier="deep", role="reviewer"), phase="started"))
             gate = LaneCap(store, per_tier={"deep": 1})
             self.assertEqual(gate.check(req(tier="deep")).decision, Decision.ALLOW)
+
+    def test_per_tier_cap_goes_by_the_model_a_lane_runs(self):
+        tiers = {"standard": "claude:sonnet", "deep": "claude:opus", "top": "claude:opus", "swift": "none"}
+        with tempfile.TemporaryDirectory() as d:
+            store = StateStore(d)
+            gate = LaneCap(store, 9, per_tier={"deep": 1}, tiers=tiers)
+            # a lane on another tier with the capped tier's model counts, and is capped, as that tier
+            store.write_lane(LaneRecord(replace(req(lane="S"), model="claude:opus"), phase="started"))
+            v = gate.check(req(tier="deep"))
+            self.assertEqual((v.decision, v.reason), (Decision.DEFER, "1 deep lane active in demo (deep cap 1)"))
+            self.assertEqual(gate.check(replace(req(), model="claude:opus")).decision, Decision.DEFER)
+            self.assertEqual(gate.check(req()).decision, Decision.ALLOW)
+            self.assertEqual(gate.check(req(tier="swift")).decision, Decision.ALLOW)
+            # a deep lane moved off the capped model still counts by its tier name
+            self.assertEqual(gate.check(replace(req(tier="deep"), model="claude:sonnet")).decision, Decision.DEFER)
+            self.assertEqual(gate.used("demo", False, "deep"), 1)
+
+    def test_tiers_mapping_to_one_model_share_its_count(self):
+        tiers = {"deep": "claude:opus", "top": "claude:opus"}
+        with tempfile.TemporaryDirectory() as d:
+            store = StateStore(d)
+            store.write_lane(LaneRecord(req(lane="T", tier="top"), phase="started"))
+            gate = LaneCap(store, 9, per_tier={"deep": 1}, tiers=tiers)
+            self.assertEqual(gate.check(req(tier="deep")).decision, Decision.DEFER)
+            self.assertEqual(gate.check(req(tier="top")).decision, Decision.DEFER)
 
     def test_a_bad_per_tier_cap_is_refused(self):
         for bad in ({"huge": 1}, {"top": -1}, {"top": "1"}, {"top": 1.5}, {"top": True}, 1, ["top"]):

@@ -242,12 +242,15 @@ def running_return(store: StateStore, project: str, st: Mapping[str, Any], phase
 
 
 def capacity_of(store: StateStore, project: str, gate: Any) -> dict[str, Any]:
-    """Lanes in use against the lane-cap gate's caps; a cap is null when no lane-cap gate applies."""
+    """Lanes in use against the lane-cap gate's caps; a cap is null when no lane-cap gate applies.
+    `tiers` has one entry per tier the gate caps (`per_tier`)."""
     used = getattr(gate, "used", None)
     caps = (getattr(gate, "max", None), getattr(gate, "reviewers", None)) if used else (None, None)
     counts = used if used else LaneCap(store).used
+    per_tier = getattr(gate, "per_tier", None) if used else None
     return {"builders": {"used": counts(project, False), "cap": caps[0]},
-            "reviewers": {"used": counts(project, True), "cap": caps[1]}}
+            "reviewers": {"used": counts(project, True), "cap": caps[1]},
+            "tiers": {t: {"used": counts(project, False, t), "cap": cap} for t, cap in (per_tier or {}).items()}}
 
 
 PARKED_ROLES = ("builder", "frontend-builder", "team-lead", "debugger", "scout")  # a reviewer's branch is the builder's: its PR shows there
@@ -369,6 +372,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     for p in status["projects"]:
         badge = f"  [ratchet · {p['ratchet']['phase'] or 'on'}]" if p["ratchet"] else ""
         print(f"{p['name']}  {p['ready_count']} ready{badge}  {p['repo']}")
+        if tiers := p["capacity"]["tiers"]:
+            print("  tier caps: " + ", ".join(f"{t} {u['used']}/{u['cap']}" for t, u in tiers.items()))
         for part, items in p["queue"].items():
             for i in items:
                 note = "" if i["lane_work"] else "  (not lane work)"

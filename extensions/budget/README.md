@@ -144,7 +144,7 @@ whose weekly usage is at its stop step it sends, through `bosun` commands only:
    again with one added line under `## Notes`, so it still counts (on another machine an identical text would
    not be taken);
 2. to the project's coordinator (`bosun coordinator send`): lanes were told to push and stop; write your
-   handover, open no lanes, and wait.
+   handover, open no lanes, and wait. A coordinator whose agent has exited is skipped, as a lane is.
 
 With no project at the stop step it prints one line and exits 0. It asks; it stops nothing itself.
 
