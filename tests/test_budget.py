@@ -336,22 +336,31 @@ class ProgramTest(Files):
 
     def test_the_line(self):
         self.write_feed(sample(time.time(), 0.74, 0.31))
-        self.assertEqual(self.run_budget(), (0, "weekly=74 window=31 ceiling=80 step=2 no-new-work window_step=0\n", ""))
+        self.assertEqual(self.run_budget(), (0, "main weekly=74 window=31 ceiling=80 step=2 no-new-work window_step=0\n", ""))
         self.assertEqual(self.run_budget("--project", "orchard"),
-                         (0, "weekly=74 window=31 ceiling=40 step=4 stop window_step=0\n", ""))
+                         (0, "main weekly=74 window=31 ceiling=40 step=4 stop window_step=0\n", ""))
         self.write_feed(sample(time.time(), 0.10, 0.31))
-        self.assertEqual(self.run_budget()[1], "weekly=10 window=31 ceiling=80 step=0 ok window_step=0\n")
+        self.assertEqual(self.run_budget()[1], "main weekly=10 window=31 ceiling=80 step=0 none window_step=0\n")
 
     def test_the_thresholds_need_no_reading(self):
-        self.assertEqual(self.run_budget("--steps"), (0, "ceiling=80 margins=7/4 no-new-work=73 stop=76\n", ""))
+        self.assertEqual(self.run_budget("--steps"), (0, "main ceiling=80 margins=7/4 no-new-work=73 stop=76\n", ""))
         self.assertEqual(self.run_budget("--steps", "--project", "orchard")[1],
-                         "ceiling=40 margins=7/4 no-new-work=33 stop=36\n")
+                         "main ceiling=40 margins=7/4 no-new-work=33 stop=36\n")
 
-    def test_no_feed_is_exit_1_and_nothing_on_stdout(self):
+    def test_no_reading_is_the_unknown_line_on_stdout_and_exit_0(self):
+        line = "main unknown (the usage feed gave no reading)\n"
+        self.assertEqual(self.run_budget(), (0, line, ""))  # no feed file
+        self.write_feed("nonsense")
+        self.assertEqual(self.run_budget(), (0, line, ""))
+        self.assertEqual(self.run_budget("--project", "orchard"), (0, line, ""))
+
+    def test_no_settings_is_exit_2_and_nothing_on_stdout(self):
+        self.settings.unlink()
         rc, out, err = self.run_budget()
-        self.assertEqual((rc, out), (1, ""))
+        self.assertEqual((rc, out), (2, ""))
         self.assertTrue(err.startswith("bosun-budget: "), err)
         self.assertEqual(err.count("\n"), 1)
+        self.assertEqual(self.run_budget("--steps")[:2], (2, ""))
 
     def test_it_is_executable(self):
         self.assertTrue(os.access(PROGRAM, os.X_OK))

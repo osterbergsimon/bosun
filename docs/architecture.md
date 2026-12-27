@@ -839,7 +839,11 @@ harness it does not list is allowed. At `ceiling - margin_new` it defers every r
 `design-reviewer`, at `ceiling - margin_stop` every role (`retry_after` 300 s); with no settings or no
 reading it denies. Like every gate it runs at `lane open` only: it stops no running lane. The extension
 also ships a program, `bosun-budget` (`--project P`, `--steps`), outside the `bosun` CLI, that prints the
-reading, the ceiling and the step on one line.
+reading, the ceiling and the step on one line in lane-control's `budget-state` format, for the owner's checks
+that parse it: `main weekly=<w> window=<s> ceiling=<c> step=<n> <name> window_step=0` (step 0 `none`, 2
+`no-new-work`, 4 `stop`), `main unknown (the usage feed gave no reading)` on stdout with exit 0 when the feed
+gives none, `--steps` as `main ceiling=<c> margins=<new>/<stop> no-new-work=<n> stop=<n>`; with no usable
+settings it prints a reason on stderr, nothing on stdout, and exits 2.
 
 `bosun-budget --tell [--dry-run]` covers the running lanes. For each project at its stop step it sends one
 fixed message to every open lane with a terminal on a listed harness (`bosun lane send`: push, report
