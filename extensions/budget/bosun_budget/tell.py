@@ -106,12 +106,13 @@ def tell(settings: Settings, reading: Reading, project: str | None, dry_run: boo
             applies = _budget_applies(name, settings)
             for row in sorted(rows, key=lambda r: r["role"] == "coordinator"):  # the coordinator last
                 lane_id = row["lane_id"]
+                if row["status"] == "exited":  # its agent has exited: it cannot take a message
+                    continue
                 if row["role"] == "coordinator":
                     what, message = f"coordinator of {name}", COORDINATOR_MESSAGE
                     command = ("coordinator", "send", name, message, *SEND_OPTIONS)
                 # one that has reported has stopped, and a send would make it write that report again
-                # and one whose agent has exited cannot take a message
-                elif (row["phase"] not in ("reported", "merged") and row["status"] != "exited" and row["address"]
+                elif (row["phase"] not in ("reported", "merged") and row["address"]
                       and applies(row)):
                     what, message = lane_id, LANE_MESSAGE
                     command = ("lane", "send", lane_id, message, "--project", name, *SEND_OPTIONS)

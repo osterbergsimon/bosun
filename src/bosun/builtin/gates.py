@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
 
-from ..config import ConfigError
+from ..config import LANE_CAP_DEFAULTS, ConfigError
 from ..model import TIERS, LaneRequest, Verdict
 from ..state import StateStore
 
@@ -51,13 +51,16 @@ class LaneCap:
 
     Review lanes have their own cap (`reviewers`), so a `max` full of builders awaiting review
     never blocks the review they wait for. `per_tier` (tier -> cap) also caps the non-review lanes
-    of one tier. The coordinator counts toward none."""
+    of one tier: those on that tier or on the model it maps to in `tiers`, so `--model` cannot run the
+    capped model past its cap. The coordinator counts toward none."""
 
     REVIEW_ROLES = ("reviewer", "design-reviewer")
 
-    def __init__(self, store: StateStore, max: int = 3, reviewers: int = 2,
-                 per_tier: Mapping[str, int] | None = None) -> None:
+    def __init__(self, store: StateStore, max: int = LANE_CAP_DEFAULTS["max"],
+                 reviewers: int = LANE_CAP_DEFAULTS["reviewers"], per_tier: Mapping[str, int] | None = None,
+                 tiers: Mapping[str, str] | None = None) -> None:
         self.store = store
+        self.tiers = tiers or {}
         self.max = int(max)
         self.reviewers = int(reviewers)
         self.per_tier = {} if per_tier is None else per_tier
@@ -66,10 +69,17 @@ class LaneCap:
             raise ConfigError(f"gate.lane-cap: per_tier must be a table of tier ({', '.join(TIERS)}) "
                               "to a whole number of 0 or more")
 
+    def on_tier(self, request: LaneRequest, tier: str) -> bool:
+        """Does the lane count under `tier`: is it that tier, or does it run the model that tier maps to?"""
+        model = self.tiers.get(tier)
+        return request.tier == tier or (model not in (None, "none")
+                                        and (request.model or self.tiers.get(request.tier)) == model)
+
     def used(self, project: str, review: bool, tier: str | None = None) -> int:
-        """Lanes of the project counting toward the review cap (`review`) or the builder cap, on `tier` if given."""
+        """Lanes of the project counting toward the review cap (`review`) or the builder cap, under `tier` if given."""
         return sum(1 for r in _active_lanes(self.store, project)
-                   if (r.request.role in self.REVIEW_ROLES) == review and tier in (None, r.request.tier))
+                   if (r.request.role in self.REVIEW_ROLES) == review
+                   and (tier is None or self.on_tier(r.request, tier)))
 
     def check(self, request: LaneRequest) -> Verdict:
         review = request.role in self.REVIEW_ROLES
@@ -78,10 +88,10 @@ class LaneCap:
         if n >= cap:
             kind, name = ("review lanes", "reviewers cap") if review else ("lanes", "cap")
             return Verdict.defer(f"{n} {kind} active in {request.project} ({name} {cap})", retry_after=300)
-        tier = request.tier
-        if not review and tier in self.per_tier:
+        for tier, cap in ([] if review else self.per_tier.items()):
+            if not self.on_tier(request, tier):
+                continue
             n = self.used(request.project, review, tier)
-            cap = self.per_tier[tier]
             if n >= cap:
                 many = "lanes" if n != 1 else "lane"
                 return Verdict.defer(f"{n} {tier} {many} active in {request.project} ({tier} cap {cap})",

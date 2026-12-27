@@ -17,7 +17,7 @@ from support import GIT_ENV, TESTS, seed_repo  # noqa: E402  (first: puts src an
 import bosun_clifake  # noqa: E402
 from bosun import cli, reports, scan  # noqa: E402
 from bosun.config import load_config  # noqa: E402
-from bosun.model import AgentStatus, Issue, Policy  # noqa: E402
+from bosun.model import TIERS, AgentStatus, Issue, Policy  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from bosun.cli import lane as lane_module  # noqa: E402
 
@@ -138,11 +138,14 @@ def check_status_contract(t, data):
             for r in part:
                 t.assertEqual(set(r), {"id", "title", "priority", "type", "on_done", "lane_work"})
                 t.assertIn(r["on_done"], ("merge", "stop-and-ask"))
-        t.assertEqual(set(p["capacity"]), {"builders", "reviewers"})
-        for kind in p["capacity"].values():
+        t.assertEqual(set(p["capacity"]), {"builders", "reviewers", "tiers"})
+        t.assertLessEqual(set(p["capacity"]["tiers"]), set(TIERS))
+        for kind in (p["capacity"]["builders"], p["capacity"]["reviewers"], *p["capacity"]["tiers"].values()):
             t.assertEqual(set(kind), {"used", "cap"})
             t.assertIsInstance(kind["used"], int)
             t.assertTrue(kind["cap"] is None or isinstance(kind["cap"], int))
+        for kind in p["capacity"]["tiers"].values():
+            t.assertIsInstance(kind["cap"], int)
         if p["ratchet"] is not None:
             t.assertEqual(set(p["ratchet"]), {"on", "phase", "until"})
         if p["coordinator"] is not None:
@@ -745,7 +748,8 @@ class LaneFlowTest(CliCase):
             {"id": "orchard-abc.3", "title": "Crash on empty file", "priority": 0, "type": "bug"},
             {"id": "orchard-abc.2", "title": "Second thing", "priority": 2, "type": "task"}])
         self.assertIsNone(proj["ratchet"])
-        self.assertEqual(proj["capacity"], {"builders": {"used": 1, "cap": 3}, "reviewers": {"used": 0, "cap": 2}})
+        self.assertEqual(proj["capacity"], {"builders": {"used": 1, "cap": 3}, "reviewers": {"used": 0, "cap": 2},
+                                            "tiers": {}})
         self.assertIsNone(proj["coordinator"])
         (lane,) = proj["lanes"]
         self.assertEqual(lane["issue_title"], "Faster import of large CSV files")
@@ -1992,16 +1996,31 @@ class HarnessPerTierTest(CliCase):
         self.assertIn("1 deep lane active in orchard (deep cap 1) (retry after 300s)", err)
         self.ok("lane", "open", "orchard-abc.2", "--role", "builder", "--tier", "standard")
 
+    def test_lane_open_caps_the_capped_tiers_model_under_another_tier(self):
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        self.init_tiers("deep=fakeagent:big")
+        path.write_text(path.read_text() + "\n[gate.lane-cap]\nper_tier = { deep = 1 }\nrequired = true\n")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder", "--tier", "deep")
+        rc, out, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder", "--tier", "standard",
+                                    "--model", "fakeagent:big")
+        self.assertEqual((rc, out), (3, ""))
+        self.assertIn("1 deep lane active in orchard (deep cap 1)", err)
+        self.assertEqual(self.status()["projects"][0]["capacity"]["tiers"], {"deep": {"used": 1, "cap": 1}})
+        self.assertIn("\n  tier caps: deep 1/1\n", self.ok("status"))
+
     def test_status_capacity_follows_the_lane_cap_config(self):
         path = self.tmp / "config" / "bosun" / "config.toml"
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
         path.write_text(path.read_text() + "\n[gate.lane-cap]\nmax = 1\nreviewers = 5\n")
         self.assertEqual(self.status()["projects"][0]["capacity"],
-                         {"builders": {"used": 1, "cap": 1}, "reviewers": {"used": 0, "cap": 5}})
+                         {"builders": {"used": 1, "cap": 1}, "reviewers": {"used": 0, "cap": 5}, "tiers": {}})
+        path.write_text(path.read_text() + "per_tier = { standard = 2, top = 1 }\n")
+        self.assertEqual(self.status()["projects"][0]["capacity"]["tiers"],
+                         {"standard": {"used": 1, "cap": 2}, "top": {"used": 0, "cap": 1}})
         path.write_text(path.read_text().replace('"clean-checkout", "lane-cap"', '"clean-checkout"'))
         self.assertEqual(self.status()["projects"][0]["capacity"],
-                         {"builders": {"used": 1, "cap": None}, "reviewers": {"used": 0, "cap": None}})
+                         {"builders": {"used": 1, "cap": None}, "reviewers": {"used": 0, "cap": None}, "tiers": {}})
 
     def test_a_bad_lane_cap_option_does_not_break_status(self):
         path = self.tmp / "config" / "bosun" / "config.toml"
