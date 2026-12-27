@@ -71,7 +71,8 @@ new record is written only while the claim is still its own and the lane has not
 the agent it just started and fails. So two overlapping restarts never leave two agents on one worktree. A
 failed start unwinds what it made (the claim too) and leaves the record as it was. It skips
 `Wrapper.teardown`, which goes by lane id, when another restart holds the claim now or has started the lane's
-agent with it; a lane closed meanwhile is torn down. Once the new record is
+agent with it; a lane closed meanwhile is torn down. The wrappers a restart prepares are the lane's recorded
+`wrappers`, not the ones configured now, and the record keeps that list for the lane's whole life. Once the new record is
 written, an old agent listed as `exited` is stopped through `Orchestrator.stop` (a failure is a warning),
 so its terminal does not pile up, and a first message the orchestrator reports undelivered is warned
 about as in `open_lane`. Nothing in it is adapter-specific: it uses only the Orchestrator port.
@@ -108,7 +109,8 @@ separate step returns the handle even when that send fails, and reports the fail
 `undelivered(handle) → str?`. The pipeline records the lane and puts the failure in the result's `errors`.
 `bosun coordinator start` records the coordinator before it asks.
 
-Closing a lane runs the reverse: `Orchestrator.stop` → `Wrapper.teardown` (reverse order) →
+Closing a lane runs the reverse: `Orchestrator.stop` → `Wrapper.teardown` (reverse order, of the wrappers the
+lane was opened with, as its record names them; a record from before that list: the ones configured now) →
 `Workspace.remove` (only when merged or abandoned, never for mode `none`) → the tracker step and the lane's
 phase `closed` → `Hooks.on_event(lane.closed)`. A merged close closes the issue, then writes the phase: until
 the issue is closed the lane's `merged` phase keeps another lane's close from releasing it. If the tracker close
@@ -600,7 +602,11 @@ machine's orchestrator. Extensions stay machine-wide, so every orchestrator a pr
 from the machine file. A lane record keeps the request's `policy` (a record from before it reads as the empty policy), and the orchestrator and workspace provider it was opened with
 (`orchestrator`, `workspace_provider`), and `lane send`, `wait`, `close`, `merge`, `list` and `status`
 use those, so changing a project's setting never strands an open lane: new lanes get the new one. A record
-from before these fields means the machine's. The coordinator record keeps its orchestrator the same way
+from before these fields means the machine's. It keeps the names of the wrappers it was opened with
+(`wrappers`, in order) too: `lane close`, `merge` and `restart` tear down and prepare those, so a wrapper
+taken out of the config since is still torn down, and one added since is left alone. A recorded wrapper that
+is no longer registered (its extension is gone) is left out with a warning naming it and the lane, and the
+close goes on. A record without the list (from before it) uses the config's wrappers. The coordinator record keeps its orchestrator the same way
 (`coordinator start`, `send`, `stop`). An event names a lane only by id: `wait` takes one only for a lane
 on the orchestrator that gave it. A project never mixes its coordinator's orchestrator with its open
 lanes': an adapter remembers what it saw between `lane wait` processes only for a caller in a terminal of
@@ -884,7 +890,7 @@ took a little longer.
 | `~/.config/bosun/projects.toml` | the machine's projects: `[projects]` `name = "/path/to/main/checkout"`. Written by `bosun project init`; `bosun status` lists exactly these. |
 | `<repo>/.bosun/project.toml` | the project's key (lane id prefix) and tier table; committed |
 | `<workspace>/.bosun/lanes/<lane>/` | the lane's `brief.md` (copied in by `bosun lane open`, report path filled in), `report-template.md` (a copy of `templates/report.md`), `report.md` (written by the lane) and, for an `inbox` lane, `inbox/` (messages; `inbox/delivered/` once its reader took them). Gitignored: `.bosun/lanes/` in the repo's `.gitignore`, and the folder ignores itself. |
-| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request (its `model` is the `harness:model` that ran it: the tier's mapping or the `--model` override; null in a record from before), workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), orchestrator and workspace_provider (the registry names it was opened with; `""` in a record from before them: the machine's), environment (as it was opened with; `""`: the adapter's default), times (`sent`, `delivered`, `restarted` (the last `lane restart`), `restarting` (a `lane restart` under way, see "Restart"), ...), report_digest (the `## Result` last taken, see "Wait"). Written atomically. |
+| `~/.local/state/bosun/<project>/lanes/<lane>.json` | one file per lane: request (its `model` is the `harness:model` that ran it: the tier's mapping or the `--model` override; null in a record from before), workspace, handle, phase, delivery (`inbox` or `terminal`), seen_marker (its reader queues), orchestrator and workspace_provider (the registry names it was opened with; `""` in a record from before them: the machine's), environment (as it was opened with; `""`: the adapter's default), wrappers (the registry names of the wrappers it was opened with, in order, which its close and restart use; null in a record from before it: the config's), times (`sent`, `delivered`, `restarted` (the last `lane restart`), `restarting` (a `lane restart` under way, see "Restart"), ...), report_digest (the `## Result` last taken, see "Wait"). Written atomically. |
 | `~/.local/state/bosun/<project>/coordinator.json` | the running coordinator: lane id, address, tier, model (the `harness:model` that ran it: the tier's mapping or the `--model` override; null in one recorded before), delivery, orchestrator (the one it was started on; absent: the machine's), environment (absent or `""`: the adapter's default), unattended (true: started on the harness's `unattended()` copy; false: started without it, outside a period; null: the harness has none; absent in one recorded before, read as false), attached (true: `coordinator attach` recorded a session bosun did not spawn; absent otherwise). Not a lane, so the lane cap does not count it. |
 | `~/.local/state/bosun/<project>/issues.json` | issue id → title, recorded at `lane open`, for `bosun status` |
 | `~/.local/state/bosun/pr-cache.json` | `gh pr list` results per repo and branch, reused for 60 s |

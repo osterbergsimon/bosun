@@ -69,6 +69,10 @@ class LaneRecord:
     # e.g. which server issued its terminal handles). Every later call on the lane uses it, so a change
     # of setting never points an open lane at the wrong server. "" means unset (the adapter's default).
     environment: str = ""
+    # The wrappers the lane was opened with (registry names, in order). `lane close` tears down these and
+    # `lane restart` prepares these, whatever the config says now. None: a lane recorded before this field,
+    # which uses the current config's.
+    wrappers: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.phase not in PHASES:
@@ -112,6 +116,7 @@ def record_to_dict(r: LaneRecord) -> dict:
         "orchestrator": r.orchestrator,
         "workspace_provider": r.workspace_provider,
         "environment": r.environment,
+        "wrappers": r.wrappers,
     }
 
 
@@ -143,6 +148,7 @@ def record_from_dict(d: dict) -> LaneRecord:
         orchestrator=str(d.get("orchestrator") or ""),
         workspace_provider=str(d.get("workspace_provider") or ""),
         environment=str(d.get("environment") or ""),
+        wrappers=None if d.get("wrappers") is None else tuple(d["wrappers"]),
     )
 
 
