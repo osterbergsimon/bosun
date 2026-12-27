@@ -22,9 +22,9 @@ from ..state import StateStore
 from . import core
 from .lessons import _store_from
 from .project import prefix_check
-from .core import (CliError, EXIT_ERROR, EXIT_OK, ROOT, build_orchestrator, config_dir, context, create, create_gate, default_base,
-                   _git, harness_names, harnesses_in_use, load, make_registry, optional, project_trust_problem,
-                   projects_path, warn)
+from .core import (CliError, EXIT_ERROR, EXIT_OK, ROOT, build_orchestrator, config_dir, context, create, create_gate,
+                   default_base, _git, harness_names, harnesses_in_use, load, make_registry, optional,
+                   project_trust_problem, projects_path, warn)
 
 STORE_FIX = "; load its extension in {config} (see {readme})"
 GH_TIMEOUT = 20  # seconds `gh auth status` gets
@@ -295,8 +295,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(f"machine profile: {profile.name or 'none'} ({profile.why}) from {machine_path()}")
         if limits := lane_limits(profile.values):
             print(f"  lane limits: {limits}")
-        if cfg is not None and reg is not None and "lane-cap" in cfg.required_gates:
-            create_gate(reg, "lane-cap", {"store": StateStore()}, cfg).caps()  # a profile that loosens it is an error
+            if cfg is not None and reg is not None and "lane-cap" in cfg.required_gates:
+                create_gate(reg, "lane-cap", {"store": StateStore()}, cfg).caps()  # an error when it loosens the gate
     except ConfigError as e:
         print(f"machine profile error: {e}")
         ok = False

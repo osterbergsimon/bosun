@@ -92,11 +92,12 @@ def _check(key: str, name: str, profile: Any, now: datetime.datetime) -> str | N
     tiers = profile.get("lanes_per_tier", {})
     if not isinstance(tiers, dict):
         raise ValueError(f"{key}.lanes_per_tier: needs a table of tiers")
-    for tier in tiers:
+    caps = {"lanes_max": profile.get("lanes_max", 0)}
+    for tier, most in tiers.items():
         if tier not in TIERS:
             raise ValueError(f"{key}.lanes_per_tier.{tier}: no such tier ({', '.join(TIERS)})")
-    for limit, most in {"lanes_max": profile.get("lanes_max", 0),
-                        **{f"lanes_per_tier.{tier}": most for tier, most in tiers.items()}}.items():
+        caps[f"lanes_per_tier.{tier}"] = most
+    for limit, most in caps.items():
         if type(most) is not int or most < 0:
             raise ValueError(f"{key}.{limit}: needs a whole number, 0 or more")
     floor = profile.get("room_floor_gib", 1)

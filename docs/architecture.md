@@ -783,16 +783,16 @@ A profile can only tighten a gate the machine config marks `required`: a cap abo
 the gate's default), or a floor under it, is a `ConfigError` naming the profile and the key, and `lane open`
 opens nothing. A project's cap that is tighter than the profile's then stays. A deferral by the profile's
 limit names it: `profile gaming: 1 lane at most (1 active in orchard)`. A wrong `machine.toml` fails
-`lane open` too, for a gate that reads it. A profile's limit has no effect without its gate in `gates`.
+`lane open` too, for a gate that reads it (`lane-cap` does not for a review lane). A profile's limit has no effect without its gate in `gates`.
 `bosun status` shows the caps with the profile's applied, and null caps and a warning when they are wrong.
 
 `tests/fixtures/machine_profiles.json` is the table of cases both readers are tested against. `bosun doctor`
-prints the active profile and why (`machine profile: day (no condition) from <path>`), or
-`machine profile: none (no machine.toml at <path>)`; a wrong file is a `machine profile error`, and doctor
-fails. A line under it shows the profile's lane limits, when it sets any (`lane limits: lanes_max 1, room_floor_gib 12`);
-a profile active now that loosens a required `lane-cap` is a `machine profile error` too (a loosened
-`machine-room` floor shows only at `lane open`). heavy reads the file again at each try for a slot, so a condition file that appears or an hour that
-turns applies at once.
+prints the active profile and why (`machine profile: day (no condition) from <path>`), or `machine profile: none
+(no machine.toml at <path>)`; a wrong file is a `machine profile error`, and doctor fails. A line under it shows
+the profile's lane limits, when it sets any (`lane limits: lanes_max 1, room_floor_gib 12`); a profile active
+now that loosens a required `lane-cap` is a `machine profile error` too (a loosened `machine-room` floor shows
+only at `lane open`). heavy reads the file again at each try for a slot, so a condition file that appears or an
+hour that turns applies at once.
 
 The machine's own side only creates and removes condition files: a game launcher touches
 `~/.local/state/demo/gaming` and removes it on exit, an away script does the same with `away`. "Use the machine

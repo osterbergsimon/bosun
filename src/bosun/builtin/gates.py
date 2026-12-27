@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ..config import LANE_CAP_DEFAULTS, ConfigError
 from ..machine import active_profile, loosens
@@ -89,20 +89,22 @@ class LaneCap:
 
     def caps(self) -> Caps:
         """The caps with the active profile's laid over the configured ones; ConfigError when it may not."""
-        profile = active_profile()
-        caps, ours = {"": self.max, **self.per_tier}, set()
-        asked = {tier: ("lanes_per_tier." + tier, cap) for tier, cap in profile.values.get("lanes_per_tier", {}).items()}
+        profile, required = active_profile(), self.required_options
+        # Each of these is keyed by tier, with "" for the cap on all of them.
+        asked = dict(profile.values.get("lanes_per_tier", {}))
         if "lanes_max" in profile.values:
-            asked[""] = "lanes_max", profile.values["lanes_max"]
-        if (required := self.required_options) is not None:
+            asked[""] = profile.values["lanes_max"]
+        limits = {}
+        if required is not None:
             limits = {"": required.get("max", LANE_CAP_DEFAULTS["max"]), **required.get("per_tier", {})}
-            for name, (key, cap) in asked.items():
-                if cap > limits.get(name, cap):
-                    raise loosens(profile, key, cap, limits[name], "lane-cap")
-        for name, (_, cap) in asked.items():
-            if required is None or cap <= caps.get(name, cap):
-                caps[name] = cap
-                ours.add(name)
+        caps, ours = {"": self.max, **self.per_tier}, set()
+        for tier, cap in asked.items():
+            if cap > limits.get(tier, cap):
+                key = f"lanes_per_tier.{tier}" if tier else "lanes_max"
+                raise loosens(profile, key, cap, limits[tier], "lane-cap")
+            if required is None or cap <= caps.get(tier, cap):
+                caps[tier] = cap
+                ours.add(tier)
         return Caps(caps.pop(""), caps, profile.name, frozenset(ours))
 
     def on_tier(self, request: LaneRequest, tier: str) -> bool:
