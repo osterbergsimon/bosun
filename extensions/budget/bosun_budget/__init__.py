@@ -25,7 +25,8 @@ FEED = "~/.claude/usage-history.jsonl"
 HARNESSES = ("claude", "claude-team")
 MARGINS = {"margin_new": 7, "margin_stop": 4}  # percent points under the ceiling
 REVIEW_ROLES = ("reviewer", "design-reviewer")
-STEP_NAMES = {0: "ok", 2: "no-new-work", 4: "stop"}
+BUDGET = "main"  # the budget name in the line, as lane-control prints it
+STEP_NAMES = {0: "none", 2: "no-new-work", 4: "stop"}
 RESET_JITTER = 600  # seconds: reset times this close to the newest are the same window
 WEEKLY_AHEAD = 8 * 86400  # seconds: a weekly reset further from now than this is not one
 SESSION_AHEAD = 6 * 3600  # seconds: the same for a session reset, and for a sample's own time
@@ -231,18 +232,24 @@ def main(argv: list[str] | None = None) -> int:
         ceiling = settings.ceiling_for(args.project)
         if args.steps:
             no_new, stop = settings.thresholds(args.project)
-            print(f"ceiling={ceiling} margins={settings.margin_new}/{settings.margin_stop} "
+            print(f"{BUDGET} ceiling={ceiling} margins={settings.margin_new}/{settings.margin_stop} "
                   f"no-new-work={no_new} stop={stop}")
             return 0
-        reading = read_usage(settings.feed, time.time())
+        try:
+            reading = read_usage(settings.feed, time.time())
+        except BudgetError:
+            if args.tell:
+                raise
+            print(f"{BUDGET} unknown (the usage feed gave no reading)")  # lane-control's line, exit 0
+            return 0
         if args.tell:
             from .tell import tell  # it imports bosun's CLI, which the gate does not need
 
             return tell(settings, reading, args.project, args.dry_run)
     except (BudgetError, OSError) as e:
         print(f"bosun-budget: {e}", file=sys.stderr)
-        return 1
+        return 1 if args.tell else 2  # lane-control's budget-state: 2 is no config
     step = settings.step(args.project, reading.weekly)
-    print(f"weekly={reading.weekly} window={reading.window} ceiling={ceiling} step={step} "
+    print(f"{BUDGET} weekly={reading.weekly} window={reading.window} ceiling={ceiling} step={step} "
           f"{STEP_NAMES[step]} window_step=0")
     return 0
