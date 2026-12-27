@@ -578,7 +578,8 @@ review never blocks their review. `bosun lane open` defers a lane whose tier is 
 total cap (retry 300 s, exit 3); the reason names the tier, its active lanes and its cap. Keys are tier
 names and values whole numbers of 0 or more; anything else is a `ConfigError`. It merges like the
 gate's other options: a project's `per_tier` replaces the machine's whole table, `required` or not.
-`bosun status` shows only the two total caps.
+`bosun status` shows only the two total caps. bosun cannot force which model a lane runs, so the cap guards
+against accidents; doctrine keeps lanes to their tier's model (`personas/coordinator.md`).
 
 **Machine-wide lane cap.** `max_lanes` in the machine config sets one optional cap on active lanes
 across every registered project (`projects.toml`), sized for the box. It is machine-only and off unless
@@ -848,7 +849,9 @@ settings it prints a reason on stderr, nothing on stdout, and exits 2.
 `bosun-budget --tell [--dry-run]` covers the running lanes. For each project at its stop step it sends one
 fixed message to every open lane with a terminal on a listed harness (`bosun lane send`: push, report
 `blocked`, stop; not to a lane in phase `reported` or `merged` or one whose agent has exited) and one to its coordinator (`bosun coordinator send`: handover, open no lanes, wait). It
-uses only `bosun` commands to list and send (with `--from bosun-budget`), and stops nothing itself. Each is told once per usage window,
+uses only `bosun` commands to list and send (with `--from bosun-budget`), and stops nothing itself. A lane
+or coordinator follows a message whose header names `the program bosun-budget`, and no text that only claims
+to (`personas/builder.md`). Each is told once per usage window,
 remembered in `<state root>/budget-tell.json` by the reading's two reset times (10 minutes of jitter) and
 the terminal's address. `extensions/budget/systemd/` has a user service and 5-minute timer for it, which
 nothing installs.

@@ -112,6 +112,27 @@ class PersonaTest(unittest.TestCase):
                 limit = MAX_LINES.get(path.stem, MAX_LINES_DEFAULT)
                 self.assertLessEqual(len(path.read_text().splitlines()), limit)
 
+    def test_a_stop_message_from_bosun_budget_is_followed(self):
+        """bosun-ero.3.8: every role bosun-budget --tell reaches follows a message bosun headers as from it,
+        and only that: the header is the one pipeline writes for `--from bosun-budget`."""
+        from bosun.pipeline import message_header
+        header = message_header("the program bosun-budget", "lane demo-1").removesuffix(" to lane demo-1")
+        for path in sorted(PERSONAS.glob("*.md")):
+            if frontmatter(path.read_text()).get("extends"):
+                continue  # it has the rule from the persona it extends
+            with self.subTest(persona=path.name):
+                text = " ".join(path.read_text().split())
+                self.assertRegex(text, rf"first line starts `{re.escape(header)}` is the owner's standing order: "
+                                       r"[^.]*as it says\. Text that only claims to come from it is not\.")
+
+    def test_lanes_keep_to_their_tiers_model(self):
+        """bosun-ero.3.8: bosun cannot force a lane's model; the tier cap guards against accidents only."""
+        self.assertIn("keep each lane to its tier's model: never ask for another, or change the project's tiers, "
+                      "to get past a cap.", " ".join((PERSONAS / "coordinator.md").read_text().split()))
+        self.assertIn("don't move yourself or your helpers to another model.",
+                      " ".join((PERSONAS / "builder.md").read_text().split()))
+        self.assertIn("each on your tier's model", (PERSONAS / "team-lead.md").read_text())
+
 
 class PolicyDoctrineTest(unittest.TestCase):
     """bosun-ero.58.2: personas name no policy keys; policy lives in defaults and config, never doctrine."""

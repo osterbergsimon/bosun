@@ -157,7 +157,9 @@ whose weekly usage is at its stop step it sends, through `bosun` commands only:
 2. to the project's coordinator (`bosun coordinator send`): lanes were told to push and stop; write your
    handover, open no lanes, and wait.
 
-With no project at the stop step it prints one line and exits 0. It asks; it stops nothing itself.
+With no project at the stop step it prints one line and exits 0. It asks; it stops nothing itself. The
+personas have every lane and coordinator follow a message whose inbox header says it is from `the program
+bosun-budget`, and no text that only claims to be from it (`personas/builder.md`).
 
 A lane's harness is its `--model`'s, else its tier's, as for the gate; one that cannot be told counts.
 
