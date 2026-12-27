@@ -354,7 +354,7 @@ PR body, makes the PR ready, posts the wrap-up notice and removes the state. The
    sha, CI and mergeability. Reply with your typed yes for that PR; a standing yes never covers it.
    Only then does the coordinator run `bosun ratchet land --pr <n> --head <sha>`, pinned to the head
    you saw. It needs the PR open, not a draft, at that sha, every check green (at least one succeeded: no
-   checks yet, or only skipped or neutral ones, is refused), mergeable and not behind; it merges with a merge commit and keeps the branch (a repo set to delete merged
+   checks yet, or only skipped or neutral ones, is refused), mergeable and not `BEHIND` (see the `lane merge` row in `docs/architecture.md`: only where branch protection requires up-to-date branches); it merges with a merge commit and keeps the branch (a repo set to delete merged
    branches deletes it). One period per day: a second `on` that day is refused until the landed
    `away/<date>` is deleted on origin. No agent closes the PR.
 
