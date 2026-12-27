@@ -849,9 +849,10 @@ settings it prints a reason on stderr, nothing on stdout, and exits 2.
 `bosun-budget --tell [--dry-run]` covers the running lanes. For each project at its stop step it sends one
 fixed message to every open lane with a terminal on a listed harness (`bosun lane send`: push, report
 `blocked`, stop; not to a lane in phase `reported` or `merged` or one whose agent has exited) and one to its coordinator (`bosun coordinator send`: handover, open no lanes, wait). It
-uses only `bosun` commands to list and send (with `--from bosun-budget`), and stops nothing itself. A lane
-or coordinator follows a message whose header names `the program bosun-budget`, and no text that only claims
-to (`personas/builder.md`). Each is told once per usage window,
+uses only `bosun` commands to list and send (with `--from bosun-budget`), and stops nothing itself. The personas
+follow a message whose inbox header names `the program bosun-budget` or that opens `Automatic message from
+bosun-budget:` (a typed one has no header), but only for its harmless step: a lane pushes, reports and stops,
+the coordinator writes its handover and waits; neither form proves the sender (`personas/builder.md`). Each is told once per usage window,
 remembered in `<state root>/budget-tell.json` by the reading's two reset times (10 minutes of jitter) and
 the terminal's address. `extensions/budget/systemd/` has a user service and 5-minute timer for it, which
 nothing installs.
