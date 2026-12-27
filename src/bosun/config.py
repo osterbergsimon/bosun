@@ -85,6 +85,7 @@ class Config:
     extensions: tuple[ExtensionSpec, ...] = ()
     gate_options: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # without `required`
     required_gates: frozenset[str] = frozenset()
+    required_options: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # their machine-file options alone
     project_key: str = ""
     tiers: Mapping[str, str] = field(default_factory=dict)  # tier -> "harness:model" or "none"; the machine's wins
     machine_tiers: Mapping[str, str] = field(default_factory=dict)  # the machine file's `tiers` (already in `tiers`)
@@ -531,6 +532,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             required.add(name)
     if "lane-cap" in required:
         _whole_caps(gate_tables.get("lane-cap", {}), mpath)
+    required_options = {name: dict(gate_tables[name]) for name in required}
     gates = _names(mdata, "gates", mpath)
     for name in sorted(required):
         if name not in gates:
@@ -611,7 +613,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
         gates=tuple(lists["gates"]), wrappers=tuple(lists["wrappers"]), hooks=tuple(lists["hooks"]),
         lessons=lessons, shared_lessons=shared_lessons, extensions=_extensions(mdata, mpath),
         gate_options={k: dict(v) for k, v in gate_tables.items()},
-        required_gates=frozenset(required), project_key=project_key,
+        required_gates=frozenset(required), required_options=required_options, project_key=project_key,
         tiers={**tiers, **machine_tiers}, machine_tiers=dict(machine_tiers),
         roles={r: RoleKit(tuple(spec.get("skills", ())), tuple(spec.get("tools", ())))
                for r, spec in roles.items() if spec.get("skills") or spec.get("tools")},

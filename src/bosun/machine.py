@@ -7,6 +7,7 @@ its own copy of them; tests/fixtures/machine_profiles.json holds the cases both 
 from __future__ import annotations
 
 import datetime
+import math
 import os
 import re
 import tomllib
@@ -15,9 +16,10 @@ from pathlib import Path
 from typing import Any
 
 from .config import ConfigError
+from .model import TIERS
 
 ENV = "BOSUN_MACHINE_TOML"  # names another file, for tests
-PROFILE_KEYS = {"when_file", "hours", "slots", "slot_mem"}
+PROFILE_KEYS = {"when_file", "hours", "slots", "slot_mem", "lanes_max", "lanes_per_tier", "room_floor_gib"}
 NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -47,6 +49,12 @@ def active_profile(path: Path | None = None, now: datetime.datetime | None = Non
         return _choose(data, now or datetime.datetime.now())
     except ValueError as e:
         raise ConfigError(f"{path}: {e}") from None
+
+
+def loosens(profile: Profile, key: str, value: float, limit: float, gate: str) -> ConfigError:
+    """The error for a profile's `key` that is looser than the machine's own `limit` on a required gate."""
+    return ConfigError(f"{machine_path()}: profiles.{profile.name}.{key}: {value} is looser than the machine's "
+                       f"own {limit}, and the machine config marks gate {gate} required")
 
 
 def _choose(data: dict[str, Any], now: datetime.datetime) -> Profile:
@@ -81,6 +89,19 @@ def _check(key: str, name: str, profile: Any, now: datetime.datetime) -> str | N
     mem = profile.get("slot_mem", "8G")
     if not isinstance(mem, str) or not re.fullmatch(r"[1-9][0-9]*[MGT]", mem):
         raise ValueError(f"{key}.slot_mem: needs an amount such as \"12G\"")
+    tiers = profile.get("lanes_per_tier", {})
+    if not isinstance(tiers, dict):
+        raise ValueError(f"{key}.lanes_per_tier: needs a table of tiers")
+    for tier in tiers:
+        if tier not in TIERS:
+            raise ValueError(f"{key}.lanes_per_tier.{tier}: no such tier ({', '.join(TIERS)})")
+    for limit, most in {"lanes_max": profile.get("lanes_max", 0),
+                        **{f"lanes_per_tier.{tier}": most for tier, most in tiers.items()}}.items():
+        if type(most) is not int or most < 0:
+            raise ValueError(f"{key}.{limit}: needs a whole number, 0 or more")
+    floor = profile.get("room_floor_gib", 1)
+    if type(floor) not in (int, float) or not 0 < floor < math.inf:
+        raise ValueError(f"{key}.room_floor_gib: needs a number of GiB above 0")
     reasons, holds = [], True
     if "when_file" in profile:
         written = profile["when_file"]

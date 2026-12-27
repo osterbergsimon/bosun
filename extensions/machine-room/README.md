@@ -27,7 +27,17 @@ required = true       # a project's own file cannot remove the gate
 floor_gib = 8         # a number above 0; the only key
 ```
 
-It is read at every check. The gate takes no `[gate.machine-room]` options beyond `required`, in either
+The active profile of `machine.toml` may set another floor, `room_floor_gib` (`docs/architecture.md`, "Lane
+limits in a profile"):
+
+```toml
+[profiles.gaming]
+when_file = "~/.local/state/demo/gaming"
+room_floor_gib = 12
+```
+
+With `required = true` a profile may only raise the floor: a lower one is a configuration error, as is a wrong
+`machine.toml`. Both files are read at every check. The gate takes no `[gate.machine-room]` options beyond `required`, in either
 config file: a project's file could otherwise lower the floor.
 
 ## What it does
@@ -38,6 +48,8 @@ reviewers included:
 ```
 machine-room: 4.25 GiB of memory available, under the floor of 6.00 GiB
 ```
+
+A floor from a profile is followed by its name: `... under the floor of 12.00 GiB (profile gaming)`.
 
 A machine with no readable `MemAvailable`, or a wrong `machine-room.toml`, is a configuration error:
 `lane open` fails with what is wrong and opens nothing.

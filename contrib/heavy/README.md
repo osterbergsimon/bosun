@@ -42,6 +42,8 @@ It reads that file itself and works without bosun installed.
 when_file = "~/.local/state/demo/gaming"    # holds while this file exists
 slots = { lanes = 1, ci = 0 }               # slots per pool
 slot_mem = "8G"                             # memory per slot
+lanes_max = 1                               # bosun's lane limits, which heavy does not use
+room_floor_gib = 12
 
 [profiles.night]
 hours = "22-07"                             # local time, from 22:00 to before 07:00
@@ -56,6 +58,8 @@ slot_mem = "12G"
   The rules, which bosun's core follows too, are in `docs/architecture.md` ("The machine profiles").
 - What a profile leaves out keeps its default: `lanes = 2`, `ci = 1`, 1 for any other pool,
   `slot_mem = "8G"`. No file, or no profile that holds, means all defaults.
+- `lanes_max`, `lanes_per_tier` and `room_floor_gib` limit bosun's lanes (`docs/architecture.md`, "Lane limits
+  in a profile"). `heavy` does not use them, but a wrong value is an error here too.
 - `heavy --status` shows the active profile and why on its first line, e.g.
   `profile: gaming (when_file ~/.local/state/demo/gaming exists)` or `profile: none (no machine.toml)`.
 - A waiting `heavy` reads the file again at every try (twice a second), so a condition file that appears, an

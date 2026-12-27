@@ -20,7 +20,7 @@ from ..model import AgentStatus, Queue
 from ..pipeline import model_label
 from ..state import StateStore
 from . import core
-from .core import EXIT_OK, Orchestrators, context, create, load, make_registry, to_json, warn
+from .core import EXIT_OK, Orchestrators, context, create, create_gate, load, make_registry, to_json, warn
 from .lane import coordinator_pending, issue_titles, lane_json
 
 
@@ -242,15 +242,19 @@ def running_return(store: StateStore, project: str, st: Mapping[str, Any], phase
 
 
 def capacity_of(store: StateStore, project: str, gate: Any) -> dict[str, Any]:
-    """Lanes in use against the lane-cap gate's caps; a cap is null when no lane-cap gate applies.
-    `tiers` has one entry per tier the gate caps (`per_tier`)."""
-    used = getattr(gate, "used", None)
-    caps = (getattr(gate, "max", None), getattr(gate, "reviewers", None)) if used else (None, None)
-    counts = used if used else LaneCap(store).used
-    per_tier = getattr(gate, "per_tier", None) if used else None
-    return {"builders": {"used": counts(project, False), "cap": caps[0]},
-            "reviewers": {"used": counts(project, True), "cap": caps[1]},
-            "tiers": {t: {"used": counts(project, False, t), "cap": cap} for t, cap in (per_tier or {}).items()}}
+    """Lanes in use against the lane-cap gate's caps now, the active machine profile's included; a cap is null
+    when no lane-cap gate applies or its caps are wrong. `tiers` has one entry per tier with a cap."""
+    most, reviewers, per_tier = None, None, {}
+    try:
+        if gate is not None:
+            caps = gate.caps()
+            most, reviewers, per_tier = caps.max, gate.reviewers, caps.per_tier
+    except ConfigError as e:
+        warn(f"{project}: lane capacity: {e}")
+    used = (gate or LaneCap(store)).used
+    return {"builders": {"used": used(project, False), "cap": most},
+            "reviewers": {"used": used(project, True), "cap": reviewers},
+            "tiers": {t: {"used": used(project, False, t), "cap": cap} for t, cap in per_tier.items()}}
 
 
 PARKED_ROLES = ("builder", "frontend-builder", "team-lead", "debugger", "scout")  # a reviewer's branch is the builder's: its PR shows there
@@ -303,7 +307,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
             default_harness = tier_harness(ctx["tiers"], "standard") or cfg.harness
             if "lane-cap" in cfg.gates:
                 try:
-                    cap_gate = create(reg, "Gate", "lane-cap", ctx, cfg.gate_options.get("lane-cap"))
+                    cap_gate = create_gate(reg, "lane-cap", ctx, cfg)
                 except (ConfigError, ApiMismatch, PortError, ValueError) as e:
                     warn(f"{name}: lane capacity: {e}")  # caps stay null; the ready list survives
             tracker = create(reg, "Tracker", cfg.tracker, ctx)
