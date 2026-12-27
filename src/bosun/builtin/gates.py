@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ..config import LANE_CAP_DEFAULTS, ConfigError
+from ..machine import active_profile, loosens
 from ..model import TIERS, LaneRequest, Verdict
 from ..state import StateStore
 
@@ -46,20 +48,36 @@ def _active_lanes(store: StateStore, project: str) -> list:
             if r.phase in ("started", "reported") and r.request.role != "coordinator"]
 
 
+@dataclass(frozen=True)
+class Caps:
+    """What lane-cap allows now. `profile` names the active profile, and `by_profile` the caps it set:
+    "" for `max`, else the tier."""
+    max: int
+    per_tier: Mapping[str, int]
+    profile: str | None
+    by_profile: frozenset[str]
+
+
 class LaneCap:
     """DEFER when the project already has its cap of lanes working or awaiting review.
 
     Review lanes have their own cap (`reviewers`), so a `max` full of builders awaiting review
     never blocks the review they wait for. `per_tier` (tier -> cap) also caps the non-review lanes
     of one tier: those on that tier or on the model it maps to in `tiers`, so `--model` cannot run the
-    capped model past its cap. The coordinator counts toward none."""
+    capped model past its cap. The coordinator counts toward none.
+
+    The active machine profile's `lanes_max` and `lanes_per_tier` replace `max` and the tiers they name, read
+    at each check. When the gate is required (`required_options`: the machine's own options for it, else
+    None) they may only tighten those, and a project's tighter cap stays."""
 
     REVIEW_ROLES = ("reviewer", "design-reviewer")
 
     def __init__(self, store: StateStore, max: int = LANE_CAP_DEFAULTS["max"],
                  reviewers: int = LANE_CAP_DEFAULTS["reviewers"], per_tier: Mapping[str, int] | None = None,
-                 tiers: Mapping[str, str] | None = None) -> None:
+                 tiers: Mapping[str, str] | None = None,
+                 required_options: Mapping[str, Any] | None = None) -> None:
         self.store = store
+        self.required_options = required_options
         self.tiers = tiers or {}
         self.max = int(max)
         self.reviewers = int(reviewers)
@@ -68,6 +86,26 @@ class LaneCap:
                 tier in TIERS and type(cap) is int and cap >= 0 for tier, cap in self.per_tier.items()):
             raise ConfigError(f"gate.lane-cap: per_tier must be a table of tier ({', '.join(TIERS)}) "
                               "to a whole number of 0 or more")
+
+    def caps(self) -> Caps:
+        """The caps with the active profile's laid over the configured ones; ConfigError when it may not."""
+        profile, required = active_profile(), self.required_options
+        # Each of these is keyed by tier, with "" for the cap on all of them.
+        asked = dict(profile.values.get("lanes_per_tier", {}))
+        if "lanes_max" in profile.values:
+            asked[""] = profile.values["lanes_max"]
+        limits = {}
+        if required is not None:
+            limits = {"": required.get("max", LANE_CAP_DEFAULTS["max"]), **required.get("per_tier", {})}
+        caps, ours = {"": self.max, **self.per_tier}, set()
+        for tier, cap in asked.items():
+            if cap > limits.get(tier, cap):
+                key = f"lanes_per_tier.{tier}" if tier else "lanes_max"
+                raise loosens(profile, key, cap, limits[tier], "lane-cap")
+            if required is None or cap <= caps.get(tier, cap):
+                caps[tier] = cap
+                ours.add(tier)
+        return Caps(caps.pop(""), caps, profile.name, frozenset(ours))
 
     def on_tier(self, request: LaneRequest, tier: str) -> bool:
         """Does the lane count under `tier`: is it that tier, or does it run the model that tier maps to?"""
@@ -82,20 +120,25 @@ class LaneCap:
                    and (tier is None or self.on_tier(r.request, tier)))
 
     def check(self, request: LaneRequest) -> Verdict:
-        review = request.role in self.REVIEW_ROLES
-        n = self.used(request.project, review)
-        cap = self.reviewers if review else self.max
-        if n >= cap:
-            kind, name = ("review lanes", "reviewers cap") if review else ("lanes", "cap")
-            return Verdict.defer(f"{n} {kind} active in {request.project} ({name} {cap})", retry_after=300)
-        for tier, cap in ([] if review else self.per_tier.items()):
-            if not self.on_tier(request, tier):
-                continue
-            n = self.used(request.project, review, tier)
-            if n >= cap:
-                many = "lanes" if n != 1 else "lane"
-                return Verdict.defer(f"{n} {tier} {many} active in {request.project} ({tier} cap {cap})",
+        if request.role in self.REVIEW_ROLES:
+            n = self.used(request.project, True)
+            if n >= self.reviewers:
+                return Verdict.defer(f"{n} review lanes active in {request.project} (reviewers cap {self.reviewers})",
                                      retry_after=300)
+            return Verdict.allow()
+        caps = self.caps()
+        for tier, cap in {"": caps.max, **caps.per_tier}.items():
+            if tier and not self.on_tier(request, tier):
+                continue
+            n = self.used(request.project, False, tier or None)
+            if n < cap:
+                continue
+            kind = f"{tier} " if tier else ""
+            if tier in caps.by_profile:
+                return Verdict.defer(f"profile {caps.profile}: {cap} {kind}{'lane' if cap == 1 else 'lanes'} at most "
+                                     f"({n} active in {request.project})", retry_after=300)
+            many = "lane" if tier and n == 1 else "lanes"
+            return Verdict.defer(f"{n} {kind}{many} active in {request.project} ({kind}cap {cap})", retry_after=300)
         return Verdict.allow()
 
 

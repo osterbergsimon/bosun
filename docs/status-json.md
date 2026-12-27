@@ -43,7 +43,8 @@ Project {
   capacity: { builders: Usage, reviewers: Usage, tiers: { [tier: string]: Usage } },
                                    // lanes working or awaiting review, counted always: builders (builder,
                                    // frontend-builder, team-lead, debugger, scout) and reviewers (reviewer, design-reviewer) apart; the
-                                   // coordinator counts toward neither. cap comes from the lane-cap gate.
+                                   // coordinator counts toward neither. cap comes from the lane-cap gate,
+                                   // with the active machine profile's lane limits applied.
                                    // tiers: one entry per tier the gate's per_tier caps (cap never null),
                                    // counting the builders on that tier or on its model; {} when none
   coordinator: { lane_id: string, address: string or null, status: Status, model: string or null, pending: number or null } or null,
@@ -64,7 +65,7 @@ Project {
 
 Usage {
   used: number,
-  cap: number or null              // null: no lane-cap gate applies to this project
+  cap: number or null              // null: no lane-cap gate applies to this project, or its caps are wrong
 }
 
 Ready {

@@ -5,8 +5,10 @@ from __future__ import annotations
 import math
 import tomllib
 from pathlib import Path
+from typing import Any, Mapping
 
 from bosun.config import ConfigError, default_machine_path
+from bosun.machine import active_profile, loosens
 from bosun.model import LaneRequest, Verdict
 
 API = {"Gate": 1}
@@ -48,16 +50,26 @@ def _available_gib() -> float:
 
 
 class MachineRoomGate:
-    """DEFER any lane, reviewers too, while MemAvailable is under the floor. Both are read at each check;
-    a bad setting or no meminfo raises ConfigError here, so only `lane open` stops on it."""
+    """DEFER any lane, reviewers too, while MemAvailable is under the floor. The floor is the active
+    machine profile's `room_floor_gib` where it sets one, else the machine's own; when the gate is required
+    (`required_options` is not None) a profile may only raise it. All are read at each check; a bad setting or
+    no meminfo raises ConfigError here, so only `lane open` stops on it."""
+
+    def __init__(self, required_options: Mapping[str, Any] | None = None) -> None:
+        self.required = required_options is not None
 
     def check(self, request: LaneRequest) -> Verdict:
-        floor, available = _floor_gib(), _available_gib()
+        floor, profile, by = _floor_gib(), active_profile(), ""
+        if (own := profile.values.get("room_floor_gib")) is not None:
+            if self.required and own < floor:
+                raise loosens(profile, "room_floor_gib", own, floor, "machine-room")
+            floor, by = own, f" (profile {profile.name})"
+        available = _available_gib()
         if available >= floor:
             return Verdict.allow()
         shown = math.floor(available * 100) / 100  # rounded down: never reads as the floor
         return Verdict.defer(f"machine-room: {shown:.2f} GiB of memory available, under the floor of "
-                             f"{floor:.2f} GiB", retry_after=RETRY_AFTER)
+                             f"{floor:.2f} GiB{by}", retry_after=RETRY_AFTER)
 
 
 def register(registry) -> None:

@@ -13,6 +13,7 @@ import datetime
 import fcntl
 import functools
 import json
+import math
 import os
 import re
 import shutil
@@ -32,6 +33,7 @@ GRACE = 10  # seconds between SIGTERM and SIGKILL
 SLOTS = {"lanes": 2, "ci": 1}  # when no profile holds; any other pool has 1
 SLOT_MEM = "8G"
 NAME = r"[A-Za-z0-9_-]+"  # of a pool, a lock or a profile
+TIERS = ("swift", "standard", "deep", "top", "team")  # bosun's, in a profile's lanes_per_tier
 INSIDE = "HEAVY_JOB_LOCKS"  # set in a job's environment: the named locks it holds
 
 
@@ -102,7 +104,8 @@ def read_profile(path=None, now=None):
     """(the active profile's name or None, why, slots per pool, bytes per slot); ValueError when not valid.
 
     The same rules as bosun's src/bosun/machine.py, tested against the same cases: the first profile, in file
-    order, whose conditions all hold. See README.md, "The machine profiles".
+    order, whose conditions all hold. See README.md, "The machine profiles". A profile's lane limits
+    (lanes_max, lanes_per_tier, room_floor_gib) are bosun's: checked here too, but not used.
     """
     path = path or machine_path()
     try:
@@ -137,7 +140,8 @@ def check(key, profile, values, now):
         raise ValueError(f"{key}: use letters, digits, - and _ in a profile's name")
     if not isinstance(values, dict):
         raise ValueError(f"{key}: needs a table")
-    for unknown in set(values) - {"when_file", "hours", "slots", "slot_mem"}:
+    for unknown in set(values) - {"when_file", "hours", "slots", "slot_mem",
+                                 "lanes_max", "lanes_per_tier", "room_floor_gib"}:
         raise ValueError(f"{key}.{unknown}: unknown key")
     slots = values.get("slots", {})
     if not isinstance(slots, dict):
@@ -149,6 +153,20 @@ def check(key, profile, values, now):
     mem = values.get("slot_mem", SLOT_MEM)
     if not isinstance(mem, str) or not re.fullmatch(r"[1-9][0-9]*[MGT]", mem):
         raise ValueError(f"{key}.slot_mem: needs an amount such as \"12G\"")
+    tiers = values.get("lanes_per_tier", {})
+    if not isinstance(tiers, dict):
+        raise ValueError(f"{key}.lanes_per_tier: needs a table of tiers")
+    caps = {"lanes_max": values.get("lanes_max", 0)}
+    for tier, most in tiers.items():
+        if tier not in TIERS:
+            raise ValueError(f"{key}.lanes_per_tier.{tier}: no such tier ({', '.join(TIERS)})")
+        caps[f"lanes_per_tier.{tier}"] = most
+    for limit, most in caps.items():
+        if type(most) is not int or most < 0:
+            raise ValueError(f"{key}.{limit}: needs a whole number, 0 or more")
+    floor = values.get("room_floor_gib", 1)
+    if type(floor) not in (int, float) or not 0 < floor < math.inf:
+        raise ValueError(f"{key}.room_floor_gib: needs a number of GiB above 0")
     reasons, holds = [], True
     if "when_file" in values:
         written = values["when_file"]

@@ -69,6 +69,8 @@ class SharedCasesTest(unittest.TestCase):
                     continue
                 chosen = machine.active_profile(where.path, where.now)
                 self.assertEqual((chosen.name, chosen.why), (case["profile"], where.text(case["why"])))
+                limits = {k: v for k, v in chosen.values.items() if k.startswith(("lanes_", "room_"))}
+                self.assertEqual(limits, case.get("limits", {}))
 
     def test_heavy_chooses_as_the_table_says(self):
         for case in CASES:

@@ -515,6 +515,7 @@ can add to it or turn things off, but a project can never remove a gate that the
 `required`. For a required `lane-cap` a project's `[gate.lane-cap]` may only tighten: `max`, `reviewers`
 and each `per_tier` cap at most the machine's value (or the gate's default, 3 and 2), every tier the
 machine caps still capped; anything looser, or not a whole number, is a `ConfigError` naming the option.
+The active machine profile may set some of a gate's limits too (see "Lane limits in a profile").
 
 ```toml
 # ~/.config/bosun/config.toml
@@ -721,7 +722,8 @@ tier defaults (`lane open`, `coordinator start`, `project init`); `status`, `ins
 warn and go on with no defaults, and `doctor` reports it.
 The CLI builds each port from its registered factory, passing whichever of these keyword arguments the
 factory names: `repo` (the main checkout), `project`, `store` (the `StateStore`), `tiers`, `base` (the
-default branch) and `root` (the worktree root), plus a gate's `[gate.<name>]` options, and for the
+default branch) and `root` (the worktree root), plus a gate's `[gate.<name>]` options and `required_options`
+(the machine file's own options for a gate it marks required, before a project's; None for any other), and for the
 Lessons store `target` (what its setting gives after the colon). A gate option may not take the name of a
 value the CLI passes (`tiers`, `repo`, `project`, `store` and the rest): it is a `ConfigError`, so a
 project's file cannot tell a gate the machine requires what to see.
@@ -736,6 +738,9 @@ machine's limits as named profiles. It is machine-only: never read from a projec
 when_file = "~/.local/state/demo/gaming"    # holds while this file exists
 slots = { lanes = 1, ci = 0 }               # heavy's slots per pool
 slot_mem = "8G"                             # heavy's memory per slot
+lanes_max = 1                               # lane-cap's max
+lanes_per_tier = { deep = 1, top = 0 }      # lane-cap's per_tier, for the tiers named
+room_floor_gib = 12                         # machine-room's floor
 
 [profiles.night]
 hours = "22-07"                             # local time
@@ -755,17 +760,39 @@ The rules, which `src/bosun/machine.py` and `contrib/heavy/heavy` each follow:
   it wraps midnight when B < A.
 - Why it holds reads `when_file <path as written> exists`, `hours A-B` (both, joined by `, `), or
   `no condition`; with none active, `no profile holds` or `no machine.toml`.
-- A profile's keys are `when_file`, `hours`, `slots` (a table of pool name to a whole number, 0 or more) and
-  `slot_mem` (a whole number with `M`, `G` or `T`); the only top-level key is `profiles`. Names of profiles
+- A profile's keys are `when_file`, `hours`, `slots` (a table of pool name to a whole number, 0 or more),
+  `slot_mem` (a whole number with `M`, `G` or `T`), `lanes_max` (a whole number, 0 or more), `lanes_per_tier`
+  (a table of tier name to a whole number, 0 or more) and `room_floor_gib` (a number above 0); all are
+  optional, and the only top-level key is `profiles`. Names of profiles
   and pools use letters, digits, `-` and `_`. A malformed file, an unknown key or a wrong value is an error
   naming the file and the key, also in a profile after the active one.
-- A profile leaves out what it does not set: heavy's defaults fill it (`heavy`'s README).
+- What a profile leaves out keeps the reader's own value: heavy's defaults (`heavy`'s README), the gates'
+  configured limits.
+- heavy checks the three lane keys and does not use them; bosun does the same with `slots` and `slot_mem`.
+
+**Lane limits in a profile.** At each `lane open`, the `lane-cap` and `machine-room` gates read the active
+profile. Where it sets a limit, that replaces the configured one, a project's `[gate.lane-cap]` included:
+
+| Key | Replaces |
+|---|---|
+| `lanes_max` | `max` of `[gate.lane-cap]`: each project's cap, not a machine-wide one (that is `max_lanes`); `reviewers` stays |
+| `lanes_per_tier` | `per_tier` of `[gate.lane-cap]`, tier by tier: a tier it does not name keeps its cap |
+| `room_floor_gib` | `floor_gib` of `machine-room.toml` |
+
+A profile can only tighten a gate the machine config marks `required`: a cap above the machine's own (or
+the gate's default), or a floor under it, is a `ConfigError` naming the profile and the key, and `lane open`
+opens nothing. A project's cap that is tighter than the profile's then stays. A deferral by the profile's
+limit names it: `profile gaming: 1 lane at most (1 active in orchard)`. A wrong `machine.toml` fails
+`lane open` too, for a gate that reads it (`lane-cap` does not for a review lane). A profile's limit has no effect without its gate in `gates`.
+`bosun status` shows the caps with the profile's applied, and null caps and a warning when they are wrong.
 
 `tests/fixtures/machine_profiles.json` is the table of cases both readers are tested against. `bosun doctor`
-prints the active profile and why (`machine profile: day (no condition) from <path>`), or
-`machine profile: none (no machine.toml at <path>)`; a wrong file is a `machine profile error`, and doctor
-fails. heavy reads the file again at each try for a slot, so a condition file that appears or an hour that
-turns applies at once.
+prints the active profile and why (`machine profile: day (no condition) from <path>`), or `machine profile: none
+(no machine.toml at <path>)`; a wrong file is a `machine profile error`, and doctor fails. A line under it shows
+the profile's lane limits, when it sets any (`lane limits: lanes_max 1, room_floor_gib 12`); a profile active
+now that loosens a required `lane-cap` is a `machine profile error` too (a loosened `machine-room` floor shows
+only at `lane open`). heavy reads the file again at each try for a slot, so a condition file that appears or an
+hour that turns applies at once.
 
 The machine's own side only creates and removes condition files: a game launcher touches
 `~/.local/state/demo/gaming` and removes it on exit, an away script does the same with `away`. "Use the machine
@@ -880,7 +907,8 @@ nothing installs.
 config loads it and names it in `gates` ([its README](../extensions/machine-room/README.md)). It defers
 every role, reviewers included, while `MemAvailable` in `/proc/meminfo` is under a floor (`retry_after`
 300 s); the reason names both figures. Memory only: no load or CPU sampling. The floor is 6 GiB, or
-`floor_gib` in `machine-room.toml` beside the machine config, never a project file: it takes no
+`floor_gib` in `machine-room.toml` beside the machine config, or the active machine profile's
+`room_floor_gib` (see "The machine profiles"), never a project file: it takes no
 `[gate.machine-room]` options. With no readable `MemAvailable` or a wrong settings file its check raises
 `ConfigError`, so `lane open` fails with the reason while other commands keep working. It reads the machine
 `bosun` runs on, also for a lane placed with `--machine`.
@@ -984,7 +1012,7 @@ tests and the rest of bosun use.
 | Command | Does |
 |---|---|
 | `bosun install [--bin-dir ~/.local/bin]` | symlinks `bin/bosun` there, and each `skills/<name>` into the `skill_dirs()` of the harnesses in use (those the registered projects' tiers name; with no project, the default tiers') and `~/.agents/skills` (idempotent; a project that starts using another harness needs `bosun install` again). It checks every target first and changes nothing when one is refused: a file or folder that is not a symlink, a link that bosun did not make (a skill link not pointing at `<a bosun checkout>/skills/<name>`, or a `bin/bosun` link not pointing at `<a bosun checkout>/bin/bosun`, a dangling one from a moved checkout included), or a skills folder that cannot be made |
-| `bosun doctor` | prints the configuration, each project's `orchestrator: <name>   workspace: <name>` (`(the project's own)` when it differs from the machine's, then an error for a name not registered and the workspace warning as for the machine's), the harnesses in use (as for `install`) and which of git, bd, gh, the programs every orchestrator in use (the machine's and the projects' own) `require()` and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); the skill folders (as for `install`), the bosun skills not installed in one of them, and per role (`[roles]`, then each project whose roles differ, as `[<project>] <role>`) its skills and tools, the skills found in no skill folder by folder name, and the skills a harness in use cannot see: each harness is checked against its own `skill_dirs()` (one without any: `~/.agents/skills`). A project's table also counts the same folders below its repo (e.g. `<repo>/.claude/skills`). Tools are listed, not checked. Missing skills never fail it: a harness may load skills from places bosun cannot see (a plugin). Per project, `lessons: <setting>` or `lessons: off`, an error when no Lessons store has that name (naming the machine config file and `extensions/basic-memory/README.md`), and an error with the first error line of the store's `check()` when the store does not run. Per project too: `tracker error: cannot read it: <first error line>` (the tracker's `check()`; exit 1), a warning from the tracker's `backup_problem()` (beads: no Dolt remote), `orchestrator error: <why>` when the orchestrator's `repo_problem(repo)` says it does not know the repo (exit 1), and a warning each for no `origin` remote, `origin/HEAD` unset, `.bosun/project.toml` not on `origin/<base>`; once, a warning when `gh` is installed but `gh auth status` fails (`lane merge` needs it). `bosun coordinator start` warns about an unreadable tracker before it spawns. It also shows the shared store (`shared lessons: <setting>` or `off`) and errors when it names no registered store. For an orchestrator with `machines()`, `machines to place lanes on: <names>` and one line per machine: what it runs, that it accepts lanes from this machine (`accept_lanes_from`) and has `bosun`, `git` and the harnesses' programs on its PATH there, or a `warning:` saying which is not so or that it does not answer (each machine gets 120 s at most; a warning never fails doctor). It also shows the active machine profile and why, or that there is no `machine.toml` (see "The machine profiles"). Exit 1 if something needed is missing, a project is untrusted, its lessons setting is wrong or `machine.toml` is wrong |
+| `bosun doctor` | prints the configuration, each project's `orchestrator: <name>   workspace: <name>` (`(the project's own)` when it differs from the machine's, then an error for a name not registered and the workspace warning as for the machine's), the harnesses in use (as for `install`) and which of git, bd, gh, the programs every orchestrator in use (the machine's and the projects' own) `require()` and the programs those harnesses `require()` are missing, and names a tier's harness that is not registered; for each project, `UNTRUSTED: <owner action>` when the harness reports that agents there would stop at a folder-trust prompt (`docs/research/folder-trust.md`); the skill folders (as for `install`), the bosun skills not installed in one of them, and per role (`[roles]`, then each project whose roles differ, as `[<project>] <role>`) its skills and tools, the skills found in no skill folder by folder name, and the skills a harness in use cannot see: each harness is checked against its own `skill_dirs()` (one without any: `~/.agents/skills`). A project's table also counts the same folders below its repo (e.g. `<repo>/.claude/skills`). Tools are listed, not checked. Missing skills never fail it: a harness may load skills from places bosun cannot see (a plugin). Per project, `lessons: <setting>` or `lessons: off`, an error when no Lessons store has that name (naming the machine config file and `extensions/basic-memory/README.md`), and an error with the first error line of the store's `check()` when the store does not run. Per project too: `tracker error: cannot read it: <first error line>` (the tracker's `check()`; exit 1), a warning from the tracker's `backup_problem()` (beads: no Dolt remote), `orchestrator error: <why>` when the orchestrator's `repo_problem(repo)` says it does not know the repo (exit 1), and a warning each for no `origin` remote, `origin/HEAD` unset, `.bosun/project.toml` not on `origin/<base>`; once, a warning when `gh` is installed but `gh auth status` fails (`lane merge` needs it). `bosun coordinator start` warns about an unreadable tracker before it spawns. It also shows the shared store (`shared lessons: <setting>` or `off`) and errors when it names no registered store. For an orchestrator with `machines()`, `machines to place lanes on: <names>` and one line per machine: what it runs, that it accepts lanes from this machine (`accept_lanes_from`) and has `bosun`, `git` and the harnesses' programs on its PATH there, or a `warning:` saying which is not so or that it does not answer (each machine gets 120 s at most; a warning never fails doctor). It also shows the active machine profile, why and its lane limits, or that there is no `machine.toml` (see "The machine profiles"). Exit 1 if something needed is missing, a project is untrusted, its lessons setting is wrong or `machine.toml` is wrong |
 | `bosun project init [<repo>] --key KEY [--name N] [--tiers tier=harness:model,...] [--check CMD]... [--force]` | writes `.bosun/project.toml` (tiers the `--tiers` do not set come from the default harness's `default_tiers()`; for `claude`: `standard=claude:sonnet`, `deep`/`top=claude:opus`, `swift=none`, and `team=none` unless the project sets it; a remapped tier changes what a per-tier lane cap caps, see "Per-tier lane cap"); each `--check` is a command line written to `checks` in the order given (none: no `checks` line), and one the config loader would refuse is refused before the file is written; adds `.bosun/lanes/` to `.gitignore`, registers the repo. The key is also the tracker's issue prefix, lowercased (`ORC` gives `orc-12`): a tracker that offers `issue_prefix` / `set_issue_prefix` (beads does) has its prefix checked, and a database holding no issues takes it; one with issues and another prefix is not renamed, init warns and names `bd rename-prefix <key>-`. `bosun doctor` prints the same warning per project. Commit both files before opening lanes. |
 | `bosun project list [--json]` | the registered projects |
 | `bosun coordinator start <project> [--tier T] [--model HARNESS:MODEL]` | spawns the coordinator persona in the main checkout (labels `bosun.project`, `bosun.role=coordinator`, `bosun.lane=<project>-coord`); refuses while one is live. `--model` runs it on that harness and model instead of the tier's mapping (the tier is still recorded); a harness not registered, or a model the harness rejects, is refused before it starts. While the project's ratchet is on, draining or unreadable it starts on the harness's `unattended()` copy, so it refuses instead of stopping at a permission prompt (see "The ratchet", No prompts). Records the coordinator as soon as the terminal exists; if its first message was not delivered, it warns (exit 0) and says how to resend. Then the project's open lanes whose parent is gone become its children (see Parent) |

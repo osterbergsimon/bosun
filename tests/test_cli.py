@@ -492,6 +492,24 @@ class RoleKitTest(CliCase):
         self.assertIn(f"machine profile error: {path}: profiles.day.floor_gib", out)
         self.assertEqual(rc, 1)
 
+    def test_doctor_shows_the_active_profiles_lane_limits(self):
+        path = self.tmp / "config" / "bosun" / "machine.toml"
+        path.write_text("[profiles.gaming]\nlanes_max = 1\nlanes_per_tier = { deep = 1, top = 0 }\nroom_floor_gib = 12\n")
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn(f"from {path}\n  lane limits: lanes_max 1, lanes_per_tier deep 1 top 0, room_floor_gib 12\n", out)
+        path.write_text("[profiles.day]\nslots = { lanes = 1 }\n")
+        _, out, _ = self.run_cli("doctor")
+        self.assertNotIn("lane limits", out)
+
+    def test_doctor_names_a_profile_that_loosens_a_required_lane_cap(self):
+        config = self.tmp / "config" / "bosun" / "config.toml"
+        config.write_text(config.read_text() + "\n[gate.lane-cap]\nmax = 2\nrequired = true\n")
+        path = config.with_name("machine.toml")
+        path.write_text("[profiles.night]\nlanes_max = 3\n")
+        rc, out, _ = self.run_cli("doctor")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"machine profile error: {path}: profiles.night.lanes_max: 3 is looser than the machine's own 2", out)
+
     def test_doctor_with_no_roles_names_none(self):
         _, out, _ = self.run_cli("doctor")
         self.assertNotIn("skills not found", out)
@@ -2021,6 +2039,30 @@ class HarnessPerTierTest(CliCase):
         path.write_text(path.read_text().replace('"clean-checkout", "lane-cap"', '"clean-checkout"'))
         self.assertEqual(self.status()["projects"][0]["capacity"],
                          {"builders": {"used": 1, "cap": None}, "reviewers": {"used": 0, "cap": None}, "tiers": {}})
+
+    def test_the_active_profile_caps_lane_open_and_shows_in_status(self):
+        path = self.tmp / "config" / "bosun" / "config.toml"
+        profiles = path.with_name("machine.toml")
+        self.init_project()
+        path.write_text(path.read_text() + "\n[gate.lane-cap]\nmax = 2\nrequired = true\n")
+        self.ok("lane", "open", "orchard-abc.1", "--role", "builder")
+        profiles.write_text("[profiles.gaming]\nlanes_max = 1\nlanes_per_tier = { deep = 1 }\n")
+        rc, out, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder")
+        self.assertEqual((rc, out), (3, ""))
+        self.assertIn("profile gaming: 1 lane at most (1 active in orchard) (retry after 300s)", err)
+        self.assertEqual(self.status()["projects"][0]["capacity"],
+                         {"builders": {"used": 1, "cap": 1}, "reviewers": {"used": 0, "cap": 2},
+                          "tiers": {"deep": {"used": 0, "cap": 1}}})
+        self.assertIn("\n  tier caps: deep 0/1\n", self.ok("status"))
+        profiles.write_text("[profiles.night]\nlanes_max = 3\n")  # looser than the required gate
+        rc, _, err = self.run_cli("lane", "open", "orchard-abc.2", "--role", "builder")
+        self.assertEqual(rc, 1)
+        self.assertIn("profiles.night.lanes_max", err)
+        rc, out, err = self.run_cli("status", "--json")
+        self.assertEqual(rc, 0)
+        self.assertIn("orchard: lane capacity: ", err)
+        self.assertEqual(json.loads(out)["projects"][0]["capacity"]["builders"], {"used": 1, "cap": None})
+        self.assertEqual(json.loads(out)["projects"][0]["ready_count"], 2)
 
     def test_a_bad_lane_cap_option_does_not_break_status(self):
         path = self.tmp / "config" / "bosun" / "config.toml"

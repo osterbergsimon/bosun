@@ -198,6 +198,10 @@ class ProjectMergeTest(ConfigCase):
         self.assertEqual(c.gate_options["lane-cap"], {"max": 1})
         self.assertIn("lane-cap", c.required_gates)
 
+    def test_a_required_gate_keeps_the_machines_own_options(self):
+        c = self.load(project='[gate.lane-cap]\nmax = 1\n[gate.budget]\nx = 1')
+        self.assertEqual(c.required_options, {"lane-cap": {"max": 3}})
+
     def test_project_can_only_tighten_a_required_lane_cap(self):
         machine = MACHINE + "per_tier = { deep = 1 }\n"
         c = self.load(machine, project='[gate.lane-cap]\nmax = 2\nreviewers = 1\nper_tier = { deep = 0, top = 1 }')
