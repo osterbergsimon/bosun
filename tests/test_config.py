@@ -104,6 +104,16 @@ class LoadTest(ConfigCase):
         with self.assertRaisesRegex(ConfigError, "unknown key 'away_ci'"):
             self.load(machine='away_ci = "full"\n' + MACHINE)
 
+    def test_merge_is_a_project_key_squash_by_default(self):
+        self.assertEqual(self.load().merge, "squash")
+        for method in ("squash", "merge"):
+            self.assertEqual(self.load(project=f'merge = "{method}"\n').merge, method)
+        for bad in ('"rebase"', "true", '""'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "merge must be one of squash, merge"):
+                self.load(project=f"merge = {bad}\n")
+        with self.assertRaisesRegex(ConfigError, "unknown key 'merge'"):
+            self.load(machine='merge = "merge"\n' + MACHINE)
+
     def test_shared_lessons_is_machine_only(self):
         c = self.load(machine='shared_lessons = "basic-memory:shared"\n' + MACHINE)
         self.assertEqual(c.shared_lessons, "basic-memory:shared")

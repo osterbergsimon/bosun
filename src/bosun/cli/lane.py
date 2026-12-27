@@ -394,9 +394,9 @@ def cmd_lane_merge(args: argparse.Namespace) -> int:
             refusal = f"cannot check the head for away commits ({e})"
     if refusal:
         raise CliError(f"{args.lane}: {refusal}")
-    sha = str(pr["headRefOid"])
+    sha, cfg = str(pr["headRefOid"]), load(repo)
     try:
-        m = subprocess.run(["gh", "pr", "merge", str(number), "--squash", "--delete-branch",
+        m = subprocess.run(["gh", "pr", "merge", str(number), f"--{cfg.merge}", "--delete-branch",
                             "--match-head-commit", sha], cwd=repo, capture_output=True, text=True, timeout=300)
     except (OSError, subprocess.SubprocessError) as e:
         raise CliError(f"{args.lane}: gh pr merge failed: {e}; lane left open") from None
@@ -404,7 +404,7 @@ def cmd_lane_merge(args: argparse.Namespace) -> int:
         detail = (m.stderr or m.stdout).strip()
         raise CliError(f"{args.lane}: gh pr merge failed: {detail}; lane left open")
     store = StateStore()
-    ports = build_ports(project, repo, lane_config(load(repo), rec), store)
+    ports = build_ports(project, repo, lane_config(cfg, rec), store)
     record_merged(project, args.lane, ports, store, pr=number, sha=sha)
     result = close_lane(project, args.lane, "merged", ports, store,
                         reason=args.reason or f"PR #{number} merged")

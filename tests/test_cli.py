@@ -41,7 +41,7 @@ STATUSES = {s.value for s in AgentStatus}
 
 
 def git(*args, cwd):
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
 class CliCase(unittest.TestCase):
@@ -1618,6 +1618,59 @@ class MergeTest(CliCase):
         self.assertFalse(self.ws.exists())
         self.assertTrue(any(e[:2] == ("close", "orchard-abc.1") for e in bosun_clifake.FakeTracker.log))
         self.assertEqual(self.status()["projects"][0]["lanes"], [])
+
+    def merged_for_real(self, method):
+        """A lane whose branch origin's main took as GitHub would, by `method` (`merge` in project.toml when
+        not squash); then `lane merge`. Gives the gh log."""
+        self.open_lane()
+        if method != "squash":
+            with open(self.repo / ".bosun" / "project.toml", "a") as f:
+                f.write(f'merge = "{method}"\n')
+            git("commit", "-q", "-am", "merge method", cwd=self.repo)
+            git("push", "-q", cwd=self.repo)
+        ws = self.ws
+        branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=ws)
+        (ws / "feature.txt").write_text("feature\n")
+        git("add", "feature.txt", cwd=ws)
+        git("commit", "-q", "-m", "feature", cwd=ws)
+        git("push", "-q", "origin", branch, cwd=ws)
+        head = git("rev-parse", "HEAD", cwd=ws)
+        other = self.tmp / "github"  # where the merge happens: not the main checkout, which must pull it
+        git("clone", "-q", str(self.tmp / "origin.git"), str(other), cwd=self.tmp)
+        git("fetch", "-q", "origin", branch, cwd=other)
+        if method == "squash":
+            git("merge", "-q", "--squash", "FETCH_HEAD", cwd=other)
+            git("commit", "-q", "-m", "feature (#41)", cwd=other)
+        else:
+            git("merge", "-q", "--no-ff", "-m", "Merge pull request #41", "FETCH_HEAD", cwd=other)
+        git("push", "-q", "origin", "HEAD:main", f":refs/heads/{branch}", cwd=other)  # as --delete-branch
+        self.set_pr(headRefOid=head)
+        self.assertEqual(self.ok("lane", "merge", "abc-1", "--head", head), f"merged abc-1 PR #41 {head[:7]}\n")
+        self.assertFalse(ws.exists())
+        self.assertEqual(git("branch", "--list", branch, cwd=self.repo), "")
+        self.assertTrue(any(e[:2] == ("close", "orchard-abc.1") for e in bosun_clifake.FakeTracker.log))
+        kinds = [json.loads(l)["kind"] for l in
+                 (self.tmp / "state" / "bosun" / "orchard" / "ledger.jsonl").read_text().splitlines()]
+        self.assertEqual(kinds, ["lane.merged", "lane.closed"])
+        self.assertEqual(self.status()["projects"][0]["lanes"], [])
+        self.assertTrue((self.repo / "feature.txt").exists())  # the main checkout pulled the merge
+        log = (self.fakebin / "gh.log").read_text()
+        self.assertIn(f"pr merge 41 --{method} --delete-branch --match-head-commit {head}", log)
+        return log
+
+    def test_merge_follows_the_project_method(self):
+        for method, other, parents in (("squash", "--merge ", 2), ("merge", "--squash", 3)):
+            with self.subTest(method):
+                self.setUp()
+                self.assertNotIn(other, self.merged_for_real(method))
+                self.assertEqual(len(git("rev-list", "--parents", "-1", "HEAD", cwd=self.repo).split()), parents)
+
+    def test_a_bad_merge_method_merges_nothing(self):
+        self.open_lane()
+        self.set_pr()
+        with open(self.repo / ".bosun" / "project.toml", "a") as f:
+            f.write('merge = "rebase"\n')
+        self.assertIn("merge must be one of squash, merge", self.refused())
 
     def test_merge_json_and_reason(self):
         self.open_lane()
