@@ -246,19 +246,27 @@ def _check_gate_option_names(tables: Mapping[str, Mapping[str, Any]], path: Path
 LANE_CAP_DEFAULTS: Mapping[str, Any] = {"max": 3, "reviewers": 2}
 
 
+def _whole_caps(opts: Mapping[str, Any], path: Path) -> None:
+    """A required lane-cap's machine `max`, `reviewers` and `per_tier` caps are whole numbers."""
+    tiers = opts.get("per_tier", {})
+    checks = [(n, opts[n]) for n in LANE_CAP_DEFAULTS if n in opts]
+    checks += [(f"per_tier.{t}", v) for t, v in tiers.items()] if isinstance(tiers, Mapping) else [("per_tier", None)]
+    for name, value in checks:
+        if not (type(value) is int and value >= 0):
+            raise ConfigError(f"{path}: gate.lane-cap: {name} must be a whole number of 0 or more")
+
+
 def _check_tightens(machine: Mapping[str, Any], opts: Mapping[str, Any], path: Path) -> None:
     """A project's [gate.lane-cap] when the machine marks the gate required: `max`, `reviewers` and each
     `per_tier` cap at most the machine's (or the default), and every tier the machine caps still capped."""
-    tiers = machine.get("per_tier", {})
-    tiers = tiers if isinstance(tiers, Mapping) else {}
-    mine = opts.get("per_tier", {})
+    tiers, mine = machine.get("per_tier", {}), opts.get("per_tier", {})
     checks = [(n, opts[n], machine.get(n, default)) for n, default in LANE_CAP_DEFAULTS.items() if n in opts]
     if not isinstance(mine, Mapping):
         checks.append(("per_tier", None, None))  # not a table: refused
     elif "per_tier" in opts:
         checks += [(f"per_tier.{t}", mine.get(t), tiers.get(t)) for t in sorted({*mine, *tiers})]
-    for name, value, limit in checks:  # a whole number, no higher than an int limit
-        if not (type(value) is int and value >= 0 and (type(limit) is not int or value <= limit)):
+    for name, value, limit in checks:  # a whole number, no higher than the machine's limit
+        if not (type(value) is int and value >= 0 and (limit is None or value <= limit)):
             raise ConfigError(f"{path}: gate.lane-cap: {name} may only be lowered here: the machine config "
                               "marks the gate required")
 
@@ -521,6 +529,8 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             raise ConfigError(f"{mpath}: gate.{name}.required must be true or false")
         if flag:
             required.add(name)
+    if "lane-cap" in required:
+        _whole_caps(gate_tables.get("lane-cap", {}), mpath)
     gates = _names(mdata, "gates", mpath)
     for name in sorted(required):
         if name not in gates:
