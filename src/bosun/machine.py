@@ -89,10 +89,11 @@ def _check(key: str, name: str, profile: Any, now: datetime.datetime) -> str | N
         holds &= os.path.exists(os.path.expanduser(written))
         reasons.append(f"when_file {written} exists")
     if "hours" in profile:
-        hours = re.fullmatch(r"([0-9]{1,2})-([0-9]{1,2})", str(profile["hours"]))
-        start, end = (int(hours[1]), int(hours[2])) if hours else (0, 0)
-        if not isinstance(profile["hours"], str) or not hours or max(start, end) > 23 or start == end:
+        written = profile["hours"]
+        hours = re.fullmatch(r"([0-9]{1,2})-([0-9]{1,2})", written) if isinstance(written, str) else None
+        start, end = map(int, hours.groups()) if hours else (0, 0)
+        if not hours or max(start, end) > 23 or start == end:
             raise ValueError(f"{key}.hours: needs two different hours from 0 to 23, such as \"22-07\"")
         holds &= start <= now.hour < end if start < end else (now.hour >= start or now.hour < end)
-        reasons.append(f"hours {profile['hours']}")
+        reasons.append(f"hours {written}")
     return (", ".join(reasons) or "no condition") if holds else None

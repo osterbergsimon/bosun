@@ -281,8 +281,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         ok = False
     try:
         profile = active_profile()
-        print(f"machine profile: {profile.name or 'none'} ({profile.why}" + (f" at {machine_path()})"
-              if profile.why == "no machine.toml" else f") from {machine_path()}"))
+        if profile.why == "no machine.toml":
+            print(f"machine profile: none ({profile.why} at {machine_path()})")
+        else:
+            print(f"machine profile: {profile.name or 'none'} ({profile.why}) from {machine_path()}")
     except ConfigError as e:
         print(f"machine profile error: {e}")
         ok = False

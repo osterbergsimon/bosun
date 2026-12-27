@@ -113,7 +113,7 @@ def read_profile(path=None, now=None):
         raise ValueError(f"{path}: {e}") from None
     try:
         return choose(data, now or datetime.datetime.now())
-    except (ValueError, argparse.ArgumentTypeError) as e:
+    except ValueError as e:
         raise ValueError(f"{path}: {e}") from None
 
 
@@ -157,12 +157,13 @@ def check(key, profile, values, now):
         holds &= os.path.exists(os.path.expanduser(written))
         reasons.append(f"when_file {written} exists")
     if "hours" in values:
-        hours = re.fullmatch(r"([0-9]{1,2})-([0-9]{1,2})", str(values["hours"]))
-        start, end = (int(hours[1]), int(hours[2])) if hours else (0, 0)
-        if not isinstance(values["hours"], str) or not hours or max(start, end) > 23 or start == end:
+        written = values["hours"]
+        hours = re.fullmatch(r"([0-9]{1,2})-([0-9]{1,2})", written) if isinstance(written, str) else None
+        start, end = map(int, hours.groups()) if hours else (0, 0)
+        if not hours or max(start, end) > 23 or start == end:
             raise ValueError(f"{key}.hours: needs two different hours from 0 to 23, such as \"22-07\"")
         holds &= start <= now.hour < end if start < end else (now.hour >= start or now.hour < end)
-        reasons.append(f"hours {values['hours']}")
+        reasons.append(f"hours {written}")
     return (", ".join(reasons) or "no condition") if holds else None
 
 
@@ -373,8 +374,8 @@ def clock(seconds):
 
 
 def status(state, profile):
-    name, why, slots, _ = profile
-    print(f"profile: {name or 'none'} ({why})")
+    active, why, slots, _ = profile
+    print(f"profile: {active or 'none'} ({why})")
     row = "{:<10} {:>4} {:>8} {:>9} {:>9}  {:<16} {}".format
     rows = [row("POOL", "SLOT", "PID", "AGE", "CPU", "LOCKS", "COMMAND")]
     gate = lock(state / "gate", wait=True)  # so that a run trying for a slot does not look like a holder
