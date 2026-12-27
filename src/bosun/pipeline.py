@@ -877,8 +877,9 @@ def close_lane(
         attempt(f"teardown {type(wrapper).__name__}", lambda w=wrapper: w.teardown(lane_id))
     if record.workspace is not None and record.workspace.mode != "none" and outcome in ("merged", "abandoned"):
         ws = record.workspace
-        # A merged lane was squash-merged into its base, or merged into an away branch, after
-        # the merge gate checked it, so its branch never looks merged to git here; removing it must not wait for that.
+        # A merged lane was merged into its base (squashed or with a merge commit, as the project's `merge`
+        # says), or squashed onto an away branch, after the merge gate checked it; git here may not see its
+        # branch as merged (a squash never shows), so removing it must not wait for that.
         removed = attempt("workspace remove",
                           lambda: ports.workspace.remove(ws, force=force or outcome == "merged"))
     if closes_issue:
