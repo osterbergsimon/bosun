@@ -198,6 +198,30 @@ class ProjectMergeTest(ConfigCase):
         self.assertEqual(c.gate_options["lane-cap"], {"max": 1})
         self.assertIn("lane-cap", c.required_gates)
 
+    def test_project_can_only_tighten_a_required_lane_cap(self):
+        machine = MACHINE + "per_tier = { deep = 1 }\n"
+        c = self.load(machine, project='[gate.lane-cap]\nmax = 2\nreviewers = 1\nper_tier = { deep = 0, top = 1 }')
+        self.assertEqual(c.gate_options["lane-cap"], {"max": 2, "reviewers": 1, "per_tier": {"deep": 0, "top": 1}})
+        for opts, name in (("max = 4", "max"), ("reviewers = 3", "reviewers"),  # reviewers unset: its default, 2
+                           ('max = "1"', "max"), ("max = 1.5", "max"), ("reviewers = true", "reviewers"),
+                           ("per_tier = { deep = 2 }", "per_tier.deep"), ("per_tier = { top = 1 }", "per_tier.deep"),
+                           ("per_tier = { top = -1, deep = 1 }", "per_tier.top"), ("per_tier = 1", "per_tier")):
+            with self.subTest(opts=opts), self.assertRaisesRegex(
+                    ConfigError, f"gate.lane-cap: {name} .*machine config marks the gate required"):
+                self.load(machine, project=f"[gate.lane-cap]\n{opts}")
+
+    def test_a_required_lane_cap_needs_whole_numbers_in_the_machine_file(self):
+        for opts, name in (('max = "x"', "max"), ("reviewers = 1.5", "reviewers"),
+                           ("per_tier = { deep = true }", "per_tier.deep"), ("per_tier = 1", "per_tier")):
+            with self.subTest(opts=opts), self.assertRaisesRegex(ConfigError, f"gate.lane-cap: {name} must be"):
+                self.load(MACHINE.replace("max = 3\n", "") + opts + "\n")
+        self.assertEqual(self.load(MACHINE + "per_tier = { deep = 0 }\n").gate_options["lane-cap"]["per_tier"], {"deep": 0})
+
+    def test_project_may_loosen_a_lane_cap_that_is_not_required(self):
+        c = self.load(MACHINE.replace("required = true", ""),
+                      project="[gate.lane-cap]\nmax = 9\nreviewers = 9\nper_tier = { top = 3 }")
+        self.assertEqual(c.gate_options["lane-cap"], {"max": 9, "reviewers": 9, "per_tier": {"top": 3}})
+
     def test_unprefixed_entry(self):
         with self.assertRaisesRegex(ConfigError, "must be \\+name or -name"):
             self.load(project='hooks = ["ledger"]')

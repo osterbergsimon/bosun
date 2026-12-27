@@ -40,10 +40,12 @@ Project {
                                    // phase: the cycle's phase ("idle", "scout", "build", "review", "merge"),
                                    // or "draining" once the period drains (off, or its end passed) and the
                                    // cycle is idle. on stays true until `bosun ratchet drained`.
-  capacity: { builders: Usage, reviewers: Usage },
+  capacity: { builders: Usage, reviewers: Usage, tiers: { [tier: string]: Usage } },
                                    // lanes working or awaiting review, counted always: builders (builder,
                                    // frontend-builder, team-lead, debugger, scout) and reviewers (reviewer, design-reviewer) apart; the
-                                   // coordinator counts toward neither. cap comes from the lane-cap gate
+                                   // coordinator counts toward neither. cap comes from the lane-cap gate.
+                                   // tiers: one entry per tier the gate's per_tier caps (cap never null),
+                                   // counting the builders on that tier or on its model; {} when none
   coordinator: { lane_id: string, address: string or null, status: Status, model: string or null, pending: number or null } or null,
                                    // model: as on a Lane (the model that runs it; null for one recorded before)
                                    // pending: as on a Lane
@@ -169,7 +171,8 @@ lanes it cannot see.
         { "id": "bosun-hka.8", "title": "Show the ready issues in the sidebar", "priority": 1, "type": "feature" }
       ],
       "ratchet": null,
-      "capacity": { "builders": { "used": 1, "cap": 3 }, "reviewers": { "used": 1, "cap": 2 } },
+      "capacity": { "builders": { "used": 1, "cap": 3 }, "reviewers": { "used": 1, "cap": 2 },
+                    "tiers": { "top": { "used": 0, "cap": 1 } } },
       "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle", "model": "claude:opus", "pending": null },
       "parked": [],
       "lanes": [

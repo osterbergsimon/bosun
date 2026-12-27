@@ -173,6 +173,11 @@ class TellTest(Files):
         self.tell()
         self.assertEqual(self.told(), ["abc-2"])
 
+    def test_an_exited_coordinator_is_not_sent_to(self):
+        self.rows(COORD | {"status": "exited"}, row("abc-1"))
+        self.tell()
+        self.assertEqual(self.told(), ["abc-1"])
+
     def test_a_default_harness_model_name_with_a_colon_is_still_that_harness(self):
         self.rows(row("bare", model="us.example.claude-sonnet-v1:0"), row("other", model="opencode:some/model:free"))
         self.tell()
