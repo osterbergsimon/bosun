@@ -27,30 +27,48 @@ ln -sf "$PWD/contrib/heavy/heavy" ~/.local/bin/heavy
 | `--mem SIZE` | one slot | Memory the job needs (`512M`, `12G`, `1T`). It takes as many slots as that fills: with 8G slots, `12G` takes 2. A job that asks for more than the pool has takes the whole pool, with the pool's total memory. |
 | `--lock NAME` | none | A named lock to hold as well; repeatable. One job at a time holds a name, across all pools. |
 | `--max TIME` | `2h` | Stop the job after this long (`30s`, `90m`, `2h`); at most 30 days (`720h`). |
-| `--status` | | Each slot and what holds it: pid, age, CPU time (`-` where there is no `/proc`), locks and command. A `turn` row shows a large job that holds its pool back, and for how long (see "A large job gets its turn"). |
+| `--status` | | The active profile and why (see "The machine profiles"), then each slot and what holds it: pid, age, CPU time (`-` where there is no `/proc`), locks and command. A `turn` row shows a large job that holds its pool back, and for how long (see "A large job gets its turn"). |
 
 Names use letters, digits, `-` and `_`.
 
-## The limits file
+## The machine profiles
 
-`~/.config/heavy/limits.toml` (under `$XDG_CONFIG_HOME` if set; `HEAVY_LIMITS` names another file):
+`heavy` takes its slots and `slot_mem` from the active profile of bosun's `machine.toml`:
+`~/.config/bosun/machine.toml` (under `$XDG_CONFIG_HOME` if set; `BOSUN_MACHINE_TOML` names another file).
+It reads that file itself and works without bosun installed.
 
 ```toml
-slot_mem = "8G"   # memory per slot
+[profiles.gaming]
+when_file = "~/.local/state/demo/gaming"    # holds while this file exists
+slots = { lanes = 1, ci = 0 }               # slots per pool
+slot_mem = "8G"                             # memory per slot
 
-[slots]           # slots per pool
-lanes = 3
-ci = 2
+[profiles.night]
+hours = "22-07"                             # local time, from 22:00 to before 07:00
+slots = { lanes = 3, ci = 2 }
+
+[profiles.day]                              # no condition: always holds
+slots = { lanes = 2, ci = 1 }
+slot_mem = "12G"
 ```
 
-- What the file leaves out keeps its default: `lanes = 2`, `ci = 1`, 1 for any other pool, `slot_mem = "8G"`.
-  No file means all defaults.
-- A waiting `heavy` reads it again at every try (twice a second), so a change applies at once. Running jobs are
-  never stopped by a lower limit, but they count: nothing new starts until the pool is under it.
+- The active profile is the first, in file order, whose conditions all hold, so `gaming` listed first wins.
+  The rules, which bosun's core follows too, are in `docs/architecture.md` ("The machine profiles").
+- What a profile leaves out keeps its default: `lanes = 2`, `ci = 1`, 1 for any other pool,
+  `slot_mem = "8G"`. No file, or no profile that holds, means all defaults.
+- `heavy --status` shows the active profile and why on its first line, e.g.
+  `profile: gaming (when_file ~/.local/state/demo/gaming exists)` or `profile: none (no machine.toml)`.
+- A waiting `heavy` reads the file again at every try (twice a second), so a condition file that appears, an
+  hour that turns or an edit applies at once. Running jobs are never stopped by a lower limit, but they count:
+  nothing new starts until the pool is under it.
 - `0` pauses a pool: its jobs wait until the number goes up.
-- `heavy` knows nothing of day, night or who is at the machine. A script of yours that does can write this
-  file. Write a new file and rename it into place: a broken file is an error for a `heavy` that starts, while
-  one already waiting keeps the limits it read before.
+- A broken file, or an unknown key, is an error for a `heavy` that starts, while one already waiting keeps the
+  profile it read before. Write a new file and rename it into place.
+
+Your machine's side only creates and removes condition files: a game launcher touches `gaming` and removes it
+on exit; an away script does the same with `away`. To use the machine fully when it is idle, list an `idle`
+profile first, with `when_file = "~/.local/state/demo/idle"` and larger slots, and let an idle watcher create
+and remove that file.
 
 ## Examples
 
@@ -131,7 +149,7 @@ left the group is not stopped and keeps the slot until it ends.
   with a line on stderr.
 - `124` when the `--max` time was up and the job exited 0: told to stop, or by itself at that very moment. Any
   other code of such a job stays its own. A line on stderr says that the time was up in every case.
-- `125` for an error of `heavy` itself: a bad option, no such command, a broken limits file, a new lock inside
+- `125` for an error of `heavy` itself: a bad option, no such command, a broken `machine.toml`, a new lock inside
   a heavy job.
 
 ## Tests

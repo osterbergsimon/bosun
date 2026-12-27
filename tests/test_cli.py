@@ -475,6 +475,23 @@ class RoleKitTest(CliCase):
         self.assertIn("gates: clean-checkout, lane-cap (default)", out)
         self.assertIn("hooks: none (set)", out)
 
+    def test_doctor_shows_the_active_machine_profile_and_why(self):
+        os.environ.pop("BOSUN_MACHINE_TOML", None)
+        path = self.tmp / "config" / "bosun" / "machine.toml"
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn(f"machine profile: none (no machine.toml at {path})", out)
+        gaming = self.tmp / "gaming"
+        path.write_text(f'[profiles.gaming]\nwhen_file = "{gaming}"\n[profiles.day]\n')
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn(f"machine profile: day (no condition) from {path}", out)
+        gaming.touch()
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn(f"machine profile: gaming (when_file {gaming} exists) from {path}", out)
+        path.write_text("[profiles.day]\nfloor_gib = 6\n")
+        rc, out, _ = self.run_cli("doctor")
+        self.assertIn(f"machine profile error: {path}: profiles.day.floor_gib", out)
+        self.assertEqual(rc, 1)
+
     def test_doctor_with_no_roles_names_none(self):
         _, out, _ = self.run_cli("doctor")
         self.assertNotIn("skills not found", out)

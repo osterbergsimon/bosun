@@ -1,6 +1,6 @@
 """contrib/heavy/heavy: slots, named locks, the memory cap and the time limit.
 
-Every test has its own state folder, limits file and PATH: PATH holds only links to a few plain commands
+Every test has its own state folder, machine.toml and PATH: PATH holds only links to a few plain commands
 and, where a test wants systemd, a fake `systemd-run` and `systemctl`. The real ones are never reached.
 """
 
@@ -45,18 +45,20 @@ class HeavyTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        self.state, self.limits, self.bin = self.tmp / "state", self.tmp / "limits.toml", self.tmp / "bin"
+        self.state, self.limits, self.bin = self.tmp / "state", self.tmp / "machine.toml", self.tmp / "bin"
         self.bin.mkdir()
         for name in ("sh", "sleep", "true"):
             (self.bin / name).symlink_to(shutil.which(name))
         self.env = {"PATH": str(self.bin), "HOME": str(self.tmp), "HEAVY_DIR": str(self.state),
-                    "HEAVY_LIMITS": str(self.limits)}
+                    "BOSUN_MACHINE_TOML": str(self.limits)}
         self.set_limits(lanes=1)
 
     # helpers
 
     def set_limits(self, slot_mem="8G", **slots):
-        lines = [f'slot_mem = "{slot_mem}"', "[slots]", *(f"{pool} = {n}" for pool, n in slots.items())]
+        """machine.toml with one profile that always holds."""
+        lines = ["[profiles.test]", f'slot_mem = "{slot_mem}"', "[profiles.test.slots]",
+                 *(f"{pool} = {n}" for pool, n in slots.items())]
         new = self.tmp / "limits.new"
         new.write_text("\n".join(lines) + "\n")
         new.replace(self.limits)
@@ -155,7 +157,7 @@ class HeavyTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0)
         self.assertFalse(self.held("slot.lanes.0"))
 
-    # the limits file
+    # machine.toml
 
     def test_limits_are_read_again_while_waiting(self):
         self.job("first")
@@ -191,7 +193,8 @@ class HeavyTest(unittest.TestCase):
     def test_a_broken_file_is_an_error_at_the_start_and_ignored_while_waiting(self):
         self.job("first")
         waiting = self.waiter("--", "true")
-        for text in ("[slots", "[slots]\nlanes = -1", "[slots]\nlanes = true", 'slot_mem = "lots"', "slots = 3"):
+        for text in ("[profiles", "[profiles.day.slots]\nlanes = -1", "[profiles.day]\nslot_mem = \"lots\"",
+                     "slots = 3", "[profiles.day]\nfloor_gib = 6"):
             with self.subTest(text):
                 self.limits.write_text(text)
                 refused = self.heavy("--", "true")
@@ -200,6 +203,22 @@ class HeavyTest(unittest.TestCase):
         self.assertIsNone(waiting.poll())
         self.release("first")
         self.assertEqual(waiting.wait(WAIT), 0)
+
+    def test_a_condition_file_that_appears_while_waiting_applies_at_once(self):
+        gaming = self.tmp / "gaming"
+        self.limits.write_text(f'[profiles.gaming]\nwhen_file = "{gaming}"\nslots = {{ lanes = 2 }}\n'
+                               "[profiles.day]\nslots = { lanes = 1 }\n")
+        self.job("first")
+        second = self.waiter("--", "true")
+        gaming.touch()
+        self.assertEqual(second.wait(WAIT), 0)
+
+    def test_the_old_limits_file_is_not_read(self):
+        old = self.tmp / "config" / "heavy" / "limits.toml"
+        old.parent.mkdir(parents=True)
+        old.write_text("[slots]\nlanes = 0\n")
+        self.env.update(XDG_CONFIG_HOME=str(self.tmp / "config"), HEAVY_LIMITS=str(old))
+        self.assertEqual(self.heavy("--", "true").returncode, 0)
 
     # memory
 
@@ -396,9 +415,19 @@ class HeavyTest(unittest.TestCase):
         rows = {tuple(line.split()[:2]): line for line in status.stdout.splitlines()}
         for text in (str(self.pid("first")), "orchard", "sh -c"):
             self.assertIn(text, rows["lanes", "0"])
-        self.assertEqual(len(status.stdout.splitlines()), 4)
+        self.assertEqual(len(status.stdout.splitlines()), 5)
+        self.assertEqual(status.stdout.splitlines()[0], "profile: test (no condition)")
         self.assertIn("free", rows["lanes", "1"])
         self.assertIn("free", rows["ci", "0"])
+
+    def test_status_says_why_a_profile_holds_or_that_none_does(self):
+        away = self.tmp / "away"
+        self.limits.write_text(f'[profiles.away]\nwhen_file = "{away}"\n')
+        self.assertEqual(self.heavy("--status").stdout.splitlines()[0], "profile: none (no profile holds)")
+        away.touch()
+        self.assertEqual(self.heavy("--status").stdout.splitlines()[0], f"profile: away (when_file {away} exists)")
+        self.limits.unlink()
+        self.assertEqual(self.heavy("--status").stdout.splitlines()[0], "profile: none (no machine.toml)")
 
     def test_status_shows_who_holds_the_turn(self):
         self.set_limits(lanes=2)
