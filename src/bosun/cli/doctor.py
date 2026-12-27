@@ -262,9 +262,7 @@ def doctor_profiles(profiles: Sequence[Profile], cfg: Config, reg: Registry) -> 
     for profile in profiles:
         for key, limit in configured.items():
             table, _, tier = key.partition(".")
-            value = profile.values.get(table)
-            if tier and value is not None:
-                value = value.get(tier)
+            value = profile.values.get(table, {}).get(tier) if tier else profile.values.get(key)
             if value is not None and (value <= limit if key == "room_floor_gib" else value >= limit):
                 print(f"  note: profiles.{profile.name}.{key} {value} has no effect on the configured {limit}")
     return ok
