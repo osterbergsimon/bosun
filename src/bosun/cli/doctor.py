@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 
 from ..config import Config, ConfigError, RoleKit, missing_checks
 from ..errors import ApiMismatch, PortError
+from ..machine import active_profile, machine_path
 from ..model import TIERS
 from ..pipeline import machine_problem, missing_programs
 from ..registry import Registry
@@ -277,6 +278,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             ok = False
     except (ConfigError, ApiMismatch) as e:
         print(f"config error: {e}")
+        ok = False
+    try:
+        profile = active_profile()
+        if profile.why == "no machine.toml":
+            print(f"machine profile: none ({profile.why} at {machine_path()})")
+        else:
+            print(f"machine profile: {profile.name or 'none'} ({profile.why}) from {machine_path()}")
+    except ConfigError as e:
+        print(f"machine profile error: {e}")
         ok = False
     try:
         projects = core.read_projects()

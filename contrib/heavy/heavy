@@ -9,6 +9,7 @@ gone, whatever happens to heavy. Slots and named locks are taken together or not
 """
 
 import argparse
+import datetime
 import fcntl
 import functools
 import json
@@ -28,8 +29,9 @@ TIMED_OUT = 124  # for a job that exits 0 although its --max time was up, as tim
 LONGEST = 30 * 86400  # the largest --max, in seconds: systemd refuses absurd ones
 POLL = 0.5  # seconds between two tries for a slot
 GRACE = 10  # seconds between SIGTERM and SIGKILL
-SLOTS = {"lanes": 2, "ci": 1}  # without a limits file; any other pool has 1
+SLOTS = {"lanes": 2, "ci": 1}  # when no profile holds; any other pool has 1
 SLOT_MEM = "8G"
+NAME = r"[A-Za-z0-9_-]+"  # of a pool, a lock or a profile
 INSIDE = "HEAVY_JOB_LOCKS"  # set in a job's environment: the named locks it holds
 
 
@@ -57,7 +59,7 @@ duration = amount({"s": 1, "m": 60, "h": 3600}, "90m")
 
 
 def name(text):
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", text):
+    if not re.fullmatch(NAME, text):
         raise argparse.ArgumentTypeError(f"{text!r}: use letters, digits, - and _")
     return text
 
@@ -88,25 +90,81 @@ def parse(argv):
     return args
 
 
-# The limits file
+# The machine profiles
 
-def read_limits():
-    """(slots per pool, bytes per slot); ValueError when the file is not valid."""
+def machine_path():
+    """bosun's machine.toml, which heavy reads without bosun installed."""
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    path = Path(os.environ.get("HEAVY_LIMITS") or config / "heavy" / "limits.toml")
+    return Path(os.environ.get("BOSUN_MACHINE_TOML") or config / "bosun" / "machine.toml")
+
+
+def read_profile(path=None, now=None):
+    """(the active profile's name or None, why, slots per pool, bytes per slot); ValueError when not valid.
+
+    The same rules as bosun's src/bosun/machine.py, tested against the same cases: the first profile, in file
+    order, whose conditions all hold. See README.md, "The machine profiles".
+    """
+    path = path or machine_path()
     try:
         data = tomllib.loads(path.read_text())
     except FileNotFoundError:
-        data = {}
+        return None, "no machine.toml", SLOTS, size(SLOT_MEM)
     except (OSError, ValueError) as e:
         raise ValueError(f"{path}: {e}") from None
-    slots = data.get("slots", {})
-    if not isinstance(slots, dict) or any(type(n) is not int or n < 0 for n in slots.values()):
-        raise ValueError(f"{path}: [slots] needs a whole number, 0 or more, for each pool")
     try:
-        return SLOTS | slots, size(str(data.get("slot_mem", SLOT_MEM)))
-    except argparse.ArgumentTypeError as e:
-        raise ValueError(f"{path}: slot_mem: {e}") from None
+        return choose(data, now or datetime.datetime.now())
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from None
+
+
+def choose(data, now):
+    for key in set(data) - {"profiles"}:
+        raise ValueError(f"{key}: unknown key")
+    profiles = data.get("profiles", {})
+    if not isinstance(profiles, dict):
+        raise ValueError("profiles: needs a table of profiles")
+    chosen = None
+    for profile, values in profiles.items():
+        why = check(f"profiles.{profile}", profile, values, now)
+        if chosen is None and why is not None:
+            chosen = profile, why, SLOTS | values.get("slots", {}), size(values.get("slot_mem", SLOT_MEM))
+    return chosen or (None, "no profile holds", SLOTS, size(SLOT_MEM))
+
+
+def check(key, profile, values, now):
+    """Why the profile holds, or None when it does not; ValueError when it is not valid."""
+    if not re.fullmatch(NAME, profile):
+        raise ValueError(f"{key}: use letters, digits, - and _ in a profile's name")
+    if not isinstance(values, dict):
+        raise ValueError(f"{key}: needs a table")
+    for unknown in set(values) - {"when_file", "hours", "slots", "slot_mem"}:
+        raise ValueError(f"{key}.{unknown}: unknown key")
+    slots = values.get("slots", {})
+    if not isinstance(slots, dict):
+        raise ValueError(f"{key}.slots: needs a table of pools")
+    for pool, count in slots.items():
+        if not re.fullmatch(NAME, pool) or type(count) is not int or count < 0:
+            raise ValueError(f"{key}.slots.{pool}: needs a pool name of letters, digits, - and _, "
+                             "and a whole number, 0 or more")
+    mem = values.get("slot_mem", SLOT_MEM)
+    if not isinstance(mem, str) or not re.fullmatch(r"[1-9][0-9]*[MGT]", mem):
+        raise ValueError(f"{key}.slot_mem: needs an amount such as \"12G\"")
+    reasons, holds = [], True
+    if "when_file" in values:
+        written = values["when_file"]
+        if not isinstance(written, str) or not os.path.isabs(os.path.expanduser(written)):
+            raise ValueError(f"{key}.when_file: needs a path that starts with / or ~")
+        holds &= os.path.exists(os.path.expanduser(written))
+        reasons.append(f"when_file {written} exists")
+    if "hours" in values:
+        written = values["hours"]
+        hours = re.fullmatch(r"([0-9]{1,2})-([0-9]{1,2})", written) if isinstance(written, str) else None
+        start, end = map(int, hours.groups()) if hours else (0, 0)
+        if not hours or max(start, end) > 23 or start == end:
+            raise ValueError(f"{key}.hours: needs two different hours from 0 to 23, such as \"22-07\"")
+        holds &= start <= now.hour < end if start < end else (now.hour >= start or now.hour < end)
+        reasons.append(f"hours {written}")
+    return (", ".join(reasons) or "no condition") if holds else None
 
 
 # Slots and locks
@@ -175,13 +233,13 @@ def take(state, args, want, count, locks, turn):
     return keep, turn
 
 
-def wait_for_slots(state, args, limits):
+def wait_for_slots(state, args, profile):
     """Wait until the job may run: (open files, how many of them are slots, bytes of memory)."""
     locks = sorted(set(args.lock))
     told = warned = False
     turn = None
     while True:
-        slots, slot_mem = limits
+        _, _, slots, slot_mem = profile
         count = slots.get(args.pool, 1)
         want = min(-(-(args.mem or 1) // slot_mem), count)
         fds, turn = take(state, args, want, count, locks, turn)
@@ -193,10 +251,10 @@ def wait_for_slots(state, args, limits):
             told = True
         time.sleep(POLL)
         try:
-            limits = read_limits()
-        except ValueError as e:  # perhaps half written: go on with the last good limits
+            profile = read_profile()
+        except ValueError as e:  # perhaps half written: go on with the last good profile
             if not warned:
-                say(f"{e}; keeping the limits read before")
+                say(f"{e}; keeping the profile read before")
                 warned = True
 
 
@@ -315,7 +373,9 @@ def clock(seconds):
     return "-" if seconds is None else f"{int(seconds) // 3600}:{int(seconds) // 60 % 60:02}:{int(seconds) % 60:02}"
 
 
-def status(state, slots):
+def status(state, profile):
+    active, why, slots, _ = profile
+    print(f"profile: {active or 'none'} ({why})")
     row = "{:<10} {:>4} {:>8} {:>9} {:>9}  {:<16} {}".format
     rows = [row("POOL", "SLOT", "PID", "AGE", "CPU", "LOCKS", "COMMAND")]
     gate = lock(state / "gate", wait=True)  # so that a run trying for a slot does not look like a holder
@@ -349,19 +409,19 @@ def main(argv):
         os.execvp(args.cmd[0], args.cmd)
     state = state_dir()
     try:
-        limits = read_limits()
+        profile = read_profile()
     except ValueError as e:
         fail(e)
     if args.status:
-        return status(state, limits[0])
+        return status(state, profile)
     unit = f"heavy-{args.pool}-{os.getpid()}-{int(time.time())}"
-    if why := no_systemd(unit, limits[1], args.max):
+    if why := no_systemd(unit, profile[3], args.max):
         say(f"no systemd scope ({why}): the job runs with no memory cap")
         unit = None
     if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:
         signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl-C while waiting: just stop
     on_stop = signal.signal(signal.SIGTSTP, signal.SIG_IGN)  # Ctrl-Z: suspended, it would keep the pool's turn
-    taken = wait_for_slots(state, args, limits)
+    taken = wait_for_slots(state, args, profile)
     signal.signal(signal.SIGTSTP, on_stop)  # the job would inherit the ignoring
     return run(args, *taken, unit)
 
