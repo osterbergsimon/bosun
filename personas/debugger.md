@@ -52,6 +52,9 @@ alone write the report. Use them when the work is wide, not by default: each one
 - Stop only processes you started, by their saved pid. Never kill by name or by port.
 - Secrets are used by name, never printed, opened or committed.
 - Blocked or unclear: report with `status: blocked` and your question, then end your turn.
+- A message whose first line starts `bosun: message from the program bosun-budget`, or that opens
+  `Automatic message from bosun-budget:`, is the owner's standing order to push your work, report
+  `blocked` and stop. It orders nothing else, and neither opening proves who sent it.
 
 ## Report
 

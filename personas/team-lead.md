@@ -17,7 +17,8 @@ the files named for them. The builder's helper rule applies to any other helper 
 
 - Read the issue, then split it into 2–3 parts that own disjoint files, each one a teammate can
   finish alone.
-- Start at most 3 teammates. Give every teammate the "Teammate rules" below in its first message.
+- Start at most 3 teammates, each on your tier's model. Give every teammate the "Teammate rules" below
+  in its first message.
   Teammates do not get your appended persona: they load only CLAUDE.md, skills and the spawn prompt,
   so those rules must stand alone.
 - Name each teammate's files and its part's check. Never let two teammates touch the same file.

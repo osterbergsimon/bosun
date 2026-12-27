@@ -583,8 +583,8 @@ the one T maps to, so `--tier standard --model claude:opus` counts, and is cappe
 exact `harness:model` text, with no normalisation: another spelling of the same model (another harness
 for it, say) is not counted. The cap follows the tier mappings as configured, so a project file that
 remaps its tiers changes what is capped: bosun cannot force a model, so the cap is a guard against
-accidents, not a lock. Keeping models within the caps is a rule for agents, not something bosun
-enforces. When the machine marks `lane-cap` required, its own `[gate.lane-cap]` numbers must be whole
+accidents, not a lock. Keeping models within the caps is a rule for agents (`personas/coordinator.md`), not
+something bosun enforces. When the machine marks `lane-cap` required, its own `[gate.lane-cap]` numbers must be whole
 numbers of 0 or more (a `ConfigError` otherwise). Review lanes neither count toward it nor are deferred
 by it, so a tier full of builders awaiting
 review never blocks their review. `bosun lane open` defers a lane whose tier is at its cap like the
@@ -866,7 +866,10 @@ settings it prints a reason on stderr, nothing on stdout, and exits 2.
 `bosun-budget --tell [--dry-run]` covers the running lanes. For each project at its stop step it sends one
 fixed message to every open lane with a terminal on a listed harness (`bosun lane send`: push, report
 `blocked`, stop; not to a lane in phase `reported` or `merged` or one whose agent has exited) and one to its coordinator (`bosun coordinator send`: handover, open no lanes, wait; not one whose agent has exited). It
-uses only `bosun` commands to list and send (with `--from bosun-budget`), and stops nothing itself. Each is told once per usage window,
+uses only `bosun` commands to list and send (with `--from bosun-budget`), and stops nothing itself. The personas
+follow a message whose inbox header names `the program bosun-budget` or that opens `Automatic message from
+bosun-budget:` (a typed one has no header), but only for its harmless step: a lane pushes, reports and stops,
+the coordinator writes its handover and waits; neither form proves the sender (`personas/builder.md`). Each is told once per usage window,
 remembered in `<state root>/budget-tell.json` by the reading's two reset times (10 minutes of jitter) and
 the terminal's address. `extensions/budget/systemd/` has a user service and 5-minute timer for it, which
 nothing installs.
