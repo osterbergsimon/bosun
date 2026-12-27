@@ -105,7 +105,7 @@ def read_profile(path=None, now=None):
 
     The same rules as bosun's src/bosun/machine.py, tested against the same cases: the first profile, in file
     order, whose conditions all hold. See README.md, "The machine profiles". A profile's lane limits
-    (lanes_max, lanes_per_tier, room_floor_gib) are bosun's: checked here too, but not used.
+    (lanes_max, lanes_max_machine, lanes_per_tier, room_floor_gib) are bosun's: checked here too, but not used.
     """
     path = path or machine_path()
     try:
@@ -141,7 +141,7 @@ def check(key, profile, values, now):
     if not isinstance(values, dict):
         raise ValueError(f"{key}: needs a table")
     for unknown in set(values) - {"when_file", "hours", "slots", "slot_mem",
-                                 "lanes_max", "lanes_per_tier", "room_floor_gib"}:
+                                 "lanes_max", "lanes_max_machine", "lanes_per_tier", "room_floor_gib"}:
         raise ValueError(f"{key}.{unknown}: unknown key")
     slots = values.get("slots", {})
     if not isinstance(slots, dict):
@@ -156,7 +156,7 @@ def check(key, profile, values, now):
     tiers = values.get("lanes_per_tier", {})
     if not isinstance(tiers, dict):
         raise ValueError(f"{key}.lanes_per_tier: needs a table of tiers")
-    caps = {"lanes_max": values.get("lanes_max", 0)}
+    caps = {limit: values.get(limit, 0) for limit in ("lanes_max", "lanes_max_machine")}
     for tier, most in tiers.items():
         if tier not in TIERS:
             raise ValueError(f"{key}.lanes_per_tier.{tier}: no such tier ({', '.join(TIERS)})")

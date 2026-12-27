@@ -27,7 +27,7 @@ required = true       # a project's own file cannot remove the gate
 floor_gib = 8         # a number above 0; the only key
 ```
 
-The active profile of `machine.toml` may set another floor, `room_floor_gib` (`docs/architecture.md`, "Lane
+The active profile of `machine.toml` may raise the floor with `room_floor_gib` (`docs/architecture.md`, "Lane
 limits in a profile"):
 
 ```toml
@@ -36,8 +36,8 @@ when_file = "~/.local/state/demo/gaming"
 room_floor_gib = 12
 ```
 
-With `required = true` a profile may only raise the floor: a lower one is a configuration error, as is a wrong
-`machine.toml`. Both files are read at every check. The gate takes no `[gate.machine-room]` options beyond `required`, in either
+The higher of the two floors holds: a profile's lower one has no effect, and `bosun doctor` notes it. A wrong
+`machine.toml` is a configuration error. Both files are read at every check. The gate takes no `[gate.machine-room]` options beyond `required`, in either
 config file: a project's file could otherwise lower the floor.
 
 ## What it does

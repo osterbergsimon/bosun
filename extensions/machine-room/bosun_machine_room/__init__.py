@@ -5,10 +5,9 @@ from __future__ import annotations
 import math
 import tomllib
 from pathlib import Path
-from typing import Any, Mapping
 
 from bosun.config import ConfigError, default_machine_path
-from bosun.machine import active_profile, loosens
+from bosun.machine import active_profile
 from bosun.model import LaneRequest, Verdict
 
 API = {"Gate": 1}
@@ -50,19 +49,17 @@ def _available_gib() -> float:
 
 
 class MachineRoomGate:
-    """DEFER any lane, reviewers too, while MemAvailable is under the floor. The floor is the active
-    machine profile's `room_floor_gib` where it sets one, else the machine's own; when the gate is required
-    (`required_options` is not None) a profile may only raise it. All are read at each check; a bad setting or
-    no meminfo raises ConfigError here, so only `lane open` stops on it."""
+    """DEFER any lane, reviewers too, while MemAvailable is under the floor: the higher of the machine's own
+    and the active machine profile's `room_floor_gib`. Both are read at each check; a bad setting or no meminfo
+    raises ConfigError here, so only `lane open` stops on it."""
 
-    def __init__(self, required_options: Mapping[str, Any] | None = None) -> None:
-        self.required = required_options is not None
+    def configured(self) -> dict[str, float]:
+        """The machine's own floor by the profile key that may raise it, for `bosun doctor`."""
+        return {"room_floor_gib": _floor_gib()}
 
     def check(self, request: LaneRequest) -> Verdict:
         floor, profile, by = _floor_gib(), active_profile(), ""
-        if (own := profile.values.get("room_floor_gib")) is not None:
-            if self.required and own < floor:
-                raise loosens(profile, "room_floor_gib", own, floor, "machine-room")
+        if (own := profile.values.get("room_floor_gib", 0)) > floor:
             floor, by = own, f" (profile {profile.name})"
         available = _available_gib()
         if available >= floor:

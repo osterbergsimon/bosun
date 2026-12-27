@@ -325,27 +325,32 @@ class GateTest(unittest.TestCase):
         self.assertEqual(gate.check(req(tier="top")).reason, "1 top lane active in demo (top cap 1)")
         self.assertEqual(gate.check(req()).decision, Decision.ALLOW)
 
-    def test_a_profile_may_loosen_a_gate_that_is_not_required(self):
-        self.profile("[profiles.night]\nlanes_max = 5\n")
-        self.assertEqual(LaneCap(self.store_with("deep", "top"), 2).check(req()).decision, Decision.ALLOW)
+    def test_a_profile_value_no_tighter_than_the_cap_is_without_effect(self):
+        gate = LaneCap(self.store_with("deep"), 1, per_tier={"deep": 1})
+        for most in (1, 2):
+            self.profile(f"[profiles.night]\nlanes_max = {most}\nlanes_per_tier = {{ deep = {most} }}\n")
+            with self.subTest(most):
+                self.assertEqual(gate.check(req()).reason, "1 lanes active in demo (cap 1)")
+                caps = gate.caps()
+                self.assertEqual((caps.max, caps.per_tier, caps.by_profile), (1, {"deep": 1}, frozenset()))
 
-    def test_a_profile_cannot_loosen_a_required_gate(self):
-        machine = {"per_tier": {"deep": 1}}  # max unset: its default, 3
-        gate = LaneCap(self.store_with(), per_tier={"deep": 1}, required_options=machine)
-        for body, key in (("lanes_max = 4", "lanes_max"), ("lanes_per_tier = { deep = 2 }", "lanes_per_tier.deep")):
-            self.profile(f"[profiles.night]\n{body}\n")
-            with self.subTest(body), self.assertRaisesRegex(
-                    ConfigError, rf"machine.toml: profiles.night.{key}: .*lane-cap required"):
-                gate.check(req())
-        self.profile("[profiles.night]\nlanes_max = 3\nlanes_per_tier = { deep = 1, top = 9 }\n")
-        self.assertEqual(gate.check(req()).decision, Decision.ALLOW)
-
-    def test_a_projects_tighter_cap_on_a_required_gate_stays(self):
-        machine = {"max": 3, "per_tier": {"deep": 3}}
-        gate = LaneCap(self.store_with("deep"), 1, per_tier={"deep": 1}, required_options=machine)
-        self.profile("[profiles.day]\nlanes_max = 2\nlanes_per_tier = { deep = 2 }\n")
-        self.assertEqual(gate.check(req()).reason, "1 lanes active in demo (cap 1)")
-        self.assertEqual(gate.caps().per_tier, {"deep": 1})
+    def test_the_machine_wide_cap_is_the_lower_of_the_profiles_and_max_lanes(self):
+        store = self.store_with("deep")
+        def check(max_lanes, role="builder"):
+            return MachineLaneCap(store, max_lanes, ("demo", "other")).check(LaneRequest("other", "x", role, "deep", "o"))
+        self.assertEqual(check(None).decision, Decision.ALLOW)
+        self.profile("[profiles.gaming]\nlanes_max_machine = 1\n")
+        for max_lanes in (None, 5):
+            v = check(max_lanes)
+            self.assertEqual((v.decision, v.retry_after), (Decision.DEFER, 300))
+            self.assertEqual(v.reason, "profile gaming: 1 lane at most on this machine (1 active across 2 projects)")
+        self.assertEqual(check(5, "reviewer").decision, Decision.ALLOW)
+        self.profile("[profiles.night]\nlanes_max_machine = 9\n")
+        self.assertEqual(check(1).reason, "1 lane active across 2 projects (machine cap 1)")
+        self.assertEqual(check(2).decision, Decision.ALLOW)
+        self.profile("[profiles.night]\nlanes_max_machine = -1\n")
+        with self.assertRaisesRegex(ConfigError, "profiles.night.lanes_max_machine"):
+            check(1)
 
     def test_a_bad_per_tier_cap_is_refused(self):
         for bad in ({"huge": 1}, {"top": -1}, {"top": "1"}, {"top": 1.5}, {"top": True}, 1, ["top"]):

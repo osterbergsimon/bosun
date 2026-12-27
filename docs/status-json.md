@@ -20,6 +20,9 @@ the orchestrator. Agents never parse it; they use the other `bosun` verbs.
 {
   version: 1,
   generated_at: number,            // epoch seconds
+  machine_lanes: Usage,            // every active lane but the coordinators, reviewers included, across all
+                                   // projects. cap: the machine-wide lane cap (`max_lanes`, or the active
+                                   // machine profile's lower `lanes_max_machine`); null when there is none
   projects: [Project]              // sorted by name
 }
 
@@ -66,6 +69,7 @@ Project {
 Usage {
   used: number,
   cap: number or null              // null: no lane-cap gate applies to this project, or its caps are wrong
+  profile: string or null          // the active machine profile, when it sets this cap (lower than the config's)
 }
 
 Ready {
@@ -163,6 +167,7 @@ lanes it cannot see.
 {
   "version": 1,
   "generated_at": 1797000000.0,
+  "machine_lanes": { "used": 2, "cap": null, "profile": null },
   "projects": [
     {
       "name": "bosun",
@@ -172,8 +177,9 @@ lanes it cannot see.
         { "id": "bosun-hka.8", "title": "Show the ready issues in the sidebar", "priority": 1, "type": "feature" }
       ],
       "ratchet": null,
-      "capacity": { "builders": { "used": 1, "cap": 3 }, "reviewers": { "used": 1, "cap": 2 },
-                    "tiers": { "top": { "used": 0, "cap": 1 } } },
+      "capacity": { "builders": { "used": 1, "cap": 3, "profile": null },
+                    "reviewers": { "used": 1, "cap": 2, "profile": null },
+                    "tiers": { "top": { "used": 0, "cap": 1, "profile": null } } },
       "coordinator": { "lane_id": "bosun-coord", "address": "t3", "status": "idle", "model": "claude:opus", "pending": null },
       "parked": [],
       "lanes": [

@@ -328,12 +328,6 @@ def default_harness_of(name: str, repo: Path, store: StateStore) -> str:
         return ""
 
 
-def create_gate(reg: Registry, name: str, ctx: Mapping[str, Any], cfg: Config) -> Any:
-    """A Gate, with its options and, as `required_options`, the machine's own for it (None: not required)."""
-    return create(reg, "Gate", name, {**ctx, "required_options": cfg.required_options.get(name)},
-                  cfg.gate_options.get(name))
-
-
 def build_orchestrator(cfg: Config, store: StateStore, reg: Registry | None = None) -> Any:
     reg = reg or make_registry(cfg)
     return create(reg, "Orchestrator", cfg.orchestrator, {"store": store, "environment": cfg.environment})
@@ -427,10 +421,9 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
     # built-in remote provider, through the orchestrator; every other lane from the configured one.
     workspace = MachineWorkspaces(create(reg, "Workspace", cfg.workspace, ctx),
                                   RemoteWorktreeProvider(orchestrator, repo, name, ctx["base"]))
-    gates = [create_gate(reg, g, ctx, cfg) for g in cfg.gates]
-    if cfg.max_lanes is not None:
-        # Machine-only and independent of the project's gates: a project cannot remove or override it.
-        gates.append(MachineLaneCap(store, cfg.max_lanes, lambda: tuple(sorted(read_projects()))))
+    gates = [create(reg, "Gate", g, ctx, cfg.gate_options.get(g)) for g in cfg.gates]
+    # Machine-only and independent of the project's gates: a project cannot remove or override it.
+    gates.append(MachineLaneCap(store, cfg.max_lanes, lambda: tuple(sorted(read_projects()))))
     return Ports(
         tracker=create(reg, "Tracker", cfg.tracker, ctx),
         workspace=workspace,

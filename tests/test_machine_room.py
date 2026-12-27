@@ -98,14 +98,16 @@ class GateTest(unittest.TestCase):
         self.profile("[profiles.day]\nlanes_max = 1\n")  # no floor of its own
         self.assertEqual(self.check(8).decision, Decision.ALLOW)
 
-    def test_a_profile_may_only_raise_the_floor_of_a_required_gate(self):
+    def test_a_profile_only_raises_the_floor(self):
         self.profile("[profiles.night]\nroom_floor_gib = 4\n")
-        self.assertEqual(self.check(5).decision, Decision.ALLOW)
-        self.gate = bosun_machine_room.MachineRoomGate(required_options={})
-        with self.assertRaisesRegex(ConfigError, "machine.toml: profiles.night.room_floor_gib: .*machine-room required"):
-            self.check(64)
-        self.settings.write_text("floor_gib = 4\n")
-        self.assertEqual(self.check(5).decision, Decision.ALLOW)
+        self.assertEqual(self.check(5).reason, "machine-room: 5.00 GiB of memory available, under the floor of 6.00 GiB")
+        self.settings.write_text("floor_gib = 3\n")
+        self.assertEqual(self.check(3.5).decision, Decision.DEFER)
+
+    def test_doctor_can_ask_for_the_configured_floor(self):
+        self.assertEqual(self.gate.configured(), {"room_floor_gib": 6})
+        self.settings.write_text("floor_gib = 8\n")
+        self.assertEqual(self.gate.configured(), {"room_floor_gib": 8})
 
     def test_no_meminfo_is_a_configuration_error(self):
         with self.assertRaisesRegex(ConfigError, "machine-room.*meminfo.*gates"):
@@ -123,7 +125,7 @@ class GateTest(unittest.TestCase):
         self.assertIsInstance(core.create(reg, "Gate", "machine-room", {"tiers": {}, "repo": self.tmp}),
                               bosun_machine_room.MachineRoomGate)
         for option in ("floor_gib", "meminfo"):
-            with self.subTest(option), self.assertRaisesRegex(ConfigError, f"machine-room.*unexpected.*'{option}'"):
+            with self.subTest(option), self.assertRaisesRegex(ConfigError, "machine-room.*takes no arguments"):
                 core.create(reg, "Gate", "machine-room", {}, {option: 1})
 
 
@@ -158,13 +160,15 @@ class LaneOpenTest(CliCase):
         self.assertNotIn("Traceback", err)
         self.assertEqual(bosun_clifake.ORCH.list(), [])
 
-    def test_a_profile_cannot_lower_the_floor_of_the_required_gate(self):
+    def test_a_profiles_lower_floor_is_without_effect_and_doctor_says_so(self):
         meminfo(self.meminfo, 5)
         (self.tmp / "config" / "bosun" / "machine.toml").write_text("[profiles.night]\nroom_floor_gib = 4\n")
         rc, _, err = self.open_lane()
-        self.assertEqual(rc, core.EXIT_ERROR, err)
-        self.assertIn("profiles.night.room_floor_gib", err)
+        self.assertEqual(rc, core.EXIT_DEFERRED, err)
+        self.assertIn("under the floor of 6.00 GiB", err)
         self.assertEqual(bosun_clifake.ORCH.list(), [])
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("  note: profiles.night.room_floor_gib 4 has no effect on the configured 6.0\n", out)
 
     def test_a_project_file_cannot_move_the_floor(self):
         meminfo(self.meminfo, 1)
@@ -174,7 +178,7 @@ class LaneOpenTest(CliCase):
         git("push", "-q", cwd=self.repo)
         rc, out, err = self.open_lane()
         self.assertEqual((rc, out), (core.EXIT_ERROR, ""), err)
-        self.assertRegex(err, "Gate 'machine-room': .*unexpected keyword argument 'floor_gib'")
+        self.assertIn("Gate 'machine-room': MachineRoomGate() takes no arguments", err)
         self.assertEqual(bosun_clifake.ORCH.list(), [])
 
 

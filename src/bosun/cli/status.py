@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .. import ratchet, reports
-from ..builtin.gates import LaneCap
+from ..builtin.gates import Caps, LaneCap, MachineLaneCap
 from ..config import ConfigError, tier_harness
 from ..errors import ApiMismatch, PortError
 from ..fsutil import atomic_write
@@ -20,7 +20,7 @@ from ..model import AgentStatus, Queue
 from ..pipeline import model_label
 from ..state import StateStore
 from . import core
-from .core import EXIT_OK, Orchestrators, context, create, create_gate, load, make_registry, to_json, warn
+from .core import EXIT_OK, Orchestrators, context, create, load, make_registry, to_json, warn
 from .lane import coordinator_pending, issue_titles, lane_json
 
 
@@ -243,18 +243,33 @@ def running_return(store: StateStore, project: str, st: Mapping[str, Any], phase
 
 def capacity_of(store: StateStore, project: str, gate: Any) -> dict[str, Any]:
     """Lanes in use against the lane-cap gate's caps now, the active machine profile's included; a cap is null
-    when no lane-cap gate applies or its caps are wrong. `tiers` has one entry per tier with a cap."""
-    most, reviewers, per_tier = None, None, {}
+    when no lane-cap gate applies or its caps are wrong. `tiers` has one entry per tier with a cap, and
+    `profile` names the profile that sets a cap."""
+    caps, reviewers = Caps(None, {}, None, frozenset()), None
     try:
         if gate is not None:
-            caps = gate.caps()
-            most, reviewers, per_tier = caps.max, gate.reviewers, caps.per_tier
+            caps, reviewers = gate.caps(), gate.reviewers
     except ConfigError as e:
         warn(f"{project}: lane capacity: {e}")
     used = (gate or LaneCap(store)).used
-    return {"builders": {"used": used(project, False), "cap": most},
-            "reviewers": {"used": used(project, True), "cap": reviewers},
-            "tiers": {t: {"used": used(project, False, t), "cap": cap} for t, cap in per_tier.items()}}
+
+    def builders(tier: str, cap: int | None) -> dict[str, Any]:
+        return {"used": used(project, False, tier or None), "cap": cap,
+                "profile": caps.profile if tier in caps.by_profile else None}
+
+    return {"builders": builders("", caps.max),
+            "reviewers": {"used": used(project, True), "cap": reviewers, "profile": None},
+            "tiers": {t: builders(t, cap) for t, cap in caps.per_tier.items()}}
+
+
+def machine_lanes(store: StateStore, projects: Mapping[str, Path]) -> dict[str, Any]:
+    """Lanes in use on the whole machine against its cap now; the cap is null when there is none or it is wrong."""
+    cap = profile = None
+    try:
+        cap, profile = MachineLaneCap(store, load(None).max_lanes).cap()
+    except ConfigError as e:
+        warn(f"machine lane cap: {e}")
+    return {"used": MachineLaneCap(store, None).used(projects), "cap": cap, "profile": profile}
 
 
 PARKED_ROLES = ("builder", "frontend-builder", "team-lead", "debugger", "scout")  # a reviewer's branch is the builder's: its PR shows there
@@ -307,7 +322,7 @@ def build_status(store: StateStore) -> dict[str, Any]:
             default_harness = tier_harness(ctx["tiers"], "standard") or cfg.harness
             if "lane-cap" in cfg.gates:
                 try:
-                    cap_gate = create_gate(reg, "lane-cap", ctx, cfg)
+                    cap_gate = create(reg, "Gate", "lane-cap", ctx, cfg.gate_options.get("lane-cap"))
                 except (ConfigError, ApiMismatch, PortError, ValueError) as e:
                     warn(f"{name}: lane capacity: {e}")  # caps stay null; the ready list survives
             tracker = create(reg, "Tracker", cfg.tracker, ctx)
@@ -354,7 +369,8 @@ def build_status(store: StateStore) -> dict[str, Any]:
     for entry, name, repo, titles, default_harness in later:
         entry["parked"] = parked_lanes(store, name, repo, titles, prs, default_harness)
     prs.save()
-    return to_json({"version": 1, "generated_at": time.time(), "projects": out})
+    return to_json({"version": 1, "generated_at": time.time(), "machine_lanes": machine_lanes(store, projects),
+                    "projects": out})
 
 
 def pending_note(row: Mapping[str, Any]) -> str:
@@ -366,6 +382,11 @@ def pending_note(row: Mapping[str, Any]) -> str:
     return f"  inbox: {', '.join(notes)}" if notes else ""
 
 
+def usage_text(usage: Mapping[str, Any]) -> str:
+    """`1/2`, and the profile that sets the cap, if one does."""
+    return f"{usage['used']}/{usage['cap']}" + (f" (profile {usage['profile']})" if usage["profile"] else "")
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     status = build_status(StateStore())
     if args.json:
@@ -373,11 +394,15 @@ def cmd_status(args: argparse.Namespace) -> int:
         return EXIT_OK
     if not status["projects"]:
         print("no bosun projects yet; run `bosun project init --key KEY` in a repo")
+    if status["machine_lanes"]["profile"]:
+        print(f"machine lanes: {usage_text(status['machine_lanes'])}")
     for p in status["projects"]:
         badge = f"  [ratchet · {p['ratchet']['phase'] or 'on'}]" if p["ratchet"] else ""
         print(f"{p['name']}  {p['ready_count']} ready{badge}  {p['repo']}")
+        if p["capacity"]["builders"]["profile"]:
+            print(f"  lane cap: {usage_text(p['capacity']['builders'])}")
         if tiers := p["capacity"]["tiers"]:
-            print("  tier caps: " + ", ".join(f"{t} {u['used']}/{u['cap']}" for t, u in tiers.items()))
+            print("  tier caps: " + ", ".join(f"{t} {usage_text(u)}" for t, u in tiers.items()))
         for part, items in p["queue"].items():
             for i in items:
                 note = "" if i["lane_work"] else "  (not lane work)"
