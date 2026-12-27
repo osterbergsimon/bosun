@@ -56,6 +56,8 @@ class Ports:
     workspace_name: str = ""
     # The environment the orchestrator drives (the adapter's own name), kept on the lane record the same way.
     environment: str = ""
+    # The registry names of `wrappers`, kept on the lane record so its close and restart use the same ones.
+    wrapper_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -809,7 +811,7 @@ def open_lane(
                                     seen_marker=delivery == "inbox" and queues_inbox(ports.harness),
                                     orchestrator=ports.orchestrator_name,
                                     workspace_provider=ports.workspace_name,
-                                    environment=ports.environment))
+                                    environment=ports.environment, wrappers=ports.wrapper_names))
         undo.append(("lane record", lambda: state.update_phase(request.project, request.lane_id, "failed")))
         undo.append(("claim", lambda: (claimed or others)
                      and _unclaim(ports, state, request.project, request.lane_id, request.issue)))

@@ -16,8 +16,10 @@ wrappers = ["lane-scope"]             # last, after any sandbox
 lane-scope = { module = "bosun_lane_scope", path = "~/code/bosun/extensions/lane-scope" }
 ```
 
-It has no settings. It works for lanes opened or restarted from then on. Turn it off only when no lane is
-open: a close without it does not stop the slice.
+It has no settings. It works for lanes opened from then on. A lane keeps the wrappers it was opened with, so
+taking `lane-scope` out of `wrappers` leaves open lanes in their slices, and their close still stops them.
+Remove the extension itself only when no lane is open: a close then warns that `lane-scope` is no longer
+registered and does not stop the slice.
 
 ## What it does
 
