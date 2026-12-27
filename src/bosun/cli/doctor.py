@@ -14,7 +14,7 @@ from typing import Any, Mapping, Sequence
 
 from ..config import Config, ConfigError, RoleKit, missing_checks
 from ..errors import ApiMismatch, PortError
-from ..machine import active_profile, machine_path
+from ..machine import Profile, active_profile, all_profiles, machine_path
 from ..model import TIERS
 from ..pipeline import machine_problem, missing_programs
 from ..registry import Registry
@@ -22,7 +22,7 @@ from ..state import StateStore
 from . import core
 from .lessons import _store_from
 from .project import prefix_check
-from .core import (CliError, EXIT_ERROR, EXIT_OK, ROOT, build_orchestrator, config_dir, context, create, create_gate,
+from .core import (CliError, EXIT_ERROR, EXIT_OK, ROOT, build_orchestrator, config_dir, context, create,
                    default_base, _git, harness_names, harnesses_in_use, load, make_registry, optional,
                    project_trust_problem, projects_path, warn)
 
@@ -240,9 +240,32 @@ def tier_sources(reg: Registry, cfg: Config) -> str:
 def lane_limits(values: Mapping[str, Any]) -> str:
     """A profile's lane limits on one line, "" when it sets none."""
     tiers = " ".join(f"{tier} {cap}" for tier, cap in values.get("lanes_per_tier", {}).items())
-    shown = {"lanes_max": values.get("lanes_max"), "lanes_per_tier": tiers or None,
-             "room_floor_gib": values.get("room_floor_gib")}
-    return ", ".join(f"{key} {value}" for key, value in shown.items() if value is not None)
+    shown = {**values, "lanes_per_tier": tiers or None}
+    return ", ".join(f"{key} {shown[key]}" for key in ("lanes_max", "lanes_max_machine", "lanes_per_tier", "room_floor_gib")
+                     if shown.get(key) is not None)
+
+
+def doctor_profiles(profiles: Sequence[Profile], cfg: Config, reg: Registry) -> bool:
+    """A note for each limit, in any profile, that is no tighter than the machine config's own, which each
+    gate's optional `configured()` tells. False: a gate cannot tell."""
+    ok, configured = True, {}
+    if cfg.max_lanes is not None:
+        configured["lanes_max_machine"] = cfg.max_lanes
+    for name in cfg.gates:
+        if name not in reg.names("Gate") or not hasattr(reg.factory("Gate", name), "configured"):
+            continue
+        try:
+            configured |= create(reg, "Gate", name, {"store": StateStore()}, cfg.gate_options.get(name)).configured()
+        except (ConfigError, ApiMismatch, ValueError) as e:
+            print(f"gate {name} error: {e}")
+            ok = False
+    for profile in profiles:
+        for key, limit in configured.items():
+            table, _, tier = key.partition(".")
+            value = profile.values.get(table, {}).get(tier) if tier else profile.values.get(key)
+            if value is not None and (value <= limit if key == "room_floor_gib" else value >= limit):
+                print(f"  note: profiles.{profile.name}.{key} {value} has no effect on the configured {limit}")
+    return ok
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -295,8 +318,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(f"machine profile: {profile.name or 'none'} ({profile.why}) from {machine_path()}")
         if limits := lane_limits(profile.values):
             print(f"  lane limits: {limits}")
-            if cfg is not None and reg is not None and "lane-cap" in cfg.required_gates:
-                create_gate(reg, "lane-cap", {"store": StateStore()}, cfg).caps()  # an error when it loosens the gate
+        profiles = [p for p in all_profiles() or () if lane_limits(p.values)]
+        if profiles and cfg is not None and reg is not None:
+            ok &= doctor_profiles(profiles, cfg, reg)
     except ConfigError as e:
         print(f"machine profile error: {e}")
         ok = False

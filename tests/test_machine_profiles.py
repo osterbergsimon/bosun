@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from bosun import machine  # noqa: E402
 from bosun.config import ConfigError  # noqa: E402
+from bosun.model import TIERS  # noqa: E402
 
 CASES = json.loads((ROOT / "tests" / "fixtures" / "machine_profiles.json").read_text())["cases"]
 
@@ -86,6 +87,18 @@ class SharedCasesTest(unittest.TestCase):
                 self.assertEqual((name, why), (case["profile"], where.text(case["why"])))
                 self.assertEqual(slots, case["slots"])
                 self.assertEqual(slot_mem, heavy.size(case["slot_mem"]))
+
+
+class TiersTest(unittest.TestCase):
+    def test_heavy_knows_the_cores_tiers(self):
+        self.assertEqual(heavy.TIERS, TIERS)
+
+
+class AllProfilesTest(unittest.TestCase):
+    def test_every_profile_in_file_order_with_why_only_where_it_holds(self):
+        where = Case(self, {"toml": '[profiles.night]\nhours = "22-07"\n[profiles.day]\nlanes_max = 1\n', "now": "12:00"})
+        self.assertEqual([(p.name, p.why) for p in machine.all_profiles(where.path, where.now)],
+                         [("night", None), ("day", "no condition")])
 
 
 class PathTest(unittest.TestCase):
