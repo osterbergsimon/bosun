@@ -337,7 +337,16 @@ def lane_config(cfg: Config, rec: LaneRecord) -> Config:
     """`cfg` (the lane's project's) with the orchestrator and workspace provider the lane was opened with, so
     a project that changed its settings since still reaches it. A record from before they were kept: the
     machine's. The environment never falls back to the current setting: a lane stays on the server that
-    issued its terminal handles ("" reads as the adapter's default, as at open)."""
+    issued its terminal handles ("" reads as the adapter's default, as at open). The wrappers are the ones
+    the lane was opened with, less any no longer registered (a warning names each); a record from before
+    they were kept: the current config's."""
+    if rec.wrappers is not None:
+        known = make_registry(cfg).names("Wrapper")
+        for name in rec.wrappers:
+            if name not in known:
+                warn(f"lane {rec.request.lane_id} was opened with wrapper {name!r}, which is no longer "
+                     "registered; carrying on without it")
+        cfg = dataclasses.replace(cfg, wrappers=tuple(n for n in rec.wrappers if n in known))
     if rec.orchestrator and rec.workspace_provider:
         return dataclasses.replace(cfg, orchestrator=rec.orchestrator, workspace=rec.workspace_provider,
                                    environment=rec.environment)
@@ -427,7 +436,7 @@ def build_ports(name: str, repo: Path, cfg: Config, store: StateStore, tier: str
         model=model or (ctx["tiers"].get(tier, "") if tier else ""),
         default_harness=tier_harness(ctx["tiers"], "standard") or cfg.harness,
         orchestrator_name=cfg.orchestrator, workspace_name=cfg.workspace,
-        environment=cfg.environment,
+        environment=cfg.environment, wrapper_names=cfg.wrappers,
     )
 
 

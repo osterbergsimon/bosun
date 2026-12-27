@@ -9,7 +9,7 @@ from bosun.builtin.headless import HeadlessOrchestrator
 from bosun.errors import PortError
 from bosun.model import AgentStatus, CommandResult, Event, Issue, LaunchSpec
 
-API = {"Tracker": 1, "Orchestrator": 1, "Harness": 1}
+API = {"Tracker": 1, "Orchestrator": 1, "Harness": 1, "Wrapper": 1}
 
 
 class FakeTracker:
@@ -234,6 +234,26 @@ class ForgetfulOrchestrator:
 FORGETFUL = {}
 
 
+class LoggedWrapper:
+    """A wrapper that only logs what is asked of it, in WRAP_LOG, as "<name>.<step>"."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def prepare(self, request, workspace):
+        WRAP_LOG.append(f"{self.name}.prepare")
+
+    def wrap(self, spec, request, workspace):
+        return spec
+
+    def teardown(self, lane_id):
+        WRAP_LOG.append(f"{self.name}.teardown")
+
+
+WRAP_LOG = []
+WRAPPERS = ("wrap-a", "wrap-b")  # the ones registered; a test drops one to unregister it
+
+
 def reset(issues):
     global ORCH, ORCH2
     ORCH = HeadlessOrchestrator()
@@ -244,6 +264,7 @@ def reset(issues):
     FakeTracker.log = []
     FakeTracker.prefix = None
     FakeTracker.unreadable = FakeTracker.backup = None
+    WRAP_LOG.clear()
 
 
 def register(registry):
@@ -258,3 +279,5 @@ def register(registry):
     registry.add("Harness", "inboxagent", InboxAgentHarness)
     registry.add("Harness", "queueagent", QueueAgentHarness)
     registry.add("Harness", "badtiers", BadTiersHarness)
+    for name in WRAPPERS:
+        registry.add("Wrapper", name, lambda name=name: LoggedWrapper(name))
