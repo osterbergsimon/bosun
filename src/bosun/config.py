@@ -38,7 +38,7 @@ MACHINE_KEYS = {"orchestrator", "harness", "tracker", "workspace", "gates", "wra
                 "environment", "max_lanes", "policy", "tiers"}
 # Where another machine's bosun config is read from (relative to the home folder there) for its opt-in.
 REMOTE_CONFIG_PATH = ".config/bosun/config.toml"
-PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "away_checks", "checks_timeout", "reuse_checks", "away_ci", "merge", "environment"}
+PROJECT_KEYS = {"key", "orchestrator", "workspace", "tiers", "gates", "wrappers", "hooks", "lessons", "gate", "roles", "checks", "away_checks", "checks_timeout", "reuse_checks", "away_ci", "merge", "ci", "environment"}
 CHECKS_TIMEOUT = 1800.0  # seconds a project check may run before it counts as failed
 # Seconds `lane send` waits for an inbox lane to take a message before it types it instead. An idle agent
 # takes one in about a second and a busy one at its next step, seconds for most steps; 30 s covers those
@@ -99,6 +99,7 @@ class Config:
     reuse_checks: bool = False  # an away merge may take a matching `bosun ratchet checks` pass; off: always runs them
     away_ci: str = "none"  # what item-PR CI an away merge needs: none, delta (no new red) or full (all green)
     merge: str = "squash"  # how `lane merge` merges a PR: squash, or merge (a merge commit)
+    ci: bool = True  # PRs run CI: a PR with no checks is refused by `lane merge`; false lets one merge
     send_timeout: float = SEND_TIMEOUT  # machine: seconds an inbox lane has to take a message before it is typed
     max_lanes: int | None = None  # machine: cap on active lanes across every registered project; None = off
     # The environment the orchestrator drives (an opaque name, e.g. which server of the adapter's). Its
@@ -170,11 +171,11 @@ def _away_checks(data: Mapping[str, Any], path: Path) -> tuple[tuple[str, ...], 
     return out
 
 
-def _reuse_checks(data: Mapping[str, Any], path: Path) -> bool:
-    """`reuse_checks`: off unless the project says true (docs/ratchet.md: why it is off by default)."""
-    v = data.get("reuse_checks", False)
+def _bool(data: Mapping[str, Any], k: str, default: bool, path: Path) -> bool:
+    """A true/false key (`reuse_checks`, `ci`, the machine's `policy`), `default` when unset."""
+    v = data.get(k, default)
     if not isinstance(v, bool):
-        raise ConfigError(f"{path}: reuse_checks must be true or false")
+        raise ConfigError(f"{path}: {k} must be true or false")
     return v
 
 
@@ -233,13 +234,6 @@ def _max_lanes(data: Mapping[str, Any], path: Path) -> int | None:
     v = data["max_lanes"]
     if isinstance(v, bool) or not isinstance(v, int) or v < 1:
         raise ConfigError(f"{path}: max_lanes must be a positive integer")
-    return v
-
-
-def _policy_flag(data: Mapping[str, Any], path: Path) -> bool:
-    v = data.get("policy", False)
-    if not isinstance(v, bool):
-        raise ConfigError(f"{path}: policy must be true or false")
     return v
 
 
@@ -568,7 +562,7 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
     checks: tuple[tuple[str, ...], ...] = ()
     away_checks: tuple[tuple[str, ...], ...] | None = None
     checks_timeout = CHECKS_TIMEOUT
-    reuse_checks = False
+    reuse_checks, ci = False, True
     away_ci, merge = "none", "squash"
     policy_states = _builtin_policy_states()
     roles = _role_tables(mdata, mpath)
@@ -599,8 +593,8 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
             lists[f] = _merge_list(f, lists[f], _names(pdata, f, ppath), frozenset(required), ppath)
         lessons = _str(pdata, "lessons", ppath)
         checks, checks_timeout = _checks(pdata, ppath), _checks_timeout(pdata, ppath)
-        away_checks, reuse_checks = _away_checks(pdata, ppath), _reuse_checks(pdata, ppath)
-        away_ci, merge = _away_ci(pdata, ppath), _merge(pdata, ppath)
+        away_checks, reuse_checks = _away_checks(pdata, ppath), _bool(pdata, "reuse_checks", False, ppath)
+        away_ci, merge, ci = _away_ci(pdata, ppath), _merge(pdata, ppath), _bool(pdata, "ci", True, ppath)
         project_gates = _gate_tables(pdata, ppath)
         _check_gate_option_names(project_gates, ppath)
         for name, opts in project_gates.items():
@@ -629,8 +623,8 @@ def load_config(repo: str | Path | None = None, machine_path: str | Path | None 
                for r, spec in roles.items() if spec.get("skills") or spec.get("tools")},
         policies={r: _policy_from_state(state) for r, state in policy_states.items()},
         checks=checks, away_checks=away_checks, checks_timeout=checks_timeout,
-        reuse_checks=reuse_checks, away_ci=away_ci, merge=merge, send_timeout=_send_timeout(mdata, mpath),
-        max_lanes=_max_lanes(mdata, mpath), environment=environment, policy=_policy_flag(mdata, mpath),
+        reuse_checks=reuse_checks, away_ci=away_ci, merge=merge, ci=ci, send_timeout=_send_timeout(mdata, mpath),
+        max_lanes=_max_lanes(mdata, mpath), environment=environment, policy=_bool(mdata, "policy", False, mpath),
         defaulted=defaulted,
     )
 

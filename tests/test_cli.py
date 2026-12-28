@@ -1593,6 +1593,34 @@ class MergeTest(CliCase):
         self.assertIn("not mergeable yet", self.refused())
         self.assertEqual(self.status()["projects"][0]["lanes"][0]["phase"], "started")
 
+    def test_merge_refuses_a_pr_with_no_successful_check(self):
+        self.open_lane()
+        no_success = "bosun: abc-1: PR #41 has no successful check yet; wait for CI and run merge again\n"
+        for rollup in ([{"name": "unit", "status": "COMPLETED", "conclusion": "SKIPPED"}],
+                       [{"name": "unit", "status": "COMPLETED", "conclusion": "NEUTRAL"},
+                        {"name": "lint", "status": "COMPLETED", "conclusion": "SKIPPED"}],
+                       [], None):
+            with self.subTest(rollup=rollup):
+                self.set_pr(statusCheckRollup=rollup)
+                self.assertEqual(self.refused(), no_success)
+        self.assertEqual(self.status()["projects"][0]["lanes"][0]["phase"], "started")
+
+    def test_ci_false_lets_a_pr_with_no_checks_merge_but_not_one_with_only_skipped(self):
+        self.open_lane()
+        with open(self.repo / ".bosun" / "project.toml", "a") as f:
+            f.write("ci = false\n")
+        self.set_pr(statusCheckRollup=[{"name": "unit", "status": "COMPLETED", "conclusion": "SKIPPED"}])
+        self.assertIn("PR #41 has no successful check yet", self.refused())
+        self.set_pr(statusCheckRollup=[])
+        self.assertEqual(self.ok("lane", "merge", "abc-1", "--head", SHA), f"merged abc-1 PR #41 {SHA[:7]}\n")
+
+    def test_a_bad_ci_value_merges_nothing(self):
+        self.open_lane()
+        self.set_pr()
+        with open(self.repo / ".bosun" / "project.toml", "a") as f:
+            f.write('ci = "no"\n')
+        self.assertIn("ci must be true or false", self.refused())
+
     def test_merge_refuses_a_lane_with_no_branch(self):
         self.init_project()
         self.ok("lane", "open", "orchard-abc.1", "--role", "reviewer", "--commit", self.head())

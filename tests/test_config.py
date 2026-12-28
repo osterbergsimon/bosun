@@ -114,6 +114,15 @@ class LoadTest(ConfigCase):
         with self.assertRaisesRegex(ConfigError, "unknown key 'merge'"):
             self.load(machine='merge = "merge"\n' + MACHINE)
 
+    def test_ci_is_a_project_key_true_by_default(self):
+        self.assertIs(self.load().ci, True)
+        self.assertIs(self.load(project="ci = false\n").ci, False)
+        for bad in ('"false"', "0", '""'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "ci must be true or false"):
+                self.load(project=f"ci = {bad}\n")
+        with self.assertRaisesRegex(ConfigError, "unknown key 'ci'"):
+            self.load(machine="ci = false\n" + MACHINE)
+
     def test_shared_lessons_is_machine_only(self):
         c = self.load(machine='shared_lessons = "basic-memory:shared"\n' + MACHINE)
         self.assertEqual(c.shared_lessons, "basic-memory:shared")

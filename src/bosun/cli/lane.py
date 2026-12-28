@@ -327,15 +327,23 @@ def head_refusal(pr: Mapping[str, Any], head: str) -> str | None:
     return None
 
 
-def merge_refusal(pr: Mapping[str, Any], head: str) -> str | None:
-    """Why this PR may not be merged at `head`, as one line, or None when it may."""
+def succeeded(rollup: Any) -> bool:
+    """Whether any check in a gh statusCheckRollup succeeded: skipped or neutral ones prove nothing."""
+    return any(str(c.get("conclusion") or c.get("state") or "").upper() == "SUCCESS" for c in rollup or [])
+
+
+def merge_refusal(pr: Mapping[str, Any], head: str, ci: bool = True, again: str = "merge") -> str | None:
+    """Why this PR may not be merged at `head`, as one line, or None when it may. Some check must have
+    succeeded (a draft's skipped runs prove nothing); with `ci` false (project.toml) a PR with none passes."""
     refusal = head_refusal(pr, head)
     if refusal:
         return refusal
-    n = pr.get("number")
-    bad = check_problems(pr.get("statusCheckRollup"))
+    n, rollup = pr.get("number"), pr.get("statusCheckRollup")
+    bad = check_problems(rollup)
     if bad:
         return f"PR #{n} checks not green: {', '.join(bad)}"
+    if (rollup or ci) and not succeeded(rollup):
+        return f"PR #{n} has no successful check yet; wait for CI and run {again} again"
     mergeable = str(pr.get("mergeable", "")).upper()
     state = str(pr.get("mergeStateStatus", "")).upper()
     if mergeable == "CONFLICTING" or state == "DIRTY":
@@ -383,7 +391,8 @@ def cmd_lane_merge(args: argparse.Namespace) -> int:
     if rec.workspace.base.startswith("away/"):
         return away.merge_away(args, project, repo, rec)
     number, pr = pr_of_branch(repo, branch)
-    refusal = merge_refusal(pr, args.head)
+    cfg = load(repo)
+    refusal = merge_refusal(pr, args.head, cfg.ci)
     if not refusal and str(pr.get("baseRefName") or "").startswith("away/"):
         refusal = (f"PR #{number} targets {pr['baseRefName']}; only a ratchet lane (`bosun lane open --ratchet`) "
                    "merges into an away branch")
@@ -394,7 +403,7 @@ def cmd_lane_merge(args: argparse.Namespace) -> int:
             refusal = f"cannot check the head for away commits ({e})"
     if refusal:
         raise CliError(f"{args.lane}: {refusal}")
-    sha, cfg = str(pr["headRefOid"]), load(repo)
+    sha = str(pr["headRefOid"])
     try:
         m = subprocess.run(["gh", "pr", "merge", str(number), f"--{cfg.merge}", "--delete-branch",
                             "--match-head-commit", sha], cwd=repo, capture_output=True, text=True, timeout=300)
