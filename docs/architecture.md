@@ -295,7 +295,10 @@ starts the private server that `--standalone` stands for itself (`opencode serve
 `OPENCODE_PASSWORD`, and it ends when the launcher's end of its stdin closes), waits until `/api/model` lists
 the lane's model and then opens the TUI on it with `--server <url>` in place of `--standalone`. When the server
 does not start, or does not offer the model within a minute, no TUI is opened and no message sent: the launcher
-says why in the terminal (program status `error`) and exits 3.
+says why in the terminal (program status `error`) and exits 3. A wait of more than a few seconds is said there
+too. Two effects of `--server`: the TUI treats its server as possibly remote, which changes how it opens and
+attaches media files, and it keeps its tab state per server address, so each lane leaves a small
+`tabs-<hash>.json` in OpenCode's state folder (`latest/tui/`). bosun does not delete OpenCode's files.
 
 OpenCode has been seen to start a session on another model (its upstream issues
 69769, 66110, 58216 and 28827), so the launcher then reads the session with `opencode session export` until its

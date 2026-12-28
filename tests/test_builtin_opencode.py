@@ -1,10 +1,13 @@
 import json
 import os
+import queue
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -234,6 +237,7 @@ if sys.argv[1] == "serve":
         json.dump({{"argv": sys.argv[1:], "content": os.environ.get("OPENCODE_CONFIG_CONTENT"), "pid": os.getpid()}}, f)
     print(json.dumps({{"url": f"http://127.0.0.1:{{server.server_port}}"}}), flush=True)
     sys.stdin.read()
+    open(os.environ["CALLS"] + ".ended", "w").close()
     sys.exit(0)
 if sys.argv[1:3] == ["session", "export"]:
     if not os.path.exists(os.environ["CALLS"]):  # no session to show before the stand-in has started
@@ -380,6 +384,18 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(proc.wait(20), 128 + signal.SIGTERM)
         self.assert_gone(pid)
 
+    def test_the_server_ends_when_the_launcher_is_killed(self):
+        self.hold.write_text("")
+        proc = self.start()
+        self.call()
+        proc.kill()  # nothing of the launcher runs any more: only the closed stdin tells the server
+        self.wait_for(Path(f"{self.calls}.ended"), "the server outlived the launcher")
+
+    def test_a_long_wait_is_said_in_the_terminal(self):
+        proc = self.start(offered="demo/other", OFFER_WAIT=1.0, SAY_WAIT=0.1)
+        out, _ = proc.communicate(timeout=20)
+        self.assertEqual(out.count("waiting for opencode to offer demo/big"), 1)
+
     def test_a_malformed_document_starts_nothing(self):
         proc = self.start('{"apiKey": "not-a-real-key"')
         out, _ = proc.communicate(timeout=20)
@@ -435,6 +451,54 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual(proc.wait(20), 128 + sig)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(child, 0)
+
+
+class OffersTest(unittest.TestCase):
+    """Looks at a server that does not answer as it should."""
+
+    def serve(self, reply):
+        """The address of a server that gives `reply` to each request, or never answers when it is None."""
+        listener = socket.create_server(("127.0.0.1", 0))
+        kept = []
+
+        def run():
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                kept.append(conn)
+                if reply is not None:
+                    conn.recv(65536)
+                    conn.sendall(reply)
+                    conn.close()
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+
+        def end():
+            listener.shutdown(socket.SHUT_RDWR)
+            listener.close()
+            thread.join(5)
+            for conn in kept:
+                conn.close()
+
+        self.addCleanup(end)
+        return f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+    def test_a_malformed_or_cut_off_reply_is_not_an_offer(self):
+        for reply in (b"garbage\r\n\r\n", b'HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{"data"'):
+            with self.subTest(reply):
+                self.assertFalse(launcher.offers(self.serve(reply), "x", "demo/big", 5.0))
+
+    def test_a_server_that_hangs_does_not_stretch_the_wait(self):
+        first = queue.Queue()
+        first.put(json.dumps({"url": self.serve(None)}))
+        server = mock.Mock(**{"poll.return_value": None})
+        start = time.monotonic()
+        with mock.patch.object(launcher, "OFFER_WAIT", 0.5), self.assertRaises(launcher.Refused):
+            launcher.wait_for_model(server, first, "x", "demo/big")
+        self.assertLess(time.monotonic() - start, 5)
 
 
 class UnverifiedTest(unittest.TestCase):

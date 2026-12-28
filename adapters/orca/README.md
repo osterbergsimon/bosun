@@ -396,7 +396,7 @@ result says why.
 
 **A program Orca cannot see ready.** With the `bosun.prompt_flag` label (a harness sets it when its program
 may not report a status before the first message, so `terminal wait --for tui-idle` may never be satisfied and
-`agent list` may never show it — OpenCode's full TUI under `--standalone`), steps 2 to 4 are skipped: the task
+`agent list` may never show it — OpenCode's full TUI), steps 2 to 4 are skipped: the task
 goes in argv after that flag, `<flag> <message>`, the program is started from argv, and nothing is waited for or
 sent afterwards. The `--prompt` flag makes the full TUI submit the message as the session opens, which also
 starts the turn the inbox plugin waits for (below).

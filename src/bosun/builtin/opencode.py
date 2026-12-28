@@ -9,7 +9,8 @@ terminal, without its environment or any wrapper.
 The interface has no `--model` flag, so the lane terminal runs `opencode_launcher.py`, which puts the model
 into the `OPENCODE_CONFIG_CONTENT` it inherited, opens the interface once the server offers that model and stops
 opencode when the session runs another. It is placed in the lane folder (`spec.files`); in the main checkout
-(the coordinator, a lane without a worktree) no file is placed and the installed one runs. bosun puts no config into `spec.env` and writes none.
+(the coordinator, a lane without a worktree) no file is placed and the installed one runs. bosun puts no
+config into `spec.env` and writes none.
 
 There is no default model: it comes only from a tier's "opencode:<provider>/<model>". There is no
 system prompt flag, so a persona leads the first message. The launch's `bosun.prompt_flag` label names

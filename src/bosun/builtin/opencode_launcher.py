@@ -24,6 +24,7 @@ looking after some minutes and says so.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import queue
@@ -49,6 +50,7 @@ EXPORT_TIMEOUT = 60.0
 GIVE_UP = 300.0  # seconds of waiting between looks after which it stops looking
 UNVERIFIED = "the lane's model was not verified: `opencode session export` showed no model for the session"
 OFFER_WAIT = 60.0  # seconds the server gets to start and offer the lane's model
+SAY_WAIT = 5.0  # seconds of that after which the terminal says what it waits for
 OFFER_LOOK = 0.1  # seconds between looks at what it offers
 FAILED = "\x1b]7501;state=error:app=opencode\x1b\\"  # the program status orchestrators read
 GRACE = 5.0  # seconds opencode gets to end after SIGTERM
@@ -109,16 +111,16 @@ def start_server(program: str, env: dict[str, str]) -> tuple[subprocess.Popen, q
     return server, first
 
 
-def offers(url: str, password: str, model: str) -> bool:
+def offers(url: str, password: str, model: str, timeout: float) -> bool:
     """Whether the server lists `model` now."""
     login = base64.b64encode(f"opencode:{password}".encode()).decode()
     request = urllib.request.Request(f"{url.rstrip('/')}/api/model", headers={"Authorization": f"Basic {login}"})
     try:
         # No proxy: the server is on this machine.
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as answer:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout) as answer:
             listed = json.load(answer)["data"]
         return any(f"{m['providerID']}/{m['id']}" == model for m in listed)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         return False
 
 
@@ -129,7 +131,7 @@ def wait_for_model(server: subprocess.Popen, first: queue.Queue, password: str, 
         url = json.loads(first.get(timeout=OFFER_WAIT))["url"]
     except (queue.Empty, ValueError, KeyError, TypeError):
         raise Refused("its server did not start; run `opencode serve` to see why") from None
-    while not offers(url, password, model.partition("#")[0]):
+    while not offers(url, password, model.partition("#")[0], max(0.1, min(10.0, end - time.monotonic()))):
         if server.poll() is not None:
             raise Refused("its server ended while starting; run `opencode serve` to see why")
         if time.monotonic() > end:
@@ -255,9 +257,16 @@ def main(argv: list[str]) -> int:
         unverified.append(True)
         leave_trace(Path(__file__))
 
+    say = threading.Timer(SAY_WAIT, print, (f"bosun: waiting for opencode to offer {model}",), {"flush": True})
+    say.daemon = True
     try:
         server, first = start_server(program, env)
-        url = wait_for_model(server, first, password, model)
+        say.start()
+        try:
+            url = wait_for_model(server, first, password, model)
+        finally:
+            say.cancel()
+            say.join()  # so that it never prints over the interface
         # The terminal sends these to opencode too; it decides. A handler, not SIG_IGN, which it would inherit.
         signal.signal(signal.SIGINT, lambda *_: None)
         signal.signal(signal.SIGQUIT, lambda *_: None)
