@@ -387,12 +387,14 @@ class LauncherTest(unittest.TestCase):
             time.sleep(0.05)
 
     def end_helper(self):
-        def kill(pid):
+        def kill():  # the server's helper, if the test leaves it running
+            if not Path(f"{self.calls}.server").exists():
+                return
             try:
-                os.kill(pid, signal.SIGKILL)
+                os.kill(self.server()["helper"], signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        self.addCleanup(lambda: Path(f"{self.calls}.server").exists() and kill(self.server()["helper"]))
+        self.addCleanup(kill)
 
     def test_what_the_server_started_ends_with_it(self):
         # The server runs in its own session, so the terminal's signals and close do not reach what it starts.

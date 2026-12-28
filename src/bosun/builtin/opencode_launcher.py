@@ -108,7 +108,7 @@ def start_server(program: str, env: dict[str, str]) -> tuple[subprocess.Popen, q
 
     def drain():  # to the end, so that the server never blocks on a full pipe
         for number, line in enumerate(server.stdout):
-            if not number:
+            if number == 0:
                 first.put(line)
         first.put(None)
 
@@ -189,8 +189,10 @@ def stop(child: subprocess.Popen, group: bool = False) -> None:
     ignore_stops()  # a second one must not cut this short and leave opencode running
 
     def running() -> bool:
-        if child.poll() is None or not group:
-            return child.returncode is None
+        if child.poll() is None:
+            return True
+        if not group:
+            return False
         try:
             os.killpg(child.pid, 0)  # the group's id is not reused while it has members
             return True
@@ -199,7 +201,10 @@ def stop(child: subprocess.Popen, group: bool = False) -> None:
 
     def send(number: int) -> None:
         try:
-            os.killpg(child.pid, number) if group else child.send_signal(number)
+            if group:
+                os.killpg(child.pid, number)
+            else:
+                child.send_signal(number)
         except ProcessLookupError:
             pass
 
