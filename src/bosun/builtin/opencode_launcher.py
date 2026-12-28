@@ -98,13 +98,18 @@ def merged(document: str | None, model: str) -> str:
 
 def start_server(program: str, env: dict[str, str]) -> tuple[subprocess.Popen, queue.Queue]:
     """The private server, as `--standalone` starts it, and where its first line will be (None: it ended)."""
+    logs = env.get("OPENCODE_PRINT_LOGS", "").lower() in ("1", "true")  # as OpenCode reads it
+    # Its own session: ^C and ^\ in the terminal reach the interface, which decides, not the server and what it
+    # runs (MCP servers, language servers, shell commands). stop() ends that whole process group.
     server = subprocess.Popen([program, "serve", "--stdio", "--port", "0"], env=env, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+                              stdout=subprocess.PIPE, stderr=None if logs else subprocess.DEVNULL,
+                              start_new_session=True)
     first: queue.Queue = queue.Queue()
 
     def drain():  # to the end, so that the server never blocks on a full pipe
-        for line in server.stdout:
-            first.put(line)
+        for number, line in enumerate(server.stdout):
+            if not number:
+                first.put(line)
         first.put(None)
 
     threading.Thread(target=drain, daemon=True).start()
@@ -178,16 +183,35 @@ def leave_trace(script: Path) -> None:
         pass
 
 
-def stop(child: subprocess.Popen) -> None:
+def stop(child: subprocess.Popen, group: bool = False) -> None:
+    """End `child`: SIGTERM, then SIGKILL after GRACE seconds. With `group`, the child leads its own process
+    group and everything left in it is ended too, also after the child itself has."""
     ignore_stops()  # a second one must not cut this short and leave opencode running
-    if child.poll() is not None:
+
+    def running() -> bool:
+        if child.poll() is None or not group:
+            return child.returncode is None
+        try:
+            os.killpg(child.pid, 0)  # the group's id is not reused while it has members
+            return True
+        except OSError:
+            return False
+
+    def send(number: int) -> None:
+        try:
+            os.killpg(child.pid, number) if group else child.send_signal(number)
+        except ProcessLookupError:
+            pass
+
+    if not running():
         return
-    child.terminate()
-    try:
-        child.wait(GRACE)
-    except subprocess.TimeoutExpired:
-        child.kill()
-        child.wait()
+    send(signal.SIGTERM)
+    end = time.monotonic() + GRACE
+    while running() and time.monotonic() < end:
+        time.sleep(0.05)
+    if running():
+        send(signal.SIGKILL)
+    child.wait()
 
 
 def restore(saved) -> None:
@@ -249,7 +273,8 @@ def main(argv: list[str]) -> int:
 
     signal.signal(signal.SIGTERM, end)
     signal.signal(signal.SIGHUP, end)
-    signal.signal(signal.SIGINT, end)  # until the interface is there
+    signal.signal(signal.SIGINT, end)  # these two until the interface is there
+    signal.signal(signal.SIGQUIT, end)
     server = child = None
     unverified = []
 
@@ -279,9 +304,10 @@ def main(argv: list[str]) -> int:
         print(f"bosun: could not start opencode: {e}", file=sys.stderr)
         return 127
     finally:
-        for process in (child, server):
-            if process is not None:
-                stop(process)
+        if child is not None:
+            stop(child)
+        if server is not None:
+            stop(server, group=True)
     if wrong is None:
         if unverified:
             print(f"bosun: {UNVERIFIED}", file=sys.stderr)
