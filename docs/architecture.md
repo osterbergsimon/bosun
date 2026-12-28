@@ -299,6 +299,12 @@ says why in the terminal (program status `error`) and exits 3. A wait of more th
 too. Two effects of `--server`: the TUI treats its server as possibly remote, which changes how it opens and
 attaches media files, and it keeps its tab state per server address, so each lane leaves a small
 `tabs-<hash>.json` in OpenCode's state folder (`latest/tui/`). bosun does not delete OpenCode's files.
+The server runs in a session of its own, so ^C and ^\ in the terminal reach the TUI, which decides, and not the
+server or what it starts (MCP servers, language servers, shell commands). When the TUI ends or the launcher is
+stopped, the launcher ends the server's whole process group: SIGTERM, then SIGKILL after five seconds. ^C or ^\
+while the launcher still waits for the model ends it and the server, as SIGTERM and SIGHUP do (exit 128 + the
+signal). With `OPENCODE_PRINT_LOGS` set to `1` or `true` the server's log goes to the terminal, as with
+`--standalone`; otherwise it is discarded.
 
 OpenCode has been seen to start a session on another model (its upstream issues
 69769, 66110, 58216 and 28827), so the launcher then reads the session with `opencode session export` until its
