@@ -2,14 +2,15 @@
 does not make it ask: opencode's own permission config applies, and its default runs shell commands unprompted.
 
 The interface reports working, idle and blocked through OpenCode's program status (OSC 7501) and its TUI
-plugin host, which status-reporting orchestrators hook. `--standalone` gives the session its own server:
-with the shared background service the agent's commands would run outside the lane's terminal, without its
-environment or any wrapper.
+plugin host, which status-reporting orchestrators hook. `--standalone` asks for a server of its own, which the
+launcher below starts: with the shared background service the agent's commands would run outside the lane's
+terminal, without its environment or any wrapper.
 
 The interface has no `--model` flag, so the lane terminal runs `opencode_launcher.py`, which puts the model
-into the `OPENCODE_CONFIG_CONTENT` it inherited and stops opencode when the session runs another. It is placed
-in the lane folder (`spec.files`); in the main checkout (the coordinator, a lane without a worktree) no file is
-placed and the installed one runs. bosun puts no config into `spec.env` and writes none.
+into the `OPENCODE_CONFIG_CONTENT` it inherited, opens the interface once the server offers that model and stops
+opencode when the session runs another. It is placed in the lane folder (`spec.files`); in the main checkout
+(the coordinator, a lane without a worktree) no file is placed and the installed one runs. bosun puts no
+config into `spec.env` and writes none.
 
 There is no default model: it comes only from a tier's "opencode:<provider>/<model>". There is no
 system prompt flag, so a persona leads the first message. The launch's `bosun.prompt_flag` label names

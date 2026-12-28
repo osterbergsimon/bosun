@@ -1,10 +1,13 @@
 import json
 import os
+import queue
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -204,11 +207,38 @@ class SessionModelsTest(unittest.TestCase):
                          (["demo/a/b", "demo/other"], True))
 
 
-# Stands in for `opencode`. `session export` prints $EXPORT (absent: no such session yet). Otherwise it is the
+# Stands in for `opencode`. `serve --stdio` is the private server: its catalog lists the model a user used
+# last from the start and the lane's $OFFERED only from the third look on, as a provider that comes from the network
+# does; it ends when its stdin closes. `session export` prints $EXPORT (absent: no such session yet). Otherwise it is the
 # interface: it records its argv and environment in $CALLS, holds while $HOLD exists and exits with 7. With
 # $STUBBORN there it ignores SIGTERM and SIGHUP.
 FAKE = f"""#!{sys.executable}
-import json, os, signal, sys, time
+import base64, http.server, json, os, signal, sys, threading, time, urllib.request
+def allowed(password):
+    return "Basic " + base64.b64encode(f"opencode:{{password}}".encode()).decode()
+if sys.argv[1] == "serve":
+    if os.environ["OFFERED"] == "no server":
+        sys.exit(1)
+    password, looks = os.environ["OPENCODE_PASSWORD"], []
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            looks.append(self.path)
+            names = ["user/recent"] + ([os.environ["OFFERED"]] if len(looks) > 2 else [])
+            models = [dict(zip(("providerID", "id"), n.split("/", 1))) for n in names]
+            ok = self.headers["Authorization"] == allowed(password) and self.path.startswith("/api/model")
+            self.send_response(200 if ok else 401)
+            self.end_headers()
+            self.wfile.write(json.dumps({{"data": models if ok else []}}).encode())
+        def log_message(self, *args):
+            pass
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with open(os.environ["CALLS"] + ".server", "w") as f:
+        json.dump({{"argv": sys.argv[1:], "content": os.environ.get("OPENCODE_CONFIG_CONTENT"), "pid": os.getpid()}}, f)
+    print(json.dumps({{"url": f"http://127.0.0.1:{{server.server_port}}"}}), flush=True)
+    sys.stdin.read()
+    open(os.environ["CALLS"] + ".ended", "w").close()
+    sys.exit(0)
 if sys.argv[1:3] == ["session", "export"]:
     if not os.path.exists(os.environ["CALLS"]):  # no session to show before the stand-in has started
         sys.exit(1)
@@ -220,8 +250,14 @@ if sys.argv[1:3] == ["session", "export"]:
 if os.path.exists(os.environ["STUBBORN"]):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
+models = []
+if "--server" in sys.argv:  # what the interface can choose from as it opens
+    ask = urllib.request.Request(sys.argv[sys.argv.index("--server") + 1] + "/api/model",
+                                 headers={{"Authorization": allowed(os.environ["OPENCODE_PASSWORD"])}})
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+    models = [m["providerID"] + "/" + m["id"] for m in json.load(direct.open(ask))["data"]]
 with open(os.environ["CALLS"] + ".tmp", "w") as f:
-    json.dump({{"argv": sys.argv[1:], "content": os.environ.get("OPENCODE_CONFIG_CONTENT"), "pid": os.getpid()}}, f)
+    json.dump({{"models": models, "argv": sys.argv[1:], "content": os.environ.get("OPENCODE_CONFIG_CONTENT"), "pid": os.getpid()}}, f)
 os.replace(os.environ["CALLS"] + ".tmp", os.environ["CALLS"])
 while os.path.exists(os.environ["HOLD"]):
     time.sleep(0.02)
@@ -261,10 +297,12 @@ class LauncherTest(unittest.TestCase):
         fake.chmod(0o755)
         self.hold, self.calls, self.export = self.tmp / "hold", self.tmp / "calls", self.tmp / "export"
 
-    def start(self, content=None, **constants):
+    def start(self, content=None, offered="demo/big", **constants):
         env = {**os.environ, "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
                "CALLS": str(self.calls), "HOLD": str(self.hold), "EXPORT": str(self.export),
-               "STUBBORN": str(self.tmp / "stubborn")}
+               "STUBBORN": str(self.tmp / "stubborn"), "OFFERED": offered,
+               "http_proxy": "http://127.0.0.1:9"}  # a user's proxy must not get in the way of the local server
+        env.pop("no_proxy", None)
         env.pop("OPENCODE_CONFIG_CONTENT", None)
         if content is not None:
             env["OPENCODE_CONFIG_CONTENT"] = content
@@ -300,9 +338,63 @@ class LauncherTest(unittest.TestCase):
         out, _ = proc.communicate(timeout=20)
         self.assertEqual((proc.returncode, out), (7, ""))  # nothing is printed over the interface
         call = self.call()
-        self.assertEqual(call["argv"], ["--standalone", "--session", "ses_x", "--prompt", "- be good"])
+        self.assertEqual(call["argv"][0], "--server")
+        self.assertEqual(call["argv"][2:], ["--session", "ses_x", "--prompt", "- be good"])
         self.assertEqual(json.loads(call["content"]), {"permission": {"edit": "deny"}, "model": "demo/big",
                                                        "agents": {"build": {"model": "demo/big"}}})
+
+    def server(self):
+        return json.loads(Path(f"{self.calls}.server").read_text())
+
+    def assert_gone(self, pid):
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_the_interface_opens_only_once_the_server_offers_the_lanes_model(self):
+        proc = self.start('{"shell": "sh"}')
+        self.assertEqual(proc.wait(20), 7)
+        self.assertIn("demo/big", self.call()["models"])
+        server = self.server()
+        self.assertEqual(server["argv"], ["serve", "--stdio", "--port", "0"])
+        self.assertEqual(server["content"], self.call()["content"])  # the agent runs in the server
+        self.assert_gone(server["pid"])
+
+    def test_a_model_that_is_never_offered_starts_no_interface(self):
+        proc = self.start(offered="demo/other", OFFER_WAIT=0.5)
+        out, _ = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 3)
+        self.assertIn("does not offer the lane's model demo/big", out)
+        self.assertIn("\x1b]7501;state=error:app=opencode\x1b\\", out)
+        self.assertFalse(self.calls.exists())
+        self.assert_gone(self.server()["pid"])
+
+    def test_a_server_that_does_not_start_is_said(self):
+        proc = self.start(offered="no server")
+        out, _ = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 3)
+        self.assertIn("its server did not start", out)
+        self.assertFalse(self.calls.exists())
+
+    def test_stopping_the_launcher_while_it_waits_stops_the_server(self):
+        proc = self.start(offered="demo/other")
+        self.wait_for(Path(f"{self.calls}.server"), "the server never started")
+        time.sleep(0.2)
+        pid = self.server()["pid"]
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(20), 128 + signal.SIGTERM)
+        self.assert_gone(pid)
+
+    def test_the_server_ends_when_the_launcher_is_killed(self):
+        self.hold.write_text("")
+        proc = self.start()
+        self.call()
+        proc.kill()  # nothing of the launcher runs any more: only the closed stdin tells the server
+        self.wait_for(Path(f"{self.calls}.ended"), "the server outlived the launcher")
+
+    def test_a_long_wait_is_said_in_the_terminal(self):
+        proc = self.start(offered="demo/other", OFFER_WAIT=1.0, SAY_WAIT=0.1)
+        out, _ = proc.communicate(timeout=20)
+        self.assertEqual(out.count("waiting for opencode to offer demo/big"), 1)
 
     def test_a_malformed_document_starts_nothing(self):
         proc = self.start('{"apiKey": "not-a-real-key"')
@@ -359,6 +451,54 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual(proc.wait(20), 128 + sig)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(child, 0)
+
+
+class OffersTest(unittest.TestCase):
+    """Looks at a server that does not answer as it should."""
+
+    def serve(self, reply):
+        """The address of a server that gives `reply` to each request, or never answers when it is None."""
+        listener = socket.create_server(("127.0.0.1", 0))
+        kept = []
+
+        def run():
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                kept.append(conn)
+                if reply is not None:
+                    conn.recv(65536)
+                    conn.sendall(reply)
+                    conn.close()
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+
+        def end():
+            listener.shutdown(socket.SHUT_RDWR)
+            listener.close()
+            thread.join(5)
+            for conn in kept:
+                conn.close()
+
+        self.addCleanup(end)
+        return f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+    def test_a_malformed_or_cut_off_reply_is_not_an_offer(self):
+        for reply in (b"garbage\r\n\r\n", b'HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{"data"'):
+            with self.subTest(reply):
+                self.assertFalse(launcher.offers(self.serve(reply), "x", "demo/big", 5.0))
+
+    def test_a_server_that_hangs_does_not_stretch_the_wait(self):
+        first = queue.Queue()
+        first.put(json.dumps({"url": self.serve(None)}))
+        server = mock.Mock(**{"poll.return_value": None})
+        start = time.monotonic()
+        with mock.patch.object(launcher, "OFFER_WAIT", 0.5), self.assertRaises(launcher.Refused):
+            launcher.wait_for_model(server, first, "x", "demo/big")
+        self.assertLess(time.monotonic() - start, 5)
 
 
 class UnverifiedTest(unittest.TestCase):

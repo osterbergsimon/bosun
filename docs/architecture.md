@@ -268,7 +268,7 @@ hook: `claude_inbox_hook.py scope <lane> <glob>...` (`PreToolUse`, matcher `Edit
 scope with its tokens filled in on argv), placed or run from bosun's own copy like the domain deny hook, and
 with the same deny `Edit(<placed path>)`. It denies a path (resolved: `..` and symlinks followed) outside
 every glob with a reason and appends `<time> <tool> <path>` to `{lane}/denied.log`; it fails open on bad
-input, and Bash is not bound by it (honest agents only). `opencode` runs the full TUI, `opencode --standalone`: interactive, with
+input, and Bash is not bound by it (honest agents only). `opencode` runs the full TUI: interactive, with
 a server of its own so the agent's commands run in the lane's terminal. bosun passes no `--auto`, but
 opencode's own permission config applies, and **its default runs shell commands without asking**: a lane or
 coordinator on an `opencode` tier acts unprompted unless the user's or project's opencode config sets
@@ -286,7 +286,21 @@ leaves non-ASCII text unescaped (`{file:...}` references are read from the docum
 opencode with it. An agent written under the old `agent` or `mode` key is changed there, since a new `agents`
 entry would replace the whole old one. A document that is not strict JSON, or not an object, starts nothing.
 The document never goes on a command line, into `spec.env` or into a message; bosun sets no `OPENCODE_CONFIG`
-and writes no config file. OpenCode has been seen to start a session on another model (its upstream issues
+and writes no config file.
+
+The TUI sends the first message as soon as its server lists any model, on the model used last when the lane's
+is not listed yet. A provider that comes with the user's OpenCode account (`opencode-go`) is fetched over the
+network at each start and is listed about a second after the first models (measured on 2.6.7). So the launcher
+starts the private server that `--standalone` stands for itself (`opencode serve --stdio`: a random password in
+`OPENCODE_PASSWORD`, and it ends when the launcher's end of its stdin closes), waits until `/api/model` lists
+the lane's model and then opens the TUI on it with `--server <url>` in place of `--standalone`. When the server
+does not start, or does not offer the model within a minute, no TUI is opened and no message sent: the launcher
+says why in the terminal (program status `error`) and exits 3. A wait of more than a few seconds is said there
+too. Two effects of `--server`: the TUI treats its server as possibly remote, which changes how it opens and
+attaches media files, and it keeps its tab state per server address, so each lane leaves a small
+`tabs-<hash>.json` in OpenCode's state folder (`latest/tui/`). bosun does not delete OpenCode's files.
+
+OpenCode has been seen to start a session on another model (its upstream issues
 69769, 66110, 58216 and 28827), so the launcher then reads the session with `opencode session export` until its
 first answer, and on another model stops opencode, says so in the terminal (program status `error`) and exits
 3. This comes after the first message was sent. A `default_agent` with a model of its own in the user's or
