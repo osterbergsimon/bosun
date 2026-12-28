@@ -495,7 +495,7 @@ def baseline_ci(repo: Path, sha: str) -> dict[CiKey, bool]:
 def ci_refusal(mode: str, rollup: Any, baseline: Callable[[], Mapping[CiKey, bool]]) -> str | None:
     """Why `away_ci = <mode>` refuses an item PR's CI (`rollup`, gh's statusCheckRollup), or None. `baseline()`:
     the away tip's checks, each mapped to whether it is red (`baseline_ci`) (docs/ratchet.md, Checks)."""
-    from .cli.lane import check_problems
+    from .cli.lane import check_problems, succeeded
 
     if mode == "none":
         return None
@@ -511,6 +511,8 @@ def ci_refusal(mode: str, rollup: Any, baseline: Callable[[], Mapping[CiKey, boo
                 red[_ci_key(c)] = bad
     if pending:
         return f"away_ci = {mode}: CI pending: {', '.join(pending)}; merge again once it has finished"
+    if not red and not succeeded(rollup):
+        return f"away_ci = {mode}: no successful check yet (only skipped or neutral); merge again once CI has run"
     base = baseline()
     seen = {_ci_key(c) for c in rollup}
     missing = [_ci_shown(k) for k in base if k not in seen]

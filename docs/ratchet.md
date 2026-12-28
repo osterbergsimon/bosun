@@ -82,7 +82,8 @@ below for what each covers and what none does).
   last item merged, or the commit the period was cut from). Only failed or timed-out (a status: failure or
   error) counts as red there; a tip it cannot read, or a check cancelled, stale, pending or green there,
   counts as green, so delta never passes a red it cannot prove was already there. Under `full` and `delta`,
-  pending CI, a PR with no CI at all, and a check the away tip runs that the PR lacks (a slow workflow not yet
+  pending CI, a PR with no CI at all or with only skipped or neutral checks (CI that skips drafts, before the
+  real runs register), and a check the away tip runs that the PR lacks (a slow workflow not yet
   started, a renamed or deleted job) refuse the merge (`nothing merged`; the coordinator merges again later, a
   builder still does not wait for CI). A rerun whose squash commit is already pushed at the tip skips this
   gate: it passed it before the push. With `branches-ignore: ['away/**']` (below) item PRs get no CI, so set
@@ -354,7 +355,8 @@ PR body, makes the PR ready, posts the wrap-up notice and removes the state. The
    sha, CI and mergeability. Reply with your typed yes for that PR; a standing yes never covers it.
    Only then does the coordinator run `bosun ratchet land --pr <n> --head <sha>`, pinned to the head
    you saw. It needs the PR open, not a draft, at that sha, every check green (at least one succeeded: no
-   checks yet, or only skipped or neutral ones, is refused), mergeable and not `BEHIND` (see the `lane merge` row in `docs/architecture.md`: only where branch protection requires up-to-date branches); it merges with a merge commit and keeps the branch (a repo set to delete merged
+   checks yet, or only skipped or neutral ones, is refused, as by `lane merge`; the project's `ci = false`
+   does not apply here), mergeable and not `BEHIND` (see the `lane merge` row in `docs/architecture.md`: only where branch protection requires up-to-date branches); it merges with a merge commit and keeps the branch (a repo set to delete merged
    branches deletes it). One period per day: a second `on` that day is refused until the landed
    `away/<date>` is deleted on origin. No agent closes the PR.
 

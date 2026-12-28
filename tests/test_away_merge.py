@@ -524,6 +524,19 @@ class AwayMergeTest(CliCase):
                       self.refused("abc-1", sha))
         self.assert_untouched()
 
+    def test_away_ci_full_and_delta_refuse_only_skipped_or_neutral_ci(self):
+        skipped = [self.ci("unit", "SKIPPED"), self.ci("lint", "NEUTRAL")]
+        for mode in ("full", "delta"):
+            with self.subTest(mode=mode):
+                self.assertEqual(away.ci_refusal(mode, skipped, dict),
+                                 f"away_ci = {mode}: no successful check yet (only skipped or neutral); "
+                                 "merge again once CI has run")
+                self.assertIsNone(away.ci_refusal(mode, [self.ci("unit", "SUCCESS"), *skipped], dict))
+        self.assertIsNone(away.ci_refusal("none", skipped, dict))
+        # delta: a red the away tip shares still passes with nothing green
+        self.assertIsNone(away.ci_refusal("delta", [self.ci("unit"), *skipped],
+                                          lambda: {away._ci_key(self.ci("unit")): True}))
+
     def test_away_ci_none_is_the_default_and_only_shows_ci(self):
         self.assertIsNone(away.ci_refusal("none", [self.ci("unit")], dict))
         self.project()
