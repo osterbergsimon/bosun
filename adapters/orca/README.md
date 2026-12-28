@@ -520,7 +520,7 @@ attached coordinator has no recorded pane: not listed, it counts as unknown in t
 
 ## OpenCode lanes
 
-An `opencode` tier lane runs the full TUI, `opencode --standalone` (started by the harness's launcher, which
+An `opencode` tier lane runs the full TUI with a private server (both started by the harness's launcher, which
 sets the model; see [the harness](../../docs/architecture.md)), which reports its state through OpenCode's
 TUI plugin host (Orca's status plugin is the user's `~/.config/opencode/plugins/orca-opencode*-status.js`,
 read-only to bosun) and OpenCode's program status (OSC 7501). What Orca can and cannot say about such a lane:
