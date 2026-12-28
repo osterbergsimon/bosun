@@ -211,9 +211,10 @@ class SessionModelsTest(unittest.TestCase):
 # last from the start and the lane's $OFFERED only from the third look on, as a provider that comes from the network
 # does; it ends when its stdin closes. `session export` prints $EXPORT (absent: no such session yet). Otherwise it is the
 # interface: it records its argv and environment in $CALLS, holds while $HOLD exists and exits with 7. With
-# $STUBBORN there it ignores SIGTERM and SIGHUP.
+# $STUBBORN there it ignores SIGTERM and SIGHUP. The server writes a line to stderr and starts a helper that
+# runs until it is stopped, as an MCP server or a shell command it runs would.
 FAKE = f"""#!{sys.executable}
-import base64, http.server, json, os, signal, sys, threading, time, urllib.request
+import base64, http.server, json, os, signal, subprocess, sys, threading, time, urllib.request
 def allowed(password):
     return "Basic " + base64.b64encode(f"opencode:{{password}}".encode()).decode()
 if sys.argv[1] == "serve":
@@ -233,8 +234,11 @@ if sys.argv[1] == "serve":
             pass
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdin=subprocess.DEVNULL)
     with open(os.environ["CALLS"] + ".server", "w") as f:
-        json.dump({{"argv": sys.argv[1:], "content": os.environ.get("OPENCODE_CONFIG_CONTENT"), "pid": os.getpid()}}, f)
+        json.dump({{"argv": sys.argv[1:], "content": os.environ.get("OPENCODE_CONFIG_CONTENT"), "pid": os.getpid(),
+                   "helper": helper.pid}}, f)
+    print("server log", file=sys.stderr, flush=True)
     print(json.dumps({{"url": f"http://127.0.0.1:{{server.server_port}}"}}), flush=True)
     sys.stdin.read()
     open(os.environ["CALLS"] + ".ended", "w").close()
@@ -297,13 +301,16 @@ class LauncherTest(unittest.TestCase):
         fake.chmod(0o755)
         self.hold, self.calls, self.export = self.tmp / "hold", self.tmp / "calls", self.tmp / "export"
 
-    def start(self, content=None, offered="demo/big", **constants):
+    def start(self, content=None, offered="demo/big", print_logs=None, **constants):
         env = {**os.environ, "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
                "CALLS": str(self.calls), "HOLD": str(self.hold), "EXPORT": str(self.export),
                "STUBBORN": str(self.tmp / "stubborn"), "OFFERED": offered,
                "http_proxy": "http://127.0.0.1:9"}  # a user's proxy must not get in the way of the local server
         env.pop("no_proxy", None)
         env.pop("OPENCODE_CONFIG_CONTENT", None)
+        env.pop("OPENCODE_PRINT_LOGS", None)
+        if print_logs is not None:
+            env["OPENCODE_PRINT_LOGS"] = print_logs
         if content is not None:
             env["OPENCODE_CONFIG_CONTENT"] = content
         program = [str(LAUNCHER)]
@@ -368,6 +375,52 @@ class LauncherTest(unittest.TestCase):
         self.assertFalse(self.calls.exists())
         self.assert_gone(self.server()["pid"])
 
+    def assert_ends(self, pid):
+        """`pid`, which is not the test's child, is gone within some seconds (its new parent reaps it)."""
+        end = time.monotonic() + 10
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            self.assertLess(time.monotonic(), end, f"process {pid} is still running")
+            time.sleep(0.05)
+
+    def end_helper(self):
+        def kill():  # the server's helper, if the test leaves it running
+            if not Path(f"{self.calls}.server").exists():
+                return
+            try:
+                os.kill(self.server()["helper"], signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.addCleanup(kill)
+
+    def test_what_the_server_started_ends_with_it(self):
+        # The server runs in its own session, so the terminal's signals and close do not reach what it starts.
+        self.end_helper()
+        proc = self.start()
+        self.assertEqual(proc.wait(20), 7)
+        self.assert_ends(self.server()["helper"])
+
+    def test_what_the_server_started_ends_when_the_launcher_is_stopped_while_it_waits(self):
+        self.end_helper()
+        proc = self.start(offered="demo/other")
+        self.wait_for(Path(f"{self.calls}.server"), "the server never started")
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(20), 128 + signal.SIGTERM)
+        self.assert_ends(self.server()["helper"])
+
+    def test_the_server_log_shows_only_with_opencode_print_logs(self):
+        for value, shown in (("1", True), ("true", True), (None, False), ("0", False)):
+            with self.subTest(value=value):
+                self.calls.unlink(missing_ok=True)
+                self.end_helper()
+                proc = self.start(print_logs=value)
+                out, _ = proc.communicate(timeout=20)
+                self.assertEqual(proc.returncode, 7)
+                self.assertEqual("server log" in out, shown)
+
     def test_a_server_that_does_not_start_is_said(self):
         proc = self.start(offered="no server")
         out, _ = proc.communicate(timeout=20)
@@ -376,13 +429,18 @@ class LauncherTest(unittest.TestCase):
         self.assertFalse(self.calls.exists())
 
     def test_stopping_the_launcher_while_it_waits_stops_the_server(self):
-        proc = self.start(offered="demo/other")
-        self.wait_for(Path(f"{self.calls}.server"), "the server never started")
-        time.sleep(0.2)
-        pid = self.server()["pid"]
-        proc.send_signal(signal.SIGTERM)
-        self.assertEqual(proc.wait(20), 128 + signal.SIGTERM)
-        self.assert_gone(pid)
+        # SIGINT and SIGQUIT are what the terminal's ^C and ^\\ send before the interface is there to take them.
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):
+            with self.subTest(sig=sig.name):
+                Path(f"{self.calls}.server").unlink(missing_ok=True)
+                self.end_helper()
+                proc = self.start(offered="demo/other")
+                self.wait_for(Path(f"{self.calls}.server"), "the server never started")
+                time.sleep(0.2)
+                pid = self.server()["pid"]
+                proc.send_signal(sig)
+                self.assertEqual(proc.wait(20), 128 + sig)
+                self.assert_gone(pid)
 
     def test_the_server_ends_when_the_launcher_is_killed(self):
         self.hold.write_text("")
@@ -451,6 +509,21 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual(proc.wait(20), 128 + sig)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(child, 0)
+
+
+class StartServerTest(unittest.TestCase):
+    def test_only_the_first_line_is_kept(self):
+        program = temp_dir(self) / "opencode"
+        program.write_text(f"#!{sys.executable}\nprint('first'); print('second'); print('third')\n")
+        program.chmod(0o755)
+        server, first = launcher.start_server(str(program), dict(os.environ))
+        self.addCleanup(server.stdout.close)
+        self.addCleanup(server.stdin.close)
+        self.assertEqual(server.wait(20), 0)
+        self.assertEqual(first.get(timeout=20), b"first\n")
+        self.assertIsNone(first.get(timeout=20))  # the end
+        time.sleep(0.1)
+        self.assertTrue(first.empty())
 
 
 class OffersTest(unittest.TestCase):
