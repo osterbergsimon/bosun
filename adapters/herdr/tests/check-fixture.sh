@@ -39,7 +39,7 @@ export default class Harness extends View {
       .child(div().h(600).child(renderSidebar(t, tree, ui(false, { "bs-others": false, "bs-w-bosun": false }))))
       .child(div().h(600).child(renderSidebar(t, tree, ui(false, { "bs-p-orchard": true, "bs-l-bosun/hka-3": true, "bs-r-bosun": false }))))
       .child(div().h(300).child(renderIssue(t, { id: "orc-20", title: "Faster import", text: "orc-20: Faster import\nStatus: open", error: null }, { close: () => {} })))
-      .child(div().h(200).child(renderLane(t, { id: "hka-3", title: "Lane detail popup", role: "builder", name: "report", loaded: true, text: "## Result\nstatus: done\nsummary: <b>not markup</b>", url: "https://github.com/example/bosun/pull/9" }, { close: () => {}, openUrl: () => {} })))
+      .child(div().h(200).child(renderLane(t, { id: "hka-3", title: "Lane detail popup", role: "builder", name: "report", loaded: true, text: "## Result\nstatus: done\nsummary: <b>not markup</b>", url: "https://github.example/bosun/pull/9" }, { close: () => {}, openUrl: () => {} })))
       .child(div().w(44).h(400).child(renderSidebar(t, tree, ui(true, {}))));
   }
 }

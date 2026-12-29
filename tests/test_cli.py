@@ -22,7 +22,7 @@ from bosun.state import StateStore  # noqa: E402
 from bosun.cli import lane as lane_module  # noqa: E402
 from bosun.cli import wait as wait_module  # noqa: E402
 
-PR_URL = "https://github.com/example/orchard/pull/41"
+PR_URL = "https://github.example/orchard/pull/41"
 GH_JSON = json.dumps([{"number": 41, "state": "OPEN", "isDraft": False, "url": PR_URL,
                        "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"},
                                              {"status": "IN_PROGRESS", "conclusion": ""}]}])

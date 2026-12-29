@@ -51,7 +51,7 @@ Run these in order. Each says what to do next. `./box --help` lists every option
 | 1 | `./box up --bind 192.0.2.10` | wait for the build; open the firewall if needed (below) |
 | 2 | `./box logins --git-name "Your Name" --git-email you@example.com` | **you:** the GitHub code in a browser, then Claude's sign-in, then `/exit`. Without the flags the host's global git identity is used |
 | 3 | `./box pair` | **you:** paste the link in your desktop Orca: Settings, Remote Orca Servers, Add Server |
-| 4 | `./box project https://github.com/you/orchard.git --check "python3 -m unittest"` | one `--check` for each command that tests the project |
+| 4 | `./box project https://github.com/<you>/orchard.git --check "python3 -m unittest"` | one `--check` for each command that tests the project |
 | 5 | `./box shell git -C /home/box/projects/orchard push` | pushes bosun's setup commit; lanes are cut from origin |
 | 6 | `./box trust orchard` | **you:** accept Claude's folder trust, then `/exit` |
 | 7 | `./box shell bosun coordinator start orchard` | |

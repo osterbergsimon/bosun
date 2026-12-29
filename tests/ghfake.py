@@ -41,7 +41,7 @@ elif cmd == ["pr", "create"]:
     (b / "made").write_text("")
     if marker("create-no-url"):
         fail("gh: could not add a pull request url")
-    print("https://github.com/example/orchard/pull/50")
+    print("https://github.example/orchard/pull/50")
 elif cmd == ["pr", "list"]:
     print('[{"number": 50}]' if marker("made") else "[]")
 elif cmd == ["pr", "view"]:
