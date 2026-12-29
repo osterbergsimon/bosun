@@ -62,7 +62,7 @@ test("without a bosun.lane label the tab is the address", async () => {
 });
 
 // A tree row, as tree.js builds it: only what the toast reads.
-const PR = "https://github.com/example/orchard/pull/7";
+const PR = "https://github.com/o/r/pull/7";
 const row = (over = {}) => ({ address: "t7", lane_id: "orc-1", phase: "reported", doc: null, pr: null, ...over });
 const report = { name: "report", path: "/tmp/report.md" };
 
