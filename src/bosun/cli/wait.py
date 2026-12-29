@@ -18,6 +18,7 @@ from .core import (EXIT_OK, EXIT_TIMEOUT, Orchestrators, chosen_projects, error_
 
 
 WAIT_SLICE = 2.0  # seconds between report-file scans in `bosun lane wait`
+FAIL_GRACE = 60.0  # seconds every orchestrator may keep failing (PortError) before `bosun lane wait` gives up
 
 
 def format_event(e: Event) -> str:
@@ -44,11 +45,11 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
     def shown(key: tuple[str, str]) -> str:
         return key[0] + (f" ({key[1]})" if key[1] else "")
 
-    def failed(key: tuple[str, str], e: Exception) -> None:
+    def failed(key: tuple[str, str], e: Exception, others: bool) -> None:
         if key not in broken:
             broken.add(key)
-            warn(f"orchestrator {shown(key) or '(none)'}: {error_text(e)}; "
-                 "waiting on the others")
+            then = "waiting on the others" if others else f"retrying for up to {FAIL_GRACE:.0f} s"
+            warn(f"orchestrator {shown(key) or '(none)'}: {error_text(e)}; {then}")
 
     errors: list[Exception] = []
     unique = list(dict.fromkeys(configured))
@@ -62,6 +63,7 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
     deadline = None if args.timeout is None else time.monotonic() + max(0.0, args.timeout)
     first = True
     turn = 0
+    streak: float | None = None  # when every orchestrator began failing, None while one answers
     polled: dict[tuple[str, str], float] = {}  # when each remote lane's report was last read
     while True:
         # Retries of pending remote reads: the first scan always, later ones only before the deadline.
@@ -75,7 +77,8 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
             # Every orchestrator (and environment) the waited projects use - their settings and their open
             # lanes, which keep the one they were opened on - each asked in turn for its share of the slice;
             # the one after the last asked goes first next time. One that fails is warned about and the
-            # others still asked; the wait fails only when all of them do.
+            # others still asked; the wait fails only when all of them do: at once for a ConfigError or
+            # ApiMismatch, for a PortError only once that has lasted FAIL_GRACE (a brief error is retried).
             keys = list(dict.fromkeys(
                 configured + [(orchs.name_of(r), orchs.environment_of(r))
                               for p in projects for r in reports.open_lanes(store, p)]))
@@ -88,7 +91,7 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
                     raw = orch.next_event(timeout=slice_ / len(keys))
                 except (ConfigError, ApiMismatch, PortError) as e:
                     errors.append(e)
-                    failed(key, e)
+                    failed(key, e, len(keys) > 1)
                     continue
                 if raw is not None:
                     turn = (turn + i + 1) % len(keys)
@@ -96,8 +99,18 @@ def cmd_lane_wait(args: argparse.Namespace) -> int:
                     # reports only its own lanes. An event refused here is already taken, so it would be lost.
                     event = reports.adopt(raw, store, projects, orch, lambda rec, n=key[0]: orchs.name_of(rec) == n)
                     break
-            if len(errors) == len(keys):
-                raise errors[0]
+            if len(errors) < len(keys):
+                if streak is not None:
+                    streak = None
+                    broken.clear()  # a later streak is warned about again
+            else:
+                hard = next((e for e in errors if not isinstance(e, PortError)), None)
+                if hard is not None:
+                    raise hard
+                if streak is None:
+                    streak = started
+                if time.monotonic() - streak > FAIL_GRACE:
+                    raise errors[0]
             if event is None and raw is None:
                 left = slice_ - (time.monotonic() - started)
                 if left > 0:

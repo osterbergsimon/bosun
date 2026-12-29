@@ -659,7 +659,10 @@ workspace provider, whose constructors may take it. What it means is the adapter
 wins over the machine's, and, like `workspace`, the machine's is not used by a project on another
 orchestrator. The lane and coordinator records keep the one they were opened with, "" when unset, and every
 later command on them uses the record's, never the current setting. `lane wait` and `status` ask each
-orchestrator and environment pair in use.
+orchestrator and environment pair in use. `lane wait` warns once about one that fails and goes on with the
+others. When every one fails, a `ConfigError` or `ApiMismatch` fails the wait at once; a `PortError` is retried
+each slice, and the wait fails with the first error only after 60 s of it (any answer resets the count).
+`--timeout` still ends it as a timeout.
 
 **Roles.** `[roles.<role>]` names the `skills` and `tools` a lane role is told to use; only config names
 them, never a persona, skill or template (the one rule). Any lane role may have one; the `coordinator` gets
