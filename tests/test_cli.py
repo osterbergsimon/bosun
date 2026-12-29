@@ -20,6 +20,7 @@ from bosun.config import load_config  # noqa: E402
 from bosun.model import TIERS, AgentStatus, Issue, Policy  # noqa: E402
 from bosun.state import StateStore  # noqa: E402
 from bosun.cli import lane as lane_module  # noqa: E402
+from bosun.cli import wait as wait_module  # noqa: E402
 
 PR_URL = "https://github.com/example/orchard/pull/41"
 GH_JSON = json.dumps([{"number": 41, "state": "OPEN", "isDraft": False, "url": PR_URL,
@@ -2657,10 +2658,87 @@ class PerProjectOrchestratorTest(CliCase):
             rc, out, err = self.run_cli("lane", "wait", "--timeout", "0", cwd=self.tmp)
             self.assertEqual(rc, 2)  # nothing on the healthy one: a timeout, not a failure
             self.assertEqual(err.count("orchestrator headless-other: app closed; waiting on the others"), 1)
-            with mock.patch.object(bosun_clifake.ORCH, "next_event", side_effect=cli.PortError("gone too")):
+            with mock.patch.object(bosun_clifake.ORCH, "next_event", side_effect=cli.ConfigError("gone too")):
                 rc, _, err = self.run_cli("lane", "wait", "--timeout", "0", cwd=self.tmp)
-            self.assertEqual(rc, 1)  # every one failed
-            self.assertIn("app closed", err)
+            self.assertEqual(rc, 1)  # every one failed, one for good: at once
+            self.assertIn("gone too", err)
+
+    class Clock:  # a clock `lane wait` sleeps on without waiting (bosun-e4l)
+        def __init__(self):
+            self.now = 1000.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    def wait_on_orchard(self, *extra, clock=None):
+        with mock.patch.object(wait_module, "time", clock or self.Clock()):
+            return self.run_cli("lane", "wait", "--project", "orchard", *extra, cwd=self.tmp)
+
+    def test_wait_retries_a_brief_orchestrator_error(self):
+        self.open_both()
+        bosun_clifake.ORCH.emit("lane.asked", "abc-1")
+        real = bosun_clifake.ORCH.next_event
+        calls = []
+
+        def flaky(timeout=0.0):
+            calls.append(timeout)
+            if len(calls) == 1:
+                raise cli.PortError("listing failed")
+            return real(timeout=timeout)
+
+        with mock.patch.object(bosun_clifake.ORCH, "next_event", side_effect=flaky):
+            rc, out, err = self.wait_on_orchard()
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(out.startswith("lane.asked abc-1 orchard"), out)
+        self.assertEqual(err.count("listing failed; retrying for up to 60 s"), 1)
+        self.assertNotIn("the others", err)
+
+    def test_wait_fails_with_the_error_once_every_round_failed_past_the_grace_period(self):
+        self.open_both()
+        clock = self.Clock()
+        with mock.patch.object(bosun_clifake.ORCH, "next_event", side_effect=cli.PortError("still down")):
+            rc, out, err = self.wait_on_orchard(clock=clock)
+        self.assertEqual(rc, 1)
+        self.assertIn("still down", err)
+        self.assertGreater(clock.now - 1000.0, wait_module.FAIL_GRACE)
+        self.assertEqual(err.count("retrying for up to 60 s"), 1)  # once for the streak
+
+    def test_wait_an_answer_ends_the_failure_streak(self):
+        self.open_both()
+        clock = self.Clock()
+        answers = iter([cli.PortError("x")] * 20 + [None] * 5 + [cli.PortError("y")] * 20 + [cli.PortError("z")] * 40)
+
+        def next_event(timeout=0.0):
+            a = next(answers)
+            if isinstance(a, Exception):
+                raise a
+            return a
+
+        # 20 failing slices (40 s), 5 answering ones, then 20 more (40 s): neither streak passes 60 s.
+        with mock.patch.object(bosun_clifake.ORCH, "next_event", side_effect=next_event):
+            rc, out, err = self.wait_on_orchard("--timeout", "150", clock=clock)
+        self.assertEqual(rc, 1)  # the third streak is the one that finally passes the grace period
+        self.assertIn("z", err)
+        self.assertGreater(clock.now - 1000.0, 40 + 10 + 60)  # the first two streaks did not count
+
+    def test_wait_does_not_retry_an_orchestrator_that_cannot_be_used(self):
+        self.open_both()
+        for error in (cli.ConfigError("bad setting"), cli.ApiMismatch("old port")):
+            clock = self.Clock()
+            with mock.patch.object(bosun_clifake.ORCH, "next_event", side_effect=error):
+                rc, _, err = self.wait_on_orchard(clock=clock)
+            self.assertEqual(rc, 1)
+            self.assertEqual(clock.now, 1000.0)  # at once
+
+    def test_wait_timeout_during_a_failure_streak_is_a_timeout(self):
+        self.open_both()
+        with mock.patch.object(bosun_clifake.ORCH, "next_event", side_effect=cli.PortError("down")):
+            rc, _, err = self.wait_on_orchard("--timeout", "10")
+        self.assertEqual(rc, 2)
+        self.assertIn("timeout", err)
 
     def test_doctor_lists_machines_and_a_warning_machine_leaves_the_exit_code(self):
         config = self.tmp / "config" / "bosun" / "config.toml"
